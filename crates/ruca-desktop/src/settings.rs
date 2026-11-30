@@ -154,6 +154,7 @@ impl Pane {
             Self::Agents => &["Open agents as", "Installed", "Refresh"],
             Self::Git => &[
                 "Branch prefix",
+                "Source Control agent",
                 "Default compare base",
                 "Source control group order",
             ],
@@ -1137,6 +1138,43 @@ impl Desktop {
                     }
                 };
                 ui.label(RichText::new(note).size(12.5).weak());
+                // Orca's Source Control AI: the agent that writes commit messages.
+                ui.add_space(8.0);
+                let able: Vec<&'static str> = self
+                    .agents
+                    .iter()
+                    .map(|a| a.id)
+                    .filter(|id| crate::review::headless_args(id, None).is_some())
+                    .collect();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Source Control agent").size(14.0));
+                    let chosen = &mut self.settings.source_control_agent;
+                    let shown = if chosen.is_empty() {
+                        "Use default agent".to_owned()
+                    } else {
+                        chosen.clone()
+                    };
+                    egui::ComboBox::from_id_salt("source-control-agent")
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(chosen, String::new(), "Use default agent");
+                            for id in &able {
+                                ui.selectable_value(chosen, (*id).to_owned(), *id);
+                            }
+                        });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.source_control_model)
+                            .hint_text("model")
+                            .desired_width(140.0),
+                    );
+                });
+                ui.label(
+                    RichText::new(
+                        "Writes commit messages from the staged diff. Claude and Codex can.",
+                    )
+                    .size(12.5)
+                    .weak(),
+                );
                 // Orca's Default compare base and Source control group order.
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

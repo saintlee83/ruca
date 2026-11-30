@@ -2338,8 +2338,6 @@ impl Desktop {
             Some(Tab::Changes) => {
                 // The choice of columns is a setting: it outlives the window.
                 self.review.split = self.settings.split_diff;
-                self.review.upstream = self.settings.compare_upstream;
-                self.review.staged_first = self.settings.staged_first;
                 let ask = self.review.show(ui, &path, &running);
                 self.settings.split_diff = self.review.split;
                 match ask {
@@ -2985,6 +2983,35 @@ impl Desktop {
         let plain = crate::agent_argv(agent, &self.settings, None).ok()?;
         (plain == argv).then_some(())?;
         crate::chat::provider_of(id)
+    }
+
+    /// Orca's Source Control agent: the one the settings name, else the default agent, else
+    /// the first agent offered that can write a commit message headless.
+    pub(crate) fn commit_agent(&self) -> Option<crate::review::CommitAgent> {
+        let able = |id: &str| crate::review::headless_args(id, None).is_some();
+        let named = |id: &str| self.agents.iter().find(|a| a.id == id && able(a.id));
+        let agent = match self.settings.source_control_agent.trim() {
+            "" => self
+                .agent_preferences
+                .default_tui_agent
+                .as_deref()
+                .and_then(named)
+                .or_else(|| self.agents.iter().find(|a| able(a.id))),
+            id => named(id),
+        }?;
+        let program = self
+            .settings
+            .agent_paths
+            .get(agent.id)
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map_or_else(|| agent.executable.clone(), PathBuf::from);
+        let model = self.settings.source_control_model.trim();
+        Some(crate::review::CommitAgent {
+            id: agent.id,
+            program,
+            model: (!model.is_empty()).then(|| model.to_owned()),
+        })
     }
 
     /// Whether a terminal pane of the tab in front has the keyboard.

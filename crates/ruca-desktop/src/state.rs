@@ -94,6 +94,10 @@ pub struct Settings {
     pub sidebar_tint_strength: f32,
     /// Orca's Compact worktree cards: the title line alone.
     pub compact_cards: bool,
+    /// Orca's Source Control agent and its model, which write commit messages; empty for the
+    /// default agent and Orca's model for it.
+    pub source_control_agent: String,
+    pub source_control_model: String,
     /// Orca's Default compare base: the branch's upstream rather than the default branch.
     pub compare_upstream: bool,
     /// Orca's Source control group order: Staged changes first rather than Changes.
@@ -326,6 +330,8 @@ impl Default for Settings {
             compact_cards: false,
             terminal_first: false,
             compare_upstream: false,
+            source_control_agent: String::new(),
+            source_control_model: String::new(),
             staged_first: false,
             show_git_ignored: true,
             follow_symlinks: false,

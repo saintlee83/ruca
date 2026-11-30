@@ -13,7 +13,7 @@ use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
 };
 use ruca_workspace::{
-    ChangeView, Changes, Store, commit_staged, read_changes_against, stage_paths,
+    ChangeView, Changes, Store, commit_staged, read_changes, read_changes_against, stage_paths,
 };
 use std::{
     collections::HashMap,
@@ -62,6 +62,161 @@ impl Load {
             }));
         }
     }
+}
+
+/// Orca's Source Control agent, which writes commit messages: its id, its program and the
+/// model it is asked for, none for Orca's default of each.
+#[derive(Clone)]
+pub struct CommitAgent {
+    pub id: &'static str,
+    pub program: PathBuf,
+    pub model: Option<String>,
+}
+
+/// Orca's prompt for a commit message; the staged diff takes the place of `{{DIFF}}`.
+const COMMIT_PROMPT: &str = "You are generating a single git commit message.
+Read the staged diff below and produce the message.
+
+Rules:
+- First line: imperative mood, <= 72 chars, no trailing period.
+- Optional body: blank line, then wrapped at 72 chars explaining WHY.
+- Output ONLY the commit message - no preamble, no code fences, no quotes.
+- Do not include \"Co-authored-by\" or other git trailers.
+
+Staged diff:
+```diff
+{{DIFF}}
+```
+";
+
+/// How Orca runs an agent once, headless, its prompt read on stdin: Claude printing text
+/// with its hooks off, Codex in a read-only sandbox. None for an agent it does not run so.
+pub fn headless_args(id: &str, model: Option<&str>) -> Option<Vec<String>> {
+    let args: Vec<&str> = match id {
+        "claude" => vec![
+            "-p",
+            "--output-format",
+            "text",
+            "--model",
+            model.unwrap_or("sonnet"),
+            "--strict-mcp-config",
+            "--settings",
+            "{\"disableAllHooks\":true}",
+        ],
+        "codex" => vec![
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "-s",
+            "read-only",
+            "--model",
+            model.unwrap_or("gpt-5.6-terra"),
+        ],
+        _ => return None,
+    };
+    Some(args.into_iter().map(str::to_owned).collect())
+}
+
+/// The message an agent printed, without the fences or trailers it was asked to leave out.
+fn cleaned(out: &str) -> String {
+    let text = out.trim();
+    let text = match text.strip_prefix("```") {
+        Some(fenced) => fenced.split_once('\n').map_or("", |(_, rest)| rest),
+        None => text,
+    };
+    let text = text.trim_end();
+    let text = text.strip_suffix("```").unwrap_or(text);
+    text.lines()
+        .filter(|line| !line.to_ascii_lowercase().starts_with("co-authored-by:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+/// Asks the Source Control agent for a message for what is staged in `worktree`. The agent
+/// is given three minutes.
+fn write_message(worktree: &Path, agent: &CommitAgent) -> io::Result<String> {
+    use std::io::{Read, Write};
+    let staged = read_changes(worktree, ChangeView::Staged)?;
+    if staged.text.trim().is_empty() {
+        return Err(io::Error::other("Stage changes to write a message for."));
+    }
+    let args = headless_args(agent.id, agent.model.as_deref())
+        .ok_or_else(|| io::Error::other(format!("{} cannot write commit messages.", agent.id)))?;
+    let prompt = COMMIT_PROMPT.replace("{{DIFF}}", &staged.text);
+    let mut child = std::process::Command::new(&agent.program)
+        .args(&args)
+        .current_dir(worktree)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    // Each pipe has its own thread: the agent may write while it still reads.
+    let mut stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(stdin) = stdin.as_mut() {
+            let _ = stdin.write_all(prompt.as_bytes());
+        }
+    });
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let out = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other(format!(
+                "{} took too long to write a message.",
+                agent.id
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let _ = writer.join();
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    if !status.success() {
+        let said = String::from_utf8_lossy(&err);
+        let last = said
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or_default();
+        return Err(io::Error::other(format!(
+            "{} could not write a message: {last}",
+            agent.id
+        )));
+    }
+    let message = cleaned(&String::from_utf8_lossy(&out));
+    if message.is_empty() {
+        return Err(io::Error::other(format!("{} wrote no message.", agent.id)));
+    }
+    Ok(message)
 }
 
 #[derive(Debug, PartialEq)]
@@ -263,6 +418,9 @@ pub struct Review {
     patch: Option<(u64, DiffView)>,
     /// The commit message being written.
     message: String,
+    /// Orca's Source Control agent, when one is there, and the message it is writing.
+    pub commit_agent: Option<CommitAgent>,
+    drafting: Option<Job<String>>,
     /// The repository change in flight.
     op: Option<(Job<String>, After)>,
     /// How the last change ended.
@@ -333,6 +491,8 @@ impl Default for Review {
             split: false,
             upstream: false,
             staged_first: false,
+            commit_agent: None,
+            drafting: None,
         }
     }
 }
@@ -492,8 +652,16 @@ impl Review {
             self.op = None;
             self.invalidate();
         }
+        if let Some(result) = self.drafting.as_ref().and_then(Job::poll) {
+            self.drafting = None;
+            match result {
+                Ok(message) => self.message = message,
+                Err(e) => self.notice = Some(Err(e.to_string())),
+            }
+        }
         let working = self.op.is_some();
         let mut request = None;
+        let mut draft = false;
         let busy = self.status.busy();
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
             controls::category(ui, "Source Control");
@@ -546,6 +714,24 @@ impl Review {
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
+                // Orca's Generate commit message, by the Source Control agent.
+                if let Some(agent) = &self.commit_agent {
+                    ui.horizontal(|ui| {
+                        if self.drafting.is_some() {
+                            ui.add(egui::Spinner::new().size(12.0));
+                            let writing = format!("{} is writing…", agent.id);
+                            ui.label(egui::RichText::new(writing).size(12.0).weak());
+                        } else {
+                            let generate = controls::small_icon_button_tip(
+                                ui,
+                                Icon::Skills,
+                                "Generate commit message",
+                                &format!("Generate commit message with {}", agent.id),
+                            );
+                            draft = staged && !working && generate.clicked();
+                        }
+                    });
+                }
                 ui.add_enabled_ui(!working, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         let ready = staged && !self.message.trim().is_empty();
@@ -1018,6 +1204,12 @@ impl Review {
         if let Some(op) = request {
             self.start(ui.ctx(), worktree, store, op);
         }
+        if draft && let Some(agent) = self.commit_agent.clone() {
+            let worktree = worktree.to_owned();
+            self.drafting = Some(Job::start(ui.ctx(), move || {
+                write_message(&worktree, &agent)
+            }));
+        }
         self.discard_dialog(ui.ctx(), worktree, store);
         if open_pulls {
             self.history = None;
@@ -1240,6 +1432,29 @@ pub(crate) fn notice(ui: &mut Ui, message: &str) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(message).size(12.0).weak());
         });
+}
+
+#[cfg(test)]
+mod commit_message_tests {
+    use super::{cleaned, headless_args};
+
+    #[test]
+    fn an_agent_s_message_is_taken_without_fences_or_trailers() {
+        let said =
+            "```text\nFix the parser\n\nIt dropped the last line.\nCo-authored-by: A <a@b>\n```\n";
+        assert_eq!(cleaned(said), "Fix the parser\n\nIt dropped the last line.");
+        assert_eq!(cleaned("  Add a test \n"), "Add a test");
+        assert_eq!(
+            headless_args("claude", None).unwrap()[..2],
+            ["-p", "--output-format"]
+        );
+        assert!(
+            headless_args("codex", Some("gpt-5.5"))
+                .unwrap()
+                .contains(&"gpt-5.5".to_owned())
+        );
+        assert!(headless_args("aider", None).is_none());
+    }
 }
 
 #[cfg(test)]

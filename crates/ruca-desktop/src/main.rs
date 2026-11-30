@@ -2530,6 +2530,10 @@ impl Desktop {
             self.terminal_font_applied = Some(wanted);
         }
         crate::diff::set_wrap(ctx, self.settings.diff_word_wrap);
+        // The source control panel and the changes tab both read these.
+        self.review.upstream = self.settings.compare_upstream;
+        self.review.staged_first = self.settings.staged_first;
+        self.review.commit_agent = self.commit_agent();
         let s = &self.settings;
         let [r, g, b] = s.sidebar_tint;
         theme::set_sidebar_tint(
@@ -4247,6 +4251,65 @@ mod tests {
         let app = harness.state();
         assert!(matches!(app.front_tab(), Some(Tab::File(path)) if path.ends_with("docs/notes")));
         assert_eq!(app.error, None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_source_control_agent_writes_the_commit_message() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("kept"), "one\n")?;
+        let git = |args: &[&str]| -> io::Result<()> {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()?;
+            assert!(out.status.success(), "git {args:?}");
+            Ok(())
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("kept"), "two\n")?;
+        git(&["add", "kept"])?;
+        // An agent that reads its prompt and answers in a fence, as some do.
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        let script = "#!/bin/sh\ncat >/dev/null\nprintf '```\\nKeep the second value\\n```\\n'\n";
+        std::fs::write(bin.join("claude"), script)?;
+        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))?;
+
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        app.agents = offered(&app.installed_agents, &app.agent_preferences);
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        wait_for(&mut harness, "Staged changes, 1 files, view diff");
+        harness.get_by_label("Generate commit message").click();
+        // The commit box is the multi-line field that holds text.
+        let message = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness
+                .get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+                .find_map(|node| node.value().filter(|v| !v.is_empty()))
+                .unwrap_or_default()
+        };
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if !message(&harness).is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(message(&harness), "Keep the second value");
         Ok(())
     }
 
