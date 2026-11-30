@@ -194,9 +194,7 @@ impl ConflictReview {
                     }
                 }
             });
-        let Some(path) = self.selected.clone() else {
-            return None;
-        };
+        let path = self.selected.clone()?;
         let file = self.worktree.join(&path);
         let text = match std::fs::read(&file) {
             Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 && !bytes.contains(&0) => {
