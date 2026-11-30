@@ -192,9 +192,12 @@ impl Terminal {
 
     /// The id of the agent the session runs, such as `claude`, when it runs one.
     pub fn agent(&self) -> Option<&'static str> {
-        let program = self.argv.as_ref().and_then(|argv| argv.first());
+        let program = self
+            .argv
+            .as_deref()
+            .and_then(ruca_terminal::agents::program);
         program
-            .and_then(|program| ruca_terminal::agents::agent_id(program))
+            .and_then(ruca_terminal::agents::agent_id)
             .or_else(|| ruca_terminal::agents::agent_id(std::ffi::OsStr::new(&self.title)))
     }
 

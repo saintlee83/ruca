@@ -464,18 +464,54 @@ pub(crate) fn full_access_arguments(agent: &str) -> &'static str {
 
 fn agent_argv(
     agent: &Agent,
-    arguments: &std::collections::BTreeMap<String, String>,
+    settings: &state::Settings,
     prompt: Option<&str>,
 ) -> io::Result<Vec<std::ffi::OsString>> {
     let mut argv = agent.argv(prompt)?;
     // After the agent's own arguments, before what carries the prompt.
     let at = agent.command().len();
     // An agent the settings say nothing of starts in Full access, as in Orca.
-    let extra = arguments
+    let extra = settings
+        .agent_arguments
         .get(agent.id)
         .map_or_else(|| full_access_arguments(agent.id), String::as_str);
     argv.splice(at..at, extra.split_whitespace().map(Into::into));
+    // Orca's binary path: the agent's program where PATH does not find it.
+    if let Some(path) = settings
+        .agent_paths
+        .get(agent.id)
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        && let Some(first) = argv.first_mut()
+    {
+        *first = path.into();
+    }
+    // Orca's environment overrides, set by `env` so that a session needs nothing more.
+    let env: Vec<_> = settings
+        .agent_env
+        .get(agent.id)
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| env_name(name))
+        .map(|(name, value)| std::ffi::OsString::from(format!("{name}={value}")))
+        .collect();
+    if !env.is_empty() {
+        let mut with = vec![std::ffi::OsString::from("/usr/bin/env")];
+        with.extend(env);
+        with.append(&mut argv);
+        argv = with;
+    }
     Ok(argv)
+}
+
+/// Whether `name` can name an environment variable: a letter or `_`, then letters, digits
+/// and `_`.
+fn env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 struct Creation {
@@ -2251,7 +2287,7 @@ impl Desktop {
                                         match self.agents.iter().find(|a| Some(a.id) == *agent) {
                                             Some(agent) => agent_argv(
                                                 agent,
-                                                &self.settings.agent_arguments,
+                                                &self.settings,
                                                 Some(prompt.as_str()),
                                             ),
                                             None => Ok(vec![]),
@@ -3496,10 +3532,11 @@ mod tests {
         assert_eq!(listed(app), ["claude", "codex"]);
         // An agent starts with the arguments the settings give it, set before its prompt.
         let extra = " --model  opus --dangerously-skip-permissions ";
-        let arguments = &mut app.settings.agent_arguments;
-        arguments.insert("claude".into(), extra.into());
+        app.settings
+            .agent_arguments
+            .insert("claude".into(), extra.into());
         let (claude, codex) = (&app.agents[0], &app.agents[1]);
-        let started = agent_argv(claude, arguments, Some("fix it"))?;
+        let started = agent_argv(claude, &app.settings, Some("fix it"))?;
         let own = claude.command().len();
         assert_eq!(started[..own], claude.command());
         let given = ["--model", "opus", "--dangerously-skip-permissions"];
@@ -3507,15 +3544,36 @@ mod tests {
         assert_eq!(started[own + 3..], claude.argv(Some("fix it"))?[own..]);
         // One the settings say nothing of starts in Orca's Full access; an empty choice
         // starts it with nothing added.
-        let full = agent_argv(codex, arguments, None)?;
+        let full = agent_argv(codex, &app.settings, None)?;
         assert_eq!(full[..own_codex(codex)], codex.command());
         let added = ["--dangerously-bypass-approvals-and-sandbox"];
         assert_eq!(
             full[own_codex(codex)..],
             added.map(std::ffi::OsString::from)
         );
-        arguments.insert("codex".into(), String::new());
-        assert_eq!(agent_argv(codex, arguments, None)?, codex.command());
+        app.settings
+            .agent_arguments
+            .insert("codex".into(), String::new());
+        assert_eq!(agent_argv(codex, &app.settings, None)?, codex.command());
+        // Orca's binary path and environment: set by `env`, a name that is not one left out,
+        // and the agent still known by its program.
+        app.settings
+            .agent_paths
+            .insert("codex".into(), "/opt/codex".into());
+        app.settings.agent_env.insert(
+            "codex".into(),
+            vec![
+                ("API_BASE".into(), "x".into()),
+                ("bad name".into(), "y".into()),
+            ],
+        );
+        let wrapped = agent_argv(codex, &app.settings, None)?;
+        let leading = ["/usr/bin/env", "API_BASE=x", "/opt/codex"];
+        assert_eq!(wrapped[..3], leading.map(std::ffi::OsString::from));
+        let program = ruca_terminal::agents::program(&wrapped);
+        assert_eq!(program, Some(std::ffi::OsStr::new("/opt/codex")));
+        app.settings.agent_paths.clear();
+        app.settings.agent_env.clear();
         app.page = Page::Settings;
         app.settings_pane = settings::Pane::Advanced;
         harness.run_steps(3);
@@ -3549,14 +3607,15 @@ mod tests {
             }
         };
 
-        let pos = nth(&harness, "Default", 1);
+        let pos = nth(&harness, "Set as default", 1);
         click(&mut harness, pos);
         assert_eq!(listed(harness.state()), ["codex", "claude"]);
-        let pos = nth(&harness, "In menus", 0);
+        harness.get_by_label("Clear default agent");
+        let pos = harness.get_by_label("claude availability").rect().center();
         click(&mut harness, pos);
         assert_eq!(listed(harness.state()), ["codex"]);
         // Hiding the default takes the default away with it.
-        let pos = nth(&harness, "In menus", 1);
+        let pos = harness.get_by_label("codex availability").rect().center();
         click(&mut harness, pos);
         assert!(listed(harness.state()).is_empty());
         let saved = harness.state().store.agent_preferences()?;

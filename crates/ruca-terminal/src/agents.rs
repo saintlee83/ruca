@@ -242,6 +242,20 @@ pub fn is_agent_program(program: &OsStr) -> bool {
 }
 
 /// The id of the agent a program runs, such as `claude`, from its path or name.
+/// The program `argv` runs: its first word, or the word after an `env` that sets variables
+/// for it, as an agent with environment overrides is started.
+pub fn program(argv: &[OsString]) -> Option<&OsStr> {
+    let mut words = argv.iter().map(OsString::as_os_str);
+    let first = words.next()?;
+    if Path::new(first).file_name() != Some(OsStr::new("env")) {
+        return Some(first);
+    }
+    words.find(|w| {
+        !w.to_str()
+            .is_some_and(|w| w.contains('=') && !w.starts_with('-'))
+    })
+}
+
 pub fn agent_id(program: &OsStr) -> Option<&'static str> {
     let name = Path::new(program).file_name().and_then(OsStr::to_str)?;
     #[cfg(windows)]

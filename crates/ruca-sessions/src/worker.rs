@@ -82,10 +82,8 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     )?;
     let worker_pid = std::process::id();
     let _agent_time = if !boot.interactive_workspace
-        || boot
-            .argv
-            .first()
-            .is_some_and(|name| ruca_terminal::agents::is_agent_program(name))
+        || ruca_terminal::agents::program(&boot.argv)
+            .is_some_and(ruca_terminal::agents::is_agent_program)
     {
         match ruca_workspace::activity_stats::agent_started(Path::new(&boot.profile)) {
             Ok(span) => Some(span),

@@ -58,6 +58,10 @@ pub struct Settings {
     /// Command-line arguments an agent is started with, by agent, such as a model or a
     /// permission mode.
     pub agent_arguments: BTreeMap<String, String>,
+    /// Orca's per-agent binary path, where PATH does not find the agent, and the environment
+    /// variables it is started with, by agent.
+    pub agent_paths: BTreeMap<String, String>,
+    pub agent_env: BTreeMap<String, Vec<(String, String)>>,
     /// The keys the user chose for commands, in place of the usual ones.
     pub shortcuts: crate::shortcuts::Chords,
     /// Workspaces, by path, whose quiet terminals raise no notification.
@@ -298,6 +302,8 @@ impl Default for Settings {
             word_wrap: false,
             notifications: true,
             agent_arguments: BTreeMap::new(),
+            agent_paths: BTreeMap::new(),
+            agent_env: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
             muted_workspaces: vec![],
             cursor_shape: "block".to_owned(),

@@ -882,7 +882,7 @@ impl Desktop {
                     .add(egui::Button::image_and_text(mark, agent.id))
                     .clicked()
                 {
-                    launch = crate::agent_argv(agent, &self.settings.agent_arguments, None).ok();
+                    launch = crate::agent_argv(agent, &self.settings, None).ok();
                 }
             }
         });
@@ -958,7 +958,7 @@ impl Desktop {
         let mut rows: Vec<(String, &str, PlusAction)> = vec![];
         for agent in &self.agents {
             if agent.id.contains(&wanted)
-                && let Ok(argv) = crate::agent_argv(agent, &self.settings.agent_arguments, None)
+                && let Ok(argv) = crate::agent_argv(agent, &self.settings, None)
             {
                 rows.push((
                     agent.id.to_owned(),
@@ -3137,9 +3137,8 @@ impl Desktop {
             (Command::OpenMarkdown, _) => self.open_markdown(&workspace),
             (Command::NewAgent, _) => {
                 let agent = self.agents.first();
-                let argv = agent.and_then(|agent| {
-                    crate::agent_argv(agent, &self.settings.agent_arguments, None).ok()
-                });
+                let argv =
+                    agent.and_then(|agent| crate::agent_argv(agent, &self.settings, None).ok());
                 if let Some(argv) = argv {
                     self.start_session(ctx, workspace, argv, None);
                 }
@@ -3275,7 +3274,7 @@ impl Desktop {
         match chosen {
             Some(Landing::Agent(at)) => {
                 let agent = &self.agents[at];
-                if let Ok(argv) = crate::agent_argv(agent, &self.settings.agent_arguments, None) {
+                if let Ok(argv) = crate::agent_argv(agent, &self.settings, None) {
                     self.start_session(ui.ctx(), path, argv, None);
                 }
             }
@@ -3321,7 +3320,7 @@ impl Desktop {
                     .on_hover_text(agent.executable.display().to_string())
                     .clicked()
                 {
-                    launch = crate::agent_argv(agent, &self.settings.agent_arguments, None).ok();
+                    launch = crate::agent_argv(agent, &self.settings, None).ok();
                 }
             }
             if controls::ghost_button(ui, true, "Refresh programs").clicked() {

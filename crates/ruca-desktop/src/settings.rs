@@ -151,7 +151,7 @@ impl Pane {
                 "Confirmations",
                 "Check for updates…",
             ],
-            Self::Agents => &["In menus"],
+            Self::Agents => &["Installed", "Refresh"],
             Self::Git => &[
                 "Branch prefix",
                 "Default compare base",
@@ -1973,60 +1973,155 @@ impl Desktop {
         }
     }
 
-    /// Which installed agents the menus offer, and which one a new worktree starts with.
+    /// Orca's agents catalog: each installed agent with its switch, Default and Set as default,
+    /// and its details: binary path, launch arguments and environment. Refresh looks again.
     fn agent_settings(&mut self, ui: &mut Ui) {
+        let quiet = |ui: &mut Ui, text: &str| {
+            ui.label(RichText::new(text).size(12.5).weak());
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Installed").size(15.0));
+            ui.label(
+                RichText::new(format!("{} detected", self.installed_agents.len()))
+                    .size(12.0)
+                    .weak(),
+            );
+            if ui
+                .button("Refresh")
+                .on_hover_text("Re-read your shell PATH and re-detect installed agents")
+                .clicked()
+            {
+                self.installed_agents = ruca_terminal::agents::installed();
+                self.agents = crate::offered(&self.installed_agents, &self.agent_preferences);
+            }
+        });
         if self.installed_agents.is_empty() {
-            ui.label(RichText::new("No agent program was found on the PATH.").weak());
+            quiet(
+                ui,
+                "No agents detected. If one is installed, the probe may have timed out.",
+            );
             return;
         }
         // The default to set, or an agent to show or hide.
         let mut default = None;
         let mut shown = None;
         let preferences = &self.agent_preferences;
-        let arguments = &mut self.settings.agent_arguments;
-        egui::Grid::new("agents")
-            .num_columns(4)
-            .spacing([32.0, 6.0])
-            .show(ui, |ui| {
-                for agent in &self.installed_agents {
-                    let offered = !preferences.disabled_tui_agents.contains(agent.id);
-                    let leads = preferences.default_tui_agent.as_deref() == Some(agent.id);
-                    ui.label(RichText::new(agent.id).size(13.5))
-                        .on_hover_text(agent.executable.display().to_string());
-                    let mut offer = offered;
-                    let label = format!("Offer {}", agent.id);
-                    if ui
-                        .checkbox(&mut offer, "In menus")
-                        .on_hover_text(label)
-                        .changed()
-                    {
-                        shown = Some((agent.id, offer));
+        let settings = &mut self.settings;
+        for agent in &self.installed_agents {
+            let id = agent.id;
+            let offered = !preferences.disabled_tui_agents.contains(id);
+            let leads = preferences.default_tui_agent.as_deref() == Some(id);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(id).size(14.0).strong())
+                    .on_hover_text(agent.executable.display().to_string());
+                if leads {
+                    ui.label(RichText::new("Default").size(11.0).weak());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut on = offered;
+                    let switch = ui.add(egui::Checkbox::without_text(&mut on));
+                    let name = format!("{id} availability");
+                    switch.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &name)
+                    });
+                    if switch.on_hover_text(format!("Offer {id}")).changed() {
+                        shown = Some((id, on));
                     }
-                    let radio = egui::RadioButton::new(leads, "Default");
-                    if ui.add_enabled(offered, radio).clicked() {
-                        default = Some(if leads { "auto" } else { agent.id });
+                    let (label, set) = if leads {
+                        ("Clear default agent", "auto")
+                    } else {
+                        ("Set as default", id)
+                    };
+                    if ui.add_enabled(offered, egui::Button::new(label)).clicked() {
+                        default = Some(set);
                     }
+                });
+            });
+            egui::CollapsingHeader::new(RichText::new("Details").size(12.5))
+                .id_salt(("agent-details", id))
+                .show(ui, |ui| {
+                    quiet(
+                        ui,
+                        "Override the binary path or name, and edit the default launch arguments or environment for this agent.",
+                    );
+                    let path = settings.agent_paths.entry(id.to_owned()).or_default();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Binary path").size(13.5));
+                        ui.add(
+                            egui::TextEdit::singleline(path)
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text(agent.executable.display().to_string())
+                                .desired_width(320.0),
+                        );
+                    });
+                    quiet(
+                        ui,
+                        &format!("If the {id} CLI is installed outside PATH, enter the full path to its executable on this host."),
+                    );
                     // What the agent is started with every time: a model, a permission mode.
                     // Without a choice an agent starts in Orca's Full access; the field shows it.
-                    let mut extra = arguments
-                        .get(agent.id)
+                    let mut extra = settings
+                        .agent_arguments
+                        .get(id)
                         .cloned()
-                        .unwrap_or_else(|| crate::full_access_arguments(agent.id).to_owned());
-                    let field = egui::TextEdit::singleline(&mut extra)
-                        .font(egui::TextStyle::Monospace)
-                        .hint_text("arguments")
-                        .desired_width(240.0);
-                    let field = ui.add(field).on_hover_text(format!(
-                        "Arguments {} is started with, separated by spaces",
-                        agent.id
-                    ));
+                        .unwrap_or_else(|| crate::full_access_arguments(id).to_owned());
+                    let changed = ui
+                        .horizontal(|ui| {
+                            ui.label(RichText::new("Arguments").size(13.5));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut extra)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text("arguments")
+                                    .desired_width(320.0),
+                            )
+                            .on_hover_text(format!("Arguments {id} is started with, separated by spaces"))
+                            .changed()
+                        })
+                        .inner;
                     // An emptied field is a choice too: the agent starts with nothing added.
-                    if field.changed() {
-                        arguments.insert(agent.id.to_owned(), extra);
+                    if changed {
+                        settings.agent_arguments.insert(id.to_owned(), extra);
                     }
-                    ui.end_row();
-                }
-            });
+                    // Orca's Environment.
+                    ui.label(RichText::new("Environment").size(13.5));
+                    let env = settings.agent_env.entry(id.to_owned()).or_default();
+                    let mut gone = None;
+                    for (index, (name, value)) in env.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(name)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text("Environment variable name")
+                                    .desired_width(160.0),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(value)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text("Value")
+                                    .desired_width(200.0),
+                            );
+                            if ui.button("Remove").clicked() {
+                                gone = Some(index);
+                            }
+                            if !name.is_empty() && !crate::env_name(name) {
+                                ui.colored_label(ui.visuals().warn_fg_color, "Not a variable name");
+                            }
+                        });
+                    }
+                    if let Some(index) = gone {
+                        env.remove(index);
+                    }
+                    if ui.button("Add variable").clicked() {
+                        env.push((String::new(), String::new()));
+                    }
+                });
+        }
+        // Empty entries are no choice: the settings file keeps only what was set.
+        settings
+            .agent_paths
+            .retain(|_, path| !path.trim().is_empty());
+        settings.agent_env.retain(|_, env| !env.is_empty());
         let (enable, disable) = match shown {
             Some((id, true)) => (vec![id.to_owned()], vec![]),
             Some((id, false)) => (vec![], vec![id.to_owned()]),
