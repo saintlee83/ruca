@@ -34,34 +34,34 @@ Orca(`ref/orca`)의 렌더러 컴포넌트 폴더 전부를 13개 영역으로 �
 Visible everywhere and UI-only; later phases reuse toasts, confirm dialogs, keycaps and icons — 작업 12개 (S 8 · M 4 · L 0)
 
 - ✓ [M] Add a bottom-right toast stack with actions and route copy and save feedback through it — `workbench.rs error_bar, main.rs save_state, new toast.rs`
-- ◐ [S] Give terminal errors a toast with Retry, Close Pane and Copy error details — `terminal.rs, workbench.rs` — (Retry, Close Pane 없음: Copy·Dismiss만)
+- ✓ [S] Give terminal errors a toast with Retry, Close Pane and Copy error details — `terminal.rs, workbench.rs` — (오류 줄에 Retry, Close Pane)
 - ✓ [M] Share one confirm dialog with Don't ask again and saved skips; confirm automation delete — `controls.rs, sidebar.rs prompt_dialog, automations.rs, state.rs, settings.rs`
 - ✓ [M] Catch a panicking region and show 'This part hit an error' with Retry — `main.rs, workbench.rs`
 - ✓ [S] Show shortcut keycaps in tooltips and menu items — `shortcuts.rs shortcut_text, sidebar.rs, workbench.rs, right_sidebar.rs`
 - ✓ [S] Draw file-type icons by name and extension in tabs, explorer, search and diff lists — `icons.rs, lucide.rs, right_sidebar.rs, search.rs, review.rs`
-- ◐ [S] Add filled GitHub, GitLab, Linear, Jira, Slack, Google and Linux marks — `icons.rs` — (GitLab 마크 없음)
+- ✓ [S] Add filled GitHub, GitLab, Linear, Jira, Slack, Google and Linux marks — `icons.rs` — (GitLab은 Orca처럼 Lucide Gitlab 아이콘)
 - ✓ [S] Show a cursor-following full-path tooltip on truncated paths — `controls.rs palette rows`
 - ✓ [S] Add titlebar Go back / Go forward buttons with a 50-entry history and an app-name menu — `sidebar.rs sidebar_header, step_history`
-- ◐ [S] Word Expand Pane / Collapse Pane and add a titlebar Collapse pane button — `split.rs, workbench.rs` — (제목줄 Collapse pane 버튼 없음)
+- ✓ [S] Word Expand Pane / Collapse Pane and add a titlebar Collapse pane button — `split.rs, workbench.rs`
 - ✓ [M] Share a page header with Close · Esc for Tasks and Automations — `workbench.rs, issues.rs, automations.rs`
-- ◐ [S] Word the empty main area as Orca's and warn when git or gh is missing — `workbench.rs contents, settings.rs diagnose` — (gh 없음 경고 없음)
+- ✓ [S] Word the empty main area as Orca's and warn when git or gh is missing — `workbench.rs contents, settings.rs diagnose`
 
 ### 2. Sidebar list chrome and project rows
 
 The default view of the app; backend already exists for every item — 작업 13개 (S 11 · M 2 · L 0)
 
-- [S] Word the Search row, add provider icons and Hide from sidebar to the Tasks and Automations rows — `sidebar.rs sidebar_nav, state.rs, settings.rs`
-- ◐ [S] Title the list Workspaces when ungrouped, toggle Expand/Collapse all, show Cmd+N on New workspace — `sidebar.rs sidebar_body` — (Expand/Collapse 토글, Cmd+N 툴팁만)
-- ◐ [S] Rename the crosshair Reveal current with a flash and disabled reasons, add Jump to top — `sidebar.rs sidebar_toolbar` — (Reveal current와 이유만: flash, Jump to top 없음)
-- ◐ [S] Add No workspaces found with Clear Filters, Loading workspaces and a cancellable Creating workspace row — `sidebar.rs project_list` — (No workspaces found만: Loading, Creating 취소 없음)
+- ✓ [S] Word the Search row, add provider icons and Hide from sidebar to the Tasks and Automations rows — `sidebar.rs sidebar_nav, state.rs, settings.rs` — (봇이 없을 때의 Orca 문구)
+- ✓ [S] Title the list Workspaces when ungrouped, toggle Expand/Collapse all, show Cmd+N on New workspace — `sidebar.rs sidebar_body` — (Workspaces 제목은 프로젝트 묶음뿐이라 해당 없음)
+- ✓ [S] Rename the crosshair Reveal current with a flash and disabled reasons, add Jump to top — `sidebar.rs sidebar_toolbar`
+- ◐ [S] Add No workspaces found with Clear Filters, Loading workspaces and a cancellable Creating workspace row — `sidebar.rs project_list` — (Creating 취소 없음: 만드는 작업은 멈출 수 없음)
 - ✓ [S] Show the Drop folder to add project overlay and Orca's drop messages — `sidebar.rs sidebar_body`
-- ◐ [S] Bind Cmd+1-9, arrows, Home/End, Cmd+Shift+0 and delete-selected in the list — `shortcuts.rs, sidebar.rs step_workspace` — (Cmd+1–9만)
+- ✓ [S] Bind Cmd+1-9, arrows, Home/End, Cmd+Shift+0 and delete-selected in the list — `shortcuts.rs, sidebar.rs step_workspace` — (목록 커서: 화살표, Home/End, Enter, Cmd+Backspace)
 - ✓ [S] Show hover chevron, Project actions and Create workspace buttons on project headers — `sidebar.rs project_list`
 - ✓ [S] Word and flatten the project actions menu as Orca's — `sidebar.rs context_menu`
 - ✓ [S] Word the Remove Project dialog and count its workspaces and terminals — `sidebar.rs Prompt::RemoveProject`
-- ◐ [M] Drag project headers to reorder them or move them into groups, with a Project order option — `sidebar.rs` — (순서 끌기만: 그룹으로 옮기기, Project order 옵션 없음)
+- ✓ [M] Drag project headers to reorder them or move them into groups, with a Project order option — `sidebar.rs`
 - ✓ [M] Replace the filter field with a Show > Projects checklist — `sidebar.rs options popover`
-- [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings`
+- ✓ [S] Mark a project whose worktree scan failed, with Retry scan and Copy diagnostics — `sidebar.rs load_listings`
 - ✓ [S] Add Docs, Changelog, Discord, X and Restart to the Help menu — `sidebar.rs sidebar_toolbar` — (Discord, X는 Ruca에 없어 뺌)
 
 ### 3. Workspace cards
