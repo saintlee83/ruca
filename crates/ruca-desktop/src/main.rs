@@ -617,6 +617,8 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// Orca's nested repository import while its dialog is open.
+    nested: Option<sidebar::NestedImport>,
     /// Orca's sparse preset editor in the create dialog: the preset changed, if any, then its
     /// name and directories as typed.
     preset_edit: Option<(Option<String>, String, String)>,
@@ -770,6 +772,7 @@ impl Desktop {
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
+            nested: None,
             preset_edit: None,
             create_more: false,
             last_draft: None,
@@ -2371,6 +2374,7 @@ impl Desktop {
         self.quick_command_dialog(ctx);
         self.link_dialogs(ctx);
         self.zoom_overlay(ctx);
+        self.nested_import_dialog(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         toast::show(ctx, &mut self.error, quiet);
@@ -2530,6 +2534,57 @@ mod tests {
         git(repo, &["switch", "-q", "-c", "side"])?;
         commit("side", "on side")?;
         git(repo, &["switch", "-q", "main"])?;
+        Ok(())
+    }
+
+    #[test]
+    fn repositories_in_a_folder_are_scanned_and_imported_as_a_group() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let parent = root.path().join("work");
+        std::fs::create_dir_all(&parent)?;
+        for name in ["api", "web"] {
+            branched(&parent.join(name))?;
+        }
+        let store = Store::new(root.path().join("state"));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().import_nested(&ctx, &parent);
+        for _ in 0..200 {
+            harness.run_steps(1);
+            if harness
+                .query_by_label_contains("Found 2 repositories")
+                .is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.get_by_label_contains("Found 2 repositories");
+        // A pointer's click: a button in a row of a dialog misses kittest's own.
+        let at = harness.get_by_label("Yes, import as group").rect().center();
+        for pressed in [true, false] {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(6);
+        let app = harness.state();
+        assert_eq!(app.error, None);
+        assert_eq!(app.projects.len(), 2);
+        assert_eq!(app.groups.len(), 1);
+        assert_eq!(app.groups[0].name, "work");
         Ok(())
     }
 

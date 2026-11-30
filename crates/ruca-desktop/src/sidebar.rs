@@ -548,6 +548,16 @@ fn agents_summary(working: usize, done: usize) -> String {
     }
 }
 
+/// Orca's nested import while its dialog is open: the folder, its scan, what it found, the
+/// repositories picked and the name of the group they would form.
+pub(crate) struct NestedImport {
+    root: PathBuf,
+    scan: Option<crate::job::Job<ruca_workspace::groups::Scan>>,
+    found: Option<ruca_workspace::groups::Scan>,
+    selected: std::collections::BTreeSet<PathBuf>,
+    group: String,
+}
+
 /// A row of the project list: a group's header, or a project by its place in the list.
 enum ProjectRow {
     Group(usize),
@@ -1239,23 +1249,144 @@ impl Desktop {
             });
     }
 
-    /// Adds every Git repository found under `root` as a project, in a group named after the
-    /// folder, as Orca's nested import does.
-    fn import_nested(&mut self, root: &Path) {
-        let imported = ruca_workspace::groups::scan_nested(root).and_then(|scan| {
-            let found: Vec<PathBuf> = scan.repositories;
-            if found.is_empty() {
-                return Err(io::Error::other(
-                    "No Git repository was found in that folder.",
-                ));
-            }
-            let name = root.file_name().map_or_else(
-                || "Projects".to_owned(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            self.store.import_nested(root, &found, Some(&name))
+    /// Orca's Import repositories from folder: the folder is scanned off the UI thread, then
+    /// the dialog lists what it found to import, grouped or not.
+    pub(crate) fn import_nested(&mut self, ctx: &egui::Context, root: &Path) {
+        let scanned = root.to_owned();
+        let name = root.file_name().map_or_else(
+            || "Projects".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.nested = Some(NestedImport {
+            root: root.to_owned(),
+            scan: Some(crate::job::Job::start(ctx, move || {
+                ruca_workspace::groups::scan_nested(&scanned)
+            })),
+            found: None,
+            selected: Default::default(),
+            group: name,
         });
-        match imported {
+    }
+
+    pub(crate) fn nested_import_dialog(&mut self, ctx: &egui::Context) {
+        let Some(import) = &mut self.nested else {
+            return;
+        };
+        if let Some(result) = import.scan.as_ref().and_then(crate::job::Job::poll) {
+            import.scan = None;
+            match result {
+                Ok(scan) => {
+                    import.selected = scan.repositories.iter().cloned().collect();
+                    import.found = Some(scan);
+                }
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    self.nested = None;
+                    return;
+                }
+            }
+        }
+        let mut answer: Option<Option<bool>> = None;
+        let modal = egui::Modal::new("nested-import".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(480.0);
+                ui.label(RichText::new("Import repositories from folder").size(16.0).strong());
+                let Some(found) = &import.found else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("Scanning... {}", import.root.display()));
+                    });
+                    if ui.button("Stop scan").clicked() {
+                        answer = Some(None);
+                    }
+                    return;
+                };
+                let count = found.repositories.len();
+                let noun = if count == 1 { "repository" } else { "repositories" };
+                ui.label(format!("Found {count} {noun} in {}.", import.root.display()));
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    for repo in &found.repositories {
+                        let shown = repo.strip_prefix(&import.root).unwrap_or(repo);
+                        let mut on = import.selected.contains(repo);
+                        if ui.checkbox(&mut on, shown.display().to_string()).changed() {
+                            if on {
+                                import.selected.insert(repo.clone());
+                            } else {
+                                import.selected.remove(repo);
+                            }
+                        }
+                    }
+                });
+                if found.truncated {
+                    ui.label(RichText::new("The scan stopped early: the folder holds more.").size(12.0).weak());
+                }
+                if import.selected.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "No repositories are selected. Open the parent folder instead to use editor, terminal, and search without Git features.",
+                        )
+                        .size(12.5)
+                        .weak(),
+                    );
+                } else {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Group these repositories?").strong());
+                    ui.label(
+                        RichText::new(
+                            "Choose this if these projects belong together — a monorepo, or just a set of related repos. Ruca will group them and let you work from the parent folder.",
+                        )
+                        .size(12.5)
+                        .weak(),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Group name");
+                        ui.text_edit_singleline(&mut import.group);
+                    });
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if import.selected.is_empty() {
+                        if controls::primary_button(ui, true, "Open as Folder").clicked() {
+                            answer = Some(Some(false));
+                        }
+                    } else {
+                        let grouped = !import.group.trim().is_empty();
+                        if controls::primary_button(ui, grouped, "Yes, import as group").clicked() {
+                            answer = Some(Some(true));
+                        }
+                        if ui.button("Import separately").clicked() {
+                            answer = Some(Some(false));
+                        }
+                    }
+                    if controls::ghost_button(ui, true, "Cancel").clicked() {
+                        answer = Some(None);
+                    }
+                });
+            });
+        if modal.should_close() {
+            answer.get_or_insert(None);
+        }
+        let Some(answer) = answer else {
+            return;
+        };
+        let Some(import) = self.nested.take() else {
+            return;
+        };
+        let Some(grouped) = answer else {
+            return;
+        };
+        let paths: Vec<PathBuf> = import.selected.into_iter().collect();
+        if paths.is_empty() {
+            // Nothing picked: the folder itself, as a folder.
+            self.next = Some(Navigation::AddProject(import.root));
+            return;
+        }
+        let group = grouped.then(|| import.group.trim().to_owned());
+        match self
+            .store
+            .import_nested(&import.root, &paths, group.as_deref())
+        {
             Ok(_) => self.next = Some(Navigation::Refresh),
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -1626,7 +1757,7 @@ impl Desktop {
                     if ui.button("Import repositories from folder…").clicked()
                         && let Some(root) = rfd::FileDialog::new().pick_folder()
                     {
-                        self.import_nested(&root);
+                        self.import_nested(ui.ctx(), &root);
                     }
                     ui.separator();
                     if ui.button("Refresh projects").clicked() {
