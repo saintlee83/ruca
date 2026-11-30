@@ -90,6 +90,8 @@ pub struct Settings {
     /// The pages the rail shows, as its Customize menu sets them.
     pub rail_tasks: bool,
     pub rail_automations: bool,
+    /// Confirmations the user asked not to see again, by name.
+    pub skipped_confirmations: Vec<String>,
 }
 
 impl Default for Settings {
@@ -121,6 +123,7 @@ impl Default for Settings {
             app_rail: true,
             rail_tasks: true,
             rail_automations: true,
+            skipped_confirmations: vec![],
         }
     }
 }

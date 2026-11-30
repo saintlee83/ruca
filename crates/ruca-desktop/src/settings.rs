@@ -120,7 +120,7 @@ impl Pane {
     /// Whether the section's name or the settings it holds mention `wanted`, in lower case.
     fn matches(self, wanted: &str) -> bool {
         let words = match self {
-            Self::General => "updates check workspace directory folder per project",
+            Self::General => "updates check workspace directory folder per project confirmations",
             Self::Agents => "agent default arguments model claude codex installed",
             Self::Git => "branch prefix diff side by side split",
             Self::Terminal => {
@@ -338,6 +338,31 @@ impl Desktop {
                 );
                 ui.checkbox(&mut self.settings.folder_per_project, "Folder per project")
                     .on_hover_text("Create workspaces inside a repo-named subfolder.");
+                // Orca's Confirmations: what Don't ask again turned off, to turn back on.
+                section(ui, "Confirmations");
+                if self.settings.skipped_confirmations.is_empty() {
+                    ui.label(
+                        RichText::new("Every confirmation is asked.")
+                            .size(12.5)
+                            .weak(),
+                    );
+                }
+                let mut again = None;
+                for (index, key) in self.settings.skipped_confirmations.iter().enumerate() {
+                    let name = match key.as_str() {
+                        crate::automations::DELETE_KEY => "Delete automation",
+                        other => other,
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(name).size(13.5));
+                        if ui.button("Ask again").clicked() {
+                            again = Some(index);
+                        }
+                    });
+                }
+                if let Some(index) = again {
+                    self.settings.skipped_confirmations.remove(index);
+                }
                 if Updates::configured() {
                     section(ui, "Updates");
                     if ui.button("Check for updates…").clicked() {

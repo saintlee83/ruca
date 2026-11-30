@@ -16,6 +16,9 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// The confirmation a Don't ask again skips, as kept in the settings.
+pub(crate) const DELETE_KEY: &str = "delete-automation";
+
 /// Orca's units for how often an automation runs.
 const UNITS: [(&str, u64); 4] = [
     ("Minute", 60),
@@ -31,6 +34,8 @@ pub(crate) struct Automations {
     /// The new automation being written.
     draft: Option<Draft>,
     error: Option<String>,
+    /// The automation whose deletion waits for a confirmation, by id and name.
+    deleting: Option<(Uuid, String)>,
 }
 
 struct Draft {
@@ -139,6 +144,7 @@ impl Desktop {
         }
         let mut created = None;
         let mut cancel = false;
+        let mut asked = None;
         egui::ScrollArea::vertical()
             .id_salt("automations")
             .auto_shrink([false, false])
@@ -268,7 +274,7 @@ impl Desktop {
                                         |ui| {
                                             if controls::ghost_button(ui, true, "Delete").clicked()
                                             {
-                                                delete = Some(schedule.id);
+                                                asked = Some((schedule.id, schedule.name.clone()));
                                             }
                                             let label =
                                                 if schedule.enabled { "Pause" } else { "Resume" };
@@ -291,6 +297,35 @@ impl Desktop {
             });
         if cancel {
             page.draft = None;
+        }
+        // Orca asks before an automation goes, unless told not to.
+        if let Some((id, name)) = asked {
+            if self
+                .settings
+                .skipped_confirmations
+                .iter()
+                .any(|k| k == DELETE_KEY)
+            {
+                delete = Some(id);
+            } else {
+                page.deleting = Some((id, name));
+            }
+        }
+        if let Some((id, name)) = page.deleting.clone() {
+            let body = format!("“{name}” stops running. The chats it started stay.");
+            match controls::confirm(ui.ctx(), DELETE_KEY, "Delete automation?", &body, "Delete") {
+                Some(controls::Answer::Confirm { remember }) => {
+                    if remember {
+                        self.settings
+                            .skipped_confirmations
+                            .push(DELETE_KEY.to_owned());
+                    }
+                    delete = Some(id);
+                    page.deleting = None;
+                }
+                Some(controls::Answer::Cancel) => page.deleting = None,
+                None => {}
+            }
         }
         let changed = created.is_some() || toggle.is_some() || delete.is_some();
         let result = (|| -> io::Result<()> {

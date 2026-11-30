@@ -222,6 +222,59 @@ pub fn destructive_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
     .inner
 }
 
+/// How a confirmation was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Go ahead; `remember` asks not to be asked again.
+    Confirm {
+        remember: bool,
+    },
+    Cancel,
+}
+
+/// Orca's confirmation over the window: a title, what will happen, Don't ask again, and the
+/// action beside Cancel. None while it waits for an answer.
+pub fn confirm(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    body: &str,
+    action: &str,
+) -> Option<Answer> {
+    let remember_id = egui::Id::new(("confirm-remember", id));
+    let mut remember = ctx
+        .data(|d| d.get_temp::<bool>(remember_id))
+        .unwrap_or(false);
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::new(("confirm", id)))
+        .frame(dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(egui::RichText::new(title).size(16.0).strong());
+            ui.add(egui::Label::new(egui::RichText::new(body).size(13.0).weak()).wrap());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut remember, "Don't ask again");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if destructive_button(ui, true, action).clicked() {
+                        answer = Some(Answer::Confirm { remember });
+                    }
+                    if ghost_button(ui, true, "Cancel").clicked() {
+                        answer = Some(Answer::Cancel);
+                    }
+                });
+            });
+        });
+    if answer.is_none() && modal.should_close() {
+        answer = Some(Answer::Cancel);
+    }
+    ctx.data_mut(|d| match answer {
+        Some(_) => d.remove::<bool>(remember_id),
+        None => d.insert_temp(remember_id, remember),
+    });
+    answer
+}
+
 /// A quiet action: no fill or edge until hovered. Cancel, Close and Discard use this.
 pub fn ghost_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
     ui.scope(|ui| {
