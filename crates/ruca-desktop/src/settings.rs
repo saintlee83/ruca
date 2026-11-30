@@ -123,7 +123,9 @@ impl Pane {
             Self::General => "updates check",
             Self::Agents => "agent default arguments model claude codex installed",
             Self::Git => "branch prefix diff side by side split",
-            Self::Terminal => "font size cursor shape bar block underline copy on select",
+            Self::Terminal => {
+                "font size cursor shape bar block underline copy on select scrollback rows buffer"
+            }
             Self::QuickCommands => "command run",
             Self::Appearance => "theme pack dark light color",
             Self::Input => "editor autosave save wrap lines",
@@ -359,6 +361,19 @@ impl Desktop {
                     }
                 });
                 ui.checkbox(&mut self.settings.copy_on_select, "Copy on select");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Scrollback rows").size(14.0));
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.scrollback_rows)
+                            .range(1_000..=50_000)
+                            .speed(100),
+                    );
+                });
+                ui.label(
+                    RichText::new("Retained terminal rows for new panes.")
+                        .size(12.5)
+                        .weak(),
+                );
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Font size").size(14.0));
                     ui.add(

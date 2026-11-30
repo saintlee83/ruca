@@ -10,7 +10,10 @@ use std::{
 
 /// The lines a pane keeps above its screen, upstream's default.
 // shortcut: one size for every pane, make it a setting when someone needs another.
-const SCROLLBACK: usize = 5_000;
+/// The rows a new pane keeps above its screen, as Orca's Scrollback rows setting gives them.
+// shortcut: open panes keep the rows they started with; rebuild their parser when one is asked to change.
+pub(super) static SCROLLBACK: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(5_000);
 
 pub(super) struct Attachment {
     pub session: Session,
@@ -45,7 +48,7 @@ impl Attachment {
             parser: Parser::new_with_callbacks(
                 NonZeroU16::new(24).unwrap(),
                 NonZeroU16::new(80).unwrap(),
-                SCROLLBACK,
+                SCROLLBACK.load(std::sync::atomic::Ordering::Relaxed),
                 Titles::default(),
             ),
             position: 0,

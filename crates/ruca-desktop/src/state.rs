@@ -72,6 +72,8 @@ pub struct Settings {
     pub keep_awake: String,
     /// Orca's appearance: `system`, `light` or `dark`.
     pub appearance: String,
+    /// The rows a new terminal pane keeps above its screen, 1,000 to 50,000 as in Orca.
+    pub scrollback_rows: usize,
 }
 
 impl Default for Settings {
@@ -94,6 +96,7 @@ impl Default for Settings {
             branch_prefix: String::new(),
             keep_awake: "off".to_owned(),
             appearance: "system".to_owned(),
+            scrollback_rows: 5_000,
         }
     }
 }

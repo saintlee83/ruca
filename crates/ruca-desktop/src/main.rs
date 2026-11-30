@@ -1343,6 +1343,10 @@ impl Desktop {
         {
             ctx.set_theme(wanted);
         }
+        terminal_session::SCROLLBACK.store(
+            self.settings.scrollback_rows.clamp(1_000, 50_000),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
         theme::set_terminal_prefs(
             ctx,
