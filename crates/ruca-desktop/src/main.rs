@@ -433,6 +433,8 @@ struct Desktop {
     create_status: Option<String>,
     /// A pinned tab whose close waits for Orca's Close pinned tab? answer.
     closing_pinned: Option<usize>,
+    /// A tab dragged out of the strip, and whether it was let go this frame.
+    tab_dragging: Option<(usize, bool)>,
     /// What the + menu's search holds, and the files it matches against.
     plus_query: String,
     plus_files: Option<search::FileList>,
@@ -571,6 +573,7 @@ impl Desktop {
             board_selected: Default::default(),
             create_status: None,
             closing_pinned: None,
+            tab_dragging: None,
             plus_query: String::new(),
             plus_files: None,
             palette: None,
@@ -4150,6 +4153,43 @@ mod tests {
         harness.get_by_label("Command").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");
+        Ok(())
+    }
+
+    #[test]
+    fn a_tab_dragged_to_the_work_area_s_edge_splits_there() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let workspace = harness.state().workspace.clone().unwrap();
+        let from = harness.get_by_label("Browser").rect().center();
+        // Well inside the work area, nearer its right edge than any other.
+        let to = egui::pos2(900.0, 420.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for event in [
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(from + egui::vec2(10.0, 0.0)),
+            egui::Event::PointerMoved(to),
+            button(to, false),
+        ] {
+            harness.input_mut().events.push(event);
+            harness.run_steps(2);
+        }
+        let tabs = &harness.state().benches[&workspace];
+        let browser = tabs
+            .list
+            .iter()
+            .position(|t| matches!(t, Tab::Browser))
+            .unwrap();
+        assert!(tabs.in_group(browser));
+        let group = tabs.group.as_ref().unwrap();
+        assert!(!group.down && !group.before);
         Ok(())
     }
 

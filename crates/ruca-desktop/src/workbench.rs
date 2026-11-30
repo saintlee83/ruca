@@ -1778,6 +1778,11 @@ impl Desktop {
         // Places in this strip, then the tabs at them.
         let target = dragged.and_then(|from| {
             let pointer = ui.ctx().pointer_latest_pos()?;
+            // Below the strip the tab is over the work area, where it splits instead.
+            let band = rects.first()?.y_range();
+            if !band.contains(pointer.y) {
+                return None;
+            }
             let from_at = visible.iter().position(|i| *i == from)?;
             let to_at = rects
                 .iter()
@@ -1828,6 +1833,10 @@ impl Desktop {
         }
         self.revealed = Some(shown);
 
+        // The work area learns of a tab dragged out of the strip, to split there.
+        if let Some(index) = dragged {
+            self.tab_dragging = Some((index, dropped));
+        }
         if let Some((index, into_second, down, before)) = to_group
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
@@ -1917,6 +1926,7 @@ impl Desktop {
             self.landing(ui);
             return;
         };
+        self.edge_drop(ui, &path);
         let shown = self.benches.get(&path);
         // Orca's split workbench: the second group, with a strip of its own, on its side.
         let split = shown.and_then(|tabs| {
@@ -1953,6 +1963,57 @@ impl Desktop {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| self.tab_contents(ui, path, front));
+    }
+
+    /// Orca's drop on the work area's edges: a tab dragged from the strip toward a side shows
+    /// the half it would take and, let go there, moves to a group on that side.
+    fn edge_drop(&mut self, ui: &mut Ui, path: &Path) {
+        let Some((index, released)) = self.tab_dragging else {
+            return;
+        };
+        // A release is taken this frame, wherever it was; a drag that ended is forgotten.
+        if released || ui.ctx().dragged_id().is_none() {
+            self.tab_dragging = None;
+        }
+        let area = ui.max_rect();
+        let Some(pointer) = ui
+            .ctx()
+            .pointer_latest_pos()
+            .filter(|at| area.contains(*at))
+        else {
+            return;
+        };
+        // The side the pointer is nearest, as a fraction of the area across.
+        let x = (pointer.x - area.left()) / area.width();
+        let y = (pointer.y - area.top()) / area.height();
+        let (down, before) = [
+            (x, false, true),
+            (1.0 - x, false, false),
+            (y, true, true),
+            (1.0 - y, true, false),
+        ]
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, down, before)| (down, before))
+        .unwrap_or_default();
+        let half = match (down, before) {
+            (false, true) => area.with_max_x(area.center().x),
+            (false, false) => area.with_min_x(area.center().x),
+            (true, true) => area.with_max_y(area.center().y),
+            (true, false) => area.with_min_y(area.center().y),
+        };
+        let p = theme::palette(ui.ctx());
+        ui.painter().rect(
+            half,
+            0,
+            p.primary.gamma_multiply(0.08),
+            (2.0, p.primary),
+            egui::StrokeKind::Inside,
+        );
+        if released && let Some(tabs) = self.benches.get_mut(path) {
+            let second = !tabs.in_group(index);
+            tabs.move_to_group(index, second, down, before);
+        }
     }
 
     /// The workbench split in two groups: the second, below or beside, before or after the
