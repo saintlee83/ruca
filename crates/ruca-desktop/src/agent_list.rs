@@ -127,6 +127,11 @@ impl AgentList {
         rows
     }
 
+    /// Reads the list again on the next look.
+    pub fn again(&mut self) {
+        self.read = None;
+    }
+
     pub fn loading(&self) -> bool {
         self.job.is_some()
     }

@@ -1241,6 +1241,13 @@ impl Desktop {
                 }
             });
         });
+        // Taken in before the field: the index status above the rows comes with them.
+        if let Some(e) = self
+            .agent_list
+            .refresh(ui.ctx(), &self.sessions, workspace, now)
+        {
+            self.error = Some(e.to_string());
+        }
         Frame::new()
             .inner_margin(Margin::symmetric(8, 4))
             .show(ui, |ui| {
@@ -1279,15 +1286,9 @@ impl Desktop {
                 .chats()
                 .and_then(|c| c.configure_vault_search(true))
             {
-                Ok(_) => now = true,
+                Ok(_) => self.agent_list.again(),
                 Err(_) => self.error = Some("Could not enable search. Try again.".to_owned()),
             }
-        }
-        if let Some(e) = self
-            .agent_list
-            .refresh(ui.ctx(), &self.sessions, workspace, now)
-        {
-            self.error = Some(e.to_string());
         }
         let query = self.agent_search.trim().to_owned();
         if query.chars().any(char::is_alphanumeric) {
