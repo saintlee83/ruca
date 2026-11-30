@@ -803,6 +803,10 @@ impl Chats {
                     files.add_args(&mut cmd, "--image");
                 }
                 cmd.args(["--json", "--skip-git-repo-check"]);
+                cmd.args(options::permission_args(
+                    provider,
+                    options.permission.as_deref(),
+                ));
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
@@ -818,6 +822,10 @@ impl Chats {
                 if !image_ids.is_empty() {
                     cmd.args(["--input-format", "stream-json"]);
                 }
+                cmd.args(options::permission_args(
+                    provider,
+                    options.permission.as_deref(),
+                ));
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
@@ -827,14 +835,19 @@ impl Chats {
             }
             Provider::Gemini => {
                 cmd.env("NO_BROWSER", "true");
+                let approval =
+                    match options::permission_args(provider, options.permission.as_deref()) {
+                        [_, mode] => *mode,
+                        _ => "default",
+                    };
                 if matches!(prompt, images::Message::Gemini(_)) {
-                    cmd.args(["--acp", "--approval-mode", "default"]);
+                    cmd.args(["--acp", "--approval-mode", approval]);
                 } else {
                     cmd.args([
                         "--output-format",
                         "stream-json",
                         "--approval-mode",
-                        "default",
+                        approval,
                     ]);
                     if let Some(id) = &previous {
                         cmd.args(["--resume", id]);

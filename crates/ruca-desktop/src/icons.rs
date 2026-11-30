@@ -79,6 +79,7 @@ icons! {
     History = "History",
     CircleDot = "CircleDot",
     ArrowRight = "ArrowRight",
+    Shield = "Shield",
     Skills = "Sparkles",
 }
 

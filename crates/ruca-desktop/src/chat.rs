@@ -57,6 +57,8 @@ pub(super) struct Chat {
     model: Option<String>,
     /// Pictures picked for the next message, sent with it.
     images: Vec<std::path::PathBuf>,
+    /// What the agent may do without asking; none leaves it to the agent's settings.
+    permission: Option<String>,
 }
 
 impl Default for Chat {
@@ -81,6 +83,7 @@ impl Default for Chat {
             unfolded: Default::default(),
             model: None,
             images: vec![],
+            permission: None,
         }
     }
 }
@@ -118,7 +121,9 @@ impl Chat {
             None => (vec![], vec![]),
         };
         if let Some(id) = self.current {
-            self.model = chats.options(id, None, None)?.model;
+            let options = chats.options(id, None, None)?;
+            self.model = options.model;
+            self.permission = options.permission;
         }
         Ok(())
     }
@@ -270,8 +275,10 @@ impl Chat {
             });
         });
         if previous != self.current {
-            // The next conversation's own model is read with it; a new one starts on the default.
+            // The next conversation's own settings are read with it; a new one starts on the
+            // defaults.
             self.model = None;
+            self.permission = None;
             self.stalled = false;
             self.before = None;
             self.updated = None;
@@ -287,6 +294,7 @@ impl Chat {
         let mut send = false;
         let mut removed = None;
         let mut chosen_model: Option<Option<String>> = None;
+        let mut chosen_permission: Option<Option<String>> = None;
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom("chat-composer")
             .frame(Frame::new().inner_margin(Margin {
@@ -363,84 +371,138 @@ impl Chat {
                                     .desired_rows(2)
                                     .desired_width(f32::INFINITY),
                             );
+                            // Orca's bottom row: attach and permissions on the left, the
+                            // model and the round send button on the right.
                             ui.allocate_ui_with_layout(
                                 egui::vec2(ui.available_width(), 32.0),
-                                Layout::right_to_left(Align::Center),
+                                Layout::left_to_right(Align::Center),
                                 |ui| {
                                     // Pictures go with a message that is sent, not one queued.
                                     let attachable =
                                         editable && !queues && self.images.len() < MAX_IMAGES;
-                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                        let attach = ui
-                                            .add_enabled_ui(attachable, |ui| {
-                                                controls::small_icon_button(
-                                                    ui,
-                                                    Icon::Plus,
-                                                    "Attach images",
-                                                )
-                                            })
-                                            .inner;
-                                        if attach.clicked()
-                                            && let Some(paths) = rfd::FileDialog::new()
-                                                .add_filter("Images", &["png", "jpg", "jpeg"])
-                                                .pick_files()
-                                        {
-                                            let room = MAX_IMAGES - self.images.len();
-                                            self.images.extend(paths.into_iter().take(room));
-                                        }
-                                    });
-                                    // Orca's round send button; while a turn runs with nothing
-                                    // written it stops the turn, and what is written queues.
-                                    if active && self.prompt.trim().is_empty() {
-                                        if round_button(ui, Icon::Square, "Stop turn", true)
-                                            .clicked()
-                                            && let Some(id) = self.current
-                                            && let Err(e) =
-                                                sessions.chats().and_then(|c| c.cancel(id))
-                                        {
-                                            self.error = Some(e.to_string());
-                                        }
-                                    } else {
-                                        let label = if queues { "Queue" } else { "Send" };
-                                        send |= round_button(ui, Icon::ArrowUp, label, ready)
-                                            .on_hover_text("Command+Enter")
-                                            .clicked();
+                                    let attach = ui
+                                        .add_enabled_ui(attachable, |ui| {
+                                            controls::small_icon_button(
+                                                ui,
+                                                Icon::Plus,
+                                                "Attach images",
+                                            )
+                                        })
+                                        .inner;
+                                    if attach.clicked()
+                                        && let Some(paths) = rfd::FileDialog::new()
+                                            .add_filter("Images", &["png", "jpg", "jpeg"])
+                                            .pick_files()
+                                    {
+                                        let room = MAX_IMAGES - self.images.len();
+                                        self.images.extend(paths.into_iter().take(room));
                                     }
-                                    ui.add_space(6.0);
-                                    let models = models(agent);
-                                    if models.is_empty() {
-                                        ui.label(
-                                            RichText::new(format!("{agent:?}"))
-                                                .size(13.0)
-                                                .color(p.muted_foreground),
+                                    // Orca's permission chip, amber once the agent is not asked.
+                                    if !matches!(agent, Provider::OpenCode) {
+                                        let full =
+                                            self.permission.as_deref() == Some("full-access");
+                                        let ink = if full {
+                                            p.status_warning
+                                        } else {
+                                            p.muted_foreground
+                                        };
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(14.0, 14.0),
+                                            egui::Sense::hover(),
                                         );
-                                    } else {
-                                        // Orca's model picker; the agent's own default is none.
-                                        let shown = self
-                                            .model
-                                            .as_deref()
-                                            .and_then(|m| models.iter().find(|(id, _)| *id == m))
-                                            .map_or("Default model", |(_, label)| label);
-                                        egui::ComboBox::from_id_salt("chat-model")
-                                            .selected_text(shown)
-                                            .show_ui(ui, |ui| {
+                                        icons::paint(ui.painter(), rect, Icon::Shield, ink);
+                                        let shown = permission_label(self.permission.as_deref());
+                                        let chip = ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(shown).size(12.5).color(ink),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text("What the agent may do without asking");
+                                        egui::Popup::menu(&chip).show(|ui| {
+                                            ui.set_min_width(260.0);
+                                            let current = self.permission.clone();
+                                            if ui
+                                                .selectable_label(
+                                                    current.is_none(),
+                                                    "Agent settings",
+                                                )
+                                                .clicked()
+                                            {
+                                                chosen_permission = Some(None);
+                                            }
+                                            for (mode, label, about) in PERMISSIONS {
+                                                let on = current.as_deref() == Some(mode);
                                                 if ui
-                                                    .selectable_label(
-                                                        self.model.is_none(),
-                                                        "Default model",
-                                                    )
+                                                    .selectable_label(on, label)
+                                                    .on_hover_text(about)
                                                     .clicked()
                                                 {
-                                                    chosen_model = Some(None);
+                                                    chosen_permission = Some(Some(mode.to_owned()));
                                                 }
-                                                for (id, label) in models {
-                                                    let on = self.model.as_deref() == Some(*id);
-                                                    if ui.selectable_label(on, *label).clicked() {
-                                                        chosen_model = Some(Some((*id).to_owned()));
-                                                    }
-                                                }
-                                            });
+                                            }
+                                        });
                                     }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        // Orca's round send button; while a turn runs with
+                                        // nothing written it stops the turn, and what is
+                                        // written queues.
+                                        if active && self.prompt.trim().is_empty() {
+                                            if round_button(ui, Icon::Square, "Stop turn", true)
+                                                .clicked()
+                                                && let Some(id) = self.current
+                                                && let Err(e) =
+                                                    sessions.chats().and_then(|c| c.cancel(id))
+                                            {
+                                                self.error = Some(e.to_string());
+                                            }
+                                        } else {
+                                            let label = if queues { "Queue" } else { "Send" };
+                                            send |= round_button(ui, Icon::ArrowUp, label, ready)
+                                                .on_hover_text("Command+Enter")
+                                                .clicked();
+                                        }
+                                        ui.add_space(6.0);
+                                        let models = models(agent);
+                                        if models.is_empty() {
+                                            ui.label(
+                                                RichText::new(format!("{agent:?}"))
+                                                    .size(13.0)
+                                                    .color(p.muted_foreground),
+                                            );
+                                        } else {
+                                            // Orca's model picker; the agent's own default is none.
+                                            let shown = self
+                                                .model
+                                                .as_deref()
+                                                .and_then(|m| {
+                                                    models.iter().find(|(id, _)| *id == m)
+                                                })
+                                                .map_or("Default model", |(_, label)| label);
+                                            egui::ComboBox::from_id_salt("chat-model")
+                                                .selected_text(shown)
+                                                .show_ui(ui, |ui| {
+                                                    if ui
+                                                        .selectable_label(
+                                                            self.model.is_none(),
+                                                            "Default model",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        chosen_model = Some(None);
+                                                    }
+                                                    for (id, label) in models {
+                                                        let on = self.model.as_deref() == Some(*id);
+                                                        if ui.selectable_label(on, *label).clicked()
+                                                        {
+                                                            chosen_model =
+                                                                Some(Some((*id).to_owned()));
+                                                        }
+                                                    }
+                                                });
+                                        }
+                                    });
                                 },
                             );
                         });
@@ -533,6 +595,18 @@ impl Chat {
                     });
             });
 
+        if let Some(permission) = chosen_permission {
+            let stored = match self.current {
+                Some(id) => sessions
+                    .chats()
+                    .and_then(|chats| chats.set_permission(id, permission.as_deref())),
+                None => Ok(()),
+            };
+            match stored {
+                Ok(()) => self.permission = permission,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
         if let Some(model) = chosen_model {
             // A conversation keeps its model in the store; a new one takes it when created.
             let stored = match self.current {
@@ -573,6 +647,7 @@ impl Chat {
             let prompt = self.prompt.clone();
             let provider = self.provider;
             let model = self.model.clone();
+            let permission = self.permission.clone();
             // Kept until the message is in: a failed send leaves them picked.
             let images = self.images.clone();
             let bot = self.bot;
@@ -596,6 +671,9 @@ impl Chat {
                         let id = chats.create(&cwd, provider)?;
                         if model.is_some() {
                             chats.options(id, Some(model), None)?;
+                        }
+                        if permission.is_some() {
+                            chats.set_permission(id, permission.as_deref())?;
                         }
                         id
                     }
@@ -875,4 +953,30 @@ fn upload(chats: &ruca_sessions::chat::Chats, chat: Uuid, path: &Path) -> io::Re
         chats.attachment_append(chat, item.id, (index * WRITE_CHUNK) as u64, chunk)?;
     }
     Ok(chats.attachment_commit(chat, item.id)?.id)
+}
+
+/// Orca's permission modes with its words for them.
+const PERMISSIONS: [(&str, &str, &str); 3] = [
+    (
+        "ask",
+        "Ask for approval",
+        "Asks before edits and commands your settings don't allow",
+    ),
+    (
+        "accept-edits",
+        "Accept edits",
+        "Approves file edits and file commands; asks for the rest",
+    ),
+    (
+        "full-access",
+        "Full access",
+        "Never asks before edits or commands",
+    ),
+];
+
+fn permission_label(permission: Option<&str>) -> &'static str {
+    PERMISSIONS
+        .iter()
+        .find(|(mode, ..)| Some(*mode) == permission)
+        .map_or("Agent settings", |(_, label, _)| label)
 }

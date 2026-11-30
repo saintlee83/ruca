@@ -7,22 +7,43 @@ use std::io;
 pub struct Options {
     pub model: Option<String>,
     pub goal: Option<String>,
+    /// What the agent may do without asking, as Orca's modes: `ask`, `accept-edits` or
+    /// `full-access`. None leaves it to the agent's own settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
 }
+
+/// Orca's permission modes a conversation can be given.
+pub const PERMISSIONS: [&str; 3] = ["ask", "accept-edits", "full-access"];
+
 pub(super) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS chat_options(chat TEXT PRIMARY KEY,model TEXT,goal TEXT)",
     )
-    .map_err(db_err)
+    .map_err(db_err)?;
+    let present: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_options') WHERE name='permission')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if !present {
+        db.execute_batch("ALTER TABLE chat_options ADD COLUMN permission TEXT")
+            .map_err(db_err)?;
+    }
+    Ok(())
 }
 fn read(db: &Connection, chat: Uuid) -> io::Result<Options> {
     Ok(db
         .query_row(
-            "SELECT model,goal FROM chat_options WHERE chat=?",
+            "SELECT model,goal,permission FROM chat_options WHERE chat=?",
             [chat.to_string()],
             |r| {
                 Ok(Options {
                     model: r.get(0)?,
                     goal: r.get(1)?,
+                    permission: r.get(2)?,
                 })
             },
         )
@@ -92,5 +113,67 @@ impl Chats {
             params![id.to_string(),result.model,result.goal]).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(result)
+    }
+
+    /// Sets what the agent may do without asking in this conversation, one of
+    /// [`PERMISSIONS`], or none for the agent's own settings. Takes effect on the next turn.
+    pub fn set_permission(&self, id: Uuid, permission: Option<&str>) -> io::Result<()> {
+        let info = self.info(id)?;
+        self.check_manual(id)?;
+        if info.imported.is_some() {
+            return Err(invalid("Imported conversations are read-only"));
+        }
+        if permission.is_some_and(|p| !PERMISSIONS.contains(&p)) {
+            return Err(invalid("Choose ask, accept-edits or full-access"));
+        }
+        self.db
+            .execute(
+                "INSERT INTO chat_options(chat,permission) VALUES(?1,?2) ON CONFLICT(chat) DO UPDATE SET permission=excluded.permission",
+                params![id.to_string(), permission],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+}
+
+/// The command-line arguments that give `provider` the permission mode, Orca's way.
+pub(super) fn permission_args(
+    provider: Provider,
+    permission: Option<&str>,
+) -> &'static [&'static str] {
+    match (provider, permission) {
+        (Provider::Claude, Some("ask")) => &["--permission-mode", "default"],
+        (Provider::Claude, Some("accept-edits")) => &["--permission-mode", "acceptEdits"],
+        (Provider::Claude, Some("full-access")) => &["--permission-mode", "bypassPermissions"],
+        (Provider::Codex, Some("ask")) => &["--sandbox", "read-only"],
+        (Provider::Codex, Some("accept-edits")) => &["--sandbox", "workspace-write"],
+        (Provider::Codex, Some("full-access")) => &["--dangerously-bypass-approvals-and-sandbox"],
+        (Provider::Gemini, Some("accept-edits")) => &["--approval-mode", "auto_edit"],
+        (Provider::Gemini, Some("full-access")) => &["--approval-mode", "yolo"],
+        _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_mode_becomes_its_agents_arguments() {
+        assert_eq!(
+            permission_args(Provider::Claude, Some("full-access")),
+            ["--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(
+            permission_args(Provider::Codex, Some("accept-edits")),
+            ["--sandbox", "workspace-write"]
+        );
+        assert_eq!(
+            permission_args(Provider::Gemini, Some("full-access")),
+            ["--approval-mode", "yolo"]
+        );
+        // No mode, or one an agent has no switch for, adds nothing.
+        assert!(permission_args(Provider::Claude, None).is_empty());
+        assert!(permission_args(Provider::OpenCode, Some("full-access")).is_empty());
     }
 }
