@@ -290,16 +290,16 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 
 Composer behaviour on top of existing queue, attachment and options APIs — 작업 10개 (S 5 · M 5 · L 0)
 
-- [S] Send on Enter, steer/queue hint, Esc stops, Stop the agent label — `chat.rs`
-- [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat.rs`
-- [M] Attach any file, paste and drop images with thumbnails — `chat.rs`
-- [M] Add composer pills and the @ picker for files, agents and chats — `chat.rs`
-- [S] Word the permissions chip per agent with the next-message hint — `chat.rs`
-- [M] Search models with descriptions and effort — `chat.rs models`
-- [M] Add Goal mode chip and goal banner — `chat.rs`
-- [S] Show the worktree/branch chip above the composer — `chat.rs`
-- [S] Keep a saved draft per chat — `chat.rs, state.rs`
-- [S] Show send failures with Details, Copy error and resend — `chat.rs`
+- ✓ [S] Send on Enter, steer/queue hint, Esc stops, Stop the agent label — `chat.rs`
+- ◐ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat.rs` — (Send now는 첫 항목만, 실행 중인 턴을 멈춰서 보냄)
+- ◐ [M] Attach any file, paste and drop images with thumbnails — `chat.rs` — (이미지 드롭과 썸네일만; 일반 파일 첨부·붙여넣기 없음)
+- ◐ [M] Add composer pills and the @ picker for files, agents and chats — `chat.rs` — (@ 파일 선택만; 알림 pill, 에이전트·채팅 언급 없음)
+- ✓ [S] Word the permissions chip per agent with the next-message hint — `chat.rs`
+- ◐ [M] Search models with descriptions and effort — `chat.rs models` — (검색과 설명만; Effort는 저장소에 없음)
+- ✓ [M] Add Goal mode chip and goal banner — `chat.rs`
+- ✓ [S] Show the worktree/branch chip above the composer — `chat.rs`
+- ◐ [S] Keep a saved draft per chat — `chat.rs, state.rs` — (창이 열려 있는 동안만 유지)
+- ✓ [S] Show send failures with Details, Copy error and resend — `chat.rs`
 
 ### 18. Agent sessions, history and hand-off
 
