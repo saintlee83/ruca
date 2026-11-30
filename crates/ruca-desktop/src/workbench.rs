@@ -106,6 +106,8 @@ const PLUS_ITEMS: [PlusItem; 6] = [
 
 /// The confirmation Orca asks before a pinned tab closes, by the key Don't ask again keeps.
 pub(crate) const CLOSE_PINNED_KEY: &str = "close-pinned-tab";
+/// Orca's Stop the running command?, by the key its Don't ask again is kept under.
+const CLOSE_BUSY_KEY: &str = "close-busy-terminal";
 
 /// Orca's Tab Color swatches by name, none first.
 const TAB_COLORS: [(&str, Option<&str>); 10] = [
@@ -681,10 +683,57 @@ impl Desktop {
             .skipped_confirmations
             .iter()
             .any(|key| key == CLOSE_PINNED_KEY);
+        // Orca's Stop the running command? for a terminal with a program at work.
+        let busy = self
+            .benches
+            .get(workspace)
+            .and_then(|tabs| match tabs.list.get(index) {
+                Some(Tab::Terminal(split)) => split
+                    .leaves()
+                    .iter()
+                    .find(|t| t.working && !t.ended)
+                    .map(|t| t.agent().is_some()),
+                _ => None,
+            });
+        let ask_busy = !self
+            .settings
+            .skipped_confirmations
+            .iter()
+            .any(|key| key == CLOSE_BUSY_KEY);
         if pinned && !skipped {
             self.closing_pinned = Some(index);
+        } else if let Some(agent) = busy.filter(|_| ask_busy) {
+            self.closing_busy = Some((index, agent));
         } else {
             self.close_tab(workspace, index);
+        }
+    }
+
+    fn busy_close_dialog(&mut self, ctx: &egui::Context, workspace: &Path) {
+        let Some((index, agent)) = self.closing_busy else {
+            return;
+        };
+        let (title, body, action) = if agent {
+            (
+                "Stop this agent?",
+                "Its current work stops and won’t resume.",
+                "Stop agent",
+            )
+        } else {
+            ("Stop the running command?", "", "Stop and close")
+        };
+        match controls::confirm(ctx, CLOSE_BUSY_KEY, title, body, action) {
+            Some(controls::Answer::Confirm { remember }) => {
+                if remember {
+                    self.settings
+                        .skipped_confirmations
+                        .push(CLOSE_BUSY_KEY.to_owned());
+                }
+                self.closing_busy = None;
+                self.close_tab(workspace, index);
+            }
+            Some(controls::Answer::Cancel) => self.closing_busy = None,
+            None => {}
         }
     }
 
@@ -1981,6 +2030,7 @@ impl Desktop {
             self.close_or_ask(&workspace, index);
         }
         self.pinned_close_dialog(ui.ctx(), &workspace);
+        self.busy_close_dialog(ui.ctx(), &workspace);
         if let Some((index, on)) = pin
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {

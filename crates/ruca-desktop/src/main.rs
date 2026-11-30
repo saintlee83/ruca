@@ -686,6 +686,9 @@ struct Desktop {
     create_status: Option<String>,
     /// A pinned tab whose close waits for Orca's Close pinned tab? answer.
     closing_pinned: Option<usize>,
+    /// A terminal tab with a program at work, waiting for Stop the running command?; whether
+    /// the program is an agent.
+    closing_busy: Option<(usize, bool)>,
     /// A tab dragged out of the strip, and whether it was let go this frame.
     tab_dragging: Option<(usize, bool)>,
     /// Orca's link actions, open at the place a link was clicked; and a link waiting for the
@@ -904,6 +907,7 @@ impl Desktop {
             board_selected: Default::default(),
             create_status: None,
             closing_pinned: None,
+            closing_busy: None,
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
