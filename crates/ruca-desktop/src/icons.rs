@@ -91,6 +91,7 @@ icons! {
     Coffee = "Coffee",
     Layers = "Layers",
     BellOff = "BellOff",
+    Trash2 = "Trash2",
     Ellipsis = "Ellipsis",
     Skills = "Sparkles",
 }
