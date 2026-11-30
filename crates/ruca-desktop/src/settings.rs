@@ -155,6 +155,7 @@ impl Pane {
             Self::Git => &[
                 "Branch prefix",
                 "Source Control agent",
+                "Action recipes",
                 "Default compare base",
                 "Source control group order",
             ],
@@ -1175,6 +1176,30 @@ impl Desktop {
                     .size(12.5)
                     .weak(),
                 );
+                // Orca's action recipes: what each Source Control AI action tells its agent.
+                ui.add_space(8.0);
+                egui::CollapsingHeader::new(RichText::new("Action recipes").size(14.0))
+                    .id_salt("action-recipes")
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(
+                                "Command template for each action. Use {basePrompt} where Ruca's own prompt goes; leave empty for the prompt alone.",
+                            )
+                            .size(12.5)
+                            .weak(),
+                        );
+                        for (key, title) in crate::recipes::ACTIONS {
+                            ui.label(RichText::new(title).size(13.5));
+                            let template = self.settings.action_recipes.entry(key.to_owned()).or_default();
+                            ui.add(
+                                egui::TextEdit::multiline(template)
+                                    .hint_text("{basePrompt}")
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        }
+                        self.settings.action_recipes.retain(|_, t| !t.trim().is_empty());
+                    });
                 // Orca's Default compare base and Source control group order.
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

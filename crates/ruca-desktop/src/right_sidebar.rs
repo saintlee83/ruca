@@ -141,6 +141,9 @@ impl Desktop {
                                     Some(Activation::File(file)) => {
                                         self.next = Some(Navigation::File(file));
                                     }
+                                    Some(Activation::Agent(action, prompt)) => {
+                                        self.open_agent_action(path.clone(), action, &prompt);
+                                    }
                                     Some(Activation::Branch(branch)) => {
                                         // The cards, the status bar and the tree follow the checkout.
                                         if let Some(workspace) =

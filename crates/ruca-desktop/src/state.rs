@@ -94,6 +94,9 @@ pub struct Settings {
     pub sidebar_tint_strength: f32,
     /// Orca's Compact worktree cards: the title line alone.
     pub compact_cards: bool,
+    /// Orca's action recipes: a command template per Source Control AI action, by its key,
+    /// with `{basePrompt}` where Orca's prompt goes.
+    pub action_recipes: BTreeMap<String, String>,
     /// Orca's Source Control agent and its model, which write commit messages; empty for the
     /// default agent and Orca's model for it.
     pub source_control_agent: String,
@@ -330,6 +333,7 @@ impl Default for Settings {
             compact_cards: false,
             terminal_first: false,
             compare_upstream: false,
+            action_recipes: BTreeMap::new(),
             source_control_agent: String::new(),
             source_control_model: String::new(),
             staged_first: false,

@@ -26,6 +26,7 @@ mod notify;
 mod ports;
 mod pulls;
 mod rail;
+mod recipes;
 mod remote;
 mod review;
 mod right_sidebar;
@@ -6329,6 +6330,22 @@ mod tests {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
         configure_style(&harness.ctx);
+        // Orca's Resolve conflicts: the launch dialog holds its prompt, the files named.
+        wait_for(&mut harness, "Resolve with AI");
+        harness.get_by_label("Resolve with AI").click();
+        harness.run_steps(2);
+        let prompt = harness
+            .state()
+            .agent_launch_prompt()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            prompt.starts_with("Resolve the current merge conflicts"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("\"gone\" (Deleted by them)"), "{prompt}");
+        harness.state_mut().agent_launch = None;
+        harness.run_steps(2);
         let hover = |harness: &mut egui_kittest::Harness<'_, Desktop>, row: &str| {
             // Off the panel first: a row the pointer rested on shows its path a second time.
             harness.input_mut().events.push(egui::Event::PointerGone);

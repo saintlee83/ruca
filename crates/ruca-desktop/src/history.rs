@@ -135,6 +135,8 @@ pub(super) struct History {
     patch: Option<Patch>,
     pending: Option<Job<Reply>>,
     error: Option<String>,
+    /// Orca's Explain changes, asked from a commit's menu.
+    explain: Option<String>,
 }
 
 impl History {
@@ -146,6 +148,7 @@ impl History {
             patch: None,
             pending: None,
             error: None,
+            explain: None,
         };
         pane.load(None, ctx);
         pane
@@ -245,6 +248,7 @@ impl History {
             current: p.accent,
         };
         let mut selection = None;
+        let mut explain = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -287,6 +291,18 @@ impl History {
                             if response.clicked() {
                                 selection = Some(row.id.clone());
                             }
+                            // Orca's commit menu.
+                            response.context_menu(|ui| {
+                                if ui.button("Copy commit hash").clicked() {
+                                    ui.ctx().copy_text(row.id.clone());
+                                    ui.close();
+                                }
+                                if ui.button("Explain changes").clicked() {
+                                    explain =
+                                        Some(crate::recipes::explain_commit(&row.id, &row.summary));
+                                    ui.close();
+                                }
+                            });
                         }
                         let commits = self.rows.iter().filter(|row| !row.id.is_empty());
                         if commits.count() == usize::from(LIMIT) {
@@ -297,6 +313,14 @@ impl History {
         if selection.is_some() {
             self.load(selection, ui.ctx());
         }
+        if explain.is_some() {
+            self.explain = explain;
+        }
+    }
+
+    /// The Explain changes prompt asked for since the last look.
+    pub fn take_explain(&mut self) -> Option<String> {
+        self.explain.take()
     }
 }
 

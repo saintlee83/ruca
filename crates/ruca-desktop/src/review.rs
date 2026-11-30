@@ -292,6 +292,14 @@ fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
     }
 }
 
+/// A commit with its message and the files staged for it, or a push of a branch with the
+/// files changed: what Fix with AI tells the agent.
+#[derive(Clone)]
+enum Attempt {
+    Commit(String, Vec<(String, String)>),
+    Push(String, Vec<(String, String)>),
+}
+
 /// What the panel does once a change to the repository has worked.
 enum After {
     Nothing,
@@ -394,6 +402,8 @@ pub enum Activation {
     File(PathBuf),
     /// The checkout moved to this branch.
     Branch(String),
+    /// Orca's Source Control AI action, by its recipe's key, with Orca's prompt for it.
+    Agent(&'static str, String),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -421,6 +431,10 @@ pub struct Review {
     /// Orca's Source Control agent, when one is there, and the message it is writing.
     pub commit_agent: Option<CommitAgent>,
     drafting: Option<Job<String>>,
+    /// The commit or push under way, and the one that failed with its output: what Orca's
+    /// Fix with AI asks an agent about.
+    attempt: Option<Attempt>,
+    failed: Option<(Attempt, String)>,
     /// The repository change in flight.
     op: Option<(Job<String>, After)>,
     /// How the last change ended.
@@ -454,6 +468,8 @@ pub enum Ask {
     Paste(Uuid, String),
     /// A page to open in the browser.
     Browse(String),
+    /// Orca's Source Control AI action, by its recipe's key, with Orca's prompt for it.
+    Agent(&'static str, String),
 }
 
 /// The notes as one message for an agent's prompt.
@@ -493,6 +509,8 @@ impl Default for Review {
             staged_first: false,
             commit_agent: None,
             drafting: None,
+            attempt: None,
+            failed: None,
         }
     }
 }
@@ -532,6 +550,26 @@ impl Review {
             _ => After::Nothing,
         };
         self.notice = None;
+        let files = |entries: &[Entry]| -> Vec<(String, String)> {
+            entries
+                .iter()
+                .map(|e| (e.path.clone(), e.code.to_string()))
+                .collect()
+        };
+        let parsed = self.parsed.as_ref().map(|(_, status)| status);
+        self.attempt = match &op {
+            Op::Commit => Some(Attempt::Commit(
+                self.message.clone(),
+                parsed.map(|s| files(&s.staged)).unwrap_or_default(),
+            )),
+            Op::Sync(Operation::Push { .. }) => Some(Attempt::Push(
+                parsed.map(|s| s.branch.clone()).unwrap_or_default(),
+                parsed
+                    .map(|s| [files(&s.staged), files(&s.unstaged)].concat())
+                    .unwrap_or_default(),
+            )),
+            _ => None,
+        };
         let job = Job::start(ctx, move || match op {
             Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
             Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
@@ -636,6 +674,7 @@ impl Review {
         self.enter(worktree);
         let p = theme::palette(ui.ctx());
         let mut switched = None;
+        let mut ask_agent: Option<(&'static str, String)> = None;
         if let Some((job, after)) = &self.op
             && let Some(result) = job.poll()
         {
@@ -648,6 +687,11 @@ impl Review {
                 }
                 _ => {}
             }
+            let attempt = self.attempt.take();
+            self.failed = match &result {
+                Err(e) => attempt.map(|a| (a, e.to_string())),
+                Ok(_) => None,
+            };
             self.notice = Some(result.map_err(|e| e.to_string()));
             self.op = None;
             self.invalidate();
@@ -773,6 +817,21 @@ impl Review {
                             if controls::ghost_button(ui, true, &label).clicked() {
                                 request = Some(Op::Abort(kind));
                             }
+                            // Orca's Resolve conflicts with an agent.
+                            if controls::ghost_button(ui, true, "Resolve with AI").clicked() {
+                                let conflicted: Vec<(String, String)> = self
+                                    .parsed
+                                    .iter()
+                                    .flat_map(|(_, s)| s.staged.iter().chain(&s.unstaged))
+                                    .filter_map(|e| Some((e.path.clone(), e.conflict.clone()?)))
+                                    .collect();
+                                let prompt = crate::recipes::resolve_conflicts(
+                                    &worktree.display().to_string(),
+                                    &name.to_lowercase(),
+                                    &conflicted,
+                                );
+                                ask_agent = Some(("resolveConflicts", prompt));
+                            }
                         });
                     });
                 }
@@ -782,6 +841,22 @@ impl Review {
                     }
                     Some(Err(error)) => {
                         ui.colored_label(p.destructive, egui::RichText::new(error).size(12.0));
+                        // Orca's Fix with AI, for a commit or a push that failed.
+                        if let Some((attempt, output)) = &self.failed
+                            && controls::ghost_button(ui, true, "Fix with AI").clicked()
+                        {
+                            let at = worktree.display().to_string();
+                            ask_agent = Some(match attempt {
+                                Attempt::Commit(message, staged) => (
+                                    "fixCommitFailure",
+                                    crate::recipes::fix_commit(&at, message, staged, output),
+                                ),
+                                Attempt::Push(branch, changed) => (
+                                    "fixPushFailure",
+                                    crate::recipes::fix_push(&at, branch, changed, output),
+                                ),
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -1222,7 +1297,9 @@ impl Review {
             activation = Some(Activation::Changes);
         }
         // The moved checkout is reported even when a click landed in the same frame.
-        switched.or(activation)
+        switched
+            .or(activation)
+            .or(ask_agent.map(|(action, prompt)| Activation::Agent(action, prompt)))
     }
 
     /// The workbench tab: one diff at a time, or the pull requests of the origin.
@@ -1302,7 +1379,9 @@ impl Review {
                 history.reload(ui.ctx());
             }
             history.show(ui, self.split);
-            return None;
+            return history
+                .take_explain()
+                .map(|prompt| Ask::Agent("explainChanges", prompt));
         }
         let sent = self
             .notes

@@ -54,6 +54,31 @@ impl Desktop {
         self.agent_launch = Some(AgentLaunch::new(workspace));
     }
 
+    /// Orca's launch dialog for a Source Control AI action: the picker on the default agent's
+    /// setup, with Orca's prompt passed through the action's recipe, to read and change.
+    pub(crate) fn open_agent_action(&mut self, workspace: PathBuf, action: &str, prompt: &str) {
+        let template = self.settings.action_recipes.get(action).map(String::as_str);
+        let mut launch = AgentLaunch::new(workspace);
+        launch.prompt = crate::recipes::render(template, prompt);
+        let default = self.agent_preferences.default_tui_agent.as_deref();
+        let agent = self
+            .agents
+            .iter()
+            .find(|a| Some(a.id) == default)
+            .or_else(|| self.agents.first());
+        if let Some(agent) = agent {
+            launch.chosen = Some(agent.id);
+            launch.chat = self.surface_is_chat(agent.id);
+        }
+        self.agent_launch = Some(launch);
+    }
+
+    /// The prompt the launch dialog holds, when it is open.
+    #[cfg(test)]
+    pub(crate) fn agent_launch_prompt(&self) -> Option<&str> {
+        self.agent_launch.as_ref().map(|l| l.prompt.as_str())
+    }
+
     /// Whether an agent opens as a chat by the settings' Open agents as.
     fn surface_is_chat(&self, id: &str) -> bool {
         chat::provider_of(id).is_some()
@@ -84,6 +109,14 @@ impl Desktop {
             .show(ctx, |ui| {
                 ui.set_width(460.0);
                 let ink = ui.visuals().widgets.inactive.fg_stroke.color;
+                if launch.chosen.is_none() && !launch.prompt.is_empty() {
+                    ui.label(RichText::new("Prompt").weak());
+                    ui.add(
+                        egui::TextEdit::multiline(&mut launch.prompt)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
+                }
                 let Some(id) = launch.chosen else {
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut launch.query)

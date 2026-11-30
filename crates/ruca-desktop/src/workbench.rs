@@ -2360,6 +2360,9 @@ impl Desktop {
                             self.error = Some(e.to_string());
                         }
                     }
+                    Some(crate::review::Ask::Agent(action, prompt)) => {
+                        self.open_agent_action(path.clone(), action, &prompt);
+                    }
                     None => {}
                 }
             }
