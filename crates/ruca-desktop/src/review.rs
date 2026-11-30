@@ -342,6 +342,24 @@ struct Status {
     unstaged: Vec<Entry>,
 }
 
+/// The upstream of `## branch...upstream [ahead 1, behind 2]`, and how far ahead and behind.
+fn tracking_of(tracking: &str) -> (Option<&str>, usize, usize) {
+    let (upstream, counts) = tracking.split_once(" [").unwrap_or((tracking, ""));
+    let count = |word: &str| {
+        counts
+            .trim_end_matches(']')
+            .split(", ")
+            .find_map(|part| part.strip_prefix(word)?.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    let upstream = upstream.trim();
+    (
+        (!upstream.is_empty()).then_some(upstream),
+        count("ahead "),
+        count("behind "),
+    )
+}
+
 /// Reads `git status --short --branch`.
 fn parse_status(text: &str) -> Status {
     let mut status = Status::default();
@@ -710,9 +728,23 @@ impl Review {
         let mut request = None;
         let mut draft = false;
         let busy = self.status.busy();
+        let (mut graph, mut compare) = (false, false);
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
             controls::category(ui, "Source Control");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Orca's More source control actions.
+                let more =
+                    controls::small_icon_button(ui, Icon::Ellipsis, "More source control actions");
+                egui::Popup::menu(&more).show(|ui| {
+                    if ui.button("Graph").clicked() {
+                        graph = true;
+                        ui.close();
+                    }
+                    if ui.button("Refresh branch compare").clicked() {
+                        compare = true;
+                        ui.close();
+                    }
+                });
                 ui.add_enabled_ui(!busy, |ui| {
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh changes").clicked()
                 })
@@ -720,6 +752,13 @@ impl Review {
             })
             .inner
         });
+        if graph {
+            // The history of every branch, in the changes tab.
+            self.history = Some(History::open(worktree, ui.ctx()));
+        }
+        if compare {
+            self.invalidate();
+        }
         if refresh {
             self.status.stale = true;
         }
@@ -869,7 +908,7 @@ impl Review {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
         };
-        let mut activation = None;
+        let mut activation = graph.then_some(Activation::Changes);
         let mut open_pulls = false;
         let mut retry = false;
         let mut open_view = None;
@@ -1009,22 +1048,43 @@ impl Review {
                             p.muted_foreground,
                         );
                         x += 22.0;
+                        // Orca's branch line: the name, then Detached, Not published, or how far
+                        // it is from its upstream.
+                        let (upstream, ahead, behind) = tracking_of(&status.tracking);
+                        let detached = status.branch.starts_with("HEAD (no branch)");
+                        let name = if detached { "HEAD" } else { status.branch.as_str() };
                         x += controls::text(
                             ui,
                             pos2(x, rect.center().y),
                             rect.right() - x,
-                            &status.branch,
+                            name,
                             theme::sans(13.0),
                             p.foreground,
                         ) + 8.0;
+                        let badge = if detached {
+                            "Detached".to_owned()
+                        } else if upstream.is_none() {
+                            "Not published".to_owned()
+                        } else {
+                            [(ahead, "↑"), (behind, "↓")]
+                                .iter()
+                                .filter(|(n, _)| *n > 0)
+                                .map(|(n, arrow)| format!("{arrow}{n}"))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        };
                         controls::text(
                             ui,
                             pos2(x, rect.center().y),
                             rect.right() - x,
-                            &status.tracking,
+                            &badge,
                             theme::sans(12.0),
                             p.muted_foreground,
                         );
+                        if let Some(upstream) = upstream {
+                            ui.interact(rect, ui.id().with("tracking"), egui::Sense::hover())
+                                .on_hover_text(format!("Tracks {upstream}"));
+                        }
 
                         let (rect, response) =
                             controls::row(ui, 26.0, false, true, fill, "Pull requests");
@@ -1555,6 +1615,25 @@ pub(crate) fn notice(ui: &mut Ui, message: &str) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(message).size(12.0).weak());
         });
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::tracking_of;
+
+    #[test]
+    fn the_upstream_and_how_far_from_it_are_read() {
+        assert_eq!(
+            tracking_of("origin/main [ahead 1, behind 2]"),
+            (Some("origin/main"), 1, 2)
+        );
+        assert_eq!(
+            tracking_of("origin/main [behind 3]"),
+            (Some("origin/main"), 0, 3)
+        );
+        assert_eq!(tracking_of("origin/main"), (Some("origin/main"), 0, 0));
+        assert_eq!(tracking_of(""), (None, 0, 0));
+    }
 }
 
 #[cfg(test)]
