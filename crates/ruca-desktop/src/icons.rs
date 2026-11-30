@@ -77,6 +77,8 @@ icons! {
     BarChart = "BarChart3",
     Wrench = "Wrench",
     History = "History",
+    CircleDot = "CircleDot",
+    ArrowRight = "ArrowRight",
     Skills = "Sparkles",
 }
 

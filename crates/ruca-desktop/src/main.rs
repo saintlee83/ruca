@@ -1819,9 +1819,7 @@ mod tests {
             .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
         configure_style(&harness.ctx);
         harness.run_steps(2);
-        harness.get_by_label("New tab").click();
-        harness.run_steps(2);
-        harness.get_by_label("Issues").click();
+        harness.get_by_label("Tasks").click();
         harness.run_steps(2);
         assert!(matches!(harness.state().front_tab(), Some(Tab::Issues)));
         // Without a GitHub remote nothing is asked of the network.
@@ -2189,9 +2187,7 @@ mod tests {
     fn the_board_moves_a_workspace_between_statuses() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
-        harness.get_by_label("New tab").click();
-        harness.run_steps(2);
-        harness.get_by_label("Board").click();
+        harness.get_by_label("Workspace board").click();
         harness.run_steps(3);
         assert!(matches!(harness.state().front_tab(), Some(Tab::Board)));
         harness.get_by_label("No status  1");

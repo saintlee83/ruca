@@ -355,7 +355,7 @@ impl Desktop {
         let mut reveal = None;
         // One session starts at a time.
         ui.add_enabled_ui(self.session_start.is_none(), |ui| {
-            if ui.button("Shell").clicked() {
+            if ui.button("New Terminal").clicked() {
                 launch = Some(vec![]);
             }
             for agent in &self.agents {
@@ -368,17 +368,12 @@ impl Desktop {
         if ui.button("Chat").clicked() {
             reveal = Some(Tab::Chat);
         }
-        if ui.button("Browser").clicked() {
+        if ui.button("New Browser Tab").clicked() {
             reveal = Some(Tab::Browser);
         }
+        // Tasks and the workspace board are reached from the sidebar, as in Orca.
         if self.is_git() && ui.button("Changes").clicked() {
             reveal = Some(Tab::Changes);
-        }
-        if self.is_git() && ui.button("Issues").clicked() {
-            reveal = Some(Tab::Issues);
-        }
-        if ui.button("Board").clicked() {
-            reveal = Some(Tab::Board);
         }
         ui.separator();
         if ui.button("Session history…").clicked() {
@@ -516,7 +511,7 @@ impl Desktop {
                 Tab::Chat => (Icon::Chat, "Chat".to_owned(), "Close tab"),
                 Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
                 Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
-                Tab::Issues => (Icon::GitPullRequest, "Issues".to_owned(), "Close tab"),
+                Tab::Issues => (Icon::List, "Tasks".to_owned(), "Close tab"),
                 Tab::Board => (Icon::Files, "Board".to_owned(), "Close tab"),
                 Tab::Settings => (Icon::Settings, "Settings".to_owned(), "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
