@@ -2586,7 +2586,7 @@ mod tests {
                 });
                 harness.run_steps(2);
             }
-            harness.get_by_label("Delete worktree…").click();
+            harness.get_by_label("Delete Worktree…").click();
             harness.run_steps(2);
         };
 
@@ -2730,7 +2730,7 @@ mod tests {
 
         let pos = card(&harness);
         secondary(&mut harness, pos);
-        harness.get_by_label("Edit details…").click();
+        harness.get_by_label("Edit Details…").click();
         harness.run_steps(2);
         // The field takes the keyboard a frame after it is clicked.
         let name = |harness: &egui_kittest::Harness<'_, Desktop>| {

@@ -171,6 +171,28 @@ fn editors() -> &'static [(&'static str, PathBuf)] {
 }
 
 /// The entries every card, project row and file shares.
+/// Orca's Open in submenu: the file manager, then the installed editors.
+fn open_in_menu(ui: &mut Ui, path: &Path) {
+    let manager = if cfg!(target_os = "macos") {
+        "Finder"
+    } else {
+        "File Manager"
+    };
+    if ui.button(manager).clicked() {
+        reveal(path);
+        ui.close();
+    }
+    for (name, launcher) in editors() {
+        if ui.button(*name).clicked() {
+            let mut command = std::process::Command::new(launcher);
+            command.arg(path);
+            // Waited for off the UI thread so the launcher is reaped.
+            std::thread::spawn(move || drop(command.status()));
+            ui.close();
+        }
+    }
+}
+
 pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
     if ui.button(REVEAL).clicked() {
         reveal(path);
@@ -1249,52 +1271,71 @@ impl Desktop {
                     continue;
                 }
                 let (pinned, unread) = meta.map_or((false, false), |m| (m.pinned, m.unread));
+                let status = meta.and_then(|m| m.status.clone()).unwrap_or_default();
+                // Orca's menu, in its order.
                 card.context_menu(|ui| {
-                    if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
-                        meta_change = Some((
-                            w.clone(),
-                            Patch {
-                                pinned: Some(!pinned),
-                                ..Default::default()
-                            },
-                        ));
+                    let patch = |patch: Patch| Some((w.clone(), patch));
+                    if ui
+                        .button(if unread { "Mark Read" } else { "Mark Unread" })
+                        .clicked()
+                    {
+                        meta_change = patch(Patch {
+                            unread: Some(!unread),
+                            ..Default::default()
+                        });
                         ui.close();
-                    }
-                    let label = if unread {
-                        "Mark as read"
-                    } else {
-                        "Mark as unread"
-                    };
-                    if ui.button(label).clicked() {
-                        meta_change = Some((
-                            w.clone(),
-                            Patch {
-                                unread: Some(!unread),
-                                ..Default::default()
-                            },
-                        ));
-                        ui.close();
-                    }
-                    if ui.button("Edit details…").clicked() {
-                        request = Some(Request::Details(w.clone()));
-                        ui.close();
-                    }
-                    ui.separator();
-                    location_menu(ui, &w.path);
-                    if !w.is_main || project.kind == ProjectKind::Folder {
-                        ui.separator();
-                        if ui.button("Archive worktree").clicked() {
-                            archive_change = Some((w.path.clone(), true));
-                            ui.close();
-                        }
                     }
                     if !w.is_main
                         && project.kind == ProjectKind::Git
-                        && ui.button("Delete worktree…").clicked()
+                        && ui.button("Delete Worktree…").clicked()
                     {
                         request = Some(Request::Delete(w.path.clone()));
                         ui.close();
                     }
+                    if (!w.is_main || project.kind == ProjectKind::Folder)
+                        && ui.button("Archive Worktree").clicked()
+                    {
+                        archive_change = Some((w.path.clone(), true));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Edit Details…").clicked() {
+                        request = Some(Request::Details(w.clone()));
+                        ui.close();
+                    }
+                    if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+                        meta_change = patch(Patch {
+                            pinned: Some(!pinned),
+                            ..Default::default()
+                        });
+                        ui.close();
+                    }
+                    ui.menu_button("Status", |ui| {
+                        let choices =
+                            std::iter::once(("", "No status")).chain(crate::board::STATUSES);
+                        for (id, label) in choices {
+                            if ui.selectable_label(status == id, label).clicked() {
+                                meta_change = patch(Patch {
+                                    // An empty status clears it.
+                                    status: Some(id.to_owned()),
+                                    ..Default::default()
+                                });
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.menu_button("Open in", |ui| open_in_menu(ui, &w.path));
+                    ui.menu_button("Copy", |ui| {
+                        if ui.button("Path").clicked() {
+                            ui.ctx().copy_text(w.path.display().to_string());
+                            ui.close();
+                        }
+                        if ui.button("Worktree Name").clicked() {
+                            ui.ctx().copy_text(card_title(w, meta).to_owned());
+                            ui.close();
+                        }
+                    });
                 });
             }
             let rects: Vec<Rect> = rows.iter().map(|(_, rect)| *rect).collect();
