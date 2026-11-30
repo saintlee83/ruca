@@ -68,6 +68,8 @@ pub struct Settings {
     pub copy_on_select: bool,
     /// What new branches are named with in front, such as `feature/`.
     pub branch_prefix: String,
+    /// Orca's branch prefix: `git-username`, `custom` for the one above, or `none`.
+    pub branch_prefix_mode: String,
     /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
     pub keep_awake: String,
     /// Orca's appearance: `system`, `light` or `dark`.
@@ -259,6 +261,7 @@ impl Default for Settings {
             cursor_shape: "block".to_owned(),
             copy_on_select: false,
             branch_prefix: String::new(),
+            branch_prefix_mode: "custom".to_owned(),
             keep_awake: "off".to_owned(),
             appearance: "system".to_owned(),
             scrollback_rows: 5_000,

@@ -617,6 +617,8 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// Git's user.name, once read: Orca's Git username prefix.
+    git_username: Option<Option<String>>,
     /// The group Delete group waits to be confirmed for, by id and name.
     deleting_group: Option<(String, String)>,
     /// Orca's nested repository import while its dialog is open.
@@ -774,6 +776,7 @@ impl Desktop {
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
+            git_username: None,
             deleting_group: None,
             nested: None,
             preset_edit: None,
@@ -1055,6 +1058,33 @@ impl Desktop {
         }
         self.benches.insert(workspace.to_owned(), strip);
         Ok(())
+    }
+
+    /// The prefix new branches start with, by Orca's choice: the Git username in a branch's
+    /// spelling, the one typed, or none.
+    pub(crate) fn branch_prefix(&mut self) -> String {
+        match self.settings.branch_prefix_mode.as_str() {
+            "none" => String::new(),
+            "git-username" => self
+                .git_username()
+                .map(|name| format!("{}/", branch_for(&name, "", "", 0)))
+                .unwrap_or_default(),
+            _ => self.settings.branch_prefix.clone(),
+        }
+    }
+
+    /// `git config user.name`, read once; none when Git has no name set.
+    pub(crate) fn git_username(&mut self) -> Option<String> {
+        self.git_username
+            .get_or_insert_with(|| {
+                let out = std::process::Command::new("git")
+                    .args(["config", "--get", "user.name"])
+                    .output()
+                    .ok()?;
+                let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+                (!name.is_empty()).then_some(name)
+            })
+            .clone()
     }
 
     /// The palette terminals draw with: the dark or light theme the settings choose for the
@@ -1419,6 +1449,8 @@ impl Desktop {
     }
 
     fn dialog(&mut self, ctx: &egui::Context) {
+        // Worked out before the form is borrowed: it reads Git's configuration once.
+        let prefix = self.branch_prefix();
         let Some(form) = &mut self.form else { return };
         let mut add = None;
         let mut provision = None;
@@ -1798,7 +1830,7 @@ impl Desktop {
                             .id_salt("new-worktree-advanced")
                             .show(ui, |ui| {
                                 let label = field_label(ui, "Branch name");
-                                let made = branch_for(name, "", &self.settings.branch_prefix, 0);
+                                let made = branch_for(name, "", &prefix, 0);
                                 ui.add(
                                     egui::TextEdit::singleline(branch)
                                         .hint_text(made)
@@ -2091,7 +2123,7 @@ impl Desktop {
                                     let branch = &branch_for(
                                         name,
                                         branch,
-                                        &self.settings.branch_prefix,
+                                        &prefix,
                                         stamp,
                                     );
                                     // The first terminal's command, refused here while the
@@ -5379,6 +5411,17 @@ mod tests {
                 .unwrap()
                 .contains("not a path")
         );
+    }
+
+    #[test]
+    fn the_branch_prefix_is_the_one_typed_or_none() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(Store::new(root.path().join("state")))?;
+        app.settings.branch_prefix = "me/".into();
+        assert_eq!(app.branch_prefix(), "me/");
+        app.settings.branch_prefix_mode = "none".into();
+        assert_eq!(app.branch_prefix(), "");
+        Ok(())
     }
 
     #[test]

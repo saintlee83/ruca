@@ -444,19 +444,31 @@ impl Desktop {
             }
             Pane::Agents => self.agent_settings(ui),
             Pane::Git => {
+                // Orca's Branch prefix: the Git username, one typed, or none.
+                let username = self.git_username();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Branch prefix").size(14.0));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.branch_prefix)
-                            .hint_text("e.g. feature/")
-                            .desired_width(200.0),
-                    );
+                    let mode = &mut self.settings.branch_prefix_mode;
+                    ui.selectable_value(mode, "git-username".to_owned(), "Git username");
+                    ui.selectable_value(mode, "custom".to_owned(), "Custom");
+                    ui.selectable_value(mode, "none".to_owned(), "None");
                 });
-                ui.label(
-                    RichText::new("New worktrees' branch names start with it.")
-                        .size(12.5)
-                        .weak(),
-                );
+                let note = match self.settings.branch_prefix_mode.as_str() {
+                    "git-username" => match &username {
+                        Some(_) => format!("New branches start with {}", self.branch_prefix()),
+                        None => "No git username configured".to_owned(),
+                    },
+                    "none" => "No prefix will be applied".to_owned(),
+                    _ => {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.branch_prefix)
+                                .hint_text("e.g. feature/")
+                                .desired_width(200.0),
+                        );
+                        "New worktrees' branch names start with it.".to_owned()
+                    }
+                };
+                ui.label(RichText::new(note).size(12.5).weak());
                 ui.add_space(8.0);
                 ui.checkbox(&mut self.settings.split_diff, "Show diffs side by side");
             }

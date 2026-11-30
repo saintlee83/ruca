@@ -3299,6 +3299,7 @@ impl Desktop {
             return;
         }
         self.error = None;
+        let prefix = self.branch_prefix();
         // The default agent leads the offered ones; without one a shell starts.
         let default = self.agent_preferences.default_tui_agent.as_deref();
         let first = self
@@ -3324,7 +3325,7 @@ impl Desktop {
             project: target.clone(),
             name: String::new(),
             // Orca's branch prefix leads the name, to be finished by the user.
-            branch: self.settings.branch_prefix.clone(),
+            branch: prefix,
             path: String::new(),
             agent: first.map(|agent| agent.id),
             base: String::new(),
