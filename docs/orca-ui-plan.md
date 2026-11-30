@@ -200,12 +200,12 @@ Settings chrome and the default-visible sections that need no new backend — �
 
 Agent configuration is visible by default and the backend (agent_preferences, git_draft) exists — 작업 6개 (S 0 · M 4 · L 2)
 
-- [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings`
-- [M] Add per-agent binary path, arguments and environment overrides — `settings.rs, main.rs agent_argv`
-- [M] Choose whether agents open as Chat or CLI, per agent — `settings.rs, workbench.rs`
-- [L] Build the searchable agent launch picker with model and permission setup — `main.rs, workbench.rs, chat.rs`
-- [M] Generate a commit message with the Source Control agent — `review.rs`
-- [L] Add Fix with AI, Resolve conflicts and Explain changes with a launch dialog and recipes — `review.rs, settings.rs`
+- ◐ [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings` — (설치 가능한 에이전트 목록·Docs/Install)
+- ✓ [M] Add per-agent binary path, arguments and environment overrides — `settings.rs, main.rs agent_argv`
+- ✓ [M] Choose whether agents open as Chat or CLI, per agent — `settings.rs, workbench.rs` — (새 워크트리의 프롬프트 실행은 터미널 유지)
+- ◐ [L] Build the searchable agent launch picker with model and permission setup — `main.rs, workbench.rs, chat.rs` — (채팅 실행 시 프롬프트는 작성창에 두고 자동 전송 안 함, 모델 목록은 고정)
+- ✓ [M] Generate a commit message with the Source Control agent — `review.rs` — (Claude·Codex만)
+- ◐ [L] Add Fix with AI, Resolve conflicts and Explain changes with a launch dialog and recipes — `review.rs, settings.rs` — (Fix checks·Resolve comments)
 
 ### 12. Explorer and right sidebar
 
