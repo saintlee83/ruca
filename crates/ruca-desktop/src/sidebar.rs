@@ -1038,11 +1038,32 @@ impl Desktop {
             self.settings_pane = crate::settings::Pane::Shortcuts;
             self.page = crate::Page::Settings;
         }
+        ui.separator();
+        // Orca's links, to Ruca's own pages.
+        if ui.button("Docs").clicked() {
+            browse("https://github.com/saintlee83/ruca#readme");
+        }
+        if ui.button("Changelog").clicked() {
+            browse("https://github.com/saintlee83/ruca/commits/main");
+        }
         if ui.button("GitHub").clicked() {
             browse("https://github.com/saintlee83/ruca");
         }
+        ui.separator();
         if updates::Updates::configured() && ui.button("Check for Updates").clicked() {
             self.updates.open(ui.ctx());
+        }
+        if ui.button("Restart Ruca").clicked() {
+            // A new window first, then this one closes; sessions run on without either.
+            if let Ok(exe) = std::env::current_exe()
+                && !cfg!(test)
+            {
+                let started = std::process::Command::new(exe).spawn();
+                match started {
+                    Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
         }
     }
 
