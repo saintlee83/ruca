@@ -634,9 +634,24 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<usi
         painter.circle_stroke(dot, 3.0, (1.2, p.wash(0.35)));
     }
     if let Some(pull) = &card.pull {
-        let text = controls::truncated(ui, pull, theme::mono(11.0), p.link, f32::INFINITY);
+        // Orca's pull request chip: the icon and the number, green while open, gray as a draft.
+        let draft = pull.starts_with("Draft");
+        let ink = if draft {
+            p.muted_foreground
+        } else {
+            p.status_success
+        };
+        let number = pull.trim_start_matches("Draft ");
+        let text = controls::truncated(ui, number, theme::mono(11.0), ink, f32::INFINITY);
         right -= text.size().x;
-        painter.galley(pos2(right, y - text.size().y / 2.0), text, p.link);
+        painter.galley(pos2(right, y - text.size().y / 2.0), text, ink);
+        right -= 14.0;
+        icons::paint(
+            painter,
+            Rect::from_center_size(pos2(right + 5.0, y), vec2(11.0, 11.0)),
+            Icon::GitPullRequest,
+            ink,
+        );
         right -= 8.0;
     }
     if card.pinned {
