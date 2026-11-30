@@ -337,17 +337,17 @@ Makes agent state legible on tabs, cards and a cross-workspace list — 작업 1
 
 Default-visible shell surfaces with existing local backend — 작업 11개 (S 4 · M 6 · L 1)
 
-- [M] Lay out the status bar as Orca's with a segment visibility menu and View toggle — `status_bar.rs, state.rs`
-- [S] Give the blame segment an icon, details tooltip and click-to-commit — `status_bar.rs, blame.rs`
-- [S] Add the Ports segment with a cross-workspace popover — `status_bar.rs, ports.rs`
-- [S] Word keep-awake as On/Agent/Off with radio rows and a Settings > Agents row — `status_bar.rs, settings.rs`
-- [L] Add the Resource Manager popover tree with per-session end — `status_bar.rs`
+- ◐ [M] Lay out the status bar as Orca's with a segment visibility menu and View toggle — `status_bar.rs, state.rs` — (View 메뉴 대신 설정의 Status bar 스위치)
+- ✓ [S] Give the blame segment an icon, details tooltip and click-to-commit — `status_bar.rs, blame.rs`
+- ◐ [S] Add the Ports segment with a cross-workspace popover — `status_bar.rs, ports.rs` — (현재 워크스페이스 개수, 클릭 시 Ports 패널; 팝오버 없음)
+- ✓ [S] Word keep-awake as On/Agent/Off with radio rows and a Settings > Agents row — `status_bar.rs, settings.rs`
+- ◐ [L] Add the Resource Manager popover tree with per-session end — `status_bar.rs` — (현재 워크스페이스 세션 목록과 End; 트리 없음)
 - [M] Add the bottom-right card stack and disk-almost-full notice — `main.rs, toast.rs`
-- [M] Add the first-launch onboarding shell and the agent surface step — `new onboarding.rs, main.rs`
-- [M] Add default agent, theme and notification onboarding steps — `onboarding.rs`
-- [M] Add the GitHub tasks onboarding step — `onboarding.rs`
-- [M] Add the onboarding checklist row and Getting started modal — `sidebar.rs, onboarding.rs`
-- [S] Word the Stats page as Orca's with Tracking since — `settings.rs Pane::Stats`
+- ✓ [M] Add the first-launch onboarding shell and the agent surface step — `new onboarding.rs, main.rs`
+- ◐ [M] Add default agent, theme and notification onboarding steps — `onboarding.rs` — (테마는 Light/Dark/Match OS만; 소리 선택 없음)
+- ◐ [M] Add the GitHub tasks onboarding step — `onboarding.rs` — (gh 설치·로그인 확인만; Linear 없음)
+- ◐ [M] Add the onboarding checklist row and Getting started modal — `sidebar.rs, onboarding.rs` — (사이드바 행이 온보딩을 다시 엶; 별도 모달 없음)
+- ◐ [S] Word the Stats page as Orca's with Tracking since — `settings.rs Pane::Stats` — (날짜는 UTC)
 
 ### 21. Browser tab basics
 
