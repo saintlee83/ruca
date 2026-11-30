@@ -266,6 +266,50 @@ fn landing(rows: &[Rect], from: usize, y: f32) -> Option<(usize, f32)> {
 }
 
 /// Pinned cards lead; the rest keep the listed order, or go by name when asked.
+/// Puts each card after its parent, depth first, keeping the given order among siblings. A
+/// card whose parent is not listed, or a cycle, stays where it was as a root.
+fn nest<'a, T>(
+    cards: Vec<(T, Card<'a>)>,
+    path: impl Fn(&T) -> PathBuf,
+    parents: &BTreeMap<&Path, &Path>,
+) -> Vec<(T, Card<'a>)> {
+    let listed: Vec<PathBuf> = cards.iter().map(|(w, _)| path(w)).collect();
+    let parent_of = |at: usize| -> Option<usize> {
+        let parent = parents.get(listed[at].as_path())?;
+        listed.iter().position(|p| p == parent).filter(|&p| p != at)
+    };
+    let mut slots: Vec<Option<(T, Card<'a>)>> = cards.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(slots.len());
+    fn visit<'a, T>(
+        at: usize,
+        depth: usize,
+        slots: &mut [Option<(T, Card<'a>)>],
+        parent_of: &dyn Fn(usize) -> Option<usize>,
+        out: &mut Vec<(T, Card<'a>)>,
+    ) {
+        let Some((w, mut card)) = slots[at].take() else {
+            return;
+        };
+        card.depth = depth;
+        out.push((w, card));
+        for child in 0..slots.len() {
+            if parent_of(child) == Some(at) {
+                visit(child, depth + 1, slots, parent_of, out);
+            }
+        }
+    }
+    // Roots first: cards without a listed parent; then whatever a cycle left behind.
+    for at in 0..slots.len() {
+        if parent_of(at).is_none() {
+            visit(at, 0, &mut slots, &parent_of, &mut out);
+        }
+    }
+    for at in 0..slots.len() {
+        visit(at, 0, &mut slots, &parent_of, &mut out);
+    }
+    out
+}
+
 /// Pinned cards first, then by name, by agent activity (cards that want attention, then those
 /// at work), or in the listed order. The sort is stable, so ties keep the listed order.
 fn arrange<T>(cards: &mut [(T, Card)], by_name: bool, by_activity: bool) {
@@ -299,6 +343,8 @@ struct Card<'a> {
     pull: Option<String>,
     /// The agents running in the workspace's terminals, listed under the card.
     agents: Vec<AgentLine>,
+    /// How many parents up the card's lineage goes, so it sits indented under its parent.
+    depth: usize,
 }
 
 /// An agent session listed under its workspace's card, as Orca's inline agents are.
@@ -464,6 +510,7 @@ impl<'a> Card<'a> {
             current: false,
             pull: None,
             agents: vec![],
+            depth: 0,
         }
     }
 }
@@ -476,8 +523,18 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<usi
         + if card.agents.is_empty() { 0.0 } else { 4.0 }
         + AGENT_LINE * card.agents.len() as f32;
     // Dragging gives the open project's cards their order, so a card senses drags too.
-    let (rect, response) =
+    let (whole, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+    // A child sits under its parent, indented, with Orca's guide at its leading edge.
+    let indent = 14.0 * card.depth as f32;
+    let rect = whole.with_min_x(whole.left() + indent);
+    if card.depth > 0 && ui.is_rect_visible(whole) {
+        let x = rect.left() - 7.0;
+        ui.painter()
+            .vline(x, whole.top()..=whole.center().y, p.hairline());
+        ui.painter()
+            .hline(x..=rect.left() - 2.0, whole.center().y, p.hairline());
+    }
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, card.current, card.title)
     });
@@ -1121,6 +1178,11 @@ impl Desktop {
                 self.settings.sort_by_name,
                 self.settings.sort_by_activity,
             );
+            let parents: BTreeMap<&Path, &Path> = metadata
+                .iter()
+                .filter_map(|(child, m)| Some((child.as_path(), m.parent.as_deref()?)))
+                .collect();
+            let cards = nest(cards, |w| w.path.clone(), &parents);
             if cards.is_empty() && !self.filter.trim().is_empty() {
                 continue;
             }
@@ -2025,6 +2087,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_child_card_follows_its_parent_indented() {
+        let card = |title: &'static str| Card {
+            title,
+            detail: None,
+            note: None,
+            main: false,
+            pinned: false,
+            unread: false,
+            live: false,
+            working: false,
+            current: false,
+            pull: None,
+            agents: vec![],
+            depth: 0,
+        };
+        let paths = ["/a", "/b", "/c", "/d", "/x", "/y"].map(Path::new);
+        let cards: Vec<_> = paths
+            .iter()
+            .zip(["a", "b", "c", "d", "x", "y"])
+            .map(|(path, title)| (*path, card(title)))
+            .collect();
+        // c under a, b under c, d's parent is not listed, x and y each other's parent.
+        let parents = BTreeMap::from([
+            (paths[2], paths[0]),
+            (paths[1], paths[2]),
+            (paths[3], Path::new("/gone")),
+            (paths[4], paths[5]),
+            (paths[5], paths[4]),
+        ]);
+        let nested = nest(cards, |p| p.to_path_buf(), &parents);
+        let shown: Vec<_> = nested.iter().map(|(_, c)| (c.title, c.depth)).collect();
+        assert_eq!(
+            shown,
+            [("a", 0), ("c", 1), ("b", 2), ("d", 0), ("x", 0), ("y", 1)]
+        );
+    }
+
+    #[test]
     fn projects_get_orcas_letters_unlike_those_before_them() {
         assert_eq!(monogram("acme-web", &[]), "AW");
         assert_eq!(monogram("checkoutFlow", &[]), "CF");
@@ -2111,6 +2211,7 @@ mod tests {
             current: false,
             pull: None,
             agents: vec![],
+            depth: 0,
         };
         let listed = || {
             vec![
