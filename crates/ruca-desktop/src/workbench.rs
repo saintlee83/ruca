@@ -1340,6 +1340,8 @@ impl Desktop {
         // A terminal tab to split, down or not; a tab's new color, by who it is.
         let mut split_tab: Option<(usize, bool)> = None;
         let mut keep_preview = false;
+        let mut renaming_file: Option<(PathBuf, String)> = None;
+        let mut markdown_preview: Option<(usize, PathBuf)> = None;
         let mut recolor: Option<(String, Option<String>)> = None;
         for (i, tab) in tabs.list.iter().enumerate() {
             let title = tab.title();
@@ -1476,6 +1478,37 @@ impl Desktop {
                     let pins = tabs.pinned;
                     spare = Some(Box::new(move |other| other <= i || other < pins));
                     ui.close();
+                }
+                // Orca's editor tab items: all editor tabs, then the file's own.
+                if let Some(path) = file {
+                    if ui.button("Close All Editor Tabs").clicked() {
+                        let pins = tabs.pinned;
+                        let editors: Vec<bool> = tabs
+                            .list
+                            .iter()
+                            .map(|t| matches!(t, Tab::File(_) | Tab::Image(_)))
+                            .collect();
+                        spare = Some(Box::new(move |other| !editors[other] || other < pins));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Rename").clicked() {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        renaming_file = Some((path.clone(), name.into_owned()));
+                        ui.close();
+                    }
+                    let markdown = path.extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
+                    });
+                    if markdown && ui.button("Open Markdown Preview").clicked() {
+                        markdown_preview = Some((i, path.clone()));
+                        ui.close();
+                    }
+                    crate::sidebar::location_menu(ui, &workspace.join(path));
+                    if ui.button("Copy Relative Path").clicked() {
+                        crate::toast::copy(ui.ctx(), path.display().to_string(), "relative path");
+                        ui.close();
+                    }
                 }
                 ui.separator();
                 // `tab.rename`: a terminal tab goes by its first pane.
@@ -1637,6 +1670,15 @@ impl Desktop {
         }
         if keep_preview && let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.preview = None;
+        }
+        if let Some((path, name)) = renaming_file {
+            self.prompt = Some(crate::sidebar::Prompt::Rename { path, name });
+        }
+        if let Some((index, path)) = markdown_preview {
+            if let Some(tabs) = self.benches.get_mut(&workspace) {
+                tabs.focus(index);
+            }
+            self.previews.insert(path);
         }
         if let Some((key, color)) = recolor
             && let Some(tabs) = self.benches.get_mut(&workspace)

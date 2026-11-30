@@ -3993,6 +3993,39 @@ mod tests {
             harness.state().front_tab(),
             Some(Tab::File(path)) if path.as_os_str() == "Untitled.md"
         ));
+        // Its tab's menu has Orca's editor items. The explorer and the editor name the file
+        // too; the tab is the top-most.
+        let tab = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let named = harness.get_all_by_label("Untitled.md");
+            let top = named.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+            top.unwrap().rect().center()
+        };
+        let menu = |harness: &mut egui_kittest::Harness<'_, Desktop>| {
+            let pos = tab(harness);
+            for pressed in [true, false] {
+                harness
+                    .input_mut()
+                    .events
+                    .push(egui::Event::PointerMoved(pos));
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+        menu(&mut harness);
+        harness.get_by_label("Open Markdown Preview").click();
+        harness.run_steps(2);
+        assert!(harness.state().previews.contains(Path::new("Untitled.md")));
+        menu(&mut harness);
+        harness.run_steps(2);
+        harness.get_by_label("Close All Editor Tabs").click();
+        harness.run_steps(3);
+        let tabs = &harness.state().benches[&workspace];
+        assert!(!tabs.list.iter().any(|tab| matches!(tab, Tab::File(_))));
         Ok(())
     }
 

@@ -86,7 +86,8 @@ impl Desktop {
                     ui.set_width(400.0);
                     ui.spacing_mut().item_spacing.y = 8.0;
                     let doc = &self.explorer.as_ref().unwrap().documents[i];
-                    ui.heading("Save your changes?");
+                    ui.heading("Unsaved Changes");
+                    ui.label("This file has unsaved changes.");
                     ui.monospace(doc.path.display().to_string());
                     if let Some(error) = &self.error {
                         ui.colored_label(ui.visuals().error_fg_color, error);
@@ -99,10 +100,10 @@ impl Desktop {
                             if controls::primary_button(ui, true, "Save").clicked() {
                                 self.save_file();
                             }
-                            if ui.button("Discard edits").clicked() {
+                            if ui.button("Don't Save").clicked() {
                                 self.explorer.as_mut().unwrap().documents[i].discard();
                             }
-                            if controls::ghost_button(ui, true, "Keep editing").clicked() {
+                            if controls::ghost_button(ui, true, "Cancel").clicked() {
                                 ui.close();
                             }
                         },
