@@ -883,10 +883,14 @@ impl Desktop {
         // The panes that went quiet since the last look, and the workspace each is in.
         let mut quiet = Vec::new();
         for (path, tabs) in &mut self.benches {
+            // A workspace whose notifications are muted still marks its tabs and card.
+            let muted = path
+                .to_str()
+                .is_some_and(|key| self.settings.muted_workspaces.iter().any(|m| m == key));
             for tab in &mut tabs.list {
                 let Tab::Terminal(split) = tab else { continue };
                 for terminal in split.leaves_mut() {
-                    if terminal.poll() {
+                    if terminal.poll() && !muted {
                         let place = path.file_name().unwrap_or(path.as_os_str());
                         quiet.push((terminal.label().to_owned(), place.to_owned()));
                     }

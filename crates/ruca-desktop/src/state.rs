@@ -60,6 +60,8 @@ pub struct Settings {
     pub agent_arguments: BTreeMap<String, String>,
     /// The keys the user chose for commands, in place of the usual ones.
     pub shortcuts: crate::shortcuts::Chords,
+    /// Workspaces, by path, whose quiet terminals raise no notification.
+    pub muted_workspaces: Vec<String>,
 }
 
 impl Default for Settings {
@@ -76,6 +78,7 @@ impl Default for Settings {
             notifications: true,
             agent_arguments: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
+            muted_workspaces: vec![],
         }
     }
 }

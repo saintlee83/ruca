@@ -1152,6 +1152,7 @@ impl Desktop {
         let mut agent_line = None;
         let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
         let mut child_of: Option<Workspace> = None;
+        let mut mute_change: Option<(String, bool)> = None;
         let mut archive_change = None;
         let mut meta_change = None;
         let mut request = None;
@@ -1352,6 +1353,17 @@ impl Desktop {
                         });
                         ui.close();
                     }
+                    let key = w.path.to_string_lossy().into_owned();
+                    let muted = self.settings.muted_workspaces.contains(&key);
+                    let mute = if muted {
+                        "Unmute Notifications"
+                    } else {
+                        "Mute Notifications"
+                    };
+                    if ui.button(mute).clicked() {
+                        mute_change = Some((key, !muted));
+                        ui.close();
+                    }
                     if !w.is_main
                         && project.kind == ProjectKind::Git
                         && ui.button("Delete Worktree…").clicked()
@@ -1532,6 +1544,13 @@ impl Desktop {
                 });
             }
             None => {}
+        }
+        if let Some((key, mute)) = mute_change {
+            let muted = &mut self.settings.muted_workspaces;
+            muted.retain(|m| *m != key);
+            if mute {
+                muted.push(key);
+            }
         }
         if let Some(parent) = child_of {
             // A child starts from its parent's branch and is recorded under it.
