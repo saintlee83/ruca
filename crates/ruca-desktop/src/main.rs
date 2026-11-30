@@ -617,6 +617,8 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// The single setting a settings search result landed on, by name, and when it was lit.
+    settings_target: Option<(String, Option<f64>)>,
     /// Git's user.name, once read: Orca's Git username prefix.
     git_username: Option<Option<String>>,
     /// The group Delete group waits to be confirmed for, by id and name.
@@ -776,6 +778,7 @@ impl Desktop {
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
+            settings_target: None,
             git_username: None,
             deleting_group: None,
             nested: None,
@@ -5413,6 +5416,36 @@ mod tests {
                 .unwrap()
                 .contains("not a path")
         );
+    }
+
+    #[test]
+    fn a_settings_search_lands_on_the_single_setting_and_esc_clears_it() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("state"));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.state_mut().page = Page::Settings;
+        harness.state_mut().settings_search = "word sep".into();
+        harness.run_steps(2);
+        // Only Terminal holds it; the result sits under it.
+        assert!(harness.query_by_label("Git & Source Control").is_none());
+        harness.get_by_label("Word separators").click();
+        harness.run_steps(2);
+        let app = harness.state();
+        assert_eq!(app.settings_pane, settings::Pane::Terminal);
+        // Found on the page and lit.
+        assert!(matches!(&app.settings_target, Some((name, Some(_))) if name == "Word separators"));
+        harness.state_mut().settings_search = "nothing like it".into();
+        harness.run_steps(2);
+        harness.get_by_label_contains("No settings match");
+        // Esc clears the search and stays.
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(harness.state().settings_search.is_empty());
+        assert_eq!(harness.state().page, Page::Settings);
+        Ok(())
     }
 
     #[test]

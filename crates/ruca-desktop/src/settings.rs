@@ -122,6 +122,91 @@ impl Pane {
         }
     }
 
+    /// Orca's line under the section's title.
+    fn description(self) -> &'static str {
+        match self {
+            Self::General => "Workspace defaults, app setup, and maintenance.",
+            Self::Agents => "Manage AI agents, set a default, and customize commands.",
+            Self::Git => "Branch naming and diffs.",
+            Self::Terminal => "Shells, renderer, sessions, and terminal behavior.",
+            Self::QuickCommands => "Saved terminal commands, scoped globally or per project.",
+            Self::Appearance => {
+                "Theme, zoom, app and terminal appearance, sidebars, and status bar."
+            }
+            Self::Input => "Selection and editing behavior.",
+            Self::Notifications => "Native desktop notifications for agent and terminal events.",
+            Self::Shortcuts => "Keyboard shortcuts for common actions.",
+            Self::Stats => "Ruca stats: agents started, time agents ran and pull requests opened.",
+            Self::Advanced => "Low-level compatibility settings for troubleshooting.",
+        }
+    }
+
+    /// The single settings a search lists, by the names they are drawn with: a search result
+    /// scrolls to the one drawn with its name.
+    fn settings(self) -> &'static [&'static str] {
+        match self {
+            Self::General => &[
+                "Workspace directory",
+                "Folder per project",
+                "Open in apps",
+                "Confirmations",
+                "Check for updates…",
+            ],
+            Self::Agents => &["In menus"],
+            Self::Git => &["Branch prefix", "Show diffs side by side"],
+            Self::Terminal => &[
+                "Font size",
+                "Cursor shape",
+                "Copy on select",
+                "Blinking cursor",
+                "Font family",
+                "Line height",
+                "Scrollback rows",
+                "Terminal shell",
+                "Shell arguments",
+                "Window",
+                "Interaction",
+                "Allow TUI clipboard writes (OSC 52)",
+                "Right-click to paste",
+                "Word separators",
+                "Option as Alt",
+                "Link routing",
+                "Terminal URL clicks",
+                "Terminal panes",
+                "Inactive pane opacity",
+                "Divider thickness",
+                "Terminal themes",
+                "Import themes",
+            ],
+            Self::QuickCommands => &["Add Quick Command"],
+            Self::Appearance => &[
+                "Theme",
+                "Show app name in the title bar",
+                "App rail",
+                "UI zoom",
+                "Tab order",
+            ],
+            Self::Input => &[
+                "Preview tabs",
+                "Autosave",
+                "Autosave delay",
+                "Format on save",
+                "Insert final newline",
+                "End of line",
+                "Wrap long lines",
+            ],
+            Self::Notifications => &[
+                "Enable notifications",
+                "Agent task complete",
+                "Terminal bell",
+                "Send test notification",
+            ],
+            Self::Shortcuts => &["Reset shortcuts"],
+            Self::Stats => &["Time agents ran", "Pull requests opened from the CLI"],
+            Self::Advanced => &["Diagnostics"],
+        }
+    }
+
     /// Whether the section's name or the settings it holds mention `wanted`, in lower case.
     fn matches(self, wanted: &str) -> bool {
         let words = match self {
@@ -150,7 +235,12 @@ impl Pane {
             Self::Stats => "activity usage agents started time",
             Self::Advanced => "diagnostics doctor git token disk",
         };
-        self.title().to_lowercase().contains(wanted) || words.contains(wanted)
+        self.title().to_lowercase().contains(wanted)
+            || words.contains(wanted)
+            || self
+                .settings()
+                .iter()
+                .any(|s| s.to_lowercase().contains(wanted))
     }
 
     fn icon(self) -> Icon {
@@ -190,6 +280,46 @@ impl Desktop {
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show_inside(ui, |ui| {
+                // Orca's breadcrumb: Settings / the section, and Close settings.
+                egui::TopBottomPanel::top("settings-breadcrumb")
+                    .exact_height(48.0)
+                    .frame(Frame::new().inner_margin(Margin::symmetric(20, 0)))
+                    .show_separator_line(false)
+                    .show_inside(ui, |ui| {
+                        let rect = ui.max_rect();
+                        ui.painter().hline(
+                            ui.max_rect().expand2(vec2(20.0, 0.0)).x_range(),
+                            rect.bottom() - 0.5,
+                            p.hairline(),
+                        );
+                        ui.horizontal_centered(|ui| {
+                            ui.label(
+                                RichText::new("Settings")
+                                    .size(13.0)
+                                    .color(p.muted_foreground),
+                            );
+                            ui.label(RichText::new("/").size(13.0).color(p.muted_foreground));
+                            ui.label(
+                                RichText::new(self.settings_pane.title())
+                                    .size(13.0)
+                                    .color(p.foreground),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if controls::small_icon_button(
+                                        ui,
+                                        Icon::Close,
+                                        "Close settings",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.page = crate::Page::Workbench;
+                                    }
+                                },
+                            );
+                        });
+                    });
                 egui::ScrollArea::vertical()
                     .id_salt(("settings", self.settings_pane))
                     .auto_shrink([false, false])
@@ -198,17 +328,94 @@ impl Desktop {
                             .inner_margin(Margin::symmetric(40, 32))
                             .show(ui, |ui| {
                                 controls::column(ui, 720.0, |ui| {
+                                    // Orca's section header: the title, its line, and a rule.
                                     ui.label(
                                         RichText::new(self.settings_pane.title())
-                                            .size(20.0)
+                                            .size(24.0)
+                                            .strong()
                                             .color(p.foreground),
                                     );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(self.settings_pane.description())
+                                            .size(14.0)
+                                            .color(p.muted_foreground),
+                                    );
+                                    ui.add_space(18.0);
+                                    let top = ui.cursor().top();
+                                    ui.painter()
+                                        .hline(ui.max_rect().x_range(), top, p.hairline());
                                     ui.add_space(8.0);
+                                    let layer = ui.layer_id();
+                                    let start =
+                                        ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+                                    // Landing on a setting paints the whole page once, off-screen
+                                    // rows too, to find it; that pass is discarded.
+                                    if matches!(self.settings_target, Some((_, None))) {
+                                        ui.set_clip_rect(Rect::EVERYTHING);
+                                    }
                                     self.settings_pane_body(ui);
+                                    self.highlight_setting(ui, layer, start);
                                 });
                             });
                     });
             });
+    }
+
+    /// Orca's search result landing: the setting drawn with the name picked is scrolled into
+    /// view and lit, fading out. A name not drawn, its setting hidden by another, is let go.
+    fn highlight_setting(
+        &mut self,
+        ui: &mut Ui,
+        layer: egui::LayerId,
+        start: egui::layers::ShapeIdx,
+    ) {
+        const FADE: f64 = 1.6;
+        let Some((name, since)) = &mut self.settings_target else {
+            return;
+        };
+        let found = ui.ctx().graphics_mut(|g| {
+            g.entry(layer)
+                .all_entries()
+                .skip(start.0)
+                .find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == name.as_str() => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+        });
+        let now = ui.input(|i| i.time);
+        let Some(since) = since else {
+            match found {
+                Some(found) => {
+                    ui.scroll_to_rect(found, Some(egui::Align::Center));
+                    *since = Some(now);
+                    ui.ctx()
+                        .request_discard("a settings search lands on a setting");
+                }
+                None => self.settings_target = None,
+            }
+            return;
+        };
+        let age = now - *since;
+        if age > FADE {
+            self.settings_target = None;
+            return;
+        }
+        ui.ctx().request_repaint();
+        let Some(found) = found else { return };
+        let p = theme::palette(ui.ctx());
+        let alpha = (1.0 - age / FADE) as f32;
+        let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), found.expand(8.0).y_range())
+            .expand2(vec2(8.0, 0.0));
+        ui.painter().rect(
+            row,
+            6.0,
+            p.ring.gamma_multiply(0.12 * alpha),
+            egui::Stroke::new(1.0_f32, p.ring.gamma_multiply(alpha)),
+            egui::StrokeKind::Outside,
+        );
     }
 
     fn settings_navigation(&mut self, ui: &mut Ui) {
@@ -244,8 +451,11 @@ impl Desktop {
                 p.muted_foreground,
             );
             // Back to app, or Escape when no key change waits for its keys.
+            // Orca's Esc clears a search before it leaves.
             let escape = self.rebinding.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-            if back.1.clicked() || escape {
+            if escape && !self.settings_search.is_empty() {
+                self.settings_search.clear();
+            } else if back.1.clicked() || escape {
                 self.page = crate::Page::Workbench;
             }
         });
@@ -255,11 +465,19 @@ impl Desktop {
         Frame::new()
             .inner_margin(Margin::symmetric(12, 10))
             .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings_search)
-                        .hint_text("Search settings")
-                        .desired_width(f32::INFINITY),
-                );
+                ui.horizontal(|ui| {
+                    let clear = !self.settings_search.is_empty();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings_search)
+                            .hint_text("Search settings")
+                            .desired_width(ui.available_width() - if clear { 40.0 } else { 0.0 }),
+                    );
+                    if clear
+                        && controls::small_icon_button(ui, Icon::Close, "Clear search").clicked()
+                    {
+                        self.settings_search.clear();
+                    }
+                });
             });
         let wanted = self.settings_search.trim().to_lowercase();
         egui::ScrollArea::vertical()
@@ -273,6 +491,7 @@ impl Desktop {
                             hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
                             current: p.worktree_sidebar_accent,
                         };
+                        let mut shown = false;
                         for (group, panes) in GROUPS {
                             let panes: Vec<Pane> = panes
                                 .iter()
@@ -321,10 +540,43 @@ impl Desktop {
                                 );
                                 if response.clicked() {
                                     self.settings_pane = *pane;
+                                    self.settings_target = None;
                                 }
                                 ui.add_space(4.0);
+                                // Orca's single settings the search finds, under their section.
+                                let found = pane.settings().iter().filter(|s| {
+                                    !wanted.is_empty() && s.to_lowercase().contains(&wanted)
+                                });
+                                for setting in found {
+                                    let (rect, response) =
+                                        controls::row(ui, 28.0, false, true, fill, setting);
+                                    controls::text(
+                                        ui,
+                                        pos2(rect.left() + 38.0, rect.center().y),
+                                        rect.width() - 46.0,
+                                        setting,
+                                        theme::sans(12.5),
+                                        p.muted_foreground,
+                                    );
+                                    if response.clicked() {
+                                        self.settings_pane = *pane;
+                                        self.settings_target = Some(((*setting).to_owned(), None));
+                                    }
+                                    ui.add_space(2.0);
+                                }
                             }
+                            shown = true;
                             ui.add_space(16.0);
+                        }
+                        if !shown {
+                            ui.label(
+                                RichText::new(format!(
+                                    "No settings match “{}”",
+                                    self.settings_search.trim()
+                                ))
+                                .size(13.0)
+                                .color(p.muted_foreground),
+                            );
                         }
                     });
             });
@@ -352,8 +604,12 @@ impl Desktop {
                         .size(12.5)
                         .weak(),
                 );
-                ui.checkbox(&mut self.settings.folder_per_project, "Folder per project")
-                    .on_hover_text("Create workspaces inside a repo-named subfolder.");
+                controls::switch_row(
+                    ui,
+                    &mut self.settings.folder_per_project,
+                    "Folder per project",
+                )
+                .on_hover_text("Create workspaces inside a repo-named subfolder.");
                 // Orca's Open in apps: which found editors the menus offer, and custom ones.
                 section(ui, "Open in apps");
                 for (name, _) in crate::sidebar::editors() {
@@ -472,7 +728,7 @@ impl Desktop {
                 };
                 ui.label(RichText::new(note).size(12.5).weak());
                 ui.add_space(8.0);
-                ui.checkbox(&mut self.settings.split_diff, "Show diffs side by side");
+                controls::switch_row(ui, &mut self.settings.split_diff, "Show diffs side by side");
             }
             Pane::Terminal => {
                 ui.horizontal(|ui| {
@@ -489,8 +745,8 @@ impl Desktop {
                         );
                     }
                 });
-                ui.checkbox(&mut self.settings.copy_on_select, "Copy on select");
-                ui.checkbox(&mut self.settings.cursor_blink, "Blinking cursor");
+                controls::switch_row(ui, &mut self.settings.copy_on_select, "Copy on select");
+                controls::switch_row(ui, &mut self.settings.cursor_blink, "Blinking cursor");
                 // Orca's typography: a font of the system by name, its weight and line height.
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Font family").size(14.0));
@@ -591,7 +847,8 @@ impl Desktop {
                 }
                 // Orca's terminal interaction.
                 section(ui, "Interaction");
-                ui.checkbox(
+                controls::switch_row(
+                    ui,
                     &mut self.settings.osc52_clipboard,
                     "Allow TUI clipboard writes (OSC 52)",
                 );
@@ -602,7 +859,11 @@ impl Desktop {
                     .size(12.5)
                     .weak(),
                 );
-                ui.checkbox(&mut self.settings.right_click_paste, "Right-click to paste");
+                controls::switch_row(
+                    ui,
+                    &mut self.settings.right_click_paste,
+                    "Right-click to paste",
+                );
                 ui.label(
                     RichText::new(
                         "Right-click pastes the clipboard into the terminal. Use Ctrl+right-click to open the context menu.",
@@ -624,7 +885,7 @@ impl Desktop {
                         .weak(),
                 );
                 if cfg!(target_os = "macos") {
-                    ui.checkbox(&mut self.settings.option_as_alt, "Option as Alt");
+                    controls::switch_row(ui, &mut self.settings.option_as_alt, "Option as Alt");
                     ui.label(
                         RichText::new(
                             "Controls whether the macOS Option key sends Alt/Esc sequences or composes characters.",
@@ -735,9 +996,9 @@ impl Desktop {
             }
             Pane::Appearance => self.appearance_settings(ui),
             Pane::Input => {
-                ui.checkbox(&mut self.settings.preview_tabs, "Preview tabs")
+                controls::switch_row(ui, &mut self.settings.preview_tabs, "Preview tabs")
                     .on_hover_text("Reuse a preview tab when browsing files");
-                ui.checkbox(&mut self.settings.autosave, "Autosave");
+                controls::switch_row(ui, &mut self.settings.autosave, "Autosave");
                 if self.settings.autosave {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Autosave delay").size(14.0));
@@ -748,9 +1009,9 @@ impl Desktop {
                     });
                 }
                 // Orca's saving options.
-                ui.checkbox(&mut self.settings.format_on_save, "Format on save")
+                controls::switch_row(ui, &mut self.settings.format_on_save, "Format on save")
                     .on_hover_text("Run the project's formatter when a file is saved by hand.");
-                ui.checkbox(&mut self.settings.final_newline, "Insert final newline");
+                controls::switch_row(ui, &mut self.settings.final_newline, "Insert final newline");
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("End of line").size(14.0));
                     for (value, name) in [("auto", "Auto"), ("lf", "LF"), ("crlf", "CRLF")] {
@@ -761,19 +1022,23 @@ impl Desktop {
                         );
                     }
                 });
-                ui.checkbox(&mut self.settings.word_wrap, "Wrap long lines");
+                controls::switch_row(ui, &mut self.settings.word_wrap, "Wrap long lines");
             }
             Pane::Notifications => {
-                ui.checkbox(&mut self.settings.notifications, "Enable notifications");
+                controls::switch_row(ui, &mut self.settings.notifications, "Enable notifications");
                 ui.label(
                     RichText::new("Shown while the window is in the background.")
                         .size(12.5)
                         .weak(),
                 );
                 ui.add_enabled_ui(self.settings.notifications, |ui| {
-                    ui.checkbox(&mut self.settings.notify_complete, "Agent task complete")
-                        .on_hover_text("A terminal that was at work goes quiet.");
-                    ui.checkbox(&mut self.settings.notify_bell, "Terminal bell")
+                    controls::switch_row(
+                        ui,
+                        &mut self.settings.notify_complete,
+                        "Agent task complete",
+                    )
+                    .on_hover_text("A terminal that was at work goes quiet.");
+                    controls::switch_row(ui, &mut self.settings.notify_bell, "Terminal bell")
                         .on_hover_text("A program rings the terminal bell.");
                 });
                 ui.add_space(8.0);
@@ -1264,14 +1529,14 @@ impl Desktop {
                 }
             }
         });
-        ui.checkbox(
+        controls::switch_row(
+            ui,
             &mut self.settings.show_app_name,
             "Show app name in the title bar",
         );
-        ui.checkbox(&mut self.settings.app_rail, "App rail")
-            .on_hover_text(
-                "Icon navigation at the window's left edge for workspaces, Tasks and Automations.",
-            );
+        controls::switch_row(ui, &mut self.settings.app_rail, "App rail").on_hover_text(
+            "Icon navigation at the window's left edge for workspaces, Tasks and Automations.",
+        );
         // Where Tasks and Automations show, in the rail or the sidebar: Orca's Hide from
         // sidebar and the rail's Customize turn these off.
         ui.horizontal(|ui| {
