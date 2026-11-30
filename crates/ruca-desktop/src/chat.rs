@@ -51,6 +51,8 @@ pub(super) struct Chat {
     before: Option<u64>,
     error: Option<String>,
     markdown: egui_commonmark::CommonMarkCache,
+    /// The finished turns whose steps are unfolded.
+    unfolded: std::collections::HashSet<u64>,
 }
 
 impl Default for Chat {
@@ -72,6 +74,7 @@ impl Default for Chat {
             before: None,
             error: None,
             markdown: Default::default(),
+            unfolded: Default::default(),
         }
     }
 }
@@ -394,6 +397,21 @@ impl Chat {
                                                 );
                                             });
                                     });
+                                    let running = t.state == "running" || t.state == "queued";
+                                    if !t.steps.is_empty() || t.finished_ms.is_some() {
+                                        let open = running || self.unfolded.contains(&t.number);
+                                        if worked(ui, t, open).clicked()
+                                            && !running
+                                            && !self.unfolded.remove(&t.number)
+                                        {
+                                            self.unfolded.insert(t.number);
+                                        }
+                                        if open {
+                                            for step in &t.steps {
+                                                step_line(ui, step);
+                                            }
+                                        }
+                                    }
                                     if !t.answer.is_empty() {
                                         // Agents answer in Markdown. Each turn gets its own
                                         // ids, or two code blocks would share one.
@@ -408,7 +426,7 @@ impl Chat {
                                     if let Some(e) = &t.error {
                                         ui.colored_label(p.destructive, e);
                                     }
-                                    if t.state == "running" || t.state == "queued" {
+                                    if running {
                                         ui.horizontal(|ui| {
                                             ui.add(egui::Spinner::new().size(12.0));
                                             ui.label(RichText::new(&t.state).size(12.0).weak());
@@ -475,6 +493,13 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_says_how_long_it_worked_as_orca_does() {
+        assert_eq!(span(4_400), "4s");
+        assert_eq!(span(72_000), "1m 12s");
+        assert_eq!(span(7_380_000), "2h 3m");
+    }
 
     #[test]
     fn a_conversation_is_offered_only_the_providers_that_are_installed() {
@@ -556,4 +581,97 @@ fn round_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> eg
         p.card,
     );
     response
+}
+
+/// Orca's "Worked for 1m 12s" line over a turn's steps, with the chevron that folds them.
+fn worked(ui: &mut egui::Ui, turn: &Turn, open: bool) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let text = match turn.finished_ms {
+        Some(end) => format!("Worked for {}", span(end.saturating_sub(turn.created_ms))),
+        None => "Working".to_owned(),
+    };
+    let galley = controls::truncated(
+        ui,
+        &text,
+        theme::sans(14.0),
+        p.muted_foreground,
+        f32::INFINITY,
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), galley.size().y + 10.0),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &text));
+    let ink = if response.hovered() {
+        p.foreground
+    } else {
+        p.muted_foreground
+    };
+    let top = rect.top() + 2.0;
+    let width = galley.size().x;
+    ui.painter()
+        .galley(egui::pos2(rect.left(), top), galley, ink);
+    let chevron = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_min_size(
+            egui::pos2(rect.left() + width + 4.0, top + 2.0),
+            egui::vec2(14.0, 14.0),
+        ),
+        chevron,
+        ink,
+    );
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, p.hairline());
+    response
+}
+
+/// One tool call: what was done, then to what, in code type.
+fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
+    let p = theme::palette(ui.ctx());
+    let icon = match step.action.as_str() {
+        "Ran" => Icon::Terminal,
+        "Searched" => Icon::Search,
+        "Fetched" => Icon::Globe,
+        _ => Icon::File,
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::hover());
+        icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0)),
+            icon,
+            p.muted_foreground,
+        );
+        ui.label(
+            RichText::new(&step.action)
+                .size(14.0)
+                .color(p.muted_foreground),
+        );
+        if !step.target.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&step.target)
+                        .font(theme::mono(13.0))
+                        .color(p.foreground),
+                )
+                .truncate(),
+            );
+        }
+    });
+}
+
+/// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
+fn span(ms: u64) -> String {
+    let seconds = ms / 1000;
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+    }
 }

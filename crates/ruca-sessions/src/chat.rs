@@ -21,6 +21,7 @@ pub mod webhooks;
 pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod schedule;
+pub mod steps;
 pub mod vault;
 pub mod vault_titles;
 use super::*;
@@ -107,6 +108,12 @@ pub struct Turn {
     pub answer: String,
     pub error: Option<String>,
     pub created_ms: u64,
+    /// The tool calls the provider reported, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<steps::Step>,
+    /// When the turn completed or failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<u64>,
 }
 enum Admission {
     Queued(Uuid, u32),
@@ -264,6 +271,21 @@ fn finish_image_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
     if !present {
         schema
             .execute_batch("ALTER TABLE turns ADD COLUMN image_ids TEXT NOT NULL DEFAULT '[]'")
+            .map_err(db_err)?;
+    }
+    let stepped: bool = schema
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('turns') WHERE name='steps')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if !stepped {
+        schema
+            .execute_batch(
+                "ALTER TABLE turns ADD COLUMN steps TEXT NOT NULL DEFAULT '[]';
+                 ALTER TABLE turns ADD COLUMN finished INTEGER;",
+            )
             .map_err(db_err)?;
     }
     finish_scheduler_schema(schema)
@@ -430,7 +452,7 @@ impl Chats {
     pub fn history(&self, id: Uuid, before: Option<u64>, limit: u16) -> io::Result<Vec<Turn>> {
         self.info(id)?;
         self.reconcile(id)?;
-        let mut q=self.db.prepare("SELECT number,session,state,prompt,answer,error,created,image_ids FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?").map_err(db_err)?;
+        let mut q=self.db.prepare("SELECT number,session,state,prompt,answer,error,created,image_ids,steps,finished FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?").map_err(db_err)?;
         let mut rows = q
             .query(params![
                 id.to_string(),
@@ -453,6 +475,8 @@ impl Chats {
                 answer: row.get(4).map_err(db_err)?,
                 error: row.get(5).map_err(db_err)?,
                 created_ms: row.get(6).map_err(db_err)?,
+                steps: serde_json::from_str(&row.get::<_, String>(8).map_err(db_err)?)?,
+                finished_ms: row.get(9).map_err(db_err)?,
             });
         }
         turns.reverse();
@@ -694,8 +718,8 @@ pub(super) fn run_turn_if_requested() -> bool {
                 chats
                     .db
                     .execute(
-                        "UPDATE turns SET state='completed' WHERE session=?",
-                        [sid.to_string()],
+                        "UPDATE turns SET state='completed',finished=? WHERE session=?",
+                        params![now(), sid.to_string()],
                     )
                     .map_err(db_err)?;
             }
@@ -703,8 +727,8 @@ pub(super) fn run_turn_if_requested() -> bool {
                 chats
                     .db
                     .execute(
-                        "UPDATE turns SET state='failed',error=? WHERE session=?",
-                        params![e.to_string(), sid.to_string()],
+                        "UPDATE turns SET state='failed',error=?,finished=? WHERE session=?",
+                        params![e.to_string(), now(), sid.to_string()],
                     )
                     .map_err(db_err)?;
             }
@@ -789,16 +813,10 @@ impl Chats {
             }
             Provider::Claude => {
                 cmd.arg("--print");
-                if image_ids.is_empty() {
-                    cmd.args(["--output-format", "json"]);
-                } else {
-                    cmd.args([
-                        "--input-format",
-                        "stream-json",
-                        "--output-format",
-                        "stream-json",
-                        "--verbose",
-                    ]);
+                // Streamed, so the tool calls arrive as steps; the answer is the result's.
+                cmd.args(["--output-format", "stream-json", "--verbose"]);
+                if !image_ids.is_empty() {
+                    cmd.args(["--input-format", "stream-json"]);
                 }
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
@@ -893,6 +911,7 @@ impl Chats {
         let mut last_update: Option<Instant> = None;
         let mut answer_dirty = false;
         let mut open_code = opencode::Parts::default();
+        let mut taken: Vec<steps::Step> = Vec::new();
         let store_answer = |answer: &str| {
             self.db
                 .execute(
@@ -900,6 +919,15 @@ impl Chats {
                     params![answer, sid.to_string()],
                 )
                 .map_err(db_err)
+        };
+        let store_steps = |taken: &[steps::Step]| -> io::Result<()> {
+            self.db
+                .execute(
+                    "UPDATE turns SET steps=? WHERE session=?",
+                    params![serde_json::to_string(taken)?, sid.to_string()],
+                )
+                .map_err(db_err)?;
+            Ok(())
         };
         let parsed = (|| -> io::Result<()> {
             let mut line = Vec::new();
@@ -919,6 +947,12 @@ impl Chats {
                     continue;
                 }
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
+                let found = steps::of(provider, &e);
+                if !found.is_empty() && taken.len() < steps::LIMIT {
+                    taken.extend(found);
+                    taken.truncate(steps::LIMIT);
+                    store_steps(&taken)?;
+                }
                 let ty = e["type"].as_str().unwrap_or("");
                 let (new_id, text) = match (provider, ty) {
                     (Provider::OpenCode, _) => {

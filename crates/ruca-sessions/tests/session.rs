@@ -376,15 +376,15 @@ fn reusable_bot_task_runs_in_workspace_with_claude_and_can_be_continued() {
 set -eu
 prompt=$(cat)
 tid=b5252e3e-5c3c-47a0-b154-142650a05e12
-[ "$1" = --print ] && [ "$2" = --output-format ] && [ "$3" = json ]
+[ "$1" = --print ] && [ "$2" = --output-format ] && [ "$3" = stream-json ] && [ "$4" = --verbose ]
 [ -f workspace-marker ]
-if [ "$#" = 3 ]; then
+if [ "$#" = 4 ]; then
  case "$prompt" in
   *'Your name is Test Bot.'*'Summarize the workspace.'*'Review "$HOME"; literally.'*) result=initial ;;
   *'Your name is Test Bot.'*'Summarize the workspace.'*'modified after scheduling'*) result=calendar ;;
   *) exit 42 ;;
  esac
-elif [ "$#" = 5 ] && [ "$4" = --resume ] && [ "$5" = "$tid" ]; then
+elif [ "$#" = 6 ] && [ "$5" = --resume ] && [ "$6" = "$tid" ]; then
  if [ "$prompt" = fail ]; then
   printf '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"provider diagnostic"}\n'
   exit 1
