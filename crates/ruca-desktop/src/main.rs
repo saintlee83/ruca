@@ -6180,7 +6180,7 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         let beta = harness.state().projects[1].clone();
         harness.state_mut().next = Some(Navigation::Open(beta.clone(), beta.path));
-        wait_for(&mut harness, "Type, then press Enter.");
+        wait_for(&mut harness, "Press Enter to search");
         assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
         assert!(harness.query_by_label_contains("needle in alpha").is_none());
         Ok(())

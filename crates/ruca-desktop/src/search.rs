@@ -7,6 +7,7 @@ use crate::theme;
 use crate::{Desktop, icons};
 use eframe::egui::{self, Frame, Margin, Rect, Ui, pos2, vec2};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Listing and searching stop here: a larger workspace is covered in part.
@@ -81,13 +82,82 @@ pub struct Hit {
     pub text: String,
 }
 
-/// The lines under `root` that hold `query`, ignoring ASCII case, and whether the search
+/// Orca's search options: Match Case, Match Whole Word, Use Regular Expression, and the
+/// files to include and to exclude, globs separated by commas.
+#[derive(Clone, Default)]
+pub struct Options {
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+    pub include: String,
+    pub exclude: String,
+}
+
+impl Options {
+    /// The pattern a line must match, or why the regular expression is no pattern.
+    fn pattern(&self, query: &str) -> Result<regex::Regex, String> {
+        let body = if self.regex {
+            query.to_owned()
+        } else {
+            regex::escape(query)
+        };
+        let body = if self.word {
+            format!(r"\b(?:{body})\b")
+        } else {
+            body
+        };
+        // Lines are matched one at a time, and a whole file first: ^ and $ are a line's ends.
+        regex::RegexBuilder::new(&body)
+            .case_insensitive(!self.case)
+            .multi_line(true)
+            .size_limit(1 << 20)
+            .build()
+            .map_err(|_| "Invalid regular expression".to_owned())
+    }
+}
+
+/// A comma-separated list of globs as patterns over a workspace path: `*` within a folder,
+/// `**` across folders, and a glob without a slash also matching a name anywhere.
+fn globs(list: &str) -> Vec<regex::Regex> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .filter_map(|glob| {
+            let mut body = String::new();
+            let mut chars = glob.trim_start_matches("./").chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '*' if chars.peek() == Some(&'*') => {
+                        chars.next();
+                        body.push_str(".*");
+                    }
+                    '*' => body.push_str("[^/]*"),
+                    '?' => body.push_str("[^/]"),
+                    c => body.push_str(&regex::escape(&c.to_string())),
+                }
+            }
+            // A folder named alone takes what is inside it.
+            let tail = if glob.contains('*') { "" } else { "(/.*)?" };
+            let anywhere = if glob.contains('/') { "^" } else { "(^|.*/)" };
+            regex::Regex::new(&format!("{anywhere}{body}{tail}$")).ok()
+        })
+        .collect()
+}
+
+/// The lines under `root` that match `query` as `options` say, and whether the search
 /// stopped at its limit. Binary files and files over 1 MiB are skipped.
 // shortcut: one thread reads every file on each search, search in parallel or keep an index when workspaces outgrow it.
-pub fn grep(root: &Path, query: &str) -> (Vec<Hit>, bool) {
-    let needle = query.to_ascii_lowercase();
+pub fn grep(root: &Path, query: &str, options: &Options) -> io::Result<(Vec<Hit>, bool)> {
+    let pattern = options.pattern(query).map_err(io::Error::other)?;
+    let (include, exclude) = (globs(&options.include), globs(&options.exclude));
     let mut hits = Vec::new();
     for path in walk(root).take(MAX_FILES) {
+        let shown = path.to_string_lossy();
+        if (!include.is_empty() && !include.iter().any(|g| g.is_match(&shown)))
+            || exclude.iter().any(|g| g.is_match(&shown))
+        {
+            continue;
+        }
         let full = root.join(&path);
         if fs::metadata(&full).map_or(true, |meta| meta.len() > MAX_FILE_BYTES) {
             continue;
@@ -96,15 +166,15 @@ pub fn grep(root: &Path, query: &str) -> (Vec<Hit>, bool) {
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
         };
-        if text.contains('\0') || !text.to_ascii_lowercase().contains(&needle) {
+        if text.contains('\0') || !pattern.is_match(text) {
             continue;
         }
         for (index, line) in text.lines().enumerate() {
-            if !line.to_ascii_lowercase().contains(&needle) {
+            if !pattern.is_match(line) {
                 continue;
             }
             if hits.len() == MAX_HITS {
-                return (hits, true);
+                return Ok((hits, true));
             }
             hits.push(Hit {
                 path: path.clone(),
@@ -113,7 +183,7 @@ pub fn grep(root: &Path, query: &str) -> (Vec<Hit>, bool) {
             });
         }
     }
-    (hits, false)
+    Ok((hits, false))
 }
 
 /// The Go to File palette while it is open.
@@ -209,6 +279,9 @@ impl FileList {
 #[derive(Default)]
 pub struct Search {
     query: String,
+    options: Options,
+    /// Orca's search details: the include and exclude fields shown.
+    details: bool,
     job: Option<Job<(PathBuf, Vec<Hit>, bool)>>,
     /// The workspace searched, what was found, and whether the search stopped early.
     result: Option<(PathBuf, Vec<Hit>, bool)>,
@@ -310,11 +383,53 @@ impl Desktop {
                 bottom: 4,
             })
             .show(ui, |ui| {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut search.query)
-                        .hint_text("Search files")
-                        .desired_width(f32::INFINITY),
-                );
+                // Orca's query row: the field, its three toggles and the search details.
+                let field = ui
+                    .horizontal(|ui| {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut search.query)
+                                .hint_text("Search files")
+                                .desired_width(ui.available_width() - 108.0),
+                        );
+                        let options = &mut search.options;
+                        for (on, short, name) in [
+                            (&mut options.case, "Aa", "Match Case"),
+                            (&mut options.word, "ab", "Match Whole Word"),
+                            (&mut options.regex, ".*", "Use Regular Expression"),
+                        ] {
+                            ui.toggle_value(on, egui::RichText::new(short).monospace())
+                                .on_hover_text(name);
+                        }
+                        ui.toggle_value(&mut search.details, "⋯")
+                            .on_hover_text("Toggle search details");
+                        field
+                    })
+                    .inner;
+                if search.details {
+                    let active = [&search.options.include, &search.options.exclude]
+                        .iter()
+                        .filter(|g| !g.trim().is_empty())
+                        .count();
+                    if active > 0 {
+                        ui.label(
+                            egui::RichText::new(format!("{active} active"))
+                                .size(11.0)
+                                .weak(),
+                        );
+                    }
+                    ui.label(egui::RichText::new("files to include").size(12.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut search.options.include)
+                            .hint_text("e.g. *.ts, src/**")
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.label(egui::RichText::new("files to exclude").size(12.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut search.options.exclude)
+                            .hint_text("e.g. *.min.js, dist/**")
+                            .desired_width(f32::INFINITY),
+                    );
+                }
                 if std::mem::take(&mut search.focus) {
                     field.request_focus();
                 }
@@ -324,8 +439,9 @@ impl Desktop {
                     && !query.is_empty()
                 {
                     let (root, query) = (workspace.clone(), query.to_owned());
+                    let options = search.options.clone();
                     search.job = Some(Job::start(ui.ctx(), move || {
-                        let (hits, partial) = grep(&root, &query);
+                        let (hits, partial) = grep(&root, &query, &options)?;
                         Ok((root, hits, partial))
                     }));
                     field.request_focus();
@@ -354,7 +470,12 @@ impl Desktop {
                 ui.add_space(8.0);
                 ui.vertical_centered(|ui| ui.spinner());
             } else {
-                controls::empty_state(ui, "Type, then press Enter.");
+                let said = if search.query.trim().is_empty() {
+                    "Type to search in files"
+                } else {
+                    "Press Enter to search"
+                };
+                controls::empty_state(ui, said);
             }
             return;
         };
@@ -368,9 +489,9 @@ impl Desktop {
         }
         let files = rows.iter().filter(|(_, header)| *header).count();
         let summary = match (hits.len(), partial) {
-            (0, _) => "No results.".to_owned(),
+            (0, _) => "No results. Try another search or adjust your filters.".to_owned(),
             (count, false) => format!("{count} results in {files} files"),
-            (count, true) => format!("The first {count} results, in {files} files"),
+            (count, true) => format!("{count} results in {files} files (results truncated)"),
         };
         Frame::new()
             .inner_margin(Margin::symmetric(12, 4))
@@ -518,7 +639,7 @@ mod tests {
         );
         assert!(matches(&listed, "zzz", 9).is_empty());
 
-        let (mut hits, partial) = grep(root.path(), "NEEDLE");
+        let (mut hits, partial) = grep(root.path(), "NEEDLE", &Options::default())?;
         hits.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
         let found: Vec<_> = hits
             .iter()
@@ -533,6 +654,42 @@ mod tests {
             ]
         );
         assert!(!partial);
+
+        // Orca's options: case, whole words, a regular expression, and globs.
+        let count = |query: &str, options: Options| -> io::Result<usize> {
+            Ok(grep(root.path(), query, &options)?.0.len())
+        };
+        let case = Options {
+            case: true,
+            ..Default::default()
+        };
+        assert_eq!(count("Needle", case)?, 1);
+        let word = Options {
+            word: true,
+            ..Default::default()
+        };
+        assert_eq!(count("need", word)?, 0);
+        let regex = Options {
+            regex: true,
+            ..Default::default()
+        };
+        assert_eq!(count("^needle$", regex.clone())?, 1);
+        assert!(grep(root.path(), "(", &regex).is_err());
+        let include = Options {
+            include: "src/deep/**".into(),
+            ..Default::default()
+        };
+        assert_eq!(count("needle", include)?, 2);
+        let exclude = Options {
+            exclude: "deep".into(),
+            ..Default::default()
+        };
+        assert_eq!(count("needle", exclude)?, 1);
+        let named = Options {
+            include: "*.rs".into(),
+            ..Default::default()
+        };
+        assert_eq!(count("needle", named)?, 3);
         Ok(())
     }
 }
