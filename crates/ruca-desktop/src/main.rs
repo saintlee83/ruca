@@ -4575,8 +4575,9 @@ mod tests {
                 if harness.query_by_label(&format!("Ln {line}")).is_some()
                     && let Some(answer) = harness.state().blame.answer.clone()
                 {
-                    harness.get_by_label(&answer);
-                    return answer;
+                    let said = answer.line(blame::now());
+                    harness.get_by_label(&said);
+                    return said;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
@@ -4585,9 +4586,8 @@ mod tests {
 
         harness.state_mut().next = Some(Navigation::File("readme".into()));
         harness.run_steps(3);
-        let committed = shown(&mut harness, 1);
-        assert!(committed.starts_with("t, 20"), "{committed}");
-        assert_eq!(shown(&mut harness, 2), "Not committed yet");
+        assert_eq!(shown(&mut harness, 1), "t, just now");
+        assert_eq!(shown(&mut harness, 2), "Uncommitted changes");
         Ok(())
     }
 

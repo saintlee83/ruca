@@ -103,7 +103,8 @@ impl Desktop {
                         ui.add_space(10.0);
                     }
                     if let Some(blame) = &self.blame.answer {
-                        ui.add(quiet(blame.clone()));
+                        ui.add(quiet(blame.line(crate::blame::now())))
+                            .on_hover_ui(|ui| crate::blame::card(ui, blame));
                         ui.add_space(10.0);
                     }
                     if self

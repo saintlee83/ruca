@@ -79,6 +79,8 @@ pub struct Settings {
     pub editor_font_family: String,
     /// Orca's Diff word wrap.
     pub diff_word_wrap: bool,
+    /// Orca's Inline git blame: who last changed the cursor line, at its end.
+    pub inline_blame: bool,
     pub final_newline: bool,
     pub line_endings: String,
     /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
@@ -290,6 +292,7 @@ impl Default for Settings {
             format_on_save: true,
             editor_font_family: String::new(),
             diff_word_wrap: false,
+            inline_blame: false,
             final_newline: false,
             line_endings: "auto".to_owned(),
             keep_awake: "off".to_owned(),

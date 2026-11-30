@@ -50,6 +50,12 @@ pub enum GitInspect<'a> {
         path: &'a Path,
         lines: Option<(u32, u32)>,
     },
+    /// One line's blame in Git's porcelain form: the commit, its author, mail, time and zone,
+    /// and its summary.
+    BlameLine {
+        path: &'a Path,
+        line: u32,
+    },
 }
 
 pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::Changes> {
@@ -98,6 +104,14 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
             ])
             .arg(format!("{commit}^{{commit}}"));
             path
+        }
+        GitInspect::BlameLine { path, line } => {
+            if line == 0 {
+                return Err(invalid("Blame requires a positive line"));
+            }
+            cmd.args(["blame", "--no-textconv", "--porcelain", "-L"])
+                .arg(format!("{line},{line}"));
+            Some(path)
         }
         GitInspect::Blame { path, lines } => {
             cmd.args(["blame", "--no-textconv", "-l", "--date=iso-strict"]);

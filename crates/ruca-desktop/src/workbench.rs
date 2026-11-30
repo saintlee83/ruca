@@ -2543,6 +2543,18 @@ impl Desktop {
             job.wrap.max_width = wrap_width;
             ui.fonts(|fonts| fonts.layout_job(job))
         };
+        // Orca's inline blame of the cursor line, once it has been read.
+        let inline = self
+            .blame
+            .of_file(&doc.path)
+            .filter(|_| self.settings.inline_blame && !doc.dirty())
+            .map(|(line, blame)| {
+                (
+                    line as usize,
+                    blame.line(crate::blame::now()),
+                    blame.clone(),
+                )
+            });
         let cursor = egui::ScrollArea::both()
             .id_salt((&self.workspace, &doc.path))
             .auto_shrink([false, false])
@@ -2631,6 +2643,22 @@ impl Desktop {
                                 ));
                             }
                         }
+                    }
+                    let last = row.ends_with_newline
+                        || std::ptr::eq(row, output.galley.rows.last().unwrap_or(row));
+                    if let Some((at, said, blame)) = &inline
+                        && *at == line
+                        && last
+                    {
+                        let shown = ui.painter().text(
+                            pos2(rect.right() + 24.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            said,
+                            font.clone(),
+                            p.muted_foreground.gamma_multiply(0.8),
+                        );
+                        ui.interact(shown, ui.id().with("inline-blame"), egui::Sense::hover())
+                            .on_hover_ui(|ui| crate::blame::card(ui, blame));
                     }
                     start += count;
                     numbered = row.ends_with_newline;

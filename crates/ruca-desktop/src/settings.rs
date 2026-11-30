@@ -196,6 +196,7 @@ impl Pane {
                 "End of line",
                 "Editor font family",
                 "Editor word wrap",
+                "Inline git blame",
                 "Default diff view",
                 "Diff word wrap",
             ],
@@ -1457,6 +1458,11 @@ impl Desktop {
                 quiet(
                     ui,
                     "Wrap long lines in file editors instead of requiring horizontal scrolling.",
+                );
+                controls::switch_row(ui, &mut self.settings.inline_blame, "Inline git blame");
+                quiet(
+                    ui,
+                    "Show who last changed the cursor line, and when, at the end of the line.",
                 );
                 // Orca's Diffs.
                 section(ui, "Diffs");
