@@ -1950,6 +1950,22 @@ impl Desktop {
                 if controls::small_icon_button(ui, icon, label).clicked() {
                     self.collapse_projects();
                 }
+                // Orca's Activity bell: the agents of every workspace in the list's place,
+                // with a dot while some hold something unread.
+                let unread = self.unread_threads();
+                let tip = if unread > 0 {
+                    format!("{unread} unread")
+                } else {
+                    "Activity".to_owned()
+                };
+                let bell = controls::small_icon_button_tip(ui, Icon::Bell, "Activity", &tip);
+                if unread > 0 {
+                    let dot = bell.rect.right_top() + egui::vec2(-4.0, 4.0);
+                    ui.painter().circle_filled(dot, 3.0, p.unread);
+                }
+                if bell.clicked() {
+                    self.activity_view = !self.activity_view;
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(8.0);
                     ui.add(
@@ -1973,6 +1989,10 @@ impl Desktop {
                         .selectable(false),
                 );
             });
+        }
+        if self.activity_view {
+            self.activity_list(ui);
+            return;
         }
         let mut list = egui::ScrollArea::vertical()
             .id_salt("workspace-list")

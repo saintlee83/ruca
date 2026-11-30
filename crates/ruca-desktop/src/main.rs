@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod activity;
 mod agent_list;
 mod agent_marks;
 mod automations;
@@ -800,6 +801,11 @@ struct Desktop {
     /// Due automations being started, and when that was last asked.
     dispatching: Option<job::Job<()>>,
     dispatched_at: Option<std::time::Instant>,
+    /// Orca's Activity in the sidebar's place for the projects, how it groups the threads,
+    /// and whether it shows only the unread ones.
+    activity_view: bool,
+    activity_group: activity::Group,
+    activity_unread_only: bool,
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
     creation: Option<Creation>,
@@ -963,6 +969,9 @@ impl Desktop {
             quick_edit: None,
             git_warning_dismissed: false,
             agent_list: Default::default(),
+            activity_view: false,
+            activity_group: Default::default(),
+            activity_unread_only: false,
             agent_search: String::new(),
             agent_hits: None,
             agent_more: None,
@@ -3802,6 +3811,23 @@ mod tests {
             app.chat_panes[&workspace].composer(),
             "notes:1\n```\nlocal-only\n```"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_activity_bell_swaps_the_projects_for_the_agents() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness.get_by_label("Activity").click();
+        harness.run_steps(2);
+        harness.get_by_label("No activity yet.");
+        assert!(
+            harness.query_by_label("Expand all projects").is_some()
+                || harness.query_by_label("Collapse all projects").is_some()
+        );
+        harness.get_all_by_label("Activity").next().unwrap().click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("No activity yet.").is_none());
         Ok(())
     }
 

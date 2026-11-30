@@ -395,6 +395,13 @@ impl Tabs {
             _ => None,
         })
     }
+
+    pub fn terminals_mut(&mut self) -> impl Iterator<Item = &mut Split<Terminal>> {
+        self.list.iter_mut().filter_map(|tab| match tab {
+            Tab::Terminal(split) => Some(split),
+            _ => None,
+        })
+    }
 }
 
 #[cfg(test)]
