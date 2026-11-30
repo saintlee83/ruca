@@ -750,6 +750,8 @@ impl Desktop {
         // The pinned tabs that came back, which stay at the strip's start.
         let mut pinned = 0;
         let colors = saved.colors.clone();
+        let (saved_group, saved_group_down, saved_group_before) =
+            (saved.group.clone(), saved.group_down, saved.group_before);
         for (index, tab) in saved.tabs.into_iter().enumerate() {
             if index == saved.front {
                 front = list.len();
@@ -831,6 +833,15 @@ impl Desktop {
         strip.side = side;
         strip.pinned = pinned;
         strip.colors = colors;
+        if !saved_group.is_empty() {
+            strip.group = Some(tabs::Group {
+                members: saved_group,
+                shown: None,
+                down: saved_group_down,
+                before: saved_group_before,
+            });
+            strip.settle_groups();
+        }
         self.benches.insert(workspace.to_owned(), strip);
         Ok(())
     }
@@ -848,6 +859,13 @@ impl Desktop {
             let Some(key) = path.to_str() else { continue };
             let mut saved = SavedTabs {
                 colors: tabs.colors.clone(),
+                group: tabs
+                    .group
+                    .as_ref()
+                    .map(|g| g.members.clone())
+                    .unwrap_or_default(),
+                group_down: tabs.group.as_ref().is_some_and(|g| g.down),
+                group_before: tabs.group.as_ref().is_some_and(|g| g.before),
                 ..Default::default()
             };
             for (index, tab) in tabs.list.iter().enumerate() {
@@ -4132,6 +4150,36 @@ mod tests {
         harness.get_by_label("Command").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");
+        Ok(())
+    }
+
+    #[test]
+    fn a_tab_moved_to_a_split_gets_a_group_and_strip_of_its_own() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let workspace = harness.state().workspace.clone().unwrap();
+        harness.get_by_label("Browser").click_secondary();
+        harness.run_steps(2);
+        // A submenu's label ends with its arrow.
+        harness.get_by_label_contains("Move Tab to Split").click();
+        harness.run_steps(2);
+        harness.get_by_label("Right").click();
+        harness.run_steps(3);
+        let tabs = &harness.state().benches[&workspace];
+        let browser = tabs
+            .list
+            .iter()
+            .position(|t| matches!(t, Tab::Browser))
+            .unwrap();
+        assert!(tabs.in_group(browser));
+        assert_eq!(tabs.group_fronts().map(|(_, second)| second), Some(browser));
+        // The tab is in the second strip alone; Close split pane puts it back.
+        harness.get_by_label("Browser").click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Close split pane").click();
+        harness.run_steps(2);
+        assert!(harness.state().benches[&workspace].group.is_none());
         Ok(())
     }
 

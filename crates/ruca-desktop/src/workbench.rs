@@ -557,6 +557,7 @@ impl Desktop {
             self.switcher = None;
             return;
         };
+        tabs.settle_groups();
         tabs.seen();
         let Some(marked) = self.switcher else {
             return;
@@ -1427,7 +1428,7 @@ impl Desktop {
                         ui.allocate_ui_with_layout(
                             vec2(ui.available_width(), HEADER_HEIGHT),
                             Layout::left_to_right(Align::Min),
-                            |ui| self.tab_buttons(ui),
+                            |ui| self.tab_buttons(ui, false),
                         );
                     });
                 // A pane dropped on the strip gets a tab of its own.
@@ -1448,7 +1449,9 @@ impl Desktop {
         });
     }
 
-    fn tab_buttons(&mut self, ui: &mut Ui) {
+    /// The tabs of one group: the first, whose strip is the title bar's, or the second, whose
+    /// strip heads its half of a split workbench.
+    fn tab_buttons(&mut self, ui: &mut Ui, second: bool) {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
@@ -1477,7 +1480,17 @@ impl Desktop {
         let mut renaming_file: Option<(PathBuf, String)> = None;
         let mut markdown_preview: Option<(usize, PathBuf)> = None;
         let mut recolor: Option<(String, Option<String>)> = None;
+        // A tab to move into or out of the second group: where, by down and before.
+        let mut to_group: Option<(usize, bool, bool, bool)> = None;
+        let mut close_group = false;
+        let fronts = tabs.group_fronts();
+        // The places of the tabs this strip shows, in its order.
+        let mut visible = vec![];
         for (i, tab) in tabs.list.iter().enumerate() {
+            if tabs.in_group(i) != second {
+                continue;
+            }
+            visible.push(i);
             let title = tab.title();
             let (icon, close_hint) = match tab {
                 Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
@@ -1533,7 +1546,10 @@ impl Desktop {
                     },
                     working,
                     unseen,
-                    active: i == tabs.front || tabs.beside() == Some(i),
+                    active: match fronts {
+                        Some((first, other)) => i == first || i == other,
+                        None => i == tabs.front || tabs.beside() == Some(i),
+                    },
                     close: Some(close_hint),
                     dirty: file.is_some_and(|path| {
                         self.explorer.as_ref().is_some_and(|e| {
@@ -1568,9 +1584,10 @@ impl Desktop {
                 };
                 // Orca's order: the split, pin, close, the title, then this app's own moves.
                 if matches!(tab, Tab::Terminal(_)) {
+                    ui.label(RichText::new("Split terminal").size(11.0).weak());
                     for (label, command, down) in [
-                        ("Split Right", Command::SplitRight, false),
-                        ("Split Down", Command::SplitDown, true),
+                        ("Split terminal right", Command::SplitRight, false),
+                        ("Split terminal down", Command::SplitDown, true),
                     ] {
                         let item = egui::Button::new(label).shortcut_text(keys(command));
                         if ui.add(item).clicked() {
@@ -1580,6 +1597,25 @@ impl Desktop {
                     }
                     ui.separator();
                 }
+                // Orca's Move Tab to Split: the tab to the other half of a split workbench.
+                ui.menu_button("Move Tab to Split", |ui| {
+                    for (label, down, before) in [
+                        ("Right", false, false),
+                        ("Left", false, true),
+                        ("Down", true, false),
+                        ("Up", true, true),
+                    ] {
+                        if ui.button(label).clicked() {
+                            to_group = Some((i, !second, down, before));
+                            ui.close();
+                        }
+                    }
+                });
+                if tabs.group.is_some() && ui.button("Close split pane").clicked() {
+                    close_group = true;
+                    ui.close();
+                }
+                ui.separator();
                 let pinned = i < tabs.pinned;
                 if ui
                     .button(if pinned { "Unpin Tab" } else { "Pin Tab" })
@@ -1739,53 +1775,67 @@ impl Desktop {
             });
         }
         // A dragged tab lands where the pointer is; a line shows the place while it moves.
+        // Places in this strip, then the tabs at them.
         let target = dragged.and_then(|from| {
             let pointer = ui.ctx().pointer_latest_pos()?;
-            let to = rects
+            let from_at = visible.iter().position(|i| *i == from)?;
+            let to_at = rects
                 .iter()
-                .position(|rect| pointer.x < rect.right())
-                .unwrap_or(count - 1);
-            (to != from).then_some((from, to))
+                .position(|rect: &Rect| pointer.x < rect.right())
+                .unwrap_or(rects.len().saturating_sub(1));
+            (to_at != from_at).then_some((from_at, to_at))
         });
-        if let Some((from, to)) = target
+        if let Some((from_at, to_at)) = target
             && !dropped
         {
-            let x = if to < from {
-                rects[to].left()
+            let x = if to_at < from_at {
+                rects[to_at].left()
             } else {
-                rects[to].right()
+                rects[to_at].right()
             };
             ui.painter()
-                .vline(x, rects[to].y_range(), (2.0, p.foreground));
+                .vline(x, rects[to_at].y_range(), (2.0, p.foreground));
         }
+        let target = target.map(|(from_at, to_at)| (visible[from_at], visible[to_at]));
 
-        let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
-        let mut button = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-        );
-        let new_tab = controls::icon_button(&mut button, Icon::Plus, "New tab");
-        // Customize works inside the menu; its other items close it themselves.
-        let menu = egui::Popup::menu(&new_tab)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| self.new_tab_menu(ui, &workspace));
-        if menu.is_none() {
-            self.plus_query.clear();
+        // The + menu and the Command button belong to the first strip.
+        if !second {
+            let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
+            let mut button = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            let new_tab = controls::icon_button(&mut button, Icon::Plus, "New tab");
+            // Customize works inside the menu; its other items close it themselves.
+            let menu = egui::Popup::menu(&new_tab)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.new_tab_menu(ui, &workspace));
+            if menu.is_none() {
+                self.plus_query.clear();
+            }
+            // Orca's Command button: the quick commands, run in the front terminal.
+            let (rect, _) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::hover());
+            let mut button = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            let commands = controls::icon_button(&mut button, Icon::Play, "Command");
+            egui::Popup::menu(&commands)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.quick_commands_menu(ui, &workspace));
         }
-        // Orca's Command button: the quick commands, run in the front terminal.
-        let (rect, _) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::hover());
-        let mut button = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-        );
-        let commands = controls::icon_button(&mut button, Icon::Play, "Command");
-        egui::Popup::menu(&commands)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| self.quick_commands_menu(ui, &workspace));
         self.revealed = Some(shown);
 
+        if let Some((index, into_second, down, before)) = to_group
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            tabs.move_to_group(index, into_second, down, before);
+        }
+        if close_group && let Some(tabs) = self.benches.get_mut(&workspace) {
+            tabs.group = None;
+        }
         if let Some(index) = select
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
@@ -1868,6 +1918,16 @@ impl Desktop {
             return;
         };
         let shown = self.benches.get(&path);
+        // Orca's split workbench: the second group, with a strip of its own, on its side.
+        let split = shown.and_then(|tabs| {
+            let (first, second) = tabs.group_fronts()?;
+            let group = tabs.group.as_ref()?;
+            Some((first, second, group.down, group.before))
+        });
+        if let Some((first, second, down, before)) = split {
+            self.split_contents(ui, path, first, second, down, before);
+            return;
+        }
         let (front, beside) = shown.map_or((0, None), |tabs| (tabs.front, tabs.beside()));
         let Some(beside) = beside else {
             self.tab_contents(ui, path, front);
@@ -1893,6 +1953,103 @@ impl Desktop {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| self.tab_contents(ui, path, front));
+    }
+
+    /// The workbench split in two groups: the second, below or beside, before or after the
+    /// first, heads its half with its own strip. A press in a half gives its group the keyboard.
+    fn split_contents(
+        &mut self,
+        ui: &mut Ui,
+        path: PathBuf,
+        first: usize,
+        second: usize,
+        down: bool,
+        before: bool,
+    ) {
+        let p = theme::palette(ui.ctx());
+        let pressed = ui.input(|i| {
+            i.pointer
+                .any_pressed()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        let id = egui::Id::new("tab-group");
+        let mut second_half = |ui: &mut Ui| {
+            let rect = ui.max_rect();
+            egui::TopBottomPanel::top("tab-group-strip")
+                .frame(controls::surface(p.tab_inactive))
+                .exact_height(HEADER_HEIGHT)
+                .show_inside(ui, |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("tab-group-tabs")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), HEADER_HEIGHT),
+                                Layout::left_to_right(Align::Min),
+                                |ui| self.tab_buttons(ui, true),
+                            );
+                        });
+                });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show_inside(ui, |ui| self.tab_contents(ui, path.clone(), second));
+            rect
+        };
+        let other = if down {
+            let space = ui.available_height();
+            let panel = if before {
+                egui::TopBottomPanel::top(id)
+            } else {
+                egui::TopBottomPanel::bottom(id)
+            };
+            panel
+                .frame(egui::Frame::NONE)
+                .resizable(true)
+                .default_height(space / 2.0)
+                .height_range(120.0..=(space - 120.0).max(120.0))
+                .show_inside(ui, &mut second_half)
+                .inner
+        } else {
+            let space = ui.available_width();
+            let panel = if before {
+                egui::SidePanel::left(id)
+            } else {
+                egui::SidePanel::right(id)
+            };
+            panel
+                .frame(egui::Frame::NONE)
+                .resizable(true)
+                .default_width(space / 2.0)
+                .width_range(200.0..=(space - 200.0).max(200.0))
+                .show_inside(ui, &mut second_half)
+                .inner
+        };
+        let main = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show_inside(ui, |ui| {
+                let rect = ui.max_rect();
+                self.tab_contents(ui, path.clone(), first);
+                rect
+            })
+            .inner;
+        // The half pressed in has the keyboard: its tab comes to the front.
+        let wanted = pressed.and_then(|at| {
+            if other.contains(at) {
+                Some(second)
+            } else if main.contains(at) {
+                Some(first)
+            } else {
+                None
+            }
+        });
+        if let Some(index) = wanted
+            && let Some(tabs) = self.benches.get_mut(&path)
+            && tabs.front != index
+        {
+            tabs.focus(index);
+        }
     }
 
     /// Draws the tab at `index` of the workspace's strip.

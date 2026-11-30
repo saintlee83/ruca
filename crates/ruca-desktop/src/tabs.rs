@@ -87,6 +87,19 @@ pub struct Tabs {
     recency: Vec<String>,
     /// Orca's Tab Color, `#rrggbb` by who the tab is.
     pub colors: std::collections::BTreeMap<String, String>,
+    /// Orca's second tab group, when the workbench is split in two.
+    pub group: Option<Group>,
+}
+
+/// The second of two tab groups, by who its tabs are, so that moves and closes keep it.
+#[derive(Clone, Default)]
+pub struct Group {
+    pub members: Vec<String>,
+    /// The tab the group without the keyboard shows.
+    pub shown: Option<String>,
+    /// Where it sits: below rather than beside, and before the first group rather than after.
+    pub down: bool,
+    pub before: bool,
 }
 
 impl Tabs {
@@ -100,6 +113,66 @@ impl Tabs {
 
     pub fn front(&self) -> Option<&Tab> {
         self.list.get(self.front)
+    }
+
+    /// Whether the tab at `index` is in the second group.
+    pub fn in_group(&self, index: usize) -> bool {
+        let Some(group) = &self.group else {
+            return false;
+        };
+        self.list
+            .get(index)
+            .is_some_and(|tab| group.members.contains(&tab.key()))
+    }
+
+    /// The tab each group shows, the first group's then the second's; the front tab is the
+    /// one of the group with the keyboard. `None` while the workbench is not split.
+    pub fn group_fronts(&self) -> Option<(usize, usize)> {
+        let group = self.group.as_ref()?;
+        let second = self.in_group(self.front);
+        let shown = group
+            .shown
+            .as_ref()
+            .and_then(|key| self.list.iter().position(|tab| &tab.key() == key))
+            .filter(|at| self.in_group(*at) != second)
+            .or_else(|| (0..self.list.len()).find(|at| self.in_group(*at) != second))?;
+        Some(if second {
+            (shown, self.front)
+        } else {
+            (self.front, shown)
+        })
+    }
+
+    /// Orca's Move Tab to Split: the tab goes to the second group, made on that side when
+    /// there is none, or back to the first.
+    pub fn move_to_group(&mut self, index: usize, second: bool, down: bool, before: bool) {
+        let Some(key) = self.list.get(index).map(Tab::key) else {
+            return;
+        };
+        let group = self.group.get_or_insert_with(|| Group {
+            down,
+            before,
+            ..Default::default()
+        });
+        group.members.retain(|k| *k != key);
+        if second {
+            group.members.push(key);
+        }
+        self.focus(index);
+        self.settle_groups();
+    }
+
+    /// Ends the split when a group has no tab left, and forgets tabs that closed.
+    pub fn settle_groups(&mut self) {
+        let keys: Vec<String> = self.list.iter().map(Tab::key).collect();
+        let Some(group) = &mut self.group else {
+            return;
+        };
+        group.members.retain(|k| keys.contains(k));
+        let second = keys.iter().filter(|k| group.members.contains(k)).count();
+        if second == 0 || second == keys.len() {
+            self.group = None;
+        }
     }
 
     /// Notes the front tab as the most recent; called each frame, so any way of changing
@@ -133,6 +206,16 @@ impl Tabs {
     /// Brings a tab to the front and remembers the one it replaces. A tab that was shown
     /// beside the front one leaves the side for the front.
     pub fn focus(&mut self, index: usize) {
+        // Into the other group: the group left keeps showing the tab it had.
+        if index != self.front
+            && index < self.list.len()
+            && self.group.is_some()
+            && self.in_group(index) != self.in_group(self.front)
+            && let Some(key) = self.list.get(self.front).map(Tab::key)
+            && let Some(group) = &mut self.group
+        {
+            group.shown = Some(key);
+        }
         if index != self.front && index < self.list.len() {
             self.previous = Some(self.front);
             self.front = index;
@@ -373,6 +456,23 @@ mod tests {
         assert_eq!(strip(&tabs), "[b]");
         tabs.retain(|t| !matches!(t, Tab::File(_)));
         assert_eq!((strip(&tabs), tabs.front), (String::new(), 0));
+    }
+
+    #[test]
+    fn a_second_group_keeps_its_tab_while_the_first_has_the_keyboard() {
+        let mut tabs = Tabs::new(vec![file("a"), file("b"), file("c")], 0);
+        assert_eq!(tabs.group_fronts(), None);
+        // b moves to a group of its own and takes the keyboard; a stays in view on the left.
+        tabs.move_to_group(1, true, false, false);
+        assert_eq!(tabs.group_fronts(), Some((0, 1)));
+        tabs.focus(2);
+        assert_eq!(tabs.group_fronts(), Some((2, 1)));
+        tabs.focus(1);
+        assert_eq!(tabs.group_fronts(), Some((2, 1)));
+        // Its last tab gone, the split ends.
+        tabs.close(1);
+        tabs.settle_groups();
+        assert!(tabs.group.is_none());
     }
 
     #[test]

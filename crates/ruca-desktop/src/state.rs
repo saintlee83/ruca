@@ -281,6 +281,13 @@ pub struct SavedTabs {
     /// Orca's Tab Color, by who each tab is.
     #[serde(default)]
     pub colors: BTreeMap<String, String>,
+    /// The second tab group of a split workbench: its tabs by who they are, and its side.
+    #[serde(default)]
+    pub group: Vec<String>,
+    #[serde(default)]
+    pub group_down: bool,
+    #[serde(default)]
+    pub group_before: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -359,6 +366,9 @@ mod tests {
                     side: Some(0),
                     pinned: 1,
                     colors: BTreeMap::from([(pane.to_string(), "#3b82f6".to_owned())]),
+                    group: vec!["file:src/한글.rs".to_owned()],
+                    group_down: true,
+                    group_before: false,
                 },
             )]),
             pane_names: BTreeMap::from([(pane, "server".to_owned())]),
