@@ -65,6 +65,7 @@ icons! {
     Book = "BookOpen",
     Check = "Check",
     CircleCheck = "CircleCheck",
+    Square = "Square",
     Skills = "Sparkles",
 }
 

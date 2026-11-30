@@ -1,4 +1,5 @@
 use crate::controls;
+use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText};
@@ -290,10 +291,15 @@ impl Chat {
                         });
                     }
                     Frame::new()
-                        .fill(p.wash(0.04))
-                        .stroke((1.0, p.wash(0.1)))
+                        .fill(p.card)
+                        .stroke((1.0, p.border))
                         .corner_radius(12)
-                        .inner_margin(Margin::symmetric(10, 8))
+                        .inner_margin(Margin {
+                            left: 14,
+                            right: 10,
+                            top: 12,
+                            bottom: 8,
+                        })
                         .show(ui, |ui| {
                             let ready = editable && !self.prompt.trim().is_empty();
                             // Enter stays a line break, so text being composed is never sent.
@@ -304,26 +310,39 @@ impl Chat {
                             ui.add_enabled(
                                 editable,
                                 egui::TextEdit::multiline(&mut self.prompt)
-                                    .hint_text("Message")
+                                    .hint_text("Ask anything, @ to mention files, / for commands")
+                                    .font(theme::sans(14.0))
                                     .frame(false)
                                     .desired_rows(2)
                                     .desired_width(f32::INFINITY),
                             );
                             ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), 28.0),
+                                egui::vec2(ui.available_width(), 32.0),
                                 Layout::right_to_left(Align::Center),
                                 |ui| {
-                                    let label = if queues { "Queue" } else { "Send" };
-                                    send |= controls::primary_button(ui, ready, label)
-                                        .on_hover_text("Command+Enter")
-                                        .clicked();
-                                    if active
-                                        && controls::ghost_button(ui, true, "Stop turn").clicked()
-                                        && let Some(id) = self.current
-                                        && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
-                                    {
-                                        self.error = Some(e.to_string());
+                                    // Orca's round send button; while a turn runs with nothing
+                                    // written it stops the turn, and what is written queues.
+                                    if active && self.prompt.trim().is_empty() {
+                                        if round_button(ui, Icon::Square, "Stop turn", true)
+                                            .clicked()
+                                            && let Some(id) = self.current
+                                            && let Err(e) =
+                                                sessions.chats().and_then(|c| c.cancel(id))
+                                        {
+                                            self.error = Some(e.to_string());
+                                        }
+                                    } else {
+                                        let label = if queues { "Queue" } else { "Send" };
+                                        send |= round_button(ui, Icon::ArrowUp, label, ready)
+                                            .on_hover_text("Command+Enter")
+                                            .clicked();
                                     }
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(format!("{agent:?}"))
+                                            .size(13.0)
+                                            .color(p.muted_foreground),
+                                    );
                                 },
                             );
                         });
@@ -375,7 +394,6 @@ impl Chat {
                                                 );
                                             });
                                     });
-                                    ui.label(RichText::new(format!("{agent:?}")).size(12.0).weak());
                                     if !t.answer.is_empty() {
                                         // Agents answer in Markdown. Each turn gets its own
                                         // ids, or two code blocks would share one.
@@ -513,4 +531,29 @@ mod tests {
         assert_eq!(prompts(&chat), ["second"]);
         Ok(())
     }
+}
+
+/// Orca's round composer button: filled while it can act.
+fn round_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let fill = if enabled {
+        p.foreground
+    } else {
+        theme::mix(p.foreground, 0.25, p.card)
+    };
+    ui.painter().circle_filled(rect.center(), 15.0, fill);
+    icons::paint(
+        ui.painter(),
+        egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)),
+        icon,
+        p.card,
+    );
+    response
 }
