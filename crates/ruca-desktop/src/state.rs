@@ -98,6 +98,10 @@ pub struct Settings {
     pub hidden_projects: Vec<String>,
     /// The projects, by path, Orca's Projects filter shows; empty shows all of them.
     pub project_filter: Vec<String>,
+    /// Found editors left out of Orca's Open in menu, by name.
+    pub open_in_hidden: Vec<String>,
+    /// Orca's custom Open in apps: the menu label and the Terminal command that opens one.
+    pub open_in_apps: Vec<(String, String)>,
 }
 
 impl Default for Settings {
@@ -133,6 +137,8 @@ impl Default for Settings {
             show_app_name: true,
             hidden_projects: vec![],
             project_filter: vec![],
+            open_in_hidden: vec![],
+            open_in_apps: vec![],
         }
     }
 }

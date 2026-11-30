@@ -120,7 +120,9 @@ impl Pane {
     /// Whether the section's name or the settings it holds mention `wanted`, in lower case.
     fn matches(self, wanted: &str) -> bool {
         let words = match self {
-            Self::General => "updates check workspace directory folder per project confirmations",
+            Self::General => {
+                "updates check workspace directory folder per project confirmations open in apps editor"
+            }
             Self::Agents => "agent default arguments model claude codex installed",
             Self::Git => "branch prefix diff side by side split",
             Self::Terminal => {
@@ -338,6 +340,62 @@ impl Desktop {
                 );
                 ui.checkbox(&mut self.settings.folder_per_project, "Folder per project")
                     .on_hover_text("Create workspaces inside a repo-named subfolder.");
+                // Orca's Open in apps: which found editors the menus offer, and custom ones.
+                section(ui, "Open in apps");
+                for (name, _) in crate::sidebar::editors() {
+                    let hidden = &mut self.settings.open_in_hidden;
+                    let mut shown = !hidden.iter().any(|h| h == name);
+                    if ui.checkbox(&mut shown, *name).changed() {
+                        hidden.retain(|h| h != name);
+                        if !shown {
+                            hidden.push(name.to_string());
+                        }
+                    }
+                }
+                let mut removed = None;
+                for (at, (name, command)) in self.settings.open_in_apps.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(name).size(14.0));
+                        ui.label(RichText::new(command).font(theme::mono(12.0)).weak());
+                        if ui.small_button("Remove app").clicked() {
+                            removed = Some(at);
+                        }
+                    });
+                }
+                if let Some(at) = removed {
+                    self.settings.open_in_apps.remove(at);
+                }
+                // The new app's fields, kept between frames until it is added.
+                let id = egui::Id::new("open-in-new-app");
+                let (mut name, mut command): (String, String) =
+                    ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut name)
+                            .hint_text("App name")
+                            .desired_width(140.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut command)
+                            .hint_text("Terminal command")
+                            .desired_width(220.0),
+                    );
+                    let ready = !name.trim().is_empty() && !command.trim().is_empty();
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Add app"))
+                        .clicked()
+                    {
+                        let app = (name.trim().to_owned(), command.trim().to_owned());
+                        self.settings.open_in_apps.push(app);
+                        (name, command) = Default::default();
+                    }
+                });
+                ui.label(
+                    RichText::new("The command you would type in Terminal to open this app.")
+                        .size(12.5)
+                        .weak(),
+                );
+                ui.data_mut(|d| d.insert_temp(id, (name, command)));
                 // Orca's Confirmations: what Don't ask again turned off, to turn back on.
                 section(ui, "Confirmations");
                 if self.settings.skipped_confirmations.is_empty() {

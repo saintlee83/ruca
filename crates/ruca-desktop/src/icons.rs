@@ -92,22 +92,37 @@ icons! {
     Layers = "Layers",
     BellOff = "BellOff",
     Trash2 = "Trash2",
+    FolderOpen = "FolderOpen",
+    ExternalLink = "ExternalLink",
     Ellipsis = "Ellipsis",
     Skills = "Sparkles",
 }
 
 /// Paints `icon` to fill `rect`, which should be square.
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
-    let Ok(at) = ICONS.binary_search_by(|(name, _)| name.cmp(&icon.0)) else {
-        return;
-    };
-    // White strokes, so that the tint gives the color.
-    let svg = format!(
+    if let Some(svg) = svg(icon) {
+        image(painter, rect, uri(icon), svg.into_bytes(), color);
+    }
+}
+
+/// The icon as a widget's picture, `side` points square and tinted `color`.
+pub fn widget(icon: Icon, side: f32, color: Color32) -> eframe::egui::Image<'static> {
+    eframe::egui::Image::from_bytes(uri(icon), svg(icon).unwrap_or_default().into_bytes())
+        .tint(color)
+        .fit_to_exact_size(eframe::egui::vec2(side, side))
+}
+
+fn uri(icon: Icon) -> String {
+    format!("bytes://lucide/{}.svg", icon.0)
+}
+
+/// The icon's SVG with white strokes, so that the tint gives the color.
+fn svg(icon: Icon) -> Option<String> {
+    let at = ICONS.binary_search_by(|(name, _)| name.cmp(&icon.0)).ok()?;
+    Some(format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
         ICONS[at].1
-    );
-    let uri = format!("bytes://lucide/{}.svg", icon.0);
-    image(painter, rect, uri, svg.into_bytes(), color);
+    ))
 }
 
 /// The agents drawn from a bundled 64-pixel picture, as Orca bundles them.

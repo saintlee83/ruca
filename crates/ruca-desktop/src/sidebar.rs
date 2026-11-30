@@ -166,26 +166,64 @@ fn editors_on(search: &std::ffi::OsStr) -> Vec<(&'static str, PathBuf)> {
 }
 
 /// The editors installed on this machine. Looked up once: a running app's PATH stays as it is.
-fn editors() -> &'static [(&'static str, PathBuf)] {
+pub(crate) fn editors() -> &'static [(&'static str, PathBuf)] {
     static FOUND: std::sync::OnceLock<Vec<(&'static str, PathBuf)>> = std::sync::OnceLock::new();
     FOUND
         .get_or_init(|| editors_on(&ruca_workspace::diagnostics::search_path().unwrap_or_default()))
 }
 
-/// The entries every card, project row and file shares.
-/// Orca's Open in submenu: the file manager, then the installed editors.
+/// Orca's Open in apps as the settings choose them, handed to the menus through the context.
+#[derive(Clone, Default)]
+pub(crate) struct OpenIn {
+    pub hidden: Vec<String>,
+    pub custom: Vec<(String, String)>,
+}
+
+/// Where the context keeps [`OpenIn`], and the flag Customize apps... raises for the settings.
+pub(crate) const OPEN_IN: &str = "open-in";
+pub(crate) const CUSTOMIZE_APPS: &str = "open-in-customize";
+
+/// Runs a custom app's Terminal command with the path after it, as a shell would.
+fn launch_command(command: &str, path: &Path) {
+    let mut shell = if cfg!(windows) {
+        let mut shell = std::process::Command::new("cmd");
+        shell
+            .arg("/C")
+            .arg(format!("{command} \"{}\"", path.display()));
+        shell
+    } else {
+        let mut shell = std::process::Command::new("sh");
+        shell
+            .arg("-c")
+            .arg(format!("{command} \"$1\""))
+            .arg("sh")
+            .arg(path);
+        shell
+    };
+    // Waited for off the UI thread so the launcher is reaped.
+    std::thread::spawn(move || drop(shell.status()));
+}
+
+/// Orca's Open in submenu: the file manager, the chosen apps, then Customize apps....
 fn open_in_menu(ui: &mut Ui, path: &Path) {
+    let apps: OpenIn = ui
+        .data(|d| d.get_temp(egui::Id::new(OPEN_IN)))
+        .unwrap_or_default();
     let manager = if cfg!(target_os = "macos") {
         "Finder"
     } else {
         "File Manager"
     };
-    if ui.button(manager).clicked() {
+    if controls::menu_item(ui, Icon::FolderOpen, manager).clicked() {
         reveal(path);
         ui.close();
     }
+    ui.separator();
     for (name, launcher) in editors() {
-        if ui.button(*name).clicked() {
+        if apps.hidden.iter().any(|h| h == name) {
+            continue;
+        }
+        if controls::menu_item(ui, Icon::ExternalLink, name).clicked() {
             let mut command = std::process::Command::new(launcher);
             command.arg(path);
             // Waited for off the UI thread so the launcher is reaped.
@@ -193,22 +231,26 @@ fn open_in_menu(ui: &mut Ui, path: &Path) {
             ui.close();
         }
     }
+    for (name, command) in &apps.custom {
+        if controls::menu_item(ui, Icon::ExternalLink, name).clicked() {
+            launch_command(command, path);
+            ui.close();
+        }
+    }
+    ui.separator();
+    if ui.button("Customize apps...").clicked() {
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(CUSTOMIZE_APPS), true));
+        ui.close();
+    }
 }
 
+/// The entries every card, project row and file shares: where it is, Open in, its path.
 pub(crate) fn location_menu(ui: &mut Ui, path: &Path) {
     if ui.button(REVEAL).clicked() {
         reveal(path);
         ui.close();
     }
-    for (name, launcher) in editors() {
-        if ui.button(format!("Open in {name}")).clicked() {
-            let mut command = std::process::Command::new(launcher);
-            command.arg(path);
-            // Waited for off the UI thread so the launcher is reaped.
-            std::thread::spawn(move || drop(command.status()));
-            ui.close();
-        }
-    }
+    ui.menu_button("Open in", |ui| open_in_menu(ui, path));
     if ui.button("Copy Path").clicked() {
         crate::toast::copy(ui.ctx(), path.display().to_string(), "path");
         ui.close();

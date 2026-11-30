@@ -1488,6 +1488,17 @@ impl Desktop {
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.dispatch_automations(ctx);
+        // The Open in menus are drawn by free functions; they read the apps from the context.
+        let apps = sidebar::OpenIn {
+            hidden: self.settings.open_in_hidden.clone(),
+            custom: self.settings.open_in_apps.clone(),
+        };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(sidebar::OPEN_IN), apps));
+        let customize = egui::Id::new(sidebar::CUSTOMIZE_APPS);
+        if ctx.data_mut(|d| d.remove_temp::<bool>(customize)).is_some() {
+            self.settings_pane = settings::Pane::General;
+            self.page = Page::Settings;
+        }
         // Settings covers the sidebars and the rail as Orca's does. With the rail, the other
         // pages hide the workspace list; without it they keep it.
         if self.page != Page::Settings && self.settings.app_rail {

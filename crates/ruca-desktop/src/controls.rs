@@ -146,6 +146,15 @@ pub fn icon_button_tip(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str) -> R
 }
 
 /// The denser variant for rows that already carry text.
+/// A menu entry led by Orca's icon for it.
+pub fn menu_item(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    let color = ui.visuals().widgets.inactive.fg_stroke.color;
+    ui.add(egui::Button::image_and_text(
+        icons::widget(icon, 14.0, color),
+        label,
+    ))
+}
+
 pub fn small_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
     icon_button_sized(ui, icon, label, label, 20.0, 14.0)
 }
