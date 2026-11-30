@@ -215,7 +215,7 @@ impl Pane {
                 "Notification sound",
                 "Send test notification",
             ],
-            Self::Shortcuts => &["Reset shortcuts"],
+            Self::Shortcuts => &["Shortcuts in terminal", "Reset shortcuts"],
             Self::Stats => &["Time agents ran", "Pull requests opened from the CLI"],
             Self::Advanced => &["Diagnostics"],
         }
@@ -272,6 +272,16 @@ impl Pane {
             Self::Advanced => Icon::Wrench,
         }
     }
+}
+
+/// What a shortcut row asks: to wait for keys (for the binding at a place, or a new one,
+/// and whether it already waits), to remove a binding, to reset or to turn the command off.
+#[derive(Clone, Copy)]
+enum ShortcutChange {
+    Record(Command, Option<usize>, bool),
+    Remove(Command, usize),
+    Reset(Command),
+    Disable(Command),
 }
 
 /// The sub-page of General that holds the workspace folder.
@@ -1577,42 +1587,91 @@ impl Desktop {
                 }
             }
             Pane::Shortcuts => {
-                ui.label(
-                    RichText::new("Click a command's keys, then press the new ones.")
-                        .size(12.5)
-                        .weak(),
+                let quiet = |ui: &mut Ui, text: &str| {
+                    ui.label(RichText::new(text).size(12.5).weak());
+                };
+                // Orca's Shortcuts in terminal.
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Shortcuts in terminal").size(14.0));
+                    let policies = [(false, "Ruca first"), (true, "Terminal first")];
+                    if let Some(first) =
+                        controls::segmented(ui, self.settings.terminal_first, &policies)
+                    {
+                        self.settings.terminal_first = first;
+                    }
+                });
+                quiet(
+                    ui,
+                    "Choose whether Ruca or the focused terminal wins when shortcuts overlap.",
                 );
+                // Orca's Find shortcuts and its status filters.
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.shortcut_search)
+                            .hint_text("Search command or keys")
+                            .desired_width(240.0),
+                    );
+                    if !self.shortcut_search.is_empty()
+                        && controls::small_icon_button(ui, Icon::Close, "Clear shortcut search")
+                            .clicked()
+                    {
+                        self.shortcut_search.clear();
+                    }
+                    for (filter, name) in [
+                        ("all", "All"),
+                        ("modified", "Modified"),
+                        ("unassigned", "Unassigned"),
+                        ("conflicts", "Conflicts"),
+                    ] {
+                        ui.selectable_value(&mut self.shortcut_filter, filter, name);
+                    }
+                });
                 self.rebind(ui);
-                egui::Grid::new("shortcuts")
+                let chords = &self.settings.shortcuts;
+                let wanted = self.shortcut_search.trim().to_lowercase();
+                let rows: Vec<_> = shortcuts::listed(chords)
+                    .into_iter()
+                    .filter(|(command, keys)| {
+                        let said = keys
+                            .iter()
+                            .map(|k| ui.ctx().format_shortcut(k).to_lowercase());
+                        let found = wanted.is_empty()
+                            || command.title().to_lowercase().contains(&wanted)
+                            || said.into_iter().any(|k| k.contains(&wanted));
+                        found
+                            && match self.shortcut_filter {
+                                "modified" => shortcuts::modified(chords, *command),
+                                "unassigned" => keys.is_empty(),
+                                "conflicts" => shortcuts::conflicts(chords, *command),
+                                _ => true,
+                            }
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    quiet(ui, "No shortcuts match those filters.");
+                }
+                let mut change = None;
+                for group in ["Global", "Tabs", "Tab Navigation", "Terminal Panes"] {
+                    let mine: Vec<_> = rows.iter().filter(|(c, _)| c.group() == group).collect();
+                    if mine.is_empty() {
+                        continue;
+                    }
+                    section(ui, group);
+                    for (command, keys) in mine {
+                        if let Some(asked) = self.shortcut_row(ui, *command, keys) {
+                            change = Some(asked);
+                        }
+                    }
+                }
+                if let Some(change) = change {
+                    self.change_shortcut(change);
+                }
+                section(ui, "Bound where they apply");
+                egui::Grid::new("fixed-shortcuts")
                     .num_columns(2)
                     .spacing([32.0, 6.0])
                     .show(ui, |ui| {
-                        for (command, keys) in shortcuts::listed(&self.settings.shortcuts) {
-                            ui.label(RichText::new(command.title()).size(13.5));
-                            let keys = ui.ctx().format_shortcut(&keys);
-                            if matches!(
-                                command,
-                                Command::SelectTab(_) | Command::SelectWorkspace(_)
-                            ) {
-                                let keys = RichText::new(keys + " to 9");
-                                ui.label(keys.monospace().weak());
-                                ui.end_row();
-                                continue;
-                            }
-                            let waiting = self.rebinding == Some(command);
-                            let keys = if waiting {
-                                "Press keys…".into()
-                            } else {
-                                keys
-                            };
-                            let keys = ui
-                                .button(RichText::new(keys).monospace())
-                                .on_hover_text(format!("Keys for {}", command.title()));
-                            if keys.clicked() {
-                                self.rebinding = (!waiting).then_some(command);
-                            }
-                            ui.end_row();
-                        }
                         // Bound where they apply, so a terminal keeps the same keys.
                         for (title, keys) in [
                             ("Save file", (egui::Modifiers::COMMAND, egui::Key::S)),
@@ -1712,8 +1771,124 @@ impl Desktop {
 
     /// Gives the command that waits for them the keys pressed this frame. Escape leaves it
     /// as it was.
+    /// Orca's command block: its name, Modified or Disabled, how it stands with a terminal in
+    /// focus, each of its keys to change or remove, and Add, Reset and Disable or Enable.
+    fn shortcut_row(
+        &self,
+        ui: &mut Ui,
+        command: Command,
+        keys: &[egui::KeyboardShortcut],
+    ) -> Option<ShortcutChange> {
+        let chords = &self.settings.shortcuts;
+        let title = command.title();
+        let modified = shortcuts::modified(chords, command);
+        let mut change = None;
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(13.5));
+            if modified {
+                ui.label(
+                    RichText::new(if keys.is_empty() {
+                        "Disabled"
+                    } else {
+                        "Modified"
+                    })
+                    .size(11.0)
+                    .weak(),
+                );
+            }
+            let (status, about) = if command.in_terminal() {
+                (
+                    "Terminal active",
+                    "Still runs while a terminal has keyboard focus.",
+                )
+            } else if self.settings.terminal_first {
+                (
+                    "Terminal first",
+                    "Disabled while a terminal or TUI has keyboard focus.",
+                )
+            } else {
+                (
+                    "Ruca first",
+                    "Also runs while a terminal or TUI has keyboard focus.",
+                )
+            };
+            ui.label(RichText::new(status).size(11.0).weak())
+                .on_hover_text(about);
+        });
+        ui.horizontal_wrapped(|ui| {
+            if matches!(command, Command::SelectTab(_) | Command::SelectWorkspace(_)) {
+                for keys in keys {
+                    let keys = ui.ctx().format_shortcut(keys) + " to 9";
+                    ui.label(RichText::new(keys).monospace().weak());
+                }
+                return;
+            }
+            for (index, keys) in keys.iter().enumerate() {
+                let said = ui.ctx().format_shortcut(keys);
+                let waiting = self.rebinding == Some((command, Some(index)));
+                let shown = if waiting {
+                    "Press keys…".to_owned()
+                } else {
+                    said.clone()
+                };
+                if ui
+                    .button(RichText::new(shown).monospace())
+                    .on_hover_text(format!("Change shortcut for {title}"))
+                    .clicked()
+                {
+                    change = Some(ShortcutChange::Record(command, Some(index), waiting));
+                }
+                let remove = format!("Remove {title} shortcut {said}");
+                if controls::small_icon_button(ui, Icon::Close, &remove).clicked() {
+                    change = Some(ShortcutChange::Remove(command, index));
+                }
+            }
+            let adding = self.rebinding == Some((command, None));
+            if adding {
+                ui.label(RichText::new("Press keys…").monospace());
+            }
+            let add = if keys.is_empty() {
+                format!("Add shortcut for {title}")
+            } else {
+                format!("Add another shortcut for {title}")
+            };
+            if controls::small_icon_button(ui, Icon::Plus, &add).clicked() {
+                change = Some(ShortcutChange::Record(command, None, adding));
+            }
+            if modified && controls::ghost_button(ui, true, "Reset to default").clicked() {
+                change = Some(ShortcutChange::Reset(command));
+            }
+            if !keys.is_empty() && controls::ghost_button(ui, true, "Disable shortcut").clicked() {
+                change = Some(ShortcutChange::Disable(command));
+            }
+        });
+        change
+    }
+
+    fn change_shortcut(&mut self, change: ShortcutChange) {
+        let chords = &mut self.settings.shortcuts;
+        match change {
+            // A second click on the keys waited for stops waiting.
+            ShortcutChange::Record(command, at, waiting) => {
+                self.rebinding = (!waiting).then_some((command, at));
+            }
+            ShortcutChange::Remove(command, at) => {
+                let mut kept = shortcuts::current(chords, command);
+                if at < kept.len() {
+                    kept.remove(at);
+                }
+                chords.insert(shortcuts::name(command), shortcuts::Bound::Many(kept));
+            }
+            ShortcutChange::Reset(command) => drop(chords.remove(&shortcuts::name(command))),
+            ShortcutChange::Disable(command) => {
+                chords.insert(shortcuts::name(command), shortcuts::Bound::Many(vec![]));
+            }
+        }
+    }
+
     fn rebind(&mut self, ui: &mut Ui) {
-        let Some(command) = self.rebinding else {
+        let Some((command, at)) = self.rebinding else {
             return;
         };
         let pressed = ui.input(|input| {
@@ -1746,7 +1921,15 @@ impl Desktop {
                 },
             );
         match chord {
-            Ok(chord) => drop(chords.insert(shortcuts::name(command), chord)),
+            Ok(chord) => {
+                // Orca's Change replaces those keys; Add puts them after the others.
+                let mut all = shortcuts::current(chords, command);
+                match at {
+                    Some(at) if at < all.len() => all[at] = chord,
+                    _ => all.push(chord),
+                }
+                chords.insert(shortcuts::name(command), shortcuts::Bound::Many(all));
+            }
             Err(e) => self.error = Some(e),
         }
     }

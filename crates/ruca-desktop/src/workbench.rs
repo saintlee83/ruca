@@ -2928,10 +2928,25 @@ impl Desktop {
             return;
         }
         self.zoom_keys(ctx);
-        let Some(command) = shortcuts::pressed(ctx, &self.settings.shortcuts) else {
+        // Orca's Terminal first: a terminal in focus keeps the keys of commands that do not
+        // run there.
+        let terminal_first = self.settings.terminal_first && self.terminal_has_keyboard();
+        let Some(command) = shortcuts::pressed(ctx, &self.settings.shortcuts, terminal_first)
+        else {
             return;
         };
         self.run_command(ctx, command);
+    }
+
+    /// Whether a terminal pane of the tab in front has the keyboard.
+    fn terminal_has_keyboard(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|w| self.benches.get(w))
+            .and_then(|tabs| tabs.front())
+            .is_some_and(|tab| {
+                matches!(tab, Tab::Terminal(split) if split.leaves().iter().any(|t| t.focused))
+            })
     }
 
     /// Orca's zoom: Command with plus, minus or zero sizes the terminal font while a terminal
@@ -2957,14 +2972,7 @@ impl Desktop {
         let Some(step) = step else {
             return;
         };
-        let terminal = self
-            .workspace
-            .as_ref()
-            .and_then(|w| self.benches.get(w))
-            .and_then(|tabs| tabs.front())
-            .is_some_and(|tab| {
-                matches!(tab, Tab::Terminal(split) if split.leaves().iter().any(|t| t.focused))
-            });
+        let terminal = self.terminal_has_keyboard();
         let note = if terminal {
             let size = &mut self.settings.terminal_font_size;
             *size = if step == 0.0 {

@@ -1560,9 +1560,10 @@ impl Desktop {
                 );
                 self.nav_row_content(ui, rect, Icon::Search, "Search", dim);
                 if hot
-                    && let Some((_, keys)) = shortcuts::listed(&self.settings.shortcuts)
+                    && let Some(keys) = shortcuts::listed(&self.settings.shortcuts)
                         .into_iter()
                         .find(|(command, _)| *command == Command::JumpPalette)
+                        .and_then(|(_, keys)| keys.first().copied())
                 {
                     let keys = ui.ctx().format_shortcut(&keys);
                     ui.painter().text(
@@ -3518,7 +3519,10 @@ impl Desktop {
                     // Orca's Actions & Settings: commands with their keys, then settings pages.
                     for (command, keys) in shortcuts::listed(&self.settings.shortcuts) {
                         if rank(&wanted, command.title(), &[]).is_some() {
-                            let keys = ctx.format_shortcut(&keys);
+                            let keys = keys
+                                .first()
+                                .map(|keys| ctx.format_shortcut(keys))
+                                .unwrap_or_default();
                             let title = command.title().to_owned();
                             add(
                                 &mut rows,

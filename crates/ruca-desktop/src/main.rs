@@ -556,7 +556,10 @@ struct Desktop {
     /// The activity totals the settings page shows, and when they were read.
     stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
     /// The command whose new keys the settings page is waiting for.
-    rebinding: Option<shortcuts::Command>,
+    rebinding: Option<(shortcuts::Command, Option<usize>)>,
+    /// Orca's shortcut search and status filter on the shortcuts page.
+    shortcut_search: String,
+    shortcut_filter: &'static str,
     /// The settings page's diagnostics: when they were read, for which workspace.
     diagnostics: Option<(std::time::Instant, Option<PathBuf>, Vec<settings::Check>)>,
     /// The workspaces in the order they were opened, and the one that is open among them.
@@ -751,6 +754,8 @@ impl Desktop {
             usage: Default::default(),
             stats: None,
             rebinding: None,
+            shortcut_search: String::new(),
+            shortcut_filter: "all",
             diagnostics: None,
             visited: vec![],
             visited_at: 0,
@@ -3694,6 +3699,16 @@ mod tests {
         assert!(!harness.state().sidebar_open);
         let kept = harness.state().snapshot(&harness.ctx).settings.shortcuts;
         assert_eq!(kept.keys().collect::<Vec<_>>(), ["ToggleSidebar"]);
+
+        // Orca's Add another shortcut: both keys do it.
+        click(&mut harness, "Add another shortcut for Toggle left sidebar");
+        harness.key_press_modifiers(command | Modifiers::ALT, Key::Y);
+        harness.run_steps(2);
+        harness.get_by_label(&chosen);
+        harness.get_by_label(&shown(&harness, command | Modifiers::ALT, Key::Y));
+        harness.key_press_modifiers(command | Modifiers::ALT, Key::Y);
+        harness.run_steps(2);
+        assert!(harness.state().sidebar_open);
 
         click(&mut harness, "Reset shortcuts");
         harness.get_by_label(&sidebar);

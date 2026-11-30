@@ -87,6 +87,9 @@ pub struct Settings {
     pub sidebar_tint_strength: f32,
     /// Orca's Compact worktree cards: the title line alone.
     pub compact_cards: bool,
+    /// Orca's Shortcuts in terminal: Terminal first leaves a focused terminal the keys of the
+    /// commands that do not run there.
+    pub terminal_first: bool,
     /// Orca's file explorer: Git-ignored files listed, and symlinked folders opened.
     pub show_git_ignored: bool,
     pub follow_symlinks: bool,
@@ -306,6 +309,7 @@ impl Default for Settings {
             sidebar_tint: [0x18, 0x18, 0x1b],
             sidebar_tint_strength: 0.08,
             compact_cards: false,
+            terminal_first: false,
             show_git_ignored: true,
             follow_symlinks: false,
             final_newline: false,
