@@ -455,6 +455,9 @@ pub struct Review {
     failed: Option<(Attempt, String)>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
+    /// Orca's View as tree, and its Filter files.
+    tree: bool,
+    filter: String,
     /// The repository change in flight.
     op: Option<(Job<String>, After)>,
     /// How the last change ended.
@@ -532,6 +535,8 @@ impl Default for Review {
             attempt: None,
             failed: None,
             folded: Default::default(),
+            tree: false,
+            filter: String::new(),
         }
     }
 }
@@ -742,6 +747,15 @@ impl Review {
                     }
                     if ui.button("Refresh branch compare").clicked() {
                         compare = true;
+                        ui.close();
+                    }
+                    let view = if self.tree {
+                        "View as list"
+                    } else {
+                        "View as tree"
+                    };
+                    if ui.button(view).clicked() {
+                        self.tree = !self.tree;
                         ui.close();
                     }
                 });
@@ -1123,6 +1137,36 @@ impl Review {
                             list.iter().filter(|e| e.conflict.is_none()).cloned().collect()
                         };
                         let (staged_rest, unstaged_rest) = (rest(&status.staged), rest(&status.unstaged));
+                        // Orca's Filter files…
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let clear = !self.filter.is_empty();
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.filter)
+                                    .hint_text("Filter files…")
+                                    .desired_width(ui.available_width() - if clear { 28.0 } else { 0.0 }),
+                            );
+                            if clear && controls::small_icon_button(ui, Icon::Close, "Clear and close filter").clicked() {
+                                self.filter.clear();
+                            }
+                        });
+                        let wanted = self.filter.trim().to_lowercase();
+                        let keep = |list: Vec<Entry>| -> Vec<Entry> {
+                            list.into_iter()
+                                .filter(|e| wanted.is_empty() || e.path.to_lowercase().contains(&wanted))
+                                .collect()
+                        };
+                        let (conflicted, staged_rest, unstaged_rest) =
+                            (keep(conflicted), keep(staged_rest), keep(unstaged_rest));
+                        if !wanted.is_empty()
+                            && conflicted.is_empty()
+                            && staged_rest.is_empty()
+                            && unstaged_rest.is_empty()
+                        {
+                            let q = self.filter.trim();
+                            controls::empty_state(ui, &format!("No changed files match \"{q}\""));
+                            return;
+                        }
                         let mut groups = vec![
                             ("Staged changes", ChangeView::Staged, &staged_rest),
                             ("Changes", ChangeView::Unstaged, &unstaged_rest),
@@ -1214,7 +1258,56 @@ impl Review {
                             if folded {
                                 continue;
                             }
+                            let mut last_folder: Option<&str> = None;
                             for entry in entries.iter().take(MAX_ROWS) {
+                                // Orca's tree: a row for each folder ahead of its files.
+                                let folder = entry.path.rsplit_once('/').map_or("", |(d, _)| d);
+                                if self.tree && !folder.is_empty() && last_folder != Some(folder) {
+                                    last_folder = Some(folder);
+                                    let (rect, _) = controls::row(ui, 22.0, false, true, fill, folder);
+                                    let middle = rect.center().y;
+                                    icons::paint(
+                                        ui.painter(),
+                                        Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(13.0, 13.0)),
+                                        Icon::Folder,
+                                        p.muted_foreground,
+                                    );
+                                    controls::text(
+                                        ui,
+                                        pos2(rect.left() + 26.0, middle),
+                                        rect.width() - 100.0,
+                                        folder,
+                                        theme::sans(12.5),
+                                        p.muted_foreground,
+                                    );
+                                    if ui.rect_contains_pointer(rect) && !working {
+                                        let inside: Vec<PathBuf> = entries
+                                            .iter()
+                                            .filter(|e| e.path.starts_with(&format!("{folder}/")))
+                                            .flat_map(Entry::paths)
+                                            .collect();
+                                        let mut actions = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(Rect::from_min_max(
+                                                    pos2(rect.right() - 70.0, rect.top()),
+                                                    pos2(rect.right() - 4.0, rect.bottom()),
+                                                ))
+                                                .layout(Layout::right_to_left(Align::Center)),
+                                        );
+                                        if view == ChangeView::Staged {
+                                            if controls::small_icon_button(&mut actions, Icon::Minus, "Unstage folder").clicked() {
+                                                request = Some(Op::Unstage(inside));
+                                            }
+                                        } else if title != "Conflicts" {
+                                            if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
+                                                request = Some(Op::Stage(inside.clone()));
+                                            }
+                                            if controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked() {
+                                                self.discarding = Some(inside);
+                                            }
+                                        }
+                                    }
+                                }
                                 // A tracked change has a diff to show even when its file is gone.
                                 let (rect, response) = controls::row(
                                     ui,
@@ -1238,7 +1331,8 @@ impl Review {
                                     }
                                     _ => ("", entry.path.as_str()),
                                 };
-                                let left = rect.left() + 8.0;
+                                let nested = self.tree && !directory.is_empty();
+                                let left = rect.left() + 8.0 + if nested { 18.0 } else { 0.0 };
                                 // The row's own actions appear while the pointer is on it.
                                 let hot = ui.rect_contains_pointer(rect);
                                 let limit = rect.right() - if hot { 94.0 } else { 28.0 };
@@ -1343,14 +1437,17 @@ impl Review {
                                     theme::sans(13.0),
                                     code_color(&p, entry.code),
                                 );
-                                controls::text(
-                                    ui,
-                                    pos2(left + used + 8.0, middle),
-                                    limit - left - used - 8.0,
-                                    directory,
-                                    theme::sans(12.0),
-                                    p.muted_foreground,
-                                );
+                                // The tree names the folder on its own row.
+                                if !nested {
+                                    controls::text(
+                                        ui,
+                                        pos2(left + used + 8.0, middle),
+                                        limit - left - used - 8.0,
+                                        directory,
+                                        theme::sans(12.0),
+                                        p.muted_foreground,
+                                    );
+                                }
                                 if response.on_hover_text(&entry.path).clicked() {
                                     // An untracked file has no diff to show: it opens instead.
                                     if entry.code == 'U' {
