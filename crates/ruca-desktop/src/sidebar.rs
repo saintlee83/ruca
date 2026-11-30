@@ -2388,7 +2388,34 @@ impl Desktop {
                 });
             }
             let rects: Vec<Rect> = rows.iter().map(|(_, rect)| *rect).collect();
-            if let Some((from, dropped)) = dragged
+            // Orca's lineage drop: over the middle of another card, the dragged one goes under
+            // it, unless that would close a loop or move the main checkout.
+            let nest_on = dragged.and_then(|(from, _)| {
+                let pointer = ui.ctx().pointer_latest_pos()?;
+                let to = rects.iter().position(|r| {
+                    let band = r.height() * 0.25;
+                    r.x_range().contains(pointer.x)
+                        && (r.top() + band..r.bottom() - band).contains(&pointer.y)
+                })?;
+                let (child, parent) = (&rows[from].0, &rows[to].0);
+                let eligible = to != from
+                    && *child != project.path
+                    && parents.get(child.as_path()) != Some(&parent.as_path())
+                    && !descends_from(parent, child, &parents);
+                eligible.then_some(to)
+            });
+            if let (Some((from, dropped)), Some(to)) = (dragged, nest_on) {
+                if dropped {
+                    parent_change = Some((rows[from].0.clone(), Some(rows[to].0.clone())));
+                } else {
+                    ui.painter().rect_stroke(
+                        rects[to],
+                        8,
+                        (1.5, p.primary),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            } else if let Some((from, dropped)) = dragged
                 && let Some(pointer) = ui.ctx().pointer_latest_pos()
                 && let Some((to, line)) = landing(&rects, from, pointer.y)
             {

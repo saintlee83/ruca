@@ -1789,6 +1789,24 @@ mod tests {
         harness.ctx.data_mut(|d| d.insert_temp(back, true));
         harness.run_steps(2);
         assert!(harness.state().settings.sort_by_name);
+
+        // Onto the middle of another card, it goes under that card.
+        let (from, to) = (card(&harness, "side"), card(&harness, "feature"));
+        drag(&mut harness, from.center(), to.center());
+        let app = harness.state();
+        assert_eq!(app.error, None);
+        let path = |branch: &str| {
+            let found = app
+                .workspaces
+                .iter()
+                .find(|w| w.branch.as_deref() == Some(branch));
+            found.unwrap().path.clone()
+        };
+        let parent = app
+            .metadata
+            .get(&path("side"))
+            .and_then(|m| m.parent.clone());
+        assert_eq!(parent, Some(path("feature")));
         Ok(())
     }
 
