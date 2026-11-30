@@ -391,16 +391,10 @@ pub fn palette(ctx: &egui::Context) -> Palette {
         )
 }
 
-pub fn apply(ctx: &egui::Context, theme: Option<&Theme>) {
-    ctx.set_theme(match theme.map(|t| t.dark) {
-        Some(true) => egui::ThemePreference::Dark,
-        Some(false) => egui::ThemePreference::Light,
-        None => egui::ThemePreference::System,
-    });
-    let palettes = [
-        Palette::resolve(false, theme),
-        Palette::resolve(true, theme),
-    ];
+/// Styles egui with the theme of each mode, the built-in one where there is none; which
+/// mode shows is the settings' Theme.
+pub fn apply(ctx: &egui::Context, light: Option<&Theme>, dark: Option<&Theme>) {
+    let palettes = [Palette::resolve(false, light), Palette::resolve(true, dark)];
     ctx.data_mut(|data| data.insert_temp(palettes_id(), palettes));
     ctx.all_styles_mut(|style| {
         let p = palettes[usize::from(style.visuals.dark_mode)];

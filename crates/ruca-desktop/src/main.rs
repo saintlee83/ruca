@@ -153,7 +153,7 @@ fn app_fonts(terminal: Option<Vec<u8>>) -> egui::FontDefinitions {
 fn configure_style(ctx: &egui::Context) {
     ctx.set_fonts(app_fonts(None));
     egui_extras::install_image_loaders(ctx);
-    theme::apply(ctx, None);
+    theme::apply(ctx, None, None);
     // The zoom keys are the app's: a terminal in focus takes them for its font.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
@@ -617,6 +617,8 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// The theme choices the style was last made from: each mode's, and its terminal's.
+    themes_applied: Option<[String; 4]>,
     /// The project whose settings page is open, as it is being edited.
     settings_project: Option<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
@@ -782,6 +784,7 @@ impl Desktop {
             link_asking: None,
             settings_target: None,
             settings_project: None,
+            themes_applied: None,
             git_username: None,
             deleting_group: None,
             nested: None,
@@ -1095,6 +1098,50 @@ impl Desktop {
 
     /// The palette terminals draw with: the dark or light theme the settings choose for the
     /// app's look, or the app's own colors with Ghostty's, then the overrides over it.
+    /// The app theme of one mode as the settings pick it: a theme pack's, one with the colors
+    /// of that mode's terminal theme, or none for the built-in one.
+    pub(crate) fn app_theme(&self, dark: bool) -> Option<ruca_workspace::Theme> {
+        let slot = if dark {
+            &self.settings.dark_theme
+        } else {
+            &self.settings.light_theme
+        };
+        match slot.as_str() {
+            "" => None,
+            "terminal" => {
+                let name = if dark {
+                    &self.settings.terminal_dark_theme
+                } else {
+                    &self.settings.terminal_light_theme
+                };
+                let terminal = terminal_themes::find(name, &self.settings.custom_terminal_themes)?;
+                let rgb = |c: u32| {
+                    let [_, r, g, b] = c.to_be_bytes();
+                    [r, g, b]
+                };
+                Some(ruca_workspace::Theme {
+                    title: "Match terminal".to_owned(),
+                    dark,
+                    colors: [
+                        ("--background".to_owned(), rgb(terminal.background)),
+                        ("--foreground".to_owned(), rgb(terminal.foreground)),
+                    ]
+                    .into(),
+                })
+            }
+            key => {
+                let (pack, id) = key.split_once('/')?;
+                let packs = &self.appearance.as_ref()?.packs;
+                packs
+                    .get(pack)
+                    .filter(|p| p.enabled)?
+                    .themes
+                    .get(id)
+                    .cloned()
+            }
+        }
+    }
+
     pub(crate) fn terminal_palette(&self, ctx: &egui::Context) -> terminal_themes::Palette {
         let dark = ctx.style().visuals.dark_mode;
         let name = if dark {
@@ -1349,13 +1396,32 @@ impl Desktop {
     }
 
     /// Reads the theme selection once, and again after a pack is installed.
-    fn load_appearance(&mut self, ctx: &egui::Context) {
+    fn load_appearance(&mut self) {
         if self.appearance.is_some() {
             return;
         }
+        // Applied again with the packs just read.
+        self.themes_applied = None;
         match self.store.appearance() {
-            Ok(data) => {
-                theme::apply(ctx, data.selected_theme());
+            Ok(mut data) => {
+                // A theme chosen as the one theme, by the CLI or before Orca's two, becomes
+                // the theme of its mode.
+                if let (Some(key), Some(chosen)) = (data.selected.clone(), data.selected_theme()) {
+                    let dark = chosen.dark;
+                    let slot = if dark {
+                        &mut self.settings.dark_theme
+                    } else {
+                        &mut self.settings.light_theme
+                    };
+                    *slot = key;
+                    // The one theme also set the mode; System keeps looking the same.
+                    if self.settings.appearance == "system" {
+                        self.settings.appearance = if dark { "dark" } else { "light" }.to_owned();
+                    }
+                    if let Ok(cleared) = self.store.select_theme(None) {
+                        data = cleared;
+                    }
+                }
                 self.appearance = Some(data);
             }
             Err(e) => {
@@ -2319,22 +2385,36 @@ impl Desktop {
         self.poll_sessions(ctx);
         self.finish_creation(ctx);
         self.finish_provision();
-        self.load_appearance(ctx);
+        self.load_appearance();
         if std::mem::take(&mut self.zoom_pending)
             && let Some(zoom) = self.saved.zoom
         {
             ctx.set_zoom_factor(zoom);
         }
-        // Orca's light or dark choice outranks the system's; System follows it.
+        // Orca's Theme: light, dark, or the system's.
         let wanted = match self.settings.appearance.as_str() {
-            "light" => Some(egui::ThemePreference::Light),
-            "dark" => Some(egui::ThemePreference::Dark),
-            _ => None,
+            "light" => egui::ThemePreference::Light,
+            "dark" => egui::ThemePreference::Dark,
+            _ => egui::ThemePreference::System,
         };
-        if let Some(wanted) = wanted
-            && ctx.options(|o| o.theme_preference) != wanted
-        {
+        if ctx.options(|o| o.theme_preference) != wanted {
             ctx.set_theme(wanted);
+        }
+        // Each mode's theme, styled again when a choice of them changes.
+        let chosen = [
+            &self.settings.dark_theme,
+            &self.settings.light_theme,
+            &self.settings.terminal_dark_theme,
+            &self.settings.terminal_light_theme,
+        ]
+        .map(String::clone);
+        if self.themes_applied.as_ref() != Some(&chosen) {
+            theme::apply(
+                ctx,
+                self.app_theme(false).as_ref(),
+                self.app_theme(true).as_ref(),
+            );
+            self.themes_applied = Some(chosen);
         }
         terminal_session::SCROLLBACK.store(
             self.settings.scrollback_rows.clamp(1_000, 50_000),
@@ -5484,6 +5564,24 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.state().settings_search.is_empty());
         assert_eq!(harness.state().page, Page::Settings);
+        Ok(())
+    }
+
+    #[test]
+    fn each_mode_s_theme_is_built_in_a_pack_s_or_the_terminal_s() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(Store::new(root.path().join("state")))?;
+        assert!(app.app_theme(true).is_none());
+        let terminal = &terminal_themes::BUILT_IN[0];
+        app.settings.terminal_dark_theme = terminal.name.to_owned();
+        app.settings.dark_theme = "terminal".into();
+        let matched = app.app_theme(true).unwrap();
+        let [_, r, g, b] = terminal.background.to_be_bytes();
+        assert_eq!(matched.colors["--background"], [r, g, b]);
+        // The light mode keeps its own.
+        assert!(app.app_theme(false).is_none());
+        app.settings.light_theme = "no-pack/theme".into();
+        assert!(app.app_theme(false).is_none());
         Ok(())
     }
 

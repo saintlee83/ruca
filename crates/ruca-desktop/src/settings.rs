@@ -181,6 +181,8 @@ impl Pane {
             Self::QuickCommands => &["Add Quick Command"],
             Self::Appearance => &[
                 "Theme",
+                "Dark theme",
+                "Light theme",
                 "Show app name in the title bar",
                 "App rail",
                 "UI zoom",
@@ -1810,22 +1812,65 @@ impl Desktop {
     }
 
     fn appearance_settings(&mut self, ui: &mut Ui) {
+        // Orca's Theme: which mode shows, and the theme of each.
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Appearance").size(14.0));
-            let modes = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+            ui.label(RichText::new("Theme").size(14.0));
+            let modes = [("system", "System"), ("dark", "Dark"), ("light", "Light")];
             let current: &'static str = modes
                 .iter()
                 .find(|(mode, _)| *mode == self.settings.appearance)
                 .map_or("system", |(mode, _)| mode);
             if let Some(mode) = controls::segmented(ui, current, &modes) {
                 self.settings.appearance = mode.to_owned();
-                if mode == "system" {
-                    // Back to what the theme pack, or else the system, asks for.
-                    let pack = self.appearance.as_ref().and_then(|a| a.selected_theme());
-                    theme::apply(ui.ctx(), pack);
-                }
             }
         });
+        let packs: Vec<(String, String, bool)> = self
+            .appearance
+            .iter()
+            .flat_map(|a| &a.packs)
+            .filter(|(_, data)| data.enabled)
+            .flat_map(|(pack, data)| {
+                data.themes.iter().map(move |(id, theme)| {
+                    (format!("{pack}/{id}"), theme.title.clone(), theme.dark)
+                })
+            })
+            .collect();
+        for (dark, label) in [(true, "Dark theme"), (false, "Light theme")] {
+            let built_in = if dark { "Dark" } else { "Light" };
+            let slot = if dark {
+                &mut self.settings.dark_theme
+            } else {
+                &mut self.settings.light_theme
+            };
+            let shown = match slot.as_str() {
+                "" => built_in,
+                "terminal" => "Match terminal",
+                key => packs
+                    .iter()
+                    .find(|(k, ..)| k == key)
+                    .map_or(built_in, |(_, title, _)| title.as_str()),
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(14.0));
+                egui::ComboBox::from_id_salt(label)
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(slot, String::new(), built_in);
+                        ui.selectable_value(
+                            slot,
+                            "terminal".to_owned(),
+                            "Match terminal (dynamic)",
+                        );
+                        let mine: Vec<_> = packs.iter().filter(|(.., d)| *d == dark).collect();
+                        if !mine.is_empty() {
+                            ui.label(RichText::new("More themes").size(11.0).weak());
+                        }
+                        for (key, title, _) in mine {
+                            ui.selectable_value(slot, key.clone(), title);
+                        }
+                    });
+            });
+        }
         controls::switch_row(
             ui,
             &mut self.settings.show_app_name,
@@ -1862,52 +1907,6 @@ impl Desktop {
         });
         ui.label(RichText::new("Recent or tab strip.").size(12.5).weak());
         ui.add_space(6.0);
-        let selected = self.appearance.as_ref().and_then(|a| a.selected.clone());
-        let themes: Vec<(String, String)> = self
-            .appearance
-            .iter()
-            .flat_map(|a| &a.packs)
-            .flat_map(|(pack, data)| {
-                data.themes
-                    .iter()
-                    .map(move |(id, theme)| (format!("{pack}/{id}"), theme.title.clone()))
-            })
-            .collect();
-        let current = themes
-            .iter()
-            .find(|(key, _)| Some(key) == selected.as_ref())
-            .map_or("System default", |(_, title)| title.as_str());
-        let mut selection = None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Theme").size(14.0));
-            egui::ComboBox::from_id_salt("theme")
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(selected.is_none(), "System default")
-                        .clicked()
-                    {
-                        selection = Some(None);
-                    }
-                    for (key, title) in &themes {
-                        if ui
-                            .selectable_label(selected.as_ref() == Some(key), title)
-                            .clicked()
-                        {
-                            selection = Some(Some(key.clone()));
-                        }
-                    }
-                });
-        });
-        if let Some(choice) = selection {
-            match self.store.select_theme(choice.as_deref()) {
-                Ok(data) => {
-                    theme::apply(ui.ctx(), data.selected_theme());
-                    self.appearance = Some(data);
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
         if ui.button("Install theme pack…").clicked()
             && let Some(dir) = rfd::FileDialog::new().pick_folder()
         {
