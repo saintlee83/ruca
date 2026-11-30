@@ -430,6 +430,34 @@ impl Terminal {
             report.extend(mouse_report(sgr, 0, cell_at(pos), true));
             report.extend(mouse_report(sgr, 0, cell_at(pos), false));
         }
+        // Orca's selection by click: a word on a double click, the whole line on a triple.
+        let prefs = theme::terminal_prefs(ui.ctx());
+        if (!mouse || shift)
+            && (response.double_clicked() || response.triple_clicked())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let (col, row) = cell_at(pos);
+            let line = self
+                .session
+                .with_screen(|s| s.contents_between(row, 0, row, cols));
+            self.selection = Some(if response.triple_clicked() {
+                ((row, 0), (row, cols - 1))
+            } else {
+                let (start, end) = word_bounds(&line, usize::from(col), &prefs.word_separators);
+                ((row, start as u16), (row, end as u16))
+            });
+            if prefs.copy_on_select
+                && let Some(text) = self.selected_text()
+            {
+                ui.ctx().copy_text(text);
+            }
+        }
+        // OSC 52: what a program copies goes to the clipboard, when the settings allow it.
+        if let Some(text) = self.session.take_clipboard()
+            && prefs.osc52
+        {
+            ui.ctx().copy_text(text);
+        }
         // A drag is a press where it starts, a move for every cell it crosses, and a release.
         if running && drags {
             let origin = ui.input(|i| i.pointer.press_origin());
@@ -671,6 +699,12 @@ impl Terminal {
                 }
             }
         }
+        // A middle click anywhere else pastes, as terminals do.
+        if running && opened.is_none() && response.middle_clicked() {
+            response.request_focus();
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Terminal"));
         ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -758,6 +792,30 @@ pub enum LinkClick {
     Open,
     Elsewhere,
     Actions(egui::Pos2),
+}
+
+/// The first and last column of the word at `column`, a word ending at whitespace or one of
+/// `separators`; the column alone when it holds no word.
+fn word_bounds(line: &str, column: usize, separators: &str) -> (usize, usize) {
+    let chars: Vec<char> = line.chars().collect();
+    let word = |at: usize| {
+        chars
+            .get(at)
+            .is_some_and(|c| !c.is_whitespace() && !separators.contains(*c))
+    };
+    if !word(column) {
+        return (column, column);
+    }
+    let start = (0..=column)
+        .rev()
+        .take_while(|at| word(*at))
+        .last()
+        .unwrap_or(column);
+    let end = (column..chars.len())
+        .take_while(|at| word(*at))
+        .last()
+        .unwrap_or(column);
+    (start, end)
 }
 
 /// The word at `column` of a screen line and the column it starts at. Brackets and quotes end
@@ -1069,6 +1127,17 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_click_selects_the_word_up_to_its_separators() {
+        let line = "cat src/main.rs (line 3)";
+        let separators = " ()[]{}<>'\"`,;:|";
+        assert_eq!(word_bounds(line, 6, separators), (4, 14));
+        assert_eq!(word_bounds(line, 18, separators), (17, 20));
+        // A separator or a space holds no word: the click selects only its column.
+        assert_eq!(word_bounds(line, 3, separators), (3, 3));
+        assert_eq!(word_bounds(line, 99, separators), (99, 99));
+    }
     #[cfg(unix)]
     #[test]
     fn a_session_restarts_with_its_command_or_the_agent_its_title_names() -> io::Result<()> {

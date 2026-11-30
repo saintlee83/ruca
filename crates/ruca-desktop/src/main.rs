@@ -1615,6 +1615,9 @@ impl Desktop {
                 ),
                 plain_click: self.settings.plain_click.clone(),
                 middle_click: self.settings.middle_click.clone(),
+                osc52: self.settings.osc52_clipboard,
+                right_click_paste: self.settings.right_click_paste,
+                word_separators: self.settings.word_separators.clone(),
             },
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above

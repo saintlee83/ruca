@@ -433,58 +433,70 @@ fn pane(
         Some(false) => action = Some(Action::Stop),
         None => {}
     }
+    // Orca's Right-click to paste: a right click pastes, and Control with it opens the menu.
+    let ctrl = ui.input(|i| i.modifiers.ctrl);
+    let pastes = prefs.right_click_paste && !ctrl;
+    if pastes && !terminal.ended && surface.secondary_clicked() {
+        terminal.grab_focus();
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
     // The terminal's own menu, as Orca has it: what the clipboard does here, then the pane.
-    surface.context_menu(|ui| {
-        let ctx = ui.ctx().clone();
-        // The clipboard's keys are the platform's own on macOS.
-        let platform = |key| {
-            if cfg!(target_os = "macos") {
-                ctx.format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
-            } else {
-                String::new()
-            }
-        };
-        let copied = terminal.selected_text();
-        let copy = egui::Button::new("Copy").shortcut_text(platform(egui::Key::C));
-        if ui.add_enabled(copied.is_some(), copy).clicked() {
-            ui.ctx().copy_text(copied.unwrap_or_default());
-            ui.close();
-        }
-        let select = egui::Button::new("Select All").shortcut_text(platform(egui::Key::A));
-        if ui.add(select).clicked() {
-            terminal.select_all();
-            ui.close();
-        }
-        let paste = egui::Button::new("Paste").shortcut_text(platform(egui::Key::V));
-        if ui.add_enabled(!terminal.ended, paste).clicked() {
-            // The platform answers with a paste, which goes to the pane with the keyboard.
-            terminal.grab_focus();
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-            ui.close();
-        }
-        ui.separator();
-        for (label, command, down) in [
-            ("Split Terminal Right", Command::SplitRight, false),
-            ("Split Terminal Down", Command::SplitDown, true),
-        ] {
-            let keys = shortcuts::shared_keys(&ctx, command);
-            if ui
-                .add(egui::Button::new(label).shortcut_text(keys))
-                .clicked()
-            {
-                action = Some(Action::Split { down });
+    let menu = if pastes { None } else { Some(&surface) };
+    if let Some(surface) = menu {
+        surface.context_menu(|ui| {
+            let ctx = ui.ctx().clone();
+            // The clipboard's keys are the platform's own on macOS.
+            let platform = |key| {
+                if cfg!(target_os = "macos") {
+                    ctx.format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
+                } else {
+                    String::new()
+                }
+            };
+            let copied = terminal.selected_text();
+            let copy = egui::Button::new("Copy").shortcut_text(platform(egui::Key::C));
+            if ui.add_enabled(copied.is_some(), copy).clicked() {
+                ui.ctx().copy_text(copied.unwrap_or_default());
                 ui.close();
             }
-        }
-        // Orca's Quick Commands submenu.
-        let agent = terminal.agent().is_some();
-        let offered: Vec<&QuickCommand> = commands.iter().filter(|c| !c.agent || agent).collect();
-        if !offered.is_empty() && !terminal.ended {
-            ui.menu_button("Quick Commands", |ui| quick_items(ui, terminal, &offered));
-        }
-        pane_menu(ui, terminal, split, &mut action);
-    });
+            let select = egui::Button::new("Select All").shortcut_text(platform(egui::Key::A));
+            if ui.add(select).clicked() {
+                terminal.select_all();
+                ui.close();
+            }
+            let paste = egui::Button::new("Paste").shortcut_text(platform(egui::Key::V));
+            if ui.add_enabled(!terminal.ended, paste).clicked() {
+                // The platform answers with a paste, which goes to the pane with the keyboard.
+                terminal.grab_focus();
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                ui.close();
+            }
+            ui.separator();
+            for (label, command, down) in [
+                ("Split Terminal Right", Command::SplitRight, false),
+                ("Split Terminal Down", Command::SplitDown, true),
+            ] {
+                let keys = shortcuts::shared_keys(&ctx, command);
+                if ui
+                    .add(egui::Button::new(label).shortcut_text(keys))
+                    .clicked()
+                {
+                    action = Some(Action::Split { down });
+                    ui.close();
+                }
+            }
+            // Orca's Quick Commands submenu.
+            let agent = terminal.agent().is_some();
+            let offered: Vec<&QuickCommand> =
+                commands.iter().filter(|c| !c.agent || agent).collect();
+            if !offered.is_empty() && !terminal.ended {
+                ui.menu_button("Quick Commands", |ui| quick_items(ui, terminal, &offered));
+            }
+            pane_menu(ui, terminal, split, &mut action);
+        });
+    }
     action.map(|action| (terminal.id(), action))
 }
 

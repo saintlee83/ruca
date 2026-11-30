@@ -257,6 +257,11 @@ pub struct TerminalPrefs {
     /// `open` or `terminal`.
     pub plain_click: String,
     pub middle_click: String,
+    /// Orca's interaction: programs may write the clipboard with OSC 52, a right click pastes,
+    /// and what ends a word a double click selects.
+    pub osc52: bool,
+    pub right_click_paste: bool,
+    pub word_separators: String,
 }
 
 pub fn terminal_prefs(ctx: &egui::Context) -> TerminalPrefs {

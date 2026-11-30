@@ -133,7 +133,8 @@ impl Pane {
             Self::Terminal => {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
                  window padding panes inactive opacity dim divider thickness link routing url \
-                 click browser middle shell default custom arguments"
+                 click browser middle shell default custom arguments osc 52 clipboard paste \
+                 right word separators select"
             }
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
@@ -532,6 +533,40 @@ impl Desktop {
                         ui.add(egui::Slider::new(value, 0.0..=32.0).step_by(1.0));
                     });
                 }
+                // Orca's terminal interaction.
+                section(ui, "Interaction");
+                ui.checkbox(
+                    &mut self.settings.osc52_clipboard,
+                    "Allow TUI clipboard writes (OSC 52)",
+                );
+                ui.label(
+                    RichText::new(
+                        "Let programs in the terminal copy to the system clipboard through OSC 52, including over SSH.",
+                    )
+                    .size(12.5)
+                    .weak(),
+                );
+                ui.checkbox(&mut self.settings.right_click_paste, "Right-click to paste");
+                ui.label(
+                    RichText::new(
+                        "Right-click pastes the clipboard into the terminal. Use Ctrl+right-click to open the context menu.",
+                    )
+                    .size(12.5)
+                    .weak(),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Word separators").size(14.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.word_separators)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(200.0),
+                    );
+                });
+                ui.label(
+                    RichText::new("Characters that end a word when you double-click to select.")
+                        .size(12.5)
+                        .weak(),
+                );
                 // Orca's Link routing and Terminal URL clicks.
                 section(ui, "Link routing");
                 let mut in_ruca = self.settings.links_in_ruca.unwrap_or(true);

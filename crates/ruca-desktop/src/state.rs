@@ -127,6 +127,11 @@ pub struct Settings {
     /// Orca's Terminal shell: a program in place of the default shell, and its arguments.
     pub terminal_shell: String,
     pub shell_arguments: String,
+    /// Orca's terminal interaction: OSC 52 clipboard writes, Right-click to paste, and the
+    /// characters that end a word.
+    pub osc52_clipboard: bool,
+    pub right_click_paste: bool,
+    pub word_separators: String,
 }
 
 /// Orca's quick command: what it is called, the text it types, whether that is a prompt for
@@ -278,6 +283,9 @@ impl Default for Settings {
             middle_click: "open".to_owned(),
             terminal_shell: String::new(),
             shell_arguments: String::new(),
+            osc52_clipboard: true,
+            right_click_paste: false,
+            word_separators: " ()[]{}<>'\"`,;:|".to_owned(),
         }
     }
 }

@@ -29,7 +29,7 @@ pub(super) struct Attachment {
 /// The title the program last gave its window, as agents name their conversation, the
 /// bells it rang since they were last counted, and the directory its shell last reported.
 #[derive(Default)]
-struct Titles(String, u32, Option<std::path::PathBuf>);
+struct Titles(String, u32, Option<std::path::PathBuf>, Option<String>);
 
 impl Callbacks for Titles {
     fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
@@ -46,6 +46,15 @@ impl Callbacks for Titles {
             && let Some(dir) = reported_dir(&rest.join(&b';'))
         {
             self.2 = Some(dir);
+        }
+    }
+
+    /// OSC 52: text a program copies, in base64.
+    fn copy_to_clipboard(&mut self, _: &mut Screen, _: &[u8], data: &[u8]) {
+        use base64::Engine;
+        let decoded = base64::engine::general_purpose::STANDARD.decode(data);
+        if let Ok(Ok(text)) = decoded.map(String::from_utf8) {
+            self.3 = Some(text);
         }
     }
 }
@@ -81,6 +90,11 @@ impl Attachment {
     /// The title the program gave its window, empty when it gave none.
     pub fn window_title(&self) -> &str {
         &self.parser.callbacks().0
+    }
+
+    /// What a program last copied with OSC 52 and nobody has taken yet.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.parser.callbacks_mut().3.take()
     }
 
     /// The directory the shell last said it is in, by OSC 7.
@@ -338,6 +352,11 @@ mod tests {
             parser.callbacks().2.as_deref(),
             Some(std::path::Path::new("/a;b"))
         );
+        // OSC 52 copies the text it carries; a question for the clipboard copies nothing.
+        parser.process(b"\x1b]52;c;aGVsbG8=\x07");
+        assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("hello"));
+        parser.process(b"\x1b]52;c;?\x07");
+        assert_eq!(parser.callbacks().3, None);
     }
 
     #[test]
