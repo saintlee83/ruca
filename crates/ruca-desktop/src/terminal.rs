@@ -266,12 +266,10 @@ impl Terminal {
     pub fn show(&mut self, ui: &mut Ui) -> (Option<Link>, egui::Response) {
         self.shown_at = Some(Instant::now());
         self.unseen = false;
+        let mut exited = None;
         let running = match self.session.status() {
             Ok(Some(exit)) => {
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(format!("Session ended · {exit}"));
-                });
+                exited = Some(exit);
                 false
             }
             Ok(None) => true,
@@ -616,7 +614,47 @@ impl Terminal {
         if running {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
+        if let Some(exit) = exited {
+            self.exited_card(ui, rect, &exit);
+        }
         (opened, response)
+    }
+
+    /// Orca's Terminal exited card over the bottom of the pane, with Close and Restart; the
+    /// output above it stays.
+    fn exited_card(&mut self, ui: &mut Ui, pane: egui::Rect, exit: &str) {
+        let detail = match exit.strip_prefix("exit ") {
+            Some(code) => {
+                format!("The shell process ended with exit code {code}. Its output is preserved.")
+            }
+            None => exit.to_owned(),
+        };
+        let width = (pane.width() - 32.0).min(448.0);
+        let card = egui::Rect::from_min_size(
+            egui::pos2(pane.center().x - width / 2.0, pane.bottom() - 104.0),
+            egui::vec2(width, 88.0),
+        );
+        let p = theme::palette(ui.ctx());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
+            egui::Frame::new()
+                .fill(p.card)
+                .stroke((1.0, p.border))
+                .corner_radius(8)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_width(width - 24.0);
+                    ui.label(egui::RichText::new("Terminal exited").size(13.5).strong());
+                    ui.label(egui::RichText::new(detail).size(12.0).weak());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::controls::primary_button(ui, true, "Restart").clicked() {
+                            self.retry = Some(true);
+                        }
+                        if crate::controls::ghost_button(ui, true, "Close").clicked() {
+                            self.retry = Some(false);
+                        }
+                    });
+                });
+        });
     }
 }
 
