@@ -453,6 +453,11 @@ struct Desktop {
     /// Whether the GitHub CLI runs, asked once, and whether its warning was dismissed.
     gh_present: Option<bool>,
     gh_warning_dismissed: bool,
+    /// Orca's Jump to top, asked this frame, and when Reveal current last found the card.
+    jump_to_top: bool,
+    revealed_at: Option<std::time::Instant>,
+    /// The card the keyboard is on while the workspace list has it, by its place.
+    list_cursor: Option<usize>,
     git_warning_dismissed: bool,
     /// Parts of the window that panicked, with what they said, until Retry.
     broken_parts: std::collections::HashMap<&'static str, String>,
@@ -576,6 +581,9 @@ impl Desktop {
             git_present: None,
             gh_present: None,
             gh_warning_dismissed: false,
+            jump_to_top: false,
+            revealed_at: None,
+            list_cursor: None,
             git_warning_dismissed: false,
             agent_sessions: None,
             agent_search: String::new(),
@@ -4050,6 +4058,25 @@ mod tests {
         harness.get_by_label("Scroll tabs right").click();
         harness.run_steps(2);
         harness.get_by_label("Scroll tabs left");
+        Ok(())
+    }
+
+    #[test]
+    fn the_workspace_list_takes_the_keyboard_and_opens_the_card_it_is_on() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        harness.key_press_modifiers(shift, egui::Key::Num0);
+        harness.run_steps(2);
+        assert_eq!(harness.state().list_cursor, Some(0));
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(2);
+        assert_eq!(harness.state().list_cursor, Some(1));
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(4);
+        assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
+        assert_eq!(harness.state().list_cursor, None);
         Ok(())
     }
 

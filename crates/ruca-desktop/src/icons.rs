@@ -99,6 +99,8 @@ icons! {
     ExternalLink = "ExternalLink",
     Smile = "Smile",
     Minimize2 = "Minimize2",
+    AlertTriangle = "TriangleAlert",
+    ChevronsUp = "ChevronsUp",
     Ellipsis = "Ellipsis",
     Skills = "Sparkles",
 }

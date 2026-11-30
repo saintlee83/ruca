@@ -2394,6 +2394,16 @@ impl Desktop {
                 }
             }
             Command::JumpPalette => self.palette = Some(String::new()),
+            Command::FocusWorkspaces => {
+                self.page = Page::Workbench;
+                self.sidebar_open = true;
+                let current = self
+                    .card_order
+                    .iter()
+                    .position(|(_, path)| Some(path) == self.workspace.as_ref());
+                self.list_cursor = Some(current.unwrap_or(0));
+                ui_focus_release(ctx);
+            }
             Command::HistoryBack => self.step_history(true),
             Command::HistoryForward => self.step_history(false),
             Command::NewWorkspace => self.open_worktree_form(),

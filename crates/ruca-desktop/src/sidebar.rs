@@ -10,8 +10,8 @@ use crate::theme::{self, HEADER_HEIGHT, Palette};
 use crate::updates;
 use crate::{Desktop, Form};
 use eframe::egui::{
-    self, Align, Align2, Color32, Frame, Label, Layout, Margin, Rect, Response, RichText, Sense,
-    Ui, WidgetInfo, WidgetType, pos2, vec2,
+    self, Align, Align2, Color32, Frame, Key, Label, Layout, Margin, Rect, Response, RichText,
+    Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
@@ -268,6 +268,8 @@ pub(crate) struct Listing {
     /// A project without one, or one that could not be asked, has none.
     pub(crate) pulls: std::sync::Arc<Vec<PullRequest>>,
     pub(crate) pulls_at: std::time::Instant,
+    /// Why the project's worktrees could not be read, when they could not.
+    failed: Option<String>,
 }
 
 /// The open pull request that offers `branch`. One from a fork's branch of the same name as
@@ -1506,6 +1508,9 @@ impl Desktop {
                 if scroll.clicked() {
                     self.scroll_to_current = true;
                 }
+                if controls::small_icon_button(ui, Icon::ChevronsUp, "Jump to top").clicked() {
+                    self.jump_to_top = true;
+                }
             });
         });
     }
@@ -1721,22 +1726,25 @@ impl Desktop {
                 );
             });
         }
-        egui::ScrollArea::vertical()
+        let mut list = egui::ScrollArea::vertical()
             .id_salt("workspace-list")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Frame::new()
-                    .inner_margin(Margin {
-                        left: 8,
-                        right: 8,
-                        top: 2,
-                        bottom: 8,
-                    })
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        self.project_list(ui, &p, fill);
-                    });
-            });
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut self.jump_to_top) {
+            list = list.vertical_scroll_offset(0.0);
+        }
+        list.show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin {
+                    left: 8,
+                    right: 8,
+                    top: 2,
+                    bottom: 8,
+                })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    self.project_list(ui, &p, fill);
+                });
+        });
     }
 
     pub(crate) fn open_project_form(&mut self) {
@@ -1793,9 +1801,12 @@ impl Desktop {
             self.listings_job = Some(Job::start(ctx, move || {
                 Ok(projects
                     .into_iter()
-                    .filter_map(|project| {
-                        // A project that cannot be read right now simply lists nothing.
-                        let (workspaces, _) = store.partition_workspaces(&project).ok()?;
+                    .map(|project| {
+                        // A project that cannot be read lists nothing, and says why.
+                        let (workspaces, failed) = match store.partition_workspaces(&project) {
+                            Ok((workspaces, _)) => (workspaces, None),
+                            Err(e) => (vec![], Some(e.to_string())),
+                        };
                         let metadata = store.project_metadata(&project).unwrap_or_default();
                         // Asked again only when the last answer has aged.
                         let (pulls, pulls_at) = match known.remove(&project.path) {
@@ -1808,15 +1819,16 @@ impl Desktop {
                             ),
                             None => (Default::default(), std::time::Instant::now()),
                         };
-                        Some((
+                        (
                             project.path,
                             Listing {
                                 workspaces,
                                 metadata,
                                 pulls,
                                 pulls_at,
+                                failed,
                             },
-                        ))
+                        )
                     })
                     .collect())
             }));
@@ -1854,11 +1866,69 @@ impl Desktop {
         let mut sleep: Option<PathBuf> = None;
         let mut fold_children: Option<PathBuf> = None;
         let mut dismissed: Option<PathBuf> = None;
+        let (mut retry_scan, mut revealed) = (false, false);
         let mut mute_change: Option<(String, bool)> = None;
         let mut leave_page = false;
         let mut archive_change = None;
         let mut meta_change = None;
         let mut request = None;
+        // Orca's keyboard in the list: arrows, Home and End move between cards, Enter opens
+        // one and Command+Backspace deletes it. A click or another field ends it.
+        if let Some(at) = self.list_cursor {
+            let count = self.card_order.len();
+            let ctx = ui.ctx().clone();
+            let elsewhere =
+                ctx.memory(|m| m.focused().is_some()) || ctx.input(|i| i.pointer.any_pressed());
+            if elsewhere || count == 0 {
+                self.list_cursor = None;
+            } else {
+                let none = egui::Modifiers::NONE;
+                let [up, down, home, end, enter, escape] = ctx.input_mut(|i| {
+                    [
+                        Key::ArrowUp,
+                        Key::ArrowDown,
+                        Key::Home,
+                        Key::End,
+                        Key::Enter,
+                        Key::Escape,
+                    ]
+                    .map(|key| i.consume_key(none, key))
+                });
+                let delete = ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::COMMAND, Key::Backspace)
+                        || i.consume_key(none, Key::Delete)
+                });
+                let mut at = at.min(count - 1);
+                if up {
+                    at = (at + count - 1) % count;
+                }
+                if down {
+                    at = (at + 1) % count;
+                }
+                if home {
+                    at = 0;
+                }
+                if end {
+                    at = count - 1;
+                }
+                self.list_cursor = Some(at);
+                let (project, path) = self.card_order[at].clone();
+                if delete && self.project.as_ref() == Some(&project) {
+                    request = Some(Request::Delete(path.clone()));
+                }
+                if enter {
+                    self.list_cursor = None;
+                    self.next = Some(if self.project.as_ref() == Some(&project) {
+                        Navigation::Workspace(path)
+                    } else {
+                        Navigation::Open(project, path)
+                    });
+                }
+                if escape {
+                    self.list_cursor = None;
+                }
+            }
+        }
         let marks = project_marks(&self.projects);
         // Out of `self` while the cards borrow it; put back after them.
         let mut renaming = self.renaming.take();
@@ -2048,6 +2118,41 @@ impl Desktop {
             if !expanded {
                 continue;
             }
+            // Orca's Loading workspaces… while another project's list is first read, and its
+            // Worktree scan failed with Retry scan when it could not be.
+            if !current && self.listings_job.is_some() && !self.listings.contains_key(&project.path)
+            {
+                controls::strip(ui, 26.0, 0.0, |ui| {
+                    ui.add_space(26.0);
+                    ui.add(egui::Spinner::new().size(11.0));
+                    ui.label(RichText::new("Loading workspaces…").size(12.0).weak());
+                });
+            }
+            if let Some(failed) = self
+                .listings
+                .get(&project.path)
+                .and_then(|l| l.failed.clone())
+            {
+                let title = format!("Worktree scan failed for {}", project.name);
+                ui.horizontal(|ui| {
+                    ui.add_space(26.0);
+                    let (mark, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                    icons::paint(ui.painter(), mark, Icon::AlertTriangle, p.status_warning);
+                    ui.label(RichText::new(&title).size(12.0).weak())
+                        .on_hover_text(&failed);
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(26.0);
+                    if ui.small_button("Retry scan").clicked() {
+                        retry_scan = true;
+                    }
+                    if ui.small_button("Copy diagnostics").clicked() {
+                        let diagnostics =
+                            format!("{title}\n{failed}\nPath: {}", project.path.display());
+                        crate::toast::copy(ui.ctx(), diagnostics, "diagnostics");
+                    }
+                });
+            }
 
             // The open project's cards take the order they are dragged into. A list in the
             // order of its names, or narrowed to some of its cards, has no places to give.
@@ -2168,6 +2273,29 @@ impl Desktop {
                 }
                 if selected && scroll_to_current {
                     card.scroll_to_me(Some(Align::Center));
+                    revealed = true;
+                }
+                // Orca's flash on the card Reveal current found, and the ring of the card the
+                // list's keyboard is on.
+                if selected {
+                    let flash = self
+                        .revealed_at
+                        .map(|at| at.elapsed().as_secs_f32())
+                        .filter(|seconds| *seconds < 0.9);
+                    if let Some(seconds) = flash {
+                        let fade = p.primary.gamma_multiply(1.0 - seconds / 0.9);
+                        ui.painter().rect_stroke(
+                            card.rect,
+                            8,
+                            (2.0, fade),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.ctx().request_repaint();
+                    }
+                }
+                if self.list_cursor == Some(order.len() - 1) {
+                    ui.painter()
+                        .rect_stroke(card.rect, 8, (1.5, p.ring), egui::StrokeKind::Inside);
                 }
                 // Orca's hover card: who the workspace is, then its notes and linked work.
                 let card = card.on_hover_ui(|ui| {
@@ -2466,7 +2594,7 @@ impl Desktop {
                     ui.add_space(8.0);
                     ui.add(egui::Spinner::new().size(12.0));
                     ui.add(
-                        Label::new(RichText::new("Creating worktree…").size(12.0).weak())
+                        Label::new(RichText::new("Creating workspace…").size(12.0).weak())
                             .selectable(false),
                     );
                 });
@@ -2635,6 +2763,12 @@ impl Desktop {
         }
         if let Some(path) = dismissed {
             self.card_notices.remove(&path);
+        }
+        if retry_scan {
+            self.listings_stale = true;
+        }
+        if revealed {
+            self.revealed_at = Some(std::time::Instant::now());
         }
         if let Some(key) = fold_children
             && !self.collapsed.remove(&key)

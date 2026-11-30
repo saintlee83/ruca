@@ -97,6 +97,8 @@ pub enum Command {
     /// `tab.nextTerminal` and `tab.previousTerminal`
     NextTerminal,
     PreviousTerminal,
+    /// `sidebar.focusWorktreeList`: the keyboard to the workspace list
+    FocusWorkspaces,
     /// `tab.close`, which closes the pane in focus first
     CloseTab,
     /// `tab.closeAll`
@@ -174,6 +176,7 @@ impl Command {
             Self::PreviousSameType => "Previous tab (same type)",
             Self::NextTerminal => "Next terminal tab",
             Self::PreviousTerminal => "Previous terminal tab",
+            Self::FocusWorkspaces => "Focus worktree list",
             Self::CloseTab => "Close pane or tab",
             Self::CloseAllTabs => "Close all tabs",
             Self::ReopenClosedTab => "Reopen closed tab",
@@ -319,6 +322,7 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
         (Command::PreviousTerminal, Modifiers::CTRL, Key::PageUp),
         (Command::NewMarkdown, command | shift, Key::M),
         (Command::OpenMarkdown, command | shift, Key::O),
+        (Command::FocusWorkspaces, command | shift, Key::Num0),
     ]);
     // Only macOS has a convention for this key; elsewhere a terminal program may want it.
     if mac {
