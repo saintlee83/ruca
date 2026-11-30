@@ -453,6 +453,9 @@ fn descends_from(path: &Path, ancestor: &Path, parents: &BTreeMap<&Path, &Path>)
     false
 }
 
+/// The key the Sort changed to Manual toast's Back is read back under.
+pub(crate) const BACK_TO_SORT: &str = "sidebar-manual-sort-switch";
+
 /// Where the fold of a workspace's agent rows is kept among the folded rows.
 fn agents_key(path: &Path) -> PathBuf {
     PathBuf::from(format!("agents:{}", path.display()))
@@ -1807,6 +1810,14 @@ impl Desktop {
         let mut open = None;
         let mut toggle = None;
         let mut order = Vec::new();
+        // The toast's Back, unless the sort was changed again since.
+        if crate::toast::acted(ui.ctx(), BACK_TO_SORT)
+            && let Some(sorted) = self.manual_switch.take()
+            && !self.settings.sort_by_name
+            && !self.settings.sort_by_activity
+        {
+            (self.settings.sort_by_name, self.settings.sort_by_activity) = sorted;
+        }
         let mut moved = None;
         let mut open_workspace = None;
         let mut agent_line = None;
@@ -2012,12 +2023,9 @@ impl Desktop {
 
             // The open project's cards take the order they are dragged into. A list in the
             // order of its names, or narrowed to some of its cards, has no places to give.
-            let movable = current
-                && git
-                && !self.settings.sort_by_name
-                && !self.settings.sort_by_activity
-                && self.filter.trim().is_empty()
-                && self.ordering.is_none();
+            // A sorted list can be dragged too: the drop switches it to Manual, as Orca's does.
+            let movable =
+                current && git && self.filter.trim().is_empty() && self.ordering.is_none();
             let mut rows = Vec::new();
             let mut dragged = None;
             let depths: Vec<usize> = cards.iter().map(|(_, c)| c.depth).collect();
@@ -2653,6 +2661,21 @@ impl Desktop {
         if let Some(paths) = moved
             && let Some(project) = self.project.clone()
         {
+            // Orca's switch to Manual: the drop keeps its place, and the toast can go back.
+            let sorted = (self.settings.sort_by_name, self.settings.sort_by_activity);
+            if sorted != (false, false) {
+                self.manual_switch = Some(sorted);
+                (self.settings.sort_by_name, self.settings.sort_by_activity) = (false, false);
+                let label = if sorted.0 { "Name" } else { "Agent Activity" };
+                crate::toast::action(
+                    ui.ctx(),
+                    "Sort changed to Manual",
+                    "Manual keeps workspaces where you drop them.",
+                    format!("Back to {label}"),
+                    BACK_TO_SORT,
+                    8.0,
+                );
+            }
             // The cards move at once; the store, which reads Git for each, learns of it off
             // the UI thread and lists them in this order from then on.
             let place = |w: &Workspace| paths.iter().position(|path| path == &w.path);

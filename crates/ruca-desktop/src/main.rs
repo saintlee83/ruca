@@ -417,6 +417,8 @@ struct Desktop {
     renaming: Option<(PathBuf, String)>,
     /// Orca's in-card notices: a worktree whose deletion failed, and why.
     card_notices: BTreeMap<PathBuf, String>,
+    /// The sort a drag switched from to Manual, which the toast's Back restores.
+    manual_switch: Option<(bool, bool)>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
@@ -535,6 +537,7 @@ impl Desktop {
             card_order: vec![],
             renaming: None,
             card_notices: BTreeMap::new(),
+            manual_switch: None,
             palette: None,
             scroll_to_current: false,
             page: Page::Workbench,
@@ -1767,7 +1770,8 @@ mod tests {
         let listed = app.store.workspaces(&project, false)?;
         assert_eq!(branches(&listed), ["main", "feature", "side"]);
 
-        // A list in the order of its names has no places to give.
+        // A list in the order of its names switches to Manual where the card lands, and the
+        // toast's Back returns to the names.
         harness.state_mut().settings.sort_by_name = true;
         harness.run_steps(2);
         let (from, to) = (card(&harness, "side"), card(&harness, "feature"));
@@ -1777,7 +1781,14 @@ mod tests {
             to.center_top() + egui::vec2(0.0, 2.0),
         );
         let listed = harness.state().store.workspaces(&project, false)?;
-        assert_eq!(branches(&listed), ["main", "feature", "side"]);
+        assert_eq!(branches(&listed), ["side", "feature", "main"]);
+        assert!(!harness.state().settings.sort_by_name);
+        assert_eq!(harness.state().manual_switch, Some((true, false)));
+        // As the toast's Back does; waiting on the store can outlast the toast's seconds.
+        let back = egui::Id::new(sidebar::BACK_TO_SORT);
+        harness.ctx.data_mut(|d| d.insert_temp(back, true));
+        harness.run_steps(2);
+        assert!(harness.state().settings.sort_by_name);
         Ok(())
     }
 

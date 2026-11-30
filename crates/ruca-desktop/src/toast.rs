@@ -11,6 +11,11 @@ const STAYS: f64 = 4.0;
 struct Notice {
     text: String,
     shown_at: f64,
+    /// Orca's description under the title.
+    detail: Option<String>,
+    /// The action's label and the key its click is read back under, with [`acted`].
+    action: Option<(String, &'static str)>,
+    stays: f64,
 }
 
 fn notices_id() -> egui::Id {
@@ -19,9 +24,51 @@ fn notices_id() -> egui::Id {
 
 /// Shows `text` for a few seconds at the window's bottom right.
 pub fn info(ctx: &egui::Context, text: impl Into<String>) {
+    push(ctx, text.into(), None, None, STAYS);
+}
+
+/// Orca's toast with a description and an action, staying `stays` seconds. It replaces one
+/// with the same `key`; [`acted`] says when its action was clicked.
+pub fn action(
+    ctx: &egui::Context,
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    label: impl Into<String>,
+    key: &'static str,
+    stays: f64,
+) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<Notice>>(notices_id())
+            .retain(|n| n.action.as_ref().is_none_or(|(_, k)| *k != key))
+    });
+    push(
+        ctx,
+        title.into(),
+        Some(detail.into()),
+        Some((label.into(), key)),
+        stays,
+    );
+}
+
+/// Whether the action of the toast under `key` was clicked since last asked.
+pub fn acted(ctx: &egui::Context, key: &'static str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(key)))
+        .is_some()
+}
+
+fn push(
+    ctx: &egui::Context,
+    text: String,
+    detail: Option<String>,
+    action: Option<(String, &'static str)>,
+    stays: f64,
+) {
     let notice = Notice {
-        text: text.into(),
+        text,
         shown_at: ctx.input(|i| i.time),
+        detail,
+        action,
+        stays,
     };
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<Vec<Notice>>(notices_id())
@@ -42,7 +89,7 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
     let now = ctx.input(|i| i.time);
     let notices = ctx.data_mut(|d| {
         let list = d.get_temp_mut_or_default::<Vec<Notice>>(notices_id());
-        list.retain(|n| now - n.shown_at < STAYS);
+        list.retain(|n| now - n.shown_at < n.stays);
         list.clone()
     });
     let shown_error = error.clone().filter(|_| !quiet);
@@ -84,10 +131,27 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                     });
                 });
             }
-            for notice in &notices {
+            let mut done = None;
+            for (at, notice) in notices.iter().enumerate() {
                 card(p.border).show(ui, |ui| {
                     ui.set_width(336.0);
                     ui.label(RichText::new(&notice.text).size(13.0).color(p.foreground));
+                    if let Some(detail) = &notice.detail {
+                        ui.label(RichText::new(detail).size(12.0).color(p.muted_foreground));
+                    }
+                    if let Some((label, key)) = &notice.action
+                        && ui.small_button(label).clicked()
+                    {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(egui::Id::new(*key), true));
+                        done = Some(at);
+                    }
+                });
+            }
+            if let Some(at) = done {
+                ctx.data_mut(|d| {
+                    d.get_temp_mut_or_default::<Vec<Notice>>(notices_id())
+                        .remove(at)
                 });
             }
         });
