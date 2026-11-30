@@ -896,11 +896,12 @@ impl Desktop {
         let modal = egui::Modal::new("project_dialog".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(400.0);
+                // Orca's dialog width, less the frame's margins.
+                ui.set_width(512.0 - 40.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let (submittable, submitted_field) = match form {
                     Form::Project { path, url } => {
-                        ui.heading("Add project");
+                        ui.label(egui::RichText::new("Add project").size(16.0).strong());
                         ui.add_space(4.0);
                         let cloning = !url.trim().is_empty();
                         let label = field_label(
@@ -948,26 +949,36 @@ impl Desktop {
                         prompt,
                         setup,
                     } => {
-                        ui.heading("New worktree");
-                        ui.add_space(4.0);
-                        let label = field_label(ui, "New branch");
+                        ui.label(egui::RichText::new("Create worktree").size(16.0).strong());
+                        ui.add_space(8.0);
+                        let label = field_label(ui, "Branch name");
                         let field = ui
-                            .add(egui::TextEdit::singleline(branch).desired_width(f32::INFINITY))
+                            .add(
+                                egui::TextEdit::singleline(branch)
+                                    .hint_text("New commits go on this branch.")
+                                    .desired_width(f32::INFINITY),
+                            )
                             .labelled_by(label.id);
                         if ui.memory(|m| m.focused().is_none()) {
                             field.request_focus();
                         }
-                        ui.add_space(4.0);
-                        let label = field_label(ui, "Destination directory (optional)");
-                        let destination = ui
-                            .add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY))
+                        ui.add_space(8.0);
+                        let label = field_label(ui, "Create From");
+                        let start = ui
+                            .add(
+                                egui::TextEdit::singleline(base)
+                                    .hint_text("the project's base branch")
+                                    .desired_width(f32::INFINITY),
+                            )
                             .labelled_by(label.id);
-                        ui.add_space(4.0);
-                        let label = field_label(ui, "First terminal");
+                        ui.add_space(8.0);
+                        let label = field_label(ui, "Agent [Optional]");
+                        let name = |id: Option<&str>| id.unwrap_or("Blank Terminal").to_owned();
                         egui::ComboBox::from_id_salt("first-terminal")
-                            .selected_text(agent.unwrap_or("Shell"))
+                            .width(ui.available_width())
+                            .selected_text(name(*agent))
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(agent, None, "Shell");
+                                ui.selectable_value(agent, None, "Blank Terminal");
                                 for installed in &self.agents {
                                     ui.selectable_value(agent, Some(installed.id), installed.id);
                                 }
@@ -981,26 +992,33 @@ impl Desktop {
                             .any(|a| Some(a.id) == *agent && a.accepts_prompt_argument);
                         if prompted {
                             ui.add_space(4.0);
-                            let label = field_label(ui, "First prompt (optional)");
                             ui.add(
                                 egui::TextEdit::multiline(prompt)
+                                    .hint_text("What should the agent do first?")
                                     .desired_rows(3)
                                     .desired_width(f32::INFINITY),
                             )
-                            .labelled_by(label.id);
+                            .on_hover_text("First prompt");
                         }
-                        ui.add_space(4.0);
-                        let label = field_label(ui, "Start from (optional)");
-                        let start = ui
-                            .add(
-                                egui::TextEdit::singleline(base)
-                                    .hint_text("the project's base branch")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .labelled_by(label.id);
+                        ui.add_space(8.0);
+                        let mut destination = None;
+                        egui::CollapsingHeader::new("Advanced")
+                            .id_salt("new-worktree-advanced")
+                            .show(ui, |ui| {
+                                let label = field_label(ui, "Destination directory");
+                                destination = Some(
+                                    ui.add(
+                                        egui::TextEdit::singleline(path)
+                                            .hint_text("Ruca's data directory")
+                                            .desired_width(f32::INFINITY),
+                                    )
+                                    .labelled_by(label.id),
+                                );
+                            });
+                        let destination = destination.is_some_and(|d| d.lost_focus());
                         if let Some((script, run)) = setup {
                             ui.add_space(4.0);
-                            ui.checkbox(run, "Run the project's setup script first");
+                            ui.checkbox(run, "Run setup");
                             // Shown whole: it runs with the user's rights.
                             egui::ScrollArea::vertical()
                                 .id_salt("setup-script")
@@ -1018,7 +1036,7 @@ impl Desktop {
                         }
                         (
                             !branch.is_empty(),
-                            field.lost_focus() || destination.lost_focus() || start.lost_focus(),
+                            field.lost_focus() || destination || start.lost_focus(),
                         )
                     }
                 };
@@ -1040,7 +1058,7 @@ impl Desktop {
                                 "Create repository"
                             }
                             Form::Project { .. } => "Add project",
-                            Form::Worktree { .. } => "Create worktree",
+                            Form::Worktree { .. } => "Create",
                         };
                         let submit = controls::primary_button(ui, submittable, label);
                         if submit.clicked()
@@ -2116,12 +2134,12 @@ mod tests {
             harness.run_steps(2);
             // The script is shown before anything runs.
             harness.get_by_label_contains("echo ready > marker");
-            let offered = harness.get_by_label("Run the project's setup script first");
+            let offered = harness.get_by_label("Run setup");
             if run {
                 offered.click();
                 harness.run_steps(2);
             }
-            harness.get_by_label("Create worktree").click();
+            harness.get_by_label("Create").click();
             harness.step();
             harness.state_mut().creation.take().expect("a creation")
         };
