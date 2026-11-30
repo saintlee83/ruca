@@ -2871,10 +2871,83 @@ impl Desktop {
         {
             return;
         }
+        self.zoom_keys(ctx);
         let Some(command) = shortcuts::pressed(ctx, &self.settings.shortcuts) else {
             return;
         };
         self.run_command(ctx, command);
+    }
+
+    /// Orca's zoom: Command with plus, minus or zero sizes the terminal font while a terminal
+    /// has the keyboard, and the whole window otherwise; an overlay says the size for a moment.
+    fn zoom_keys(&mut self, ctx: &egui::Context) {
+        let command = egui::Modifiers::COMMAND;
+        let step = ctx.input_mut(|i| {
+            // egui lets Shift pass when matching; Command+Shift+0 and minus are other keys.
+            let shift = i.modifiers.shift;
+            if i.consume_key(command, egui::Key::Plus)
+                || i.consume_key(command, egui::Key::Equals)
+                || i.consume_key(command | egui::Modifiers::SHIFT, egui::Key::Equals)
+            {
+                Some(1.0)
+            } else if !shift && i.consume_key(command, egui::Key::Minus) {
+                Some(-1.0)
+            } else if !shift && i.consume_key(command, egui::Key::Num0) {
+                Some(0.0)
+            } else {
+                None
+            }
+        });
+        let Some(step) = step else {
+            return;
+        };
+        let terminal = self
+            .workspace
+            .as_ref()
+            .and_then(|w| self.benches.get(w))
+            .and_then(|tabs| tabs.front())
+            .is_some_and(|tab| {
+                matches!(tab, Tab::Terminal(split) if split.leaves().iter().any(|t| t.focused))
+            });
+        let note = if terminal {
+            let size = &mut self.settings.terminal_font_size;
+            *size = if step == 0.0 {
+                14.0
+            } else {
+                (*size + step).clamp(9.0, 24.0)
+            };
+            format!("Terminal font {}px", *size as u32)
+        } else {
+            let zoom = if step == 0.0 {
+                1.0
+            } else {
+                (ctx.zoom_factor() + step * 0.1).clamp(0.5, 2.0)
+            };
+            ctx.set_zoom_factor(zoom);
+            format!("Zoom {}%", (zoom * 100.0).round() as u32)
+        };
+        self.zoom_note = Some((note, std::time::Instant::now()));
+    }
+
+    /// The zoom overlay, for a second after the keys.
+    pub(crate) fn zoom_overlay(&mut self, ctx: &egui::Context) {
+        let Some((note, at)) = &self.zoom_note else {
+            return;
+        };
+        if at.elapsed().as_secs_f32() > 1.2 {
+            self.zoom_note = None;
+            return;
+        }
+        egui::Area::new(egui::Id::new("zoom-note"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 72.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                controls::dialog_frame(ctx).inner_margin(8).show(ui, |ui| {
+                    ui.label(RichText::new(note.as_str()).size(13.0));
+                });
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     /// Carries out a command, pressed or picked from Orca's palette.

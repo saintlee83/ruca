@@ -137,7 +137,8 @@ impl Pane {
             }
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
-                "theme pack dark light color app rail tab order switch recent tasks automations"
+                "theme pack dark light color app rail tab order switch recent tasks automations \
+                 ui zoom scale"
             }
             Self::Input => "editor autosave save wrap lines preview tabs",
             Self::Notifications => "notify background quiet agent task complete bell test",
@@ -1047,6 +1048,18 @@ impl Desktop {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.settings.rail_tasks, "Tasks");
             ui.checkbox(&mut self.settings.rail_automations, "Automations");
+        });
+        // Orca's UI zoom, the window's scale, also on Command with plus, minus and zero.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("UI zoom").size(14.0));
+            let zoom = ui.ctx().zoom_factor();
+            if ui.button("Zoom out").clicked() {
+                ui.ctx().set_zoom_factor((zoom - 0.1).clamp(0.5, 2.0));
+            }
+            ui.label(format!("{}%", (zoom * 100.0).round() as u32));
+            if ui.button("Zoom in").clicked() {
+                ui.ctx().set_zoom_factor((zoom + 0.1).clamp(0.5, 2.0));
+            }
         });
         // Orca's Tab order, for Switch Tab on Ctrl+Tab.
         ui.horizontal(|ui| {

@@ -136,6 +136,8 @@ fn configure_style(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
     egui_extras::install_image_loaders(ctx);
     theme::apply(ctx, None);
+    // The zoom keys are the app's: a terminal in focus takes them for its font.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 
 /// What fills the window beside the sidebars, as Orca's active view: the workbench with its
@@ -439,6 +441,8 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// Orca's zoom overlay: what it says, and since when.
+    zoom_note: Option<(String, std::time::Instant)>,
     /// What the empty workbench's landing searches for.
     landing_query: String,
     /// What the + menu's search holds, and the files it matches against.
@@ -582,6 +586,7 @@ impl Desktop {
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
+            zoom_note: None,
             landing_query: String::new(),
             plus_query: String::new(),
             plus_files: None,
@@ -1651,6 +1656,7 @@ impl Desktop {
         self.tab_switcher(ctx);
         self.quick_command_dialog(ctx);
         self.link_dialogs(ctx);
+        self.zoom_overlay(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         toast::show(ctx, &mut self.error, quiet);
@@ -4165,6 +4171,21 @@ mod tests {
         harness.get_by_label("Command").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");
+        Ok(())
+    }
+
+    #[test]
+    fn the_zoom_keys_scale_the_window_when_no_terminal_has_the_keyboard() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+        harness.run_steps(2);
+        assert!((harness.ctx.zoom_factor() - 1.1).abs() < 0.01);
+        harness.get_by_label("Zoom 110%");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
+        harness.run_steps(2);
+        assert!((harness.ctx.zoom_factor() - 1.0).abs() < 0.01);
         Ok(())
     }
 
