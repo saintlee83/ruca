@@ -320,18 +320,18 @@ Agents panel and session moves, built on chat vault and transcript APIs — 작�
 
 Makes agent state legible on tabs, cards and a cross-workspace list — 작업 12개 (S 3 · M 8 · L 1)
 
-- [M] Show agent state dot, progress ring and unread bell on terminal tabs — `workbench.rs tab_button, terminal.rs`
-- [M] Use Orca's agent status words with tooltips everywhere — `sidebar.rs, workbench.rs`
-- [M] Notify on agent completion via turn state and add Windows notifications — `main.rs poll_sessions, notify.rs`
-- [M] Ask Stop the running command? before closing busy terminals — `workbench.rs close_tab`
+- ✓ [M] Show agent state dot, progress ring and unread bell on terminal tabs — `workbench.rs tab_button, terminal.rs`
+- ◐ [M] Use Orca's agent status words with tooltips everywhere — `sidebar.rs, workbench.rs` — (탭과 Activity만; 카드 요약 문구는 그대로)
+- ◐ [M] Notify on agent completion via turn state and add Windows notifications — `main.rs poll_sessions, notify.rs` — (채팅 턴 완료 알림; Windows 알림은 보류)
+- ◐ [M] Ask Stop the running command? before closing busy terminals — `workbench.rs close_tab` — (탭 닫기만; 분할 창 하나 닫기는 묻지 않음)
 - [S] Show the one-time Claude diff panel notice — `split.rs`
-- [S] Add the prompt cache timer — `sidebar.rs, settings.rs`
-- [M] Add the Activity bell that swaps the sidebar list — `sidebar.rs`
-- [L] List agent threads across workspaces with grouping — `new activity view in sidebar.rs`
-- [M] Add activity options (view, group by, filters, mark all read) — `sidebar.rs`
-- [M] Add activity thread menu and hover card — `sidebar.rs`
+- ✓ [S] Add the prompt cache timer — `sidebar.rs, settings.rs`
+- ✓ [M] Add the Activity bell that swaps the sidebar list — `sidebar.rs`
+- ◐ [L] List agent threads across workspaces with grouping — `new activity view in sidebar.rs` — (터미널 에이전트만, 채팅 스레드 없음)
+- ◐ [M] Add activity options (view, group by, filters, mark all read) — `sidebar.rs` — (View·Compact mode 없음)
+- ◐ [M] Add activity thread menu and hover card — `sidebar.rs` — (Clear from List, Edit notes 없음)
 - [M] Render live terminal previews outside panes — `terminal.rs, board.rs`
-- [S] Highlight a pane after a bell until interaction (opt-in) — `split.rs, settings.rs`
+- ✓ [S] Highlight a pane after a bell until interaction (opt-in) — `split.rs, settings.rs`
 
 ### 20. Status bar, resources and onboarding
 
