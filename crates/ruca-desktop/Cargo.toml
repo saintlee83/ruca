@@ -32,7 +32,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 trash = "5"
 ignore = "0.4"
 notify = "8.2.0"
-egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark"] }
+egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark", "better_syntax_highlighting"] }
 emojis = "0.9"
 regex = "1"
 base64 = "0.22"

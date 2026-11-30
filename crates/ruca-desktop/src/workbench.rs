@@ -2330,12 +2330,18 @@ impl Desktop {
                 // The split settles its own sizes.
                 Some((_, Action::Equalize)) | None => {}
             },
-            Some(Tab::Chat) => self.chat_panes.entry(path.clone()).or_default().show(
-                ui,
-                &self.sessions,
-                &path,
-                &mut self.settings.chat_width,
-            ),
+            Some(Tab::Chat) => {
+                self.chat_panes.entry(path.clone()).or_default().show(
+                    ui,
+                    &self.sessions,
+                    &path,
+                    &mut self.settings.chat_width,
+                );
+                // Orca opens a reply's file links in the editor.
+                if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
+                    self.next = Some(Navigation::File(file));
+                }
+            }
             Some(Tab::Browser) => self.browser.show(ui),
             Some(Tab::Conflicts) => {
                 let review = self

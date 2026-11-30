@@ -9,7 +9,7 @@ use ruca_sessions::{
 };
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -1176,6 +1176,47 @@ fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
 }
 
 /// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
+/// Takes a link of a reply that names a file of the workspace, for the editor, as Orca opens
+/// them; other links are left to the browser.
+pub(crate) fn take_file_link(ctx: &egui::Context, root: &Path) -> Option<PathBuf> {
+    ctx.output_mut(|o| {
+        let mut found = None;
+        o.commands.retain(|command| {
+            let egui::OutputCommand::OpenUrl(open) = command else {
+                return true;
+            };
+            match file_link(&open.url, root) {
+                Some(file) if found.is_none() => {
+                    found = Some(file);
+                    false
+                }
+                _ => true,
+            }
+        });
+        found
+    })
+}
+
+/// The workspace file a link names, `src/a.rs`, `src/a.rs:12` or `file:///…/src/a.rs#L12`.
+fn file_link(url: &str, root: &Path) -> Option<PathBuf> {
+    let path = url.strip_prefix("file://").unwrap_or(url);
+    if path.contains("://") || path.starts_with("mailto:") {
+        return None;
+    }
+    let path = path.split('#').next()?;
+    // shortcut: the line a link names is dropped, open the file there once the editor takes a line from navigation.
+    let path = match path.rsplit_once(':') {
+        Some((file, line)) if !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) => file,
+        _ => path,
+    };
+    let full = root.join(path);
+    let inside = full.strip_prefix(root).ok()?.to_owned();
+    let plain = inside
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    (plain && full.is_file()).then_some(inside)
+}
+
 /// What Orca's Continue sends after an interrupted turn.
 const CONTINUE_MESSAGE: &str = "Continue where you left off.";
 
@@ -1310,6 +1351,24 @@ mod tests {
         assert_eq!(span(72_000), "1m 12s");
         assert_eq!(span(7_380_000), "2h 3m");
         assert_eq!(clock((13 * 60 + 5) * 60_000), "13:05");
+    }
+
+    #[test]
+    fn a_reply_link_to_a_workspace_file_is_opened_in_the_editor() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir(root.path().join("src"))?;
+        std::fs::write(root.path().join("src/a.rs"), "")?;
+        let at = |url: &str| file_link(url, root.path());
+        assert_eq!(at("src/a.rs"), Some(PathBuf::from("src/a.rs")));
+        assert_eq!(at("src/a.rs:12"), Some(PathBuf::from("src/a.rs")));
+        let full = format!("file://{}#L3", root.path().join("src/a.rs").display());
+        assert_eq!(at(&full), Some(PathBuf::from("src/a.rs")));
+        // The web, files that are not there and files outside the workspace stay links.
+        assert_eq!(at("https://example.com/src/a.rs"), None);
+        assert_eq!(at("src/b.rs"), None);
+        assert_eq!(at("../a.rs"), None);
+        assert_eq!(at("/etc/hosts"), None);
+        Ok(())
     }
 
     #[test]
