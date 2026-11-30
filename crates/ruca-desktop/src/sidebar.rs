@@ -347,6 +347,8 @@ struct Card<'a> {
     agents: Vec<AgentLine>,
     /// How many parents up the card's lineage goes, so it sits indented under its parent.
     depth: usize,
+    /// Its notifications are muted: Orca marks the card with a crossed bell.
+    muted: bool,
 }
 
 /// An agent session listed under its workspace's card, as Orca's inline agents are.
@@ -596,6 +598,8 @@ impl<'a> Card<'a> {
         let title = card_title(w, meta);
         let detail = match (custom, w.branch.as_deref()) {
             (Some(_), Some(branch)) => Some(branch),
+            // Orca names a checkout on no branch where the branch would be.
+            (_, None) if git => Some("Detached HEAD"),
             _ => directory.filter(|d| *d != title),
         };
         let note = meta.and_then(|m| {
@@ -621,6 +625,7 @@ impl<'a> Card<'a> {
             pull: None,
             agents: vec![],
             depth: 0,
+            muted: false,
         }
     }
 }
@@ -722,6 +727,15 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<usi
             painter,
             Rect::from_center_size(pos2(right - 6.0, y), vec2(12.0, 12.0)),
             Icon::Pin,
+            p.muted_foreground,
+        );
+        right -= 18.0;
+    }
+    if card.muted {
+        icons::paint(
+            painter,
+            Rect::from_center_size(pos2(right - 6.0, y), vec2(12.0, 12.0)),
+            Icon::BellOff,
             p.muted_foreground,
         );
         right -= 18.0;
@@ -1537,6 +1551,11 @@ impl Desktop {
                 .iter()
                 .map(|w| {
                     let mut card = Card::of(w, metadata.get(&w.path), git);
+                    card.muted = self
+                        .settings
+                        .muted_workspaces
+                        .iter()
+                        .any(|m| Path::new(m) == w.path);
                     // Output nobody has looked at marks the card like an unread result does.
                     // Known before the order is set: the activity order sorts by them.
                     let (working, unseen) = self.session_marks(&w.path);
@@ -1701,24 +1720,42 @@ impl Desktop {
                 if selected && scroll_to_current {
                     card.scroll_to_me(Some(Align::Center));
                 }
+                // Orca's hover card: who the workspace is, then its notes and linked work.
                 let card = card.on_hover_ui(|ui| {
-                    ui.label(w.path.display().to_string());
-                    if let Some(pull) = pull {
-                        ui.label(format!("#{} {}", pull.number, pull.title));
+                    ui.set_max_width(320.0);
+                    ui.label(RichText::new(card_title(w, meta)).strong());
+                    if w.is_main && git {
+                        ui.label(RichText::new("Primary worktree").size(11.5).weak());
                     }
+                    if let Some(branch) = &w.branch {
+                        ui.label(RichText::new(branch).size(12.0));
+                    }
+                    ui.label(
+                        RichText::new(w.path.display().to_string())
+                            .font(theme::mono(11.0))
+                            .weak(),
+                    );
                     if let Some(m) = meta {
-                        if let Some(parent) = &m.parent {
-                            ui.label(format!("Parent: {}", parent.display()));
-                        }
-                        if m.pinned {
-                            ui.label("Pinned");
-                        }
                         if let Some(status) = &m.status {
-                            ui.label(status);
+                            ui.label(RichText::new(crate::board::status_label(status)).size(12.0));
                         }
-                        if !m.comment.is_empty() {
+                        if let Some(parent) = &m.parent {
+                            ui.label(
+                                RichText::new(format!("Parent: {}", parent.display()))
+                                    .size(12.0)
+                                    .weak(),
+                            );
+                        }
+                        if !m.comment.trim().is_empty() {
+                            ui.separator();
+                            ui.label(RichText::new("Notes").size(11.0).weak());
                             ui.label(&m.comment);
                         }
+                    }
+                    if let Some(pull) = pull {
+                        ui.separator();
+                        ui.label(RichText::new("Linked work").size(11.0).weak());
+                        ui.label(format!("#{} {}", pull.number, pull.title));
                     }
                 });
                 if movable {
@@ -2817,6 +2854,7 @@ mod tests {
             pull: None,
             agents: vec![],
             depth: 0,
+            muted: false,
         };
         let paths = ["/a", "/b", "/c", "/d", "/x", "/y"].map(Path::new);
         let cards: Vec<_> = paths
@@ -2928,6 +2966,7 @@ mod tests {
             pull: None,
             agents: vec![],
             depth: 0,
+            muted: false,
         };
         let listed = || {
             vec![

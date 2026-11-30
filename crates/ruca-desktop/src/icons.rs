@@ -90,6 +90,7 @@ icons! {
     FolderTree = "FolderTree",
     Coffee = "Coffee",
     Layers = "Layers",
+    BellOff = "BellOff",
     Ellipsis = "Ellipsis",
     Skills = "Sparkles",
 }
