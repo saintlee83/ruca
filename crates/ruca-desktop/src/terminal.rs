@@ -37,6 +37,10 @@ pub struct Terminal {
     pub working: bool,
     /// It went quiet while out of sight: it holds output nobody has looked at.
     pub unseen: bool,
+    /// Its program rang the bell, and nobody has clicked or typed in it since.
+    pub rung: bool,
+    /// It rang or its agent finished, and nobody has used it since: Orca's Terminal attention.
+    pub attention: bool,
     shown_at: Option<Instant>,
     pub focused: bool,
     focus: bool,
@@ -88,6 +92,8 @@ impl Terminal {
             ended: false,
             working: false,
             unseen: false,
+            rung: false,
+            attention: false,
             shown_at: None,
             focused: false,
             focus: true,
@@ -305,6 +311,22 @@ impl Terminal {
     pub fn show(&mut self, ui: &mut Ui) -> (Option<(Link, LinkClick)>, egui::Response) {
         self.shown_at = Some(Instant::now());
         self.unseen = false;
+        // The bell is answered by using the pane.
+        if (self.rung || self.attention)
+            && self.focused
+            && ui.input(|i| {
+                i.pointer.any_pressed()
+                    || i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+                        )
+                    })
+            })
+        {
+            self.rung = false;
+            self.attention = false;
+        }
         let mut exited = None;
         let running = match self.session.status() {
             Ok(Some(exit)) => {

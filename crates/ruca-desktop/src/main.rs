@@ -1694,14 +1694,18 @@ impl Desktop {
                 let Tab::Terminal(split) = tab else { continue };
                 for terminal in split.leaves_mut() {
                     let place = path.file_name().unwrap_or(path.as_os_str());
-                    if terminal.poll() && !muted && self.settings.notify_complete {
+                    let finished = terminal.poll();
+                    if finished && !muted && self.settings.notify_complete {
                         quiet.push((
                             format!("{} is waiting for you.", terminal.label()),
                             place.to_owned(),
                             path.clone(),
                         ));
                     }
-                    if terminal.rang() && !muted && self.settings.notify_bell {
+                    let rang = terminal.rang();
+                    terminal.rung |= rang;
+                    terminal.attention |= rang || finished;
+                    if rang && !muted && self.settings.notify_bell {
                         quiet.push((
                             format!("{} rang the bell.", terminal.label()),
                             place.to_owned(),
@@ -2704,6 +2708,7 @@ impl Desktop {
             }),
         );
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(sidebar::COMPACT_CARDS), s.compact_cards));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(split::ATTENTION), s.terminal_attention));
         // Orca's file explorer options, taken up by the tree when they change.
         let (hide, follow, dots) = (!s.show_git_ignored, s.follow_symlinks, !s.show_dotfiles);
         if let Some(explorer) = &mut self.explorer

@@ -388,6 +388,19 @@ fn pane(
         .inner_margin(egui::Margin::symmetric(x as i8, y as i8))
         .show(ui, |ui| terminal.show(ui))
         .inner;
+    // Orca's Terminal attention: the pane outlined until it is used.
+    let attention = ui.data(|d| {
+        d.get_temp::<bool>(egui::Id::new(ATTENTION))
+            .unwrap_or(false)
+    });
+    if attention && terminal.attention {
+        ui.painter().rect_stroke(
+            surface.rect.expand(2.0),
+            4,
+            (2.0, p.status_warning),
+            egui::StrokeKind::Inside,
+        );
+    }
     if !titled {
         let top =
             egui::Rect::from_min_size(surface.rect.min, egui::vec2(surface.rect.width(), 26.0));
@@ -508,6 +521,9 @@ fn pane(
     }
     action.map(|action| (terminal.id(), action))
 }
+
+/// Where the window says whether Terminal attention is on.
+pub(crate) const ATTENTION: &str = "ruca-terminal-attention";
 
 /// What a pane's menu does to the pane: on its bar and, under the clipboard's entries, on
 /// the terminal itself.

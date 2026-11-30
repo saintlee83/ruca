@@ -276,6 +276,8 @@ struct TabButton<'a> {
     working: bool,
     /// A session of the tab holds output nobody has looked at.
     unseen: bool,
+    /// A session rang the bell and waits to be used: Orca's Needs attention.
+    rung: bool,
     /// Scroll the strip to this tab: it just came to the front.
     reveal: bool,
 }
@@ -389,13 +391,21 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
             Some(agent) => icons::paint_agent(painter, glyph, agent, glyph_ink),
             None => icons::paint(painter, glyph, tab.icon, glyph_ink),
         }
-        // A mark on the icon's corner: unseen output outranks work still going on.
+        // A mark on the icon's corner: a bell outranks unseen output, which outranks work
+        // still going on.
         let mark = match (tab.unseen, tab.working) {
             (true, _) => Some(p.unread),
             (_, true) => Some(p.status_warning),
             _ => None,
         };
-        if let Some(color) = mark {
+        if tab.rung {
+            let corner = Rect::from_center_size(
+                pos2(rect.left() + 27.0, rect.center().y - 6.0),
+                vec2(10.0, 10.0),
+            );
+            painter.circle_filled(corner.center(), 6.0, fill);
+            icons::paint(painter, corner, Icon::Bell, p.status_warning);
+        } else if let Some(color) = mark {
             let center = pos2(rect.left() + 26.0, rect.center().y - 6.0);
             painter.circle_filled(center, 4.5, fill);
             painter.circle_filled(center, 3.0, color);
@@ -1568,9 +1578,15 @@ impl Desktop {
                 ),
                 _ => (false, false),
             };
-            let state = match (unseen, working) {
-                (true, _) => Some("New output".to_owned()),
-                (_, true) => Some("At work".to_owned()),
+            let rung = match tab {
+                Tab::Terminal(split) => split.leaves().iter().any(|terminal| terminal.rung),
+                _ => false,
+            };
+            // Orca's words for an agent's state.
+            let state = match (rung, unseen, working) {
+                (true, ..) => Some("Needs attention".to_owned()),
+                (_, true, _) => Some("Done".to_owned()),
+                (.., true) => Some("Working".to_owned()),
                 _ => None,
             };
             let (event, response) = tab_button(
@@ -1603,6 +1619,7 @@ impl Desktop {
                     },
                     working,
                     unseen,
+                    rung,
                     active: match fronts {
                         Some((first, other)) => i == first || i == other,
                         None => i == tabs.front || tabs.beside() == Some(i),

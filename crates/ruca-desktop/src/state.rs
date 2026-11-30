@@ -102,6 +102,9 @@ pub struct Settings {
     pub compact_cards: bool,
     /// Orca's chat Width: comfortable, wide or full.
     pub chat_width: String,
+    /// Orca's experimental Terminal attention: a pane stays highlighted after a bell or a
+    /// finished agent until it is used.
+    pub terminal_attention: bool,
     /// Orca's action recipes: a command template per Source Control AI action, by its key,
     /// with `{basePrompt}` where Orca's prompt goes.
     pub action_recipes: BTreeMap<String, String>,
@@ -347,6 +350,7 @@ impl Default for Settings {
             sidebar_tint_strength: 0.08,
             compact_cards: false,
             chat_width: "comfortable".to_owned(),
+            terminal_attention: false,
             terminal_first: false,
             activity_order: vec![],
             activity_hidden: vec![],

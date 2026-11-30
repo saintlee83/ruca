@@ -229,7 +229,7 @@ impl Pane {
             ],
             Self::Shortcuts => &["Shortcuts in terminal", "Reset shortcuts"],
             Self::Stats => &["Time agents ran", "Pull requests opened from the CLI"],
-            Self::Advanced => &["Diagnostics"],
+            Self::Advanced => &["Terminal attention", "Diagnostics"],
         }
     }
 
@@ -1851,6 +1851,20 @@ impl Desktop {
                 }
             }
             Pane::Advanced => {
+                // Orca's Experimental: Terminal attention.
+                section(ui, "Experimental");
+                controls::switch_row(
+                    ui,
+                    &mut self.settings.terminal_attention,
+                    "Terminal attention",
+                );
+                ui.label(
+                    RichText::new(
+                        "Keeps a pane-level highlight visible after terminal bell or agent-completion events until you interact with that pane. Experimental while we tune the signal.",
+                    )
+                    .size(12.5)
+                    .weak(),
+                );
                 section(ui, "Diagnostics");
                 // The same now-and-then reading, and again for another workspace.
                 let read = |(at, path, _): &(std::time::Instant, Option<_>, _)| {
