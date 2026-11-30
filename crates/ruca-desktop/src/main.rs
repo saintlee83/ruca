@@ -155,6 +155,8 @@ enum Form {
         setup: Option<(String, bool)>,
         /// The worktree the new one is a child of, in Orca's lineage.
         parent: Option<PathBuf>,
+        /// The project's sparse checkout preset the worktree checks out; none is all of it.
+        sparse: Option<String>,
     },
 }
 
@@ -774,6 +776,7 @@ impl Desktop {
         argv: Vec<std::ffi::OsString>,
         title: Option<String>,
         parent: Option<PathBuf>,
+        sparse: Option<String>,
     ) {
         let Some(project) = self.project.clone() else {
             return;
@@ -790,7 +793,7 @@ impl Desktop {
                     &branch,
                     path.as_deref(),
                     base.as_deref(),
-                    None,
+                    sparse.as_deref(),
                 )?;
                 if let Some(parent) = parent {
                     store.set_parent(&target, &workspace.path, Some(&parent))?;
@@ -993,6 +996,7 @@ impl Desktop {
                         prompt,
                         setup,
                         parent,
+                        sparse,
                     } => {
                         ui.label(egui::RichText::new("Create worktree").size(16.0).strong());
                         ui.add_space(8.0);
@@ -1078,6 +1082,34 @@ impl Desktop {
                                     })
                                     .response
                                     .labelled_by(label.id);
+                                let presets: Vec<String> = self
+                                    .project
+                                    .as_ref()
+                                    .and_then(|p| self.store.repo_settings(&p.path).ok())
+                                    .map(|s| s.sparse_presets.into_keys().collect())
+                                    .unwrap_or_default();
+                                if !presets.is_empty() {
+                                    let label = field_label(ui, "Sparse checkout");
+                                    egui::ComboBox::from_id_salt("new-worktree-sparse")
+                                        .width(ui.available_width())
+                                        .selected_text(
+                                            sparse
+                                                .clone()
+                                                .unwrap_or_else(|| "Full checkout".to_owned()),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(sparse, None, "Full checkout");
+                                            for name in presets {
+                                                ui.selectable_value(
+                                                    sparse,
+                                                    Some(name.clone()),
+                                                    name,
+                                                );
+                                            }
+                                        })
+                                        .response
+                                        .labelled_by(label.id);
+                                }
                                 let label = field_label(ui, "Destination directory");
                                 destination = Some(
                                     ui.add(
@@ -1155,6 +1187,7 @@ impl Desktop {
                                     prompt,
                                     setup,
                                     parent,
+                                    sparse,
                                 } => {
                                     // The first terminal's command, refused here while the
                                     // dialog can still say why.
@@ -1196,6 +1229,7 @@ impl Desktop {
                                                 argv,
                                                 title,
                                                 parent.clone(),
+                                                sparse.clone(),
                                             ))
                                         }
                                         Err(e) => self.error = Some(e.to_string()),
@@ -1220,8 +1254,8 @@ impl Desktop {
         if let Some((parent, url)) = provision {
             self.start_provision(ctx, parent, url);
         }
-        if let Some((branch, path, base, argv, title, parent)) = create {
-            self.start_creation(ctx, branch, path, base, argv, title, parent);
+        if let Some((branch, path, base, argv, title, parent, sparse)) = create {
+            self.start_creation(ctx, branch, path, base, argv, title, parent, sparse);
         }
     }
 
@@ -2043,6 +2077,7 @@ mod tests {
                     include: include.into(),
                     ..Default::default()
                 },
+                presets: vec![],
             });
             harness.run_steps(2);
             harness.get_by_label("Files it formats");
@@ -2924,6 +2959,7 @@ mod tests {
                 name: "Renamed".into(),
                 base: base.into(),
                 formatter: Default::default(),
+                presets: vec![],
             });
             harness.run_steps(2);
             harness.get_by_label("Save").click();

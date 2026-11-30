@@ -85,6 +85,8 @@ pub(crate) enum Prompt {
         name: String,
         base: String,
         formatter: FormatterFields,
+        /// Orca's sparse checkout presets: each name with its directories, one per line.
+        presets: Vec<(String, String)>,
     },
     /// A file or a folder to create in `directory` of the open workspace.
     Create {
@@ -1685,10 +1687,20 @@ impl Desktop {
                 // A folder has no base branch, and reading one's settings is refused.
                 let base = self.store.repo_settings(&project.path).ok();
                 let formatter = self.store.formatter(&project.path).ok().flatten();
+                let presets = base
+                    .as_ref()
+                    .map(|s| {
+                        s.sparse_presets
+                            .iter()
+                            .map(|(name, dirs)| (name.clone(), dirs.join("\n")))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 self.prompt = Some(Prompt::Project {
                     name: project.name.clone(),
                     base: base.and_then(|s| s.base_ref).unwrap_or_default(),
                     formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
+                    presets,
                     project,
                 });
             }
@@ -1866,6 +1878,7 @@ impl Desktop {
             prompt: String::new(),
             setup,
             parent: None,
+            sparse: None,
         });
     }
 
@@ -2116,6 +2129,7 @@ impl Desktop {
                         name,
                         base,
                         formatter,
+                        presets,
                     } => {
                         ui.heading("Project settings");
                         ui.monospace(project.path.display().to_string());
@@ -2143,6 +2157,40 @@ impl Desktop {
                             let changed = "The program is not the one that was chosen. \
                                            Saving chooses it as it is now.";
                             ui.colored_label(p.status_warning, changed);
+                        }
+                        if project.kind == ProjectKind::Git {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Sparse checkout").size(13.0));
+                            quiet(
+                                ui,
+                                "A new worktree can check out only these directories, one per line."
+                                    .into(),
+                            );
+                            let mut gone = None;
+                            for (index, (preset, dirs)) in presets.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(preset)
+                                            .hint_text("Preset name")
+                                            .desired_width(140.0),
+                                    );
+                                    if controls::ghost_button(ui, true, "Remove").clicked() {
+                                        gone = Some(index);
+                                    }
+                                });
+                                ui.add(
+                                    egui::TextEdit::multiline(dirs)
+                                        .hint_text("src/app\ndocs")
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            }
+                            if let Some(index) = gone {
+                                presets.remove(index);
+                            }
+                            if ui.button("Add preset").clicked() {
+                                presets.push((String::new(), String::new()));
+                            }
                         }
                         (Some("Save"), false)
                     }
@@ -2221,14 +2269,16 @@ impl Desktop {
                 name,
                 base,
                 formatter,
+                presets,
             }) => {
-                let saved = self.save_project(&project, &name, base.trim(), &formatter);
+                let saved = self.save_project(&project, &name, base.trim(), &formatter, &presets);
                 saved.inspect_err(|_| {
                     self.prompt = Some(Prompt::Project {
                         project,
                         name,
                         base,
                         formatter,
+                        presets,
                     });
                 })
             }
@@ -2247,9 +2297,35 @@ impl Desktop {
         name: &str,
         base: &str,
         formatter: &FormatterFields,
+        presets: &[(String, String)],
     ) -> io::Result<()> {
         // Checked before anything is written: a refused program changes nothing.
         let formatter = formatter.chosen()?;
+        if project.kind == ProjectKind::Git {
+            let stored = self.store.repo_settings(&project.path)?.sparse_presets;
+            let wanted: BTreeMap<String, Vec<String>> = presets
+                .iter()
+                .filter(|(name, _)| !name.trim().is_empty())
+                .map(|(name, dirs)| {
+                    let dirs = dirs
+                        .lines()
+                        .map(str::trim)
+                        .filter(|d| !d.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    (name.trim().to_owned(), dirs)
+                })
+                .collect();
+            for name in stored.keys().filter(|name| !wanted.contains_key(*name)) {
+                self.store.sparse_preset(&project.path, name, None)?;
+            }
+            for (name, dirs) in wanted
+                .iter()
+                .filter(|(name, dirs)| stored.get(*name) != Some(dirs))
+            {
+                self.store.sparse_preset(&project.path, name, Some(dirs))?;
+            }
+        }
         if self.store.formatter(&project.path)? != formatter {
             self.store.set_formatter(&project.path, formatter)?;
         }
