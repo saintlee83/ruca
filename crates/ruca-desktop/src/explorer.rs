@@ -347,6 +347,13 @@ impl Explorer {
         Ok(())
     }
 
+    /// Lays Orca's save options over every document with edits.
+    pub fn prepare(&mut self, final_newline: bool, crlf: Option<bool>) {
+        for doc in self.documents.iter_mut().filter(|d| d.dirty()) {
+            doc.prepare(final_newline, crlf);
+        }
+    }
+
     pub fn save(&mut self) -> io::Result<()> {
         if let Some(doc) = self.documents.get_mut(self.active) {
             doc.save(&self.root)?;

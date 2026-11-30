@@ -142,7 +142,9 @@ impl Pane {
                 "theme pack dark light color app rail tab order switch recent tasks automations \
                  ui zoom scale"
             }
-            Self::Input => "editor autosave save wrap lines preview tabs",
+            Self::Input => {
+                "editor autosave save wrap lines preview tabs delay format newline end of line eol"
+            }
             Self::Notifications => "notify background quiet agent task complete bell test",
             Self::Shortcuts => "keyboard keys bindings",
             Self::Stats => "activity usage agents started time",
@@ -735,10 +737,30 @@ impl Desktop {
             Pane::Input => {
                 ui.checkbox(&mut self.settings.preview_tabs, "Preview tabs")
                     .on_hover_text("Reuse a preview tab when browsing files");
-                ui.checkbox(
-                    &mut self.settings.autosave,
-                    "Save files a second after the last edit",
-                );
+                ui.checkbox(&mut self.settings.autosave, "Autosave");
+                if self.settings.autosave {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Autosave delay").size(14.0));
+                        ui.add(
+                            egui::Slider::new(&mut self.settings.autosave_delay_ms, 200..=10_000)
+                                .suffix(" ms"),
+                        );
+                    });
+                }
+                // Orca's saving options.
+                ui.checkbox(&mut self.settings.format_on_save, "Format on save")
+                    .on_hover_text("Run the project's formatter when a file is saved by hand.");
+                ui.checkbox(&mut self.settings.final_newline, "Insert final newline");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("End of line").size(14.0));
+                    for (value, name) in [("auto", "Auto"), ("lf", "LF"), ("crlf", "CRLF")] {
+                        ui.selectable_value(
+                            &mut self.settings.line_endings,
+                            value.to_owned(),
+                            name,
+                        );
+                    }
+                });
                 ui.checkbox(&mut self.settings.word_wrap, "Wrap long lines");
             }
             Pane::Notifications => {

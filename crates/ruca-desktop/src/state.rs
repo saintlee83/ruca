@@ -70,6 +70,13 @@ pub struct Settings {
     pub branch_prefix: String,
     /// Orca's branch prefix: `git-username`, `custom` for the one above, or `none`.
     pub branch_prefix_mode: String,
+    /// Orca's editor saving: how long after the last edit autosave waits, whether a save by
+    /// hand runs the project's formatter, a final newline, and line endings, `auto` keeping
+    /// each file's own, `lf` or `crlf`.
+    pub autosave_delay_ms: u32,
+    pub format_on_save: bool,
+    pub final_newline: bool,
+    pub line_endings: String,
     /// Orca's keep computer awake: `on`, `auto` while an agent works, or `off`.
     pub keep_awake: String,
     /// Orca's appearance: `system`, `light` or `dark`.
@@ -262,6 +269,10 @@ impl Default for Settings {
             copy_on_select: false,
             branch_prefix: String::new(),
             branch_prefix_mode: "custom".to_owned(),
+            autosave_delay_ms: 1000,
+            format_on_save: true,
+            final_newline: false,
+            line_endings: "auto".to_owned(),
             keep_awake: "off".to_owned(),
             appearance: "system".to_owned(),
             scrollback_rows: 5_000,

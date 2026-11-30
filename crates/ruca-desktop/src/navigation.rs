@@ -22,7 +22,12 @@ impl Desktop {
     }
 
     pub fn save_file(&mut self) -> bool {
-        let unformatted = self.format_file().err();
+        let unformatted = if self.settings.format_on_save {
+            self.format_file().err()
+        } else {
+            None
+        };
+        self.prepare_save();
         self.error = self
             .explorer
             .as_mut()
@@ -35,6 +40,19 @@ impl Desktop {
             self.error = unformatted.map(|e| format!("Saved without formatting: {e}."));
         }
         saved
+    }
+
+    /// Lays the settings' final newline and line endings over the documents to be saved.
+    pub(crate) fn prepare_save(&mut self) {
+        let crlf = match self.settings.line_endings.as_str() {
+            "lf" => Some(false),
+            "crlf" => Some(true),
+            _ => None,
+        };
+        let final_newline = self.settings.final_newline;
+        if let Some(explorer) = &mut self.explorer {
+            explorer.prepare(final_newline, crlf);
+        }
     }
 
     /// Runs the project's formatter, when it has one, over the file in front. Only a save

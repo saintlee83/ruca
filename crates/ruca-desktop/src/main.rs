@@ -2285,18 +2285,20 @@ impl Desktop {
         }
     }
 
-    /// With the setting on, saves every edited file once the editor has been still for a
-    /// second. A file that cannot be saved keeps its edits and says why.
+    /// With the setting on, saves every edited file once the editor has been still for the
+    /// delay the settings give. A file that cannot be saved keeps its edits and says why.
     fn autosave(&mut self, ctx: &egui::Context) {
-        const STILL: std::time::Duration = std::time::Duration::from_secs(1);
+        let delay = u64::from(self.settings.autosave_delay_ms.clamp(200, 10_000));
+        let still = std::time::Duration::from_millis(delay);
         let Some(edited) = self.edited_at.filter(|_| self.settings.autosave) else {
             return;
         };
-        if edited.elapsed() < STILL {
-            ctx.request_repaint_after(STILL - edited.elapsed());
+        if edited.elapsed() < still {
+            ctx.request_repaint_after(still - edited.elapsed());
             return;
         }
         self.edited_at = None;
+        self.prepare_save();
         if let Some(explorer) = &mut self.explorer {
             match explorer.save_all() {
                 Ok(()) => self.review.invalidate(),

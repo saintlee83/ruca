@@ -95,6 +95,17 @@ impl Document {
         }
     }
 
+    /// Orca's save options: a newline the text ends with, and the line endings it is written
+    /// with, `Some(true)` for CRLF, `Some(false)` for LF, none for the file's own.
+    pub fn prepare(&mut self, final_newline: bool, crlf: Option<bool>) {
+        if final_newline && !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+        if let Some(crlf) = crlf {
+            self.crlf = crlf;
+        }
+    }
+
     pub fn save(&mut self, root: &Dir) -> io::Result<()> {
         if !self.dirty() {
             return Ok(());
@@ -155,6 +166,22 @@ impl Document {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_save_can_end_with_a_newline_in_the_line_endings_chosen() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        fs::write(tmp.path().join("file"), "one")?;
+        let mut doc = Document::open(&root, "file".into())?;
+        doc.text = "one\ntwo".into();
+        doc.prepare(true, Some(true));
+        doc.save(&root)?;
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("file"))?,
+            "one\r\ntwo\r\n"
+        );
+        Ok(())
+    }
 
     #[test]
     fn save_preserves_crlf_mode_and_detects_stale_snapshots() -> io::Result<()> {
