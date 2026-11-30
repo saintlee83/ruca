@@ -35,6 +35,12 @@ pub(crate) fn is_picture(path: &Path) -> bool {
 
 struct TabButton<'a> {
     icon: Icon,
+    /// The agent a terminal tab runs, drawn by its mark in place of the icon.
+    agent: Option<&'static str>,
+    /// Terminal tabs are as wide as Orca's; the others fit their title.
+    terminal: bool,
+    /// The active tab is underlined: the strip holds more than one.
+    indicator: bool,
     title: &'a str,
     tooltip: Option<String>,
     active: bool,
@@ -58,15 +64,28 @@ enum TabEvent {
 
 fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
     let p = theme::palette(ui.ctx());
+    // Orca's widths: terminal tabs 300 points, others their title, never under 144 or over 300.
+    let chrome = 33.0 + if tab.close.is_some() { 28.0 } else { 14.0 };
+    let width = if tab.terminal {
+        300.0
+    } else {
+        let wanted = controls::truncated(
+            ui,
+            tab.title,
+            theme::sans(12.0),
+            Color32::PLACEHOLDER,
+            f32::INFINITY,
+        );
+        (wanted.size().x + chrome).clamp(144.0, 300.0)
+    };
     // Placeholder ink: the state color is chosen after the hit test.
     let title = controls::truncated(
         ui,
         tab.title,
-        theme::sans(13.0),
+        theme::sans(12.0),
         Color32::PLACEHOLDER,
-        200.0,
+        width - chrome,
     );
-    let width = 12.0 + 14.0 + 7.0 + title.size().x + if tab.close.is_some() { 28.0 } else { 14.0 };
     // Dragging reorders the strip, so a tab senses drags as well as clicks.
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, HEADER_HEIGHT), Sense::click_and_drag());
@@ -92,21 +111,28 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         };
         painter.rect_filled(rect, 0, fill);
         painter.vline(rect.right() - 0.5, rect.y_range(), p.hairline());
+        // Orca hides the bar when the strip holds a single tab.
+        if tab.active && tab.indicator {
+            let bar =
+                Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom());
+            painter.rect_filled(bar, 0, p.foreground);
+        }
         let ink = if tab.active || over_tab {
             p.foreground
         } else {
             p.muted_foreground
         };
-        icons::paint(
-            painter,
-            Rect::from_center_size(pos2(rect.left() + 19.0, rect.center().y), vec2(14.0, 14.0)),
-            tab.icon,
-            if tab.active {
-                p.foreground
-            } else {
-                p.muted_foreground
-            },
-        );
+        let glyph =
+            Rect::from_center_size(pos2(rect.left() + 19.0, rect.center().y), vec2(14.0, 14.0));
+        let glyph_ink = if tab.active {
+            p.foreground
+        } else {
+            p.muted_foreground
+        };
+        match tab.agent {
+            Some(agent) => icons::paint_agent(painter, glyph, agent, glyph_ink),
+            None => icons::paint(painter, glyph, tab.icon, glyph_ink),
+        }
         // A mark on the icon's corner: unseen output outranks work still going on.
         let mark = match (tab.unseen, tab.working) {
             (true, _) => Some(p.unread),
@@ -506,6 +532,10 @@ impl Desktop {
                 Tab::File(path) | Tab::Image(path) => Some(path),
                 _ => None,
             };
+            let agent = match tab {
+                Tab::Terminal(split) => split.leaves().iter().find_map(|terminal| terminal.agent()),
+                _ => None,
+            };
             let (working, unseen) = match tab {
                 Tab::Terminal(split) => (
                     split.leaves().iter().any(|terminal| terminal.working),
@@ -522,6 +552,9 @@ impl Desktop {
                 ui,
                 &TabButton {
                     icon,
+                    agent,
+                    terminal: matches!(tab, Tab::Terminal(_)),
+                    indicator: tabs.list.len() > 1,
                     title: &title,
                     tooltip: file.map(|path| path.display().to_string()).or(state),
                     working,

@@ -112,8 +112,10 @@ impl Terminal {
     }
 
     /// What the pane is called: the name it was given, or else its program.
+    /// The name the user gave the pane, else the title its program set, else the program.
     pub fn label(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.title)
+        let set = Some(self.session.window_title()).filter(|title| !title.is_empty());
+        self.name.as_deref().or(set).unwrap_or(&self.title)
     }
 
     /// The id of the agent the session runs, such as `claude`, when it runs one.

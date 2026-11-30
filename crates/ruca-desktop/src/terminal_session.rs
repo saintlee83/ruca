@@ -1,6 +1,6 @@
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid};
-use ruca_terminal::{Parser, Screen};
+use ruca_terminal::{Callbacks, Parser, Screen};
 use std::{
     io,
     num::NonZeroU16,
@@ -14,7 +14,7 @@ const SCROLLBACK: usize = 5_000;
 
 pub(super) struct Attachment {
     pub session: Session,
-    parser: Parser,
+    parser: Parser<Titles>,
     position: u64,
     revision: u64,
     requested_size: Option<(u16, u16)>,
@@ -23,14 +23,30 @@ pub(super) struct Attachment {
     input_at: Option<Instant>,
 }
 
+/// The title the program last gave its window, as agents name their conversation.
+#[derive(Default)]
+struct Titles(String);
+
+impl Callbacks for Titles {
+    fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
+        self.0 = String::from_utf8_lossy(title).trim().to_owned();
+    }
+}
+
 impl Attachment {
+    /// The title the program gave its window, empty when it gave none.
+    pub fn window_title(&self) -> &str {
+        &self.parser.callbacks().0
+    }
+
     pub(super) fn new(session: Session) -> io::Result<Self> {
         let mut view = Self {
             session,
-            parser: Parser::new(
+            parser: Parser::new_with_callbacks(
                 NonZeroU16::new(24).unwrap(),
                 NonZeroU16::new(80).unwrap(),
                 SCROLLBACK,
+                Titles::default(),
             ),
             position: 0,
             revision: u64::MAX,
