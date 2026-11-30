@@ -111,6 +111,9 @@ pub struct Settings {
     /// Orca's status bar, shown or hidden, and the segments its menu hid.
     pub status_bar: bool,
     pub status_hidden: Vec<String>,
+    /// Orca's onboarding was finished or put off; its Getting started row was hidden.
+    pub onboarded: bool,
+    pub checklist_hidden: bool,
     /// Orca's action recipes: a command template per Source Control AI action, by its key,
     /// with `{basePrompt}` where Orca's prompt goes.
     pub action_recipes: BTreeMap<String, String>,
@@ -361,6 +364,8 @@ impl Default for Settings {
             cache_ttl_ms: 300_000,
             status_bar: true,
             status_hidden: Vec::new(),
+            onboarded: false,
+            checklist_hidden: false,
             terminal_first: false,
             activity_order: vec![],
             activity_hidden: vec![],

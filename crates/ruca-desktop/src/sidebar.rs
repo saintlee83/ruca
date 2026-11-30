@@ -2011,6 +2011,7 @@ impl Desktop {
                 );
             });
         }
+        self.getting_started(ui);
         if self.activity_view {
             self.activity_list(ui);
             return;

@@ -27,6 +27,7 @@ mod markdown;
 use ruca_workspace::file_metadata;
 mod navigation;
 mod notify;
+mod onboarding;
 mod ports;
 mod pulls;
 mod rail;
@@ -801,6 +802,8 @@ struct Desktop {
     /// Due automations being started, and when that was last asked.
     dispatching: Option<job::Job<()>>,
     dispatched_at: Option<std::time::Instant>,
+    /// Orca's onboarding, while it is open.
+    onboarding: Option<onboarding::Onboarding>,
     /// When chats were last looked at for turns that finished, and the time of the last one.
     chat_watch: Option<(std::time::Instant, u64)>,
     /// Orca's Activity in the sidebar's place for the projects, how it groups the threads,
@@ -850,6 +853,9 @@ impl Desktop {
                 right_sidebar::Activity::Explorer
             },
             settings: saved.settings.clone(),
+            // Orca's onboarding opens by itself once, on the first launch.
+            onboarding: (!cfg!(test) && !saved.settings.onboarded)
+                .then(onboarding::Onboarding::new),
             zoom_pending: true,
             saved,
             saved_at: std::time::Instant::now(),
@@ -2807,6 +2813,7 @@ impl Desktop {
         if self.settings.status_bar {
             self.status_bar(ctx);
         }
+        self.onboarding_dialog(ctx);
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.dispatch_automations(ctx);
@@ -3872,6 +3879,45 @@ mod tests {
         harness.get_all_by_label("Activity").next().unwrap().click();
         harness.run_steps(2);
         assert!(harness.query_by_label("No activity yet.").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_onboarding_sets_where_agents_open_and_the_look() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        // A Modal's row takes pointer presses, not accessibility clicks.
+        let press = |harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str| {
+            harness.run_steps(2);
+            let at = harness.get_by_label(label).rect().center();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(1);
+            }
+            harness.run_steps(1);
+        };
+        harness.get_by_label_contains("Getting started").click();
+        harness.run_steps(2);
+        harness.get_by_label("How do you want to work with agents?");
+        press(&mut harness, "Terminal UI");
+        assert_eq!(harness.state().settings.agents_open_as, "terminal");
+        press(&mut harness, "Continue");
+        press(&mut harness, "Continue");
+        harness.get_by_label("Make it feel like home");
+        press(&mut harness, "Dark");
+        assert_eq!(harness.state().settings.appearance, "dark");
+        press(&mut harness, "Set up later");
+        let app = harness.state();
+        assert!(app.onboarding.is_none() && app.settings.onboarded);
         Ok(())
     }
 
