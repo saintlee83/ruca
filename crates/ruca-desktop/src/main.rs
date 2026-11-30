@@ -169,6 +169,7 @@ pub(crate) enum Page {
     Automations,
 }
 
+#[derive(Clone)]
 enum Form {
     Project {
         /// A folder to add, or the folder a clone goes under.
@@ -191,8 +192,13 @@ enum Form {
         parent: Option<PathBuf>,
         /// The project's sparse checkout preset the worktree checks out; none is all of it.
         sparse: Option<String>,
+        /// Orca's Note, kept on the new workspace.
+        note: String,
     },
 }
+
+/// The key the failed creation's Reopen draft is read back under.
+const REOPEN_DRAFT: &str = "reopen-workspace-draft";
 
 /// A worktree the dialog asked for, with the terminal it opens on.
 struct NewWorktree {
@@ -207,6 +213,8 @@ struct NewWorktree {
     /// The worktree it is a child of, and the sparse checkout preset it uses.
     parent: Option<PathBuf>,
     sparse: Option<String>,
+    /// The note it is made with.
+    note: String,
 }
 
 /// Where a new worktree goes under Orca's workspace directory: in a folder named after the
@@ -459,6 +467,9 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// Orca's Create more, and the dialog's last draft, reopened when its worktree fails.
+    create_more: bool,
+    last_draft: Option<Form>,
     /// The terminal font family and weight the fonts were last built with.
     terminal_font_applied: Option<(String, String)>,
     /// Orca's zoom overlay: what it says, and since when.
@@ -606,6 +617,8 @@ impl Desktop {
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
+            create_more: false,
+            last_draft: None,
             terminal_font_applied: None,
             zoom_note: None,
             landing_query: String::new(),
@@ -1041,6 +1054,7 @@ impl Desktop {
             title,
             parent,
             sparse,
+            note,
         } = asked;
         // A board lane's New workspace gives the worktree that lane's status.
         let status = self.create_status.take();
@@ -1064,9 +1078,12 @@ impl Desktop {
                 if let Some(parent) = parent {
                     store.set_parent(&target, &workspace.path, Some(&parent))?;
                 }
-                if let Some(status) = status {
+                // A board lane's status and the dialog's note go on the new workspace.
+                let note = Some(note.trim().to_owned()).filter(|n| !n.is_empty());
+                if status.is_some() || note.is_some() {
                     let patch = ruca_workspace::workspace_meta::Patch {
-                        status: Some(status),
+                        status,
+                        comment: note,
                         ..Default::default()
                     };
                     store.workspace_metadata(&target, &workspace, patch)?;
@@ -1079,12 +1096,16 @@ impl Desktop {
     }
 
     fn finish_creation(&mut self, ctx: &egui::Context) {
+        if crate::toast::acted(ctx, REOPEN_DRAFT) {
+            self.form = self.last_draft.take();
+        }
         let Some(job) = &self.creation else { return };
         let Some(result) = job.result.poll() else {
             return;
         };
         match result {
             Ok(workspace) => {
+                self.last_draft = None;
                 if self.project.as_ref() == Some(&job.project) {
                     match self.store.workspaces(&job.project, false) {
                         Ok(list) => {
@@ -1103,9 +1124,21 @@ impl Desktop {
                     }
                 }
             }
-            Err(e) => self.error = Some(e.to_string()),
+            // Orca's error card: what went wrong, with the draft to reopen.
+            Err(e) => crate::toast::action(
+                ctx,
+                "Couldn't create the workspace",
+                e.to_string(),
+                "Reopen draft",
+                REOPEN_DRAFT,
+                12.0,
+            ),
         }
         self.creation = None;
+        // Orca's Create more: the dialog comes back for the next one, one made at a time.
+        if self.create_more && self.form.is_none() && self.last_draft.is_none() {
+            self.open_worktree_form();
+        }
     }
 
     /// Reads the theme selection once, and again after a pack is installed.
@@ -1279,8 +1312,9 @@ impl Desktop {
                         setup,
                         parent,
                         sparse,
+                        note,
                     } => {
-                        ui.label(egui::RichText::new("Create worktree").size(16.0).strong());
+                        ui.label(egui::RichText::new("Create workspace").size(16.0).strong());
                         ui.add_space(8.0);
                         let label = field_label(ui, "Branch name");
                         let field = ui
@@ -1331,6 +1365,15 @@ impl Desktop {
                             )
                             .on_hover_text("First prompt");
                         }
+                        ui.add_space(8.0);
+                        let label = field_label(ui, "Note");
+                        ui.add(
+                            egui::TextEdit::multiline(note)
+                                .hint_text("Write a note")
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .labelled_by(label.id);
                         ui.add_space(8.0);
                         let mut destination = None;
                         egui::CollapsingHeader::new("Advanced")
@@ -1461,8 +1504,21 @@ impl Desktop {
                             Form::Project { .. } => "Add project",
                             Form::Worktree { .. } => "Create",
                         };
+                        // Orca's Command+Enter submits from any field, as the hint beside says.
+                        let command_enter =
+                            ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+                        let worktree = matches!(form, Form::Worktree { .. });
                         let submit = controls::primary_button(ui, submittable, label);
+                        if worktree {
+                            let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+                                egui::Modifiers::COMMAND,
+                                egui::Key::Enter,
+                            ));
+                            ui.label(egui::RichText::new(keys).size(11.5).weak());
+                            ui.checkbox(&mut self.create_more, "Create more");
+                        }
                         if submit.clicked()
+                            || (submittable && command_enter)
                             || (submittable
                                 && submitted_field
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
@@ -1484,6 +1540,7 @@ impl Desktop {
                                     setup,
                                     parent,
                                     sparse,
+                                    note,
                                 } => {
                                     // The first terminal's command, refused here while the
                                     // dialog can still say why.
@@ -1533,6 +1590,7 @@ impl Desktop {
                                                 title,
                                                 parent: parent.clone(),
                                                 sparse: sparse.clone(),
+                                                note: note.clone(),
                                             })
                                         }
                                         Err(e) => self.error = Some(e.to_string()),
@@ -1558,6 +1616,8 @@ impl Desktop {
             self.start_provision(ctx, parent, url);
         }
         if let Some(asked) = create {
+            // The draft is kept until the worktree is made, to reopen if it fails.
+            self.last_draft = self.form.clone();
             self.start_creation(ctx, asked);
         }
     }

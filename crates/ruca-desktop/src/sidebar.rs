@@ -3048,6 +3048,7 @@ impl Desktop {
             setup,
             parent: None,
             sparse: None,
+            note: String::new(),
         });
     }
 
