@@ -30,6 +30,17 @@ fn available(installed: &[&str]) -> Vec<Provider> {
     .collect()
 }
 
+/// The chat provider an agent is held with, for those the chat can run.
+pub(crate) fn provider_of(agent: &str) -> Option<Provider> {
+    match agent {
+        "claude" => Some(Provider::Claude),
+        "codex" => Some(Provider::Codex),
+        "gemini" => Some(Provider::Gemini),
+        "opencode" | "opencode2" => Some(Provider::OpenCode),
+        _ => None,
+    }
+}
+
 pub(super) struct Chat {
     /// The providers a new conversation can be held with, read when the pane first shows.
     providers: Option<Vec<Provider>>,
@@ -59,6 +70,25 @@ pub(super) struct Chat {
     images: Vec<std::path::PathBuf>,
     /// What the agent may do without asking; none leaves it to the agent's settings.
     permission: Option<String>,
+}
+
+impl Chat {
+    /// Orca's agent opened as a chat: a new conversation with `provider`, on the defaults.
+    pub(crate) fn start_new(&mut self, provider: Provider) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.provider = provider;
+        self.bot = None;
+        self.current = None;
+        self.model = None;
+        self.permission = Some("full-access".to_owned());
+        self.stalled = false;
+        self.before = None;
+        self.updated = None;
+        self.turns.clear();
+        self.error = None;
+    }
 }
 
 impl Default for Chat {

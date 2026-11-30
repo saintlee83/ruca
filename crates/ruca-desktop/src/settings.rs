@@ -151,7 +151,7 @@ impl Pane {
                 "Confirmations",
                 "Check for updates…",
             ],
-            Self::Agents => &["Installed", "Refresh"],
+            Self::Agents => &["Open agents as", "Installed", "Refresh"],
             Self::Git => &[
                 "Branch prefix",
                 "Default compare base",
@@ -1979,6 +1979,33 @@ impl Desktop {
         let quiet = |ui: &mut Ui, text: &str| {
             ui.label(RichText::new(text).size(12.5).weak());
         };
+        // Orca's Open agents as.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Open agents as").size(14.0));
+            let surfaces = [
+                ("chat", "Chat"),
+                ("terminal", "Terminal"),
+                ("per-agent", "Choose per agent"),
+            ];
+            let current: &'static str = surfaces
+                .iter()
+                .find(|(s, _)| *s == self.settings.agents_open_as)
+                .map_or("terminal", |(s, _)| s);
+            if let Some(surface) = controls::segmented(ui, current, &surfaces) {
+                self.settings.agents_open_as = surface.to_owned();
+            }
+        });
+        quiet(
+            ui,
+            match self.settings.agents_open_as.as_str() {
+                "chat" => {
+                    "New agents will launch in chat mode by default. Chat: rich messages, visuals and images."
+                }
+                "per-agent" => "Each agent opens as its own choice below.",
+                _ => "New agents will launch as CLI by default. Terminal: each agent's own CLI.",
+            },
+        );
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Installed").size(15.0));
             ui.label(
@@ -2027,6 +2054,17 @@ impl Desktop {
                     });
                     if switch.on_hover_text(format!("Offer {id}")).changed() {
                         shown = Some((id, on));
+                    }
+                    // Orca's Choose per agent, for those the chat runs.
+                    if settings.agents_open_as == "per-agent"
+                        && crate::chat::provider_of(id).is_some()
+                    {
+                        let surface = settings
+                            .agent_surfaces
+                            .entry(id.to_owned())
+                            .or_insert_with(|| "terminal".to_owned());
+                        ui.selectable_value(surface, "terminal".to_owned(), "Terminal");
+                        ui.selectable_value(surface, "chat".to_owned(), "Chat");
                     }
                     let (label, set) = if leads {
                         ("Clear default agent", "auto")

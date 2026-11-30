@@ -3514,6 +3514,51 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn an_agent_opens_as_a_chat_when_the_settings_say_so() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        for name in ["claude", "codex"] {
+            std::fs::write(bin.join(name), "#!/bin/sh\n")?;
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+        }
+        let mut harness = window(root.path())?;
+        let app = harness.state_mut();
+        app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        app.agents = offered(&app.installed_agents, &app.agent_preferences);
+        let claude = agent_argv(&app.agents[0], &app.settings, None)?;
+        let prompted = agent_argv(&app.agents[0], &app.settings, Some("fix it"))?;
+        // Orca's default is the terminal.
+        assert_eq!(app.opens_as_chat(&claude), None);
+        app.settings.agents_open_as = "chat".into();
+        assert_eq!(
+            app.opens_as_chat(&claude),
+            Some(ruca_sessions::chat::Provider::Claude)
+        );
+        // A launch that carries a prompt stays in its terminal.
+        assert_eq!(app.opens_as_chat(&prompted), None);
+        // Chosen per agent: codex keeps its terminal.
+        app.settings.agents_open_as = "per-agent".into();
+        app.settings
+            .agent_surfaces
+            .insert("claude".into(), "chat".into());
+        let codex = agent_argv(&app.agents[1], &app.settings, None)?;
+        assert_eq!(app.opens_as_chat(&codex), None);
+        // The workspace's chat opens, with no session started.
+        let workspace = app.workspace.clone().unwrap();
+        let ctx = harness.ctx.clone();
+        harness
+            .state_mut()
+            .start_session(&ctx, workspace, claude, None);
+        harness.run_steps(2);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        assert!(harness.state().session_start.is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn settings_choose_the_agents_the_menus_offer_and_the_default() -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir()?;

@@ -58,6 +58,9 @@ pub struct Settings {
     /// Command-line arguments an agent is started with, by agent, such as a model or a
     /// permission mode.
     pub agent_arguments: BTreeMap<String, String>,
+    /// Orca's Open agents as: `terminal`, `chat`, or `per-agent` by the choice of each.
+    pub agents_open_as: String,
+    pub agent_surfaces: BTreeMap<String, String>,
     /// Orca's per-agent binary path, where PATH does not find the agent, and the environment
     /// variables it is started with, by agent.
     pub agent_paths: BTreeMap<String, String>,
@@ -303,6 +306,8 @@ impl Default for Settings {
             notifications: true,
             agent_arguments: BTreeMap::new(),
             agent_paths: BTreeMap::new(),
+            agents_open_as: "terminal".to_owned(),
+            agent_surfaces: BTreeMap::new(),
             agent_env: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
             muted_workspaces: vec![],

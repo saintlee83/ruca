@@ -2765,6 +2765,17 @@ impl Desktop {
         argv: Vec<OsString>,
         beside: Option<(Uuid, bool)>,
     ) {
+        // Orca's Open agents as Chat: the workspace's chat starts a conversation instead.
+        if beside.is_none()
+            && let Some(provider) = self.opens_as_chat(&argv)
+        {
+            self.chat_panes
+                .entry(workspace.clone())
+                .or_default()
+                .start_new(provider);
+            self.benches.entry(workspace).or_default().reveal(Tab::Chat);
+            return;
+        }
         if self.session_start.is_some() {
             return;
         }
@@ -2938,6 +2949,25 @@ impl Desktop {
             return;
         };
         self.run_command(ctx, command);
+    }
+
+    /// The chat provider an agent's launch opens as, by Orca's Open agents as: only a launch
+    /// of the agent as it is, with no prompt carried, and only for an agent the chat runs.
+    pub(crate) fn opens_as_chat(&self, argv: &[OsString]) -> Option<ruca_sessions::chat::Provider> {
+        let id = ruca_terminal::agents::agent_id(ruca_terminal::agents::program(argv)?)?;
+        let chat = match self.settings.agents_open_as.as_str() {
+            "chat" => true,
+            "per-agent" => self
+                .settings
+                .agent_surfaces
+                .get(id)
+                .is_some_and(|s| s == "chat"),
+            _ => false,
+        };
+        let agent = self.agents.iter().find(|a| a.id == id).filter(|_| chat)?;
+        let plain = crate::agent_argv(agent, &self.settings, None).ok()?;
+        (plain == argv).then_some(())?;
+        crate::chat::provider_of(id)
     }
 
     /// Whether a terminal pane of the tab in front has the keyboard.
