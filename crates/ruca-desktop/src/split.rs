@@ -260,6 +260,9 @@ impl Split<Terminal> {
                 second,
             } => {
                 let id = Self::divider(second);
+                // Orca's Divider thickness, the line the panels draw between the panes.
+                let divider = theme::terminal_prefs(ui.ctx()).divider;
+                ui.visuals_mut().widgets.noninteractive.bg_stroke.width = divider;
                 // The first side's share of the row or the column, by the panes in it.
                 let (before, after) = (first.span(*down), second.span(*down));
                 let share = before as f32 / (before + after) as f32;
@@ -376,7 +379,21 @@ fn pane(
     if terminal.find.is_some() {
         find_bar(ui, terminal);
     }
-    let (link, surface) = terminal.show(ui);
+    // The window's padding around the text, and Orca's dimming of a pane out of focus.
+    let prefs = theme::terminal_prefs(ui.ctx());
+    let (x, y) = prefs.padding;
+    let (link, surface) = Frame::new()
+        .inner_margin(egui::Margin::symmetric(x as i8, y as i8))
+        .show(ui, |ui| terminal.show(ui))
+        .inner;
+    if split && !terminal.focused && prefs.inactive_opacity < 1.0 {
+        let veil = theme::palette(ui.ctx()).background;
+        ui.painter().rect_filled(
+            surface.rect,
+            0,
+            veil.gamma_multiply(1.0 - prefs.inactive_opacity),
+        );
+    }
     if let Some(link) = link {
         action = Some(Action::Open(link));
     }

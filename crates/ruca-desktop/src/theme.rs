@@ -249,6 +249,10 @@ pub fn set_terminal_font_size(ctx: &egui::Context, size: f32) {
 pub struct TerminalPrefs {
     pub cursor_shape: String,
     pub copy_on_select: bool,
+    /// Orca's Inactive pane opacity, Divider thickness and the window's padding.
+    pub inactive_opacity: f32,
+    pub divider: f32,
+    pub padding: (f32, f32),
 }
 
 pub fn terminal_prefs(ctx: &egui::Context) -> TerminalPrefs {

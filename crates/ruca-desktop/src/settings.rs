@@ -131,7 +131,8 @@ impl Pane {
             Self::Agents => "agent default arguments model claude codex installed",
             Self::Git => "branch prefix diff side by side split",
             Self::Terminal => {
-                "font size cursor shape bar block underline copy on select scrollback rows buffer"
+                "font size cursor shape bar block underline copy on select scrollback rows buffer \
+                 window padding panes inactive opacity dim divider thickness"
             }
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
@@ -490,6 +491,38 @@ impl Desktop {
                             .step_by(1.0),
                     );
                 });
+                // Orca's Window and Terminal panes.
+                section(ui, "Window");
+                for (label, value) in [
+                    ("Horizontal padding", &mut self.settings.terminal_padding_x),
+                    ("Vertical padding", &mut self.settings.terminal_padding_y),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).size(14.0));
+                        ui.add(egui::Slider::new(value, 0.0..=32.0).step_by(1.0));
+                    });
+                }
+                section(ui, "Terminal panes");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Inactive pane opacity").size(14.0));
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.inactive_pane_opacity, 0.0..=1.0)
+                            .step_by(0.05),
+                    );
+                });
+                ui.label(RichText::new("Dim unfocused panes.").size(12.5).weak());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Divider thickness").size(14.0));
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.divider_thickness, 1.0..=32.0)
+                            .step_by(1.0),
+                    );
+                });
+                ui.label(
+                    RichText::new("Thickness of the pane divider line.")
+                        .size(12.5)
+                        .weak(),
+                );
             }
             Pane::QuickCommands => {
                 ui.label(
