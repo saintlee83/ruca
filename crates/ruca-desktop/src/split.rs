@@ -417,9 +417,9 @@ fn pane(
 fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Option<Action>) {
     if split {
         let expand = if terminal.expanded {
-            "Restore panes"
+            "Collapse Pane"
         } else {
-            "Expand pane"
+            "Expand Pane"
         };
         if ui.button(expand).clicked() {
             terminal.expanded = !terminal.expanded;
