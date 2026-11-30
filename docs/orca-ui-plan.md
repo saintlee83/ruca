@@ -355,17 +355,17 @@ Visible in the + menu; needs one wry view per tab (macOS) but no accounts — �
 
 - [L] Hold one wry page per browser tab so a workspace can have several — `browser.rs, tabs.rs, main.rs`
 - [M] Title browser tabs by page with favicon and Orca's browser tab menu — `browser.rs, workbench.rs`
-- [S] Use icon Back/Forward, Reload/Stop/Retry and Hard Reload — `browser.rs`
-- [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
-- [S] Show load progress and recover from a crashed page — `browser.rs`
+- ◐ [S] Use icon Back/Forward, Reload/Stop/Retry and Hard Reload — `browser.rs` — (Retry 없음)
+- ✓ [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
+- ◐ [S] Show load progress and recover from a crashed page — `browser.rs` — (진행 표시만; 페이지 충돌 복구 없음)
 - [M] Add Find in page — `browser.rs, find.rs`
-- [S] Add page zoom per site with address-bar chips — `browser.rs`
-- [S] Add the Browser menu with Browser Settings — `browser.rs`
-- [S] Open the page in the default browser — `browser.rs, sidebar.rs browse`
-- [M] Word the New Tab page and list this workspace's dev servers — `browser.rs`
+- ◐ [S] Add page zoom per site with address-bar chips — `browser.rs` — (사이트별 배율은 앱 실행 동안만)
+- ✓ [S] Add the Browser menu with Browser Settings — `browser.rs`
+- ◐ [S] Open the page in the default browser — `browser.rs, sidebar.rs browse` — (브라우저 메뉴에서만; 사이드바 항목 없음)
+- ◐ [M] Word the New Tab page and list this workspace's dev servers — `browser.rs` — (Ports 패널이 마지막으로 읽은 포트)
 - [S] Open target=_blank links as new browser tabs — `browser.rs`
 - [S] Scope browser shortcuts to the browser tab — `shortcuts.rs, browser.rs`
-- [S] Restore browser addresses after restart and sleep idle pages — `state.rs SavedTab::Browser, browser.rs`
+- ◐ [S] Restore browser addresses after restart and sleep idle pages — `state.rs SavedTab::Browser, browser.rs` — (주소 복원만; 유휴 페이지 재우기 없음)
 
 ### 22. Browser page tools
 
