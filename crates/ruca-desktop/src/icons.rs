@@ -47,6 +47,7 @@ icons! {
     FolderPlus = "FolderPlus",
     File = "File",
     FilePlus = "FilePlus",
+    FileText = "FileText",
     Files = "Files",
     GitBranch = "GitBranch",
     GitPullRequest = "GitPullRequest",

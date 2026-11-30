@@ -3941,6 +3941,26 @@ mod tests {
     }
 
     #[test]
+    fn new_markdown_names_a_file_makes_it_and_opens_it() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        visit(&mut harness, 0);
+        harness.get_by_label("New tab").click();
+        harness.run_steps(2);
+        harness.get_by_label("New Markdown").click();
+        harness.run_steps(2);
+        harness.get_by_label("Create").click();
+        harness.run_steps(4);
+        let workspace = harness.state().workspace.clone().unwrap();
+        assert!(workspace.join("Untitled.md").is_file());
+        assert!(matches!(
+            harness.state().front_tab(),
+            Some(Tab::File(path)) if path.as_os_str() == "Untitled.md"
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn an_overflowing_strip_scrolls_from_its_chevrons() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = pair(root.path())?;

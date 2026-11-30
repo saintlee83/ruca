@@ -44,7 +44,7 @@ struct PlusItem {
 }
 
 /// The + menu's row in Orca's order.
-const PLUS_ITEMS: [PlusItem; 4] = [
+const PLUS_ITEMS: [PlusItem; 6] = [
     PlusItem {
         id: "terminal",
         label: "New Terminal",
@@ -56,6 +56,18 @@ const PLUS_ITEMS: [PlusItem; 4] = [
         label: "New Browser Tab",
         icon: Icon::Globe,
         command: Some(Command::NewBrowser),
+    },
+    PlusItem {
+        id: "markdown-new",
+        label: "New Markdown",
+        icon: Icon::FilePlus,
+        command: None,
+    },
+    PlusItem {
+        id: "markdown-open",
+        label: "Open Markdown...",
+        icon: Icon::FileText,
+        command: None,
     },
     PlusItem {
         id: "chat",
@@ -721,6 +733,19 @@ impl Desktop {
             Some("browser") => reveal = Some(Tab::Browser),
             Some("chat") => reveal = Some(Tab::Chat),
             Some("changes") => reveal = Some(Tab::Changes),
+            // The file is named first, then made and opened: a document lives in a file.
+            Some("markdown-new") => {
+                self.prompt = Some(crate::sidebar::Prompt::Create {
+                    directory: PathBuf::new(),
+                    folder: false,
+                    name: "Untitled.md".to_owned(),
+                });
+                ui.close();
+            }
+            Some("markdown-open") => {
+                ui.close();
+                self.open_markdown(workspace);
+            }
             _ => {}
         }
         ui.separator();
@@ -758,6 +783,35 @@ impl Desktop {
                 .or_default()
                 .reveal(tab);
             ui.close();
+        }
+    }
+
+    /// Orca's Open Markdown...: a Markdown file of the workspace, picked from disk.
+    fn open_markdown(&mut self, workspace: &Path) {
+        if cfg!(test) {
+            return;
+        }
+        let picked = rfd::FileDialog::new()
+            .set_directory(workspace)
+            .add_filter("Markdown", &["md", "markdown"])
+            .pick_file();
+        let Some(picked) = picked else {
+            return;
+        };
+        // The editor opens files of the workspace, by their place in it.
+        let inside = workspace.canonicalize().ok().and_then(|root| {
+            Some(
+                picked
+                    .canonicalize()
+                    .ok()?
+                    .strip_prefix(root)
+                    .ok()?
+                    .to_owned(),
+            )
+        });
+        match inside {
+            Some(path) => self.next = Some(Navigation::File(path)),
+            None => self.error = Some("Choose a Markdown file inside this workspace.".to_owned()),
         }
     }
 
