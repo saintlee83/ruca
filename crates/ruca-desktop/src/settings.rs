@@ -146,8 +146,7 @@ impl Pane {
     fn settings(self) -> &'static [&'static str] {
         match self {
             Self::General => &[
-                "Workspace directory",
-                "Folder per project",
+                "Workspace folder",
                 "Open in apps",
                 "Confirmations",
                 "Check for updates…",
@@ -262,6 +261,49 @@ impl Pane {
     }
 }
 
+/// The sub-page of General that holds the workspace folder.
+pub(crate) const WORKSPACE_FOLDER: &str = "Workspace folder";
+
+/// Orca's settings navigation row: a name, what it is set to, and a chevron to its page.
+fn nav_row(ui: &mut Ui, title: &str, detail: &str) -> egui::Response {
+    let p = theme::palette(ui.ctx());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect.expand2(vec2(8.0, 0.0)),
+            6.0,
+            theme::mix(p.foreground, 0.05, p.background),
+        );
+    }
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), p.hairline());
+    controls::text(
+        ui,
+        pos2(rect.left(), rect.center().y - 9.0),
+        rect.width() - 32.0,
+        title,
+        theme::sans(14.0),
+        p.foreground,
+    );
+    controls::text(
+        ui,
+        pos2(rect.left(), rect.center().y + 10.0),
+        rect.width() - 32.0,
+        detail,
+        theme::sans(12.5),
+        p.muted_foreground,
+    );
+    icons::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(rect.right() - 8.0, rect.center().y), vec2(16.0, 16.0)),
+        Icon::ChevronRight,
+        p.muted_foreground,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    response
+}
+
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(16.0);
     ui.label(RichText::new(title).size(15.0));
@@ -311,7 +353,20 @@ impl Desktop {
                                 Some(page) => page.project.name.as_str(),
                                 None => self.settings_pane.title(),
                             };
-                            ui.label(RichText::new(title).size(13.0).color(p.foreground));
+                            if let Some(sub) = self.settings_sub {
+                                // Orca's middle crumb: back from the sub-page to its section.
+                                let parent = egui::Button::new(
+                                    RichText::new(title).size(13.0).color(p.muted_foreground),
+                                )
+                                .frame(false);
+                                if ui.add(parent).clicked() {
+                                    self.settings_sub = None;
+                                }
+                                ui.label(RichText::new("/").size(13.0).color(p.muted_foreground));
+                                ui.label(RichText::new(sub).size(13.0).color(p.foreground));
+                            } else {
+                                ui.label(RichText::new(title).size(13.0).color(p.foreground));
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -345,6 +400,10 @@ impl Desktop {
                                         Some(page) => (
                                             page.project.name.clone(),
                                             page.project.path.display().to_string(),
+                                        ),
+                                        None if self.settings_sub == Some(WORKSPACE_FOLDER) => (
+                                            WORKSPACE_FOLDER.to_owned(),
+                                            "Where new workspaces are created.".to_owned(),
                                         ),
                                         None => (
                                             self.settings_pane.title().to_owned(),
@@ -775,6 +834,7 @@ impl Desktop {
                                 if response.clicked() {
                                     self.settings_pane = *pane;
                                     self.settings_project = None;
+                                    self.settings_sub = None;
                                     self.settings_target = None;
                                 }
                                 ui.add_space(4.0);
@@ -796,6 +856,7 @@ impl Desktop {
                                     if response.clicked() {
                                         self.settings_pane = *pane;
                                         self.settings_project = None;
+                                        self.settings_sub = None;
                                         self.settings_target = Some(((*setting).to_owned(), None));
                                     }
                                     ui.add_space(2.0);
@@ -863,6 +924,7 @@ impl Desktop {
                             );
                             if response.clicked() {
                                 self.settings_target = None;
+                                self.settings_sub = None;
                                 self.settings_project = Some(self.project_page(project));
                             }
                             ui.add_space(4.0);
@@ -881,34 +943,56 @@ impl Desktop {
             });
     }
 
+    /// Orca's Workspace folder page: where new worktrees go, one shared folder or a folder
+    /// inside each project.
+    fn workspace_folder(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Workspace directory").size(14.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings.workspace_directory)
+                    .hint_text("Ruca's data directory")
+                    .desired_width(320.0),
+            );
+            if ui.button("Browse").clicked()
+                && let Some(folder) = rfd::FileDialog::new().pick_folder()
+            {
+                self.settings.workspace_directory = folder.display().to_string();
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Root directory where workspace folders are created. Use a relative path (e.g. .ruca/worktrees) for a per-project location, or an absolute path for one shared folder.",
+            )
+            .size(12.5)
+            .weak(),
+        );
+        let relative = std::path::Path::new(self.settings.workspace_directory.trim()).is_relative()
+            && !self.settings.workspace_directory.trim().is_empty();
+        ui.add_enabled_ui(!relative, |ui| {
+            controls::switch_row(
+                ui,
+                &mut self.settings.folder_per_project,
+                "Folder per project",
+            )
+            .on_hover_text("Create workspaces inside a repo-named subfolder.");
+        });
+    }
+
     fn settings_pane_body(&mut self, ui: &mut Ui) {
+        if self.settings_sub == Some(WORKSPACE_FOLDER) {
+            return self.workspace_folder(ui);
+        }
         match self.settings_pane {
             Pane::General => {
                 section(ui, "Workspaces");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Workspace directory").size(14.0));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.workspace_directory)
-                            .hint_text("Ruca's data directory")
-                            .desired_width(320.0),
-                    );
-                    if ui.button("Browse").clicked()
-                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                    {
-                        self.settings.workspace_directory = folder.display().to_string();
-                    }
-                });
-                ui.label(
-                    RichText::new("Root directory where workspace folders are created.")
-                        .size(12.5)
-                        .weak(),
-                );
-                controls::switch_row(
-                    ui,
-                    &mut self.settings.folder_per_project,
-                    "Folder per project",
-                )
-                .on_hover_text("Create workspaces inside a repo-named subfolder.");
+                // Orca's Workspace folder, a page of its own.
+                let place = match self.settings.workspace_directory.trim() {
+                    "" => "Ruca's data directory".to_owned(),
+                    place => place.to_owned(),
+                };
+                if nav_row(ui, WORKSPACE_FOLDER, &place).clicked() {
+                    self.settings_sub = Some(WORKSPACE_FOLDER);
+                }
                 // Orca's Open in apps: which found editors the menus offer, and custom ones.
                 section(ui, "Open in apps");
                 for (name, _) in crate::sidebar::editors() {

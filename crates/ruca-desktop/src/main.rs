@@ -379,8 +379,9 @@ fn workspace_destination(
     if root.is_empty() {
         return None;
     }
-    let mut place = PathBuf::from(root);
-    if settings.folder_per_project {
+    // Orca's relative workspace directory is a folder inside each project.
+    let mut place = project.path.join(root);
+    if settings.folder_per_project && Path::new(root).is_absolute() {
         place.push(&project.name);
     }
     let name: String = branch
@@ -617,6 +618,8 @@ struct Desktop {
     /// answer to where links open.
     link_actions: Option<(terminal::Link, egui::Pos2)>,
     link_asking: Option<terminal::Link>,
+    /// The settings sub-page open under its section, such as General's Workspace folder.
+    settings_sub: Option<&'static str>,
     /// The theme choices the style was last made from: each mode's, and its terminal's.
     themes_applied: Option<[String; 4]>,
     /// The project whose settings page is open, as it is being edited.
@@ -785,6 +788,7 @@ impl Desktop {
             settings_target: None,
             settings_project: None,
             themes_applied: None,
+            settings_sub: None,
             git_username: None,
             deleting_group: None,
             nested: None,
@@ -3674,6 +3678,13 @@ mod tests {
         assert_eq!(
             workspace_destination(&settings, &project, "fix"),
             Some(PathBuf::from("/w/fix"))
+        );
+        // A relative directory is inside each project, with no folder per project.
+        settings.workspace_directory = ".ruca/worktrees".into();
+        settings.folder_per_project = true;
+        assert_eq!(
+            workspace_destination(&settings, &project, "fix"),
+            Some(PathBuf::from("/src/app/.ruca/worktrees/fix"))
         );
     }
 
