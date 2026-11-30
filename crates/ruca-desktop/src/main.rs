@@ -3876,6 +3876,18 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_settings_show_every_section() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        harness.state_mut().page = Page::Settings;
+        harness.state_mut().settings_pane = settings::Pane::Agents;
+        harness.run_steps(3);
+        harness.get_by_label("Prompt cache timer");
+        harness.get_by_label("Session Search");
+        Ok(())
+    }
+
+    #[test]
     fn the_status_bar_menu_hides_segments_and_the_bar() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;

@@ -2250,19 +2250,19 @@ impl Desktop {
             Some((id, false)) => (vec![], vec![id.to_owned()]),
             None => (vec![], vec![]),
         };
-        if default.is_none() && shown.is_none() {
-            return;
-        }
-        let known = ruca_terminal::agents::supported;
-        match self
-            .store
-            .update_agent_preferences(default, &enable, &disable, known)
-        {
-            Ok(saved) => {
-                self.agents = crate::offered(&self.installed_agents, &saved);
-                self.agent_preferences = saved;
+        // Saved only when one changed; the sections below draw either way.
+        if default.is_some() || shown.is_some() {
+            let known = ruca_terminal::agents::supported;
+            match self
+                .store
+                .update_agent_preferences(default, &enable, &disable, known)
+            {
+                Ok(saved) => {
+                    self.agents = crate::offered(&self.installed_agents, &saved);
+                    self.agent_preferences = saved;
+                }
+                Err(e) => self.error = Some(e.to_string()),
             }
-            Err(e) => self.error = Some(e.to_string()),
         }
         // Orca's Keep computer awake row, the status bar's coffee cup as a setting.
         if cfg!(target_os = "macos") {
