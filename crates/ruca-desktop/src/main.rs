@@ -11,6 +11,7 @@ mod controls;
 mod diff;
 mod document;
 mod explorer;
+mod file_icons;
 mod find;
 mod format;
 mod history;

@@ -9,6 +9,13 @@ use eframe::egui::{Color32, Painter, Rect, TextureOptions, pos2};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Icon(&'static str);
 
+impl Icon {
+    /// The icon by its Lucide component name, as tables of names give it.
+    pub(crate) const fn named(name: &'static str) -> Self {
+        Self(name)
+    }
+}
+
 macro_rules! icons {
     ($($name:ident = $lucide:literal),* $(,)?) => {
         #[allow(non_upper_case_globals, dead_code)]

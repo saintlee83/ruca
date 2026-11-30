@@ -329,7 +329,7 @@ impl Desktop {
                                 if entry.is_dir {
                                     Icon::Folder
                                 } else {
-                                    Icon::File
+                                    crate::file_icons::for_path(&name)
                                 },
                                 p.muted_foreground.gamma_multiply(fade),
                             );

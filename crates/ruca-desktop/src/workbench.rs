@@ -627,7 +627,7 @@ impl Desktop {
                 Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
                 Tab::Board => (Icon::Kanban, "Board".to_owned(), "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
-                    Icon::File,
+                    crate::file_icons::for_path(&path.to_string_lossy()),
                     path.file_name()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()

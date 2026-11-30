@@ -304,7 +304,7 @@ impl Desktop {
                         icons::paint(
                             ui.painter(),
                             Rect::from_center_size(pos2(left + 7.0, middle), vec2(14.0, 14.0)),
-                            icons::Icon::File,
+                            crate::file_icons::for_path(&name),
                             p.muted_foreground,
                         );
                         controls::text(
