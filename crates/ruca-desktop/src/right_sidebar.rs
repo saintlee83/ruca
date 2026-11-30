@@ -5,6 +5,7 @@ use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
 use crate::review::Activation;
+use crate::shortcuts::{self, Command};
 use crate::sidebar::{Prompt, location_menu};
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT};
@@ -95,24 +96,52 @@ impl Desktop {
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.add_space(8.0);
+                                // Orca's order; its search lives in the Explorer.
                                 let mut items = vec![
-                                    (Activity::Explorer, Icon::Files, "Explorer"),
-                                    (Activity::Search, Icon::Search, "Search"),
-                                    (Activity::Agents, Icon::History, "Agents"),
+                                    (
+                                        Activity::Explorer,
+                                        Icon::Files,
+                                        "Explorer",
+                                        Some(Command::Explorer),
+                                    ),
+                                    (Activity::Agents, Icon::History, "Agents", None),
                                 ];
                                 if git {
                                     items.push((
                                         Activity::SourceControl,
                                         Icon::GitBranch,
                                         "Source Control",
+                                        Some(Command::SourceControl),
+                                    ));
+                                    items.push((
+                                        Activity::Checks,
+                                        Icon::ListChecks,
+                                        "Checks",
+                                        None,
                                     ));
                                 }
-                                if git {
-                                    items.push((Activity::Checks, Icon::ListChecks, "Checks"));
-                                }
-                                items.push((Activity::Ports, Icon::Plug, "Ports"));
-                                for (activity, icon, label) in items {
-                                    if activity_button(ui, icon, label, self.activity == activity)
+                                items.push((
+                                    Activity::Ports,
+                                    Icon::Plug,
+                                    "Ports",
+                                    Some(Command::Ports),
+                                ));
+                                let ctx = ui.ctx().clone();
+                                for (activity, icon, label, command) in items {
+                                    let shown = self.activity == activity
+                                        || (activity == Activity::Explorer
+                                            && self.activity == Activity::Search);
+                                    let tip = match command {
+                                        Some(command) => shortcuts::tip(
+                                            &ctx,
+                                            &self.settings.shortcuts,
+                                            label,
+                                            command,
+                                        ),
+                                        None => label.to_owned(),
+                                    };
+                                    if activity_button(ui, icon, label, shown)
+                                        .on_hover_text(tip)
                                         .clicked()
                                     {
                                         self.activity = activity;
@@ -226,6 +255,7 @@ impl Desktop {
         let mut file = None;
         let mut request = None;
         let mut duplicate = None;
+        let mut search = false;
         let location = self
             .workspace
             .as_ref()
@@ -240,6 +270,10 @@ impl Desktop {
                     let collapse =
                         controls::small_icon_button(ui, Icon::ChevronsDownUp, "Collapse All")
                             .clicked();
+                    // Orca's search, folded into the Explorer.
+                    if controls::small_icon_button(ui, Icon::Search, "Search in files").clicked() {
+                        search = true;
+                    }
                     (
                         controls::small_icon_button(ui, Icon::Refresh, "Refresh Explorer")
                             .clicked(),
@@ -250,6 +284,11 @@ impl Desktop {
                 })
                 .inner
             });
+        if search {
+            self.activity = Activity::Search;
+            self.search.focus = true;
+            return;
+        }
         if collapse {
             explorer.collapse_all();
         }
