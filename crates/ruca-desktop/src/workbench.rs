@@ -1611,7 +1611,20 @@ impl Desktop {
             return;
         };
         if command == Command::QuickOpen {
-            self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace));
+            // The front file, the other open ones, then those closed lately.
+            let mut recent: Vec<PathBuf> = vec![];
+            if let Some(tabs) = self.benches.get(&workspace) {
+                let front = tabs.list.get(tabs.front).into_iter();
+                let closed = tabs.closed.iter().rev();
+                for tab in front.chain(&tabs.list).chain(closed) {
+                    if let Tab::File(path) | Tab::Image(path) = tab
+                        && !recent.contains(path)
+                    {
+                        recent.push(path.clone());
+                    }
+                }
+            }
+            self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace, recent));
             return;
         }
         let tabs = self.benches.entry(workspace.clone()).or_default();

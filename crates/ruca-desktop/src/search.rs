@@ -119,23 +119,69 @@ pub fn grep(root: &Path, query: &str) -> (Vec<Hit>, bool) {
 /// The Go to File palette while it is open.
 pub struct QuickOpen {
     query: String,
+    root: PathBuf,
     /// The listing in flight; a finished job must not be asked again.
     listing: Option<Job<(Vec<PathBuf>, bool)>>,
     files: Vec<PathBuf>,
-    /// The answers to the text they were ranked for.
-    shown: Option<(String, Vec<PathBuf>)>,
+    /// The workspace's files opened lately, the latest first: Orca lists them first.
+    recent: Vec<PathBuf>,
+    /// The text the rows were ranked for, the rows with their sections, and how many other
+    /// files match.
+    shown: Option<(String, FileRows, usize)>,
 }
 
 impl QuickOpen {
     /// Opens the palette and lists the workspace's files on a worker thread.
-    pub fn start(ctx: &egui::Context, workspace: PathBuf) -> Self {
+    pub fn start(ctx: &egui::Context, workspace: PathBuf, recent: Vec<PathBuf>) -> Self {
+        let root = workspace.clone();
         Self {
             query: String::new(),
+            root,
             listing: Some(Job::start(ctx, move || Ok(files(&workspace)))),
             files: vec![],
+            recent,
             shown: None,
         }
     }
+}
+
+/// Go to file's files, each with the section it is listed under.
+type FileRows = Vec<(PathBuf, &'static str)>;
+
+/// Go to file's rows for `query`: an absolute path inside `root` that names a file, the
+/// recent files that match, then the best other matches; and how many more match.
+fn file_rows(
+    root: &Path,
+    files: &[PathBuf],
+    recent: &[PathBuf],
+    query: &str,
+) -> (FileRows, usize) {
+    let query = query.trim();
+    let wanted = query.to_ascii_lowercase();
+    let mut rows = vec![];
+    let typed = Path::new(query);
+    if typed.is_absolute()
+        && let Ok(inside) = typed.strip_prefix(root)
+        && root.join(inside).is_file()
+    {
+        rows.push((inside.to_owned(), "Open file"));
+    }
+    let recent: Vec<&PathBuf> = recent
+        .iter()
+        .filter(|path| wanted.is_empty() || rank(path, &wanted).is_some())
+        .take(5)
+        .collect();
+    rows.extend(recent.iter().map(|path| ((*path).clone(), "Recent")));
+    let best = matches(files, query, 12 + recent.len());
+    let rest: Vec<PathBuf> = best
+        .into_iter()
+        .filter(|path| !recent.contains(&path))
+        .take(12)
+        .collect();
+    let total = files.iter().filter(|p| rank(p, &wanted).is_some()).count();
+    let listed = rest.len() + files.iter().filter(|p| recent.contains(p)).count();
+    rows.extend(rest.into_iter().map(|path| (path, "Files")));
+    (rows, total.saturating_sub(listed))
 }
 
 /// The search panel of the right sidebar.
@@ -163,34 +209,58 @@ impl Desktop {
             }
             palette.shown = None;
         }
-        let (files, shown) = (&palette.files, &mut palette.shown);
+        let QuickOpen {
+            query,
+            root,
+            files,
+            recent,
+            shown,
+            ..
+        } = palette;
         let (chosen, closed) = controls::palette(
             ctx,
             "quick-open",
             "Go to file",
             "No file matches.",
-            &mut palette.query,
+            query,
             |query| {
                 // Ranking every file is too much to repeat each frame.
-                if shown.as_ref().map(|(ranked, _)| ranked.as_str()) != Some(query) {
-                    *shown = Some((query.to_owned(), matches(files, query, 12)));
+                if shown.as_ref().map(|(ranked, ..)| ranked.as_str()) != Some(query) {
+                    let (rows, more) = file_rows(root, files, recent, query);
+                    *shown = Some((query.to_owned(), rows, more));
                 }
-                let (_, paths) = shown.as_ref().unwrap();
-                paths
+                let (_, paths, more) = shown.as_ref().unwrap();
+                let mut rows: Vec<controls::PaletteRow> = paths
                     .iter()
-                    .map(|path| {
+                    .map(|(path, section)| {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
                         let folder = path.parent().unwrap_or(Path::new("")).to_string_lossy();
-                        controls::PaletteRow::new(name, folder)
+                        controls::PaletteRow {
+                            section: Some(section),
+                            ..controls::PaletteRow::new(name, folder)
+                        }
                     })
-                    .collect()
+                    .collect();
+                if *more > 0 {
+                    rows.push(controls::PaletteRow {
+                        section: Some("Files"),
+                        ..controls::PaletteRow::new(
+                            format!("{more} more matches"),
+                            "Type more to narrow the list",
+                        )
+                    });
+                }
+                rows
             },
         );
-        if let Some(index) = chosen
-            && let Some(palette) = self.quick_open.take()
-            && let Some((_, mut paths)) = palette.shown
-        {
-            self.next = Some(Navigation::File(paths.swap_remove(index)));
+        // The count of further matches is a note: choosing it changes nothing.
+        let picked = chosen.and_then(|index| {
+            let (_, paths, _) = self.quick_open.as_ref()?.shown.as_ref()?;
+            paths.get(index).map(|(path, _)| path.clone())
+        });
+        if let Some(path) = picked {
+            self.quick_open = None;
+            self.next = Some(Navigation::File(path));
         } else if closed {
             self.quick_open = None;
         }
@@ -348,6 +418,32 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_to_file_lists_recents_first_counts_the_rest_and_opens_absolute_paths() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("main.rs"), "").unwrap();
+        let files: Vec<PathBuf> = (0..20)
+            .map(|n| PathBuf::from(format!("src/mod{n}.rs")))
+            .chain([PathBuf::from("main.rs")])
+            .collect();
+        let recent = vec![PathBuf::from("src/mod7.rs")];
+        let (rows, more) = file_rows(root.path(), &files, &recent, "");
+        assert_eq!(rows[0], (PathBuf::from("src/mod7.rs"), "Recent"));
+        assert_eq!(
+            rows.iter().filter(|(p, _)| p.ends_with("mod7.rs")).count(),
+            1
+        );
+        assert_eq!(rows.len() + more, files.len());
+        // A recent file that does not match stays out.
+        let (rows, _) = file_rows(root.path(), &files, &recent, "main");
+        assert_eq!(rows, [(PathBuf::from("main.rs"), "Files")]);
+        let typed = root.path().join("main.rs").display().to_string();
+        let (rows, _) = file_rows(root.path(), &files, &recent, &typed);
+        assert_eq!(rows[0], (PathBuf::from("main.rs"), "Open file"));
+        let (rows, _) = file_rows(root.path(), &files, &recent, "/elsewhere/main.rs");
+        assert!(rows.iter().all(|(_, section)| *section != "Open file"));
+    }
 
     #[test]
     fn files_are_listed_ranked_and_searched_without_what_git_ignores() -> std::io::Result<()> {
