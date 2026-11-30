@@ -169,10 +169,10 @@ The main create flow; every field reuses Store creation, refs, hooks and presets
 
 Project admission and grouping, all on existing Store functions — 작업 6개 (S 1 · M 5 · L 0)
 
-- [S] Split the Add project menu into Browse folder, Clone from URL and Create new project — `sidebar.rs`
-- [M] Turn the Add project form into Orca's steps, with Open as Folder and name checks — `main.rs Form::Project`
-- [M] Scan nested repositories in the background with a checklist and group naming — `sidebar.rs import_nested, job.rs`
-- [M] Add group counts, Rename, Refresh, nested groups and a confirmed Delete group — `sidebar.rs project_rows`
+- ✓ [S] Split the Add project menu into Browse folder, Clone from URL and Create new project — `sidebar.rs`
+- ✓ [M] Turn the Add project form into Orca's steps, with Open as Folder and name checks — `main.rs Form::Project`
+- ✓ [M] Scan nested repositories in the background with a checklist and group naming — `sidebar.rs import_nested, job.rs`
+- ✓ [M] Add group counts, Rename, Refresh, nested groups and a confirmed Delete group — `sidebar.rs project_rows` — (하위 그룹은 New subgroup으로)
 - [M] List folder workspaces in folder-backed groups and create them — `sidebar.rs, main.rs`
 - [M] Add the Attached worktrees tab and per-repository Source Control for folder workspaces — `right_sidebar.rs, review.rs`
 
