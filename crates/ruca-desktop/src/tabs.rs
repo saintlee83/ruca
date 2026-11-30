@@ -11,18 +11,13 @@ use std::path::PathBuf;
 )]
 pub enum Tab {
     Terminal(Split<Terminal>),
-    /// The page that starts a session; the started session takes its place.
+    /// A placeholder while a terminal tab is rebuilt; never added to a strip on purpose.
     NewSession,
     Chat,
     Browser,
     Changes,
-    /// The open issues of the project's repository.
-    Issues,
     /// The workspaces of every project by status.
     Board,
-    /// Prompts an agent runs in the workspace on a schedule.
-    Automations,
-    Settings,
     /// A document of the explorer, by its path in the workspace.
     File(PathBuf),
     /// A picture of the workspace, shown and not edited.

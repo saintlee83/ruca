@@ -872,7 +872,7 @@ impl Desktop {
                     hover: theme::mix(p.foreground, 0.08, p.worktree_sidebar),
                     current: p.worktree_sidebar_accent,
                 };
-                let tasks_open = matches!(self.front_tab(), Some(Tab::Issues));
+                let tasks_open = self.page == crate::Page::Tasks;
                 let (rect, tasks) = controls::row(ui, 30.0, tasks_open, true, fill, "Tasks");
                 let color = if tasks_open { p.foreground } else { dim };
                 self.nav_row_content(ui, rect, Icon::List, "Tasks", color);
@@ -886,15 +886,15 @@ impl Desktop {
                     theme::mix(p.foreground, 0.45, p.worktree_sidebar),
                 );
                 if tasks.clicked() {
-                    self.show_tab(Tab::Issues);
+                    self.page = crate::Page::Tasks;
                 }
-                let automations_open = matches!(self.front_tab(), Some(Tab::Automations));
+                let automations_open = self.page == crate::Page::Automations;
                 let (rect, automations) =
                     controls::row(ui, 30.0, automations_open, true, fill, "Automations");
                 let color = if automations_open { p.foreground } else { dim };
                 self.nav_row_content(ui, rect, Icon::Automations, "Automations", color);
                 if automations.clicked() {
-                    self.show_tab(Tab::Automations);
+                    self.page = crate::Page::Automations;
                 }
             });
     }
@@ -926,13 +926,13 @@ impl Desktop {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 4.0;
             if controls::small_icon_button(ui, Icon::Settings, "Settings").clicked() {
-                self.show_tab(Tab::Settings);
+                self.page = crate::Page::Settings;
             }
             let help = controls::small_icon_button(ui, Icon::Help, "Help");
             egui::Popup::menu(&help).show(|ui| {
                 if ui.button("Keyboard Shortcuts").clicked() {
                     self.settings_pane = crate::settings::Pane::Shortcuts;
-                    self.show_tab(Tab::Settings);
+                    self.page = crate::Page::Settings;
                 }
                 if ui.button("GitHub").clicked() {
                     browse("https://github.com/saintlee83/ruca");
@@ -1242,6 +1242,7 @@ impl Desktop {
         let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
         let mut child_of: Option<Workspace> = None;
         let mut mute_change: Option<(String, bool)> = None;
+        let mut leave_page = false;
         let mut archive_change = None;
         let mut meta_change = None;
         let mut request = None;
@@ -1491,6 +1492,10 @@ impl Desktop {
                     }
                     rows.push((w.path.clone(), card.rect));
                 }
+                // A card leads back to the workbench, as in Orca.
+                if card.clicked() {
+                    leave_page = true;
+                }
                 // Reopening the current workspace would drop its open editor tabs.
                 if card.clicked() && !selected {
                     if current {
@@ -1739,6 +1744,9 @@ impl Desktop {
                 Ok(groups) => self.groups = groups,
                 Err(e) => self.error = Some(e.to_string()),
             }
+        }
+        if leave_page || agent_line.is_some() {
+            self.page = crate::Page::Workbench;
         }
         if let Some((key, mute)) = mute_change {
             let muted = &mut self.settings.muted_workspaces;

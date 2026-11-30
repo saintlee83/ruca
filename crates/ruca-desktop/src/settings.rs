@@ -227,13 +227,10 @@ impl Desktop {
                 theme::sans(13.0),
                 p.muted_foreground,
             );
-            if back.1.clicked()
-                && let Some(bench) = self
-                    .workspace
-                    .as_ref()
-                    .and_then(|w| self.benches.get_mut(w))
-            {
-                bench.close(bench.front);
+            // Back to app, or Escape when no key change waits for its keys.
+            let escape = self.rebinding.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if back.1.clicked() || escape {
+                self.page = crate::Page::Workbench;
             }
         });
         ui.painter()

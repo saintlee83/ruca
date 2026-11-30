@@ -118,8 +118,14 @@ impl Desktop {
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
-            Navigation::Workspace(path) => self.select_workspace(path),
-            Navigation::Open(project, path) => self.select_project(Some(project), Some(path)),
+            Navigation::Workspace(path) => {
+                self.page = crate::Page::Workbench;
+                self.select_workspace(path);
+            }
+            Navigation::Open(project, path) => {
+                self.page = crate::Page::Workbench;
+                self.select_project(Some(project), Some(path));
+            }
             Navigation::Directory(path) => {
                 if let Some(e) = &mut self.explorer {
                     self.error = e.toggle(path).err().map(|e| e.to_string());
@@ -132,6 +138,7 @@ impl Desktop {
                 }
             }
             Navigation::File(path) => {
+                self.page = crate::Page::Workbench;
                 let previews = self.settings.preview_tabs;
                 if let (Some(e), Some(workspace)) = (&mut self.explorer, &self.workspace) {
                     let tabs = self.benches.entry(workspace.clone()).or_default();

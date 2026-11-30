@@ -135,6 +135,17 @@ fn configure_style(ctx: &egui::Context) {
     theme::apply(ctx, None);
 }
 
+/// What fills the window beside the sidebars, as Orca's active view: the workbench with its
+/// tabs, or one of the pages the sidebar leads to. Settings covers the sidebars too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Page {
+    #[default]
+    Workbench,
+    Settings,
+    Tasks,
+    Automations,
+}
+
 enum Form {
     Project {
         /// A folder to add, or the folder a clone goes under.
@@ -373,7 +384,11 @@ struct Desktop {
     palette: Option<String>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
     scroll_to_current: bool,
-    /// The page the settings tab shows.
+    /// The page the window shows beside the sidebars.
+    page: Page,
+    /// The session history shows over the window.
+    history_open: bool,
+    /// The section the settings page shows.
     settings_pane: settings::Pane,
     /// The text the settings sections are narrowed to.
     settings_search: String,
@@ -478,6 +493,8 @@ impl Desktop {
             card_order: vec![],
             palette: None,
             scroll_to_current: false,
+            page: Page::Workbench,
+            history_open: false,
             settings_pane: Default::default(),
             settings_search: String::new(),
             awake: None,
@@ -652,14 +669,15 @@ impl Desktop {
                     }
                 }
                 SavedTab::Image(path) => list.push(Tab::Image(path.into())),
-                SavedTab::NewSession => list.push(Tab::NewSession),
+                // Pages and the old session page are not tabs any more.
+                SavedTab::NewSession
+                | SavedTab::Issues
+                | SavedTab::Automations
+                | SavedTab::Settings => {}
                 SavedTab::Chat => list.push(Tab::Chat),
                 SavedTab::Browser => list.push(Tab::Browser),
                 SavedTab::Changes => list.push(Tab::Changes),
-                SavedTab::Issues => list.push(Tab::Issues),
                 SavedTab::Board => list.push(Tab::Board),
-                SavedTab::Automations => list.push(Tab::Automations),
-                SavedTab::Settings => list.push(Tab::Settings),
             }
             // Only a tab that came back can be the one beside the front.
             if Some(index) == saved.side && list.len() > before {
@@ -679,12 +697,9 @@ impl Desktop {
                 }
             }
         }
-        // A workspace seen for the first time opens with the page that starts a session and
-        // its tools; after that the strip is whatever the user left.
+        // A workspace seen for the first time opens with its tools; after that the strip is
+        // whatever the user left. Sessions start from the plus menu, or the empty strip's page.
         if first_visit {
-            if list.is_empty() {
-                list.push(Tab::NewSession);
-            }
             list.extend([Tab::Chat, Tab::Browser]);
             if self.is_git() {
                 list.push(Tab::Changes);
@@ -719,14 +734,11 @@ impl Desktop {
                 }
                 saved.tabs.extend(match tab {
                     Tab::Terminal(split) => Some(SavedTab::Terminal(split.map(&Terminal::id))),
-                    Tab::NewSession => Some(SavedTab::NewSession),
+                    Tab::NewSession => None,
                     Tab::Chat => Some(SavedTab::Chat),
                     Tab::Browser => Some(SavedTab::Browser),
                     Tab::Changes => Some(SavedTab::Changes),
-                    Tab::Issues => Some(SavedTab::Issues),
                     Tab::Board => Some(SavedTab::Board),
-                    Tab::Automations => Some(SavedTab::Automations),
-                    Tab::Settings => Some(SavedTab::Settings),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
@@ -1415,13 +1427,15 @@ impl Desktop {
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.dispatch_automations(ctx);
-        if self.sidebar_open {
+        // Settings covers the sidebars as Orca's does; the other pages keep the left one.
+        if self.sidebar_open && self.page != Page::Settings {
             self.sidebar(ctx);
         }
-        if self.right_sidebar_open && self.workspace.is_some() {
+        if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
             self.right_sidebar(ctx);
         }
         self.workbench(ctx);
+        self.history_dialog(ctx);
         self.remote.show(ctx);
         self.updates.show(ctx);
         self.dialog(ctx);
@@ -1989,7 +2003,7 @@ mod tests {
     }
 
     #[test]
-    fn the_issues_tab_opens_from_the_new_tab_menu_and_says_what_it_needs() -> io::Result<()> {
+    fn the_tasks_page_opens_from_the_sidebar_and_a_card_leads_back() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
         std::fs::create_dir(&repo)?;
@@ -2006,16 +2020,24 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("Tasks").click();
         harness.run_steps(2);
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Issues)));
+        // Tasks is a page beside the sidebar, as in Orca, not a tab of the strip.
+        assert_eq!(harness.state().page, Page::Tasks);
+        assert!(harness.query_by_label("New tab").is_none());
         // Without a GitHub remote nothing is asked of the network.
         wait_for(
             &mut harness,
             "This project needs a GitHub.com origin remote",
         );
-        // The tab is one of a kind and is remembered with the rest of the strip.
-        let saved = harness.state().snapshot(&harness.ctx);
-        let strip = &saved.workspaces[repo.canonicalize()?.to_str().unwrap()];
-        assert!(strip.tabs.contains(&state::SavedTab::Issues));
+        // A workspace card leads back to the workbench and its tabs. The status bar at the
+        // bottom names the branch too: the card is the one higher up.
+        harness
+            .get_all_by_label("main")
+            .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .unwrap()
+            .click();
+        harness.run_steps(2);
+        assert_eq!(harness.state().page, Page::Workbench);
+        assert!(harness.query_by_label("New tab").is_some());
         Ok(())
     }
 
@@ -2030,7 +2052,7 @@ mod tests {
             .benches
             .get_mut(&workspace)
             .unwrap()
-            .reveal(Tab::Settings);
+            .reveal(Tab::Board);
         // The once-a-second save has just run, so it is not the one that writes this.
         harness.state_mut().saved_at = std::time::Instant::now();
         let viewport = harness
@@ -2040,7 +2062,7 @@ mod tests {
             .or_default();
         viewport.events.push(egui::ViewportEvent::Close);
         harness.run_steps(1);
-        assert!(saved(root.path())?.contains("Settings"));
+        assert!(saved(root.path())?.contains("Board"));
         Ok(())
     }
 
@@ -2074,11 +2096,7 @@ mod tests {
         assert_eq!(started[own..own + 3], given.map(std::ffi::OsString::from));
         assert_eq!(started[own + 3..], claude.argv(Some("fix it"))?[own..]);
         assert_eq!(agent_argv(codex, arguments, None)?, codex.command());
-        let workspace = app.workspace.clone().unwrap();
-        app.benches
-            .get_mut(&workspace)
-            .unwrap()
-            .reveal(Tab::Settings);
+        app.page = Page::Settings;
         app.settings_pane = settings::Pane::Advanced;
         harness.run_steps(3);
         // The page reports on the machine and on the open workspace.
@@ -2202,12 +2220,8 @@ mod tests {
         use egui::{Key, Modifiers};
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
-        let workspace = harness.state().workspace.clone().unwrap();
         let app = harness.state_mut();
-        app.benches
-            .get_mut(&workspace)
-            .unwrap()
-            .reveal(Tab::Settings);
+        app.page = Page::Settings;
         app.settings_pane = settings::Pane::Shortcuts;
         harness.run_steps(3);
         let shown = |harness: &egui_kittest::Harness<'_, Desktop>, modifiers, key| {
@@ -3499,7 +3513,9 @@ mod tests {
     fn a_file_opens_in_a_tab_in_front_and_closes_onto_its_neighbor() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
-        assert!(matches!(harness.state().front_tab(), Some(Tab::NewSession)));
+        // A new workspace opens on its tools; no page that starts a session is a tab.
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        assert!(harness.query_by_label("New session").is_none());
 
         // Dragging a tab onto another moves it there and leaves the front tab in front.
         let (from, to) = (
@@ -3523,11 +3539,8 @@ mod tests {
         }
         let app = harness.state();
         let tabs = &app.benches[app.workspace.as_ref().unwrap()];
-        assert!(matches!(
-            tabs.list[..],
-            [Tab::NewSession, Tab::Browser, Tab::Chat]
-        ));
-        assert!(matches!(app.front_tab(), Some(Tab::NewSession)));
+        assert!(matches!(tabs.list[..], [Tab::Browser, Tab::Chat]));
+        assert!(matches!(app.front_tab(), Some(Tab::Chat)));
 
         harness.get_by_label("notes").click();
         harness.run_steps(3);
@@ -3540,7 +3553,7 @@ mod tests {
         let app = harness.state();
         assert!(app.explorer.as_ref().unwrap().documents.is_empty());
         // A closed tab returns to the tab used before it, and comes back on request.
-        assert!(matches!(app.front_tab(), Some(Tab::NewSession)));
+        assert!(matches!(app.front_tab(), Some(Tab::Chat)));
         harness.key_press_modifiers(
             egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
             egui::Key::T,

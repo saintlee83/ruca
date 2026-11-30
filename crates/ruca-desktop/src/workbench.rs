@@ -1,5 +1,6 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
+use crate::Page;
 use crate::controls;
 use crate::find::{self, Step};
 use crate::icons::{self, Icon};
@@ -226,7 +227,7 @@ impl Desktop {
         let documents = self.explorer.as_ref().map_or(&[][..], |e| &e.documents);
         tabs.retain(|tab| match tab {
             Tab::File(path) => documents.iter().any(|d| &d.path == path),
-            Tab::Changes | Tab::Issues => git,
+            Tab::Changes => git,
             _ => true,
         });
         for document in documents {
@@ -386,7 +387,8 @@ impl Desktop {
         }
         ui.separator();
         if ui.button("Session history…").clicked() {
-            reveal = Some(Tab::NewSession);
+            self.history_open = true;
+            ui.close();
         }
         if let Some(argv) = launch {
             self.start_session(ui.ctx(), workspace.to_owned(), argv, None);
@@ -413,10 +415,67 @@ impl Desktop {
             tabs.reveal(Tab::Browser);
         }
         self.settle_tabs();
+        // A page other than the workbench fills the column without the tab strip.
+        if self.page != Page::Workbench {
+            self.error_bar(ctx);
+            egui::CentralPanel::default()
+                .frame(controls::surface(p.background))
+                .show(ctx, |ui| match (self.page, self.workspace.clone()) {
+                    (Page::Settings, _) => self.settings_page(ui),
+                    (Page::Tasks, Some(path)) => self.tasks_page(ui, path),
+                    (Page::Automations, Some(path)) => self.automations_page(ui, &path),
+                    _ => controls::empty_state(ui, "Open a workspace first."),
+                });
+            return;
+        }
         egui::TopBottomPanel::top("tab-strip")
             .frame(controls::surface(p.card))
             .exact_height(HEADER_HEIGHT)
             .show(ctx, |ui| self.tab_strip(ui));
+        self.error_bar(ctx);
+        let fill = match self.front_tab() {
+            Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
+            _ => p.background,
+        };
+        egui::CentralPanel::default()
+            .frame(controls::surface(fill))
+            .show(ctx, |ui| self.contents(ui));
+    }
+
+    /// Orca's Tasks page for the open workspace's repository.
+    fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
+        // What was read for another workspace is not this one's.
+        if self.issues.as_ref().is_none_or(|pane| pane.path != path) {
+            self.issues = Some(crate::issues::Issues::open(&path, ui.ctx()));
+        }
+        let pane = self.issues.as_mut().unwrap();
+        let (start, page) = pane.show(ui, &mut self.markdown);
+        if let Some(url) = page
+            && let Err(e) = self.browser.open(&url, ui.ctx())
+        {
+            self.error = Some(e.to_string());
+        }
+        if let Some(start) = start {
+            self.open_worktree_form();
+            // The form opens only when a worktree can be created now.
+            if let Some(Form::Worktree {
+                branch,
+                agent,
+                prompt,
+                ..
+            }) = &mut self.form
+            {
+                *branch = start.branch;
+                *prompt = start.prompt;
+                let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
+                *agent = prompted.map(|a| a.id);
+            }
+        }
+    }
+
+    /// The error of the last action, across the bottom of the column until dismissed.
+    fn error_bar(&mut self, ctx: &egui::Context) {
+        let p = theme::palette(ctx);
         if self.form.is_none()
             && let Some(error) = self.error.clone()
         {
@@ -437,13 +496,6 @@ impl Desktop {
                     });
                 });
         }
-        let fill = match self.front_tab() {
-            Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
-            _ => p.background,
-        };
-        egui::CentralPanel::default()
-            .frame(controls::surface(fill))
-            .show(ctx, |ui| self.contents(ui));
     }
 
     fn tab_strip(&mut self, ui: &mut Ui) {
@@ -521,10 +573,7 @@ impl Desktop {
                 Tab::Chat => (Icon::Chat, "Chat".to_owned(), "Close tab"),
                 Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
                 Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
-                Tab::Issues => (Icon::List, "Tasks".to_owned(), "Close tab"),
                 Tab::Board => (Icon::Kanban, "Board".to_owned(), "Close tab"),
-                Tab::Automations => (Icon::Automations, "Automations".to_owned(), "Close tab"),
-                Tab::Settings => (Icon::Settings, "Settings".to_owned(), "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
                     Icon::File,
                     path.file_name()
@@ -857,48 +906,13 @@ impl Desktop {
                     None => {}
                 }
             }
-            Some(Tab::Issues) => {
-                // What was read for another workspace is not this one's.
-                if self.issues.as_ref().is_none_or(|pane| pane.path != path) {
-                    self.issues = Some(crate::issues::Issues::open(&path, ui.ctx()));
-                }
-                let pane = self.issues.as_mut().unwrap();
-                let (start, page) = pane.show(ui, &mut self.markdown);
-                if let Some(url) = page
-                    && let Err(e) = self.browser.open(&url, ui.ctx())
-                {
-                    self.error = Some(e.to_string());
-                }
-                if let Some(start) = start {
-                    self.open_worktree_form();
-                    // The form opens only when a worktree can be created now.
-                    if let Some(Form::Worktree {
-                        branch,
-                        agent,
-                        prompt,
-                        ..
-                    }) = &mut self.form
-                    {
-                        *branch = start.branch;
-                        *prompt = start.prompt;
-                        let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
-                        *agent = prompted.map(|a| a.id);
-                    }
-                }
-            }
             Some(Tab::File(_)) => self.editor(ui),
             Some(Tab::Image(file)) => {
                 let file = file.clone();
                 self.picture(ui, &path, &file);
             }
-            Some(Tab::Settings) => self.settings_page(ui),
             Some(Tab::Board) => self.board(ui),
-            Some(Tab::Automations) => {
-                if let Some(workspace) = self.workspace.clone() {
-                    self.automations_page(ui, &workspace);
-                }
-            }
-            // A workspace with no tab left offers the same page.
+            // A workspace with no tab left offers the page that starts a session.
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }
     }
@@ -1361,9 +1375,7 @@ impl Desktop {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         // Keys are waited for only while the shortcuts page is in front: leaving it by any
         // way gives up the change, so the app's keys never stay off.
-        if !matches!(self.front_tab(), Some(Tab::Settings))
-            || self.settings_pane != crate::settings::Pane::Shortcuts
-        {
+        if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
             self.rebinding = None;
         }
         if self.form.is_some()
@@ -1421,9 +1433,12 @@ impl Desktop {
             _ => None,
         };
         match (command, pane) {
-            (Command::NewTerminal, _) => tabs.reveal(Tab::NewSession),
+            // Orca's New Terminal starts a shell at once.
+            (Command::NewTerminal, _) => {
+                self.start_session(ctx, workspace, vec![], None);
+            }
             (Command::NewBrowser, _) => tabs.reveal(Tab::Browser),
-            (Command::Settings, _) => tabs.reveal(Tab::Settings),
+            (Command::Settings, _) => self.page = Page::Settings,
             (Command::CloseTab, Some(pane)) => self.close_pane(&workspace, pane),
             (Command::CloseTab, None) => self.close_tab(&workspace, front),
             (Command::CloseAllTabs, _) => self.close_tabs(&workspace, |_| false),
@@ -1551,6 +1566,48 @@ impl Desktop {
         });
         if let Some(argv) = launch {
             self.start_session(ui.ctx(), path, argv, None);
+        }
+    }
+
+    /// The session history over the window, opened from the plus menu.
+    pub(crate) fn history_dialog(&mut self, ctx: &egui::Context) {
+        if !self.history_open {
+            return;
+        }
+        let Some(path) = self.workspace.clone() else {
+            self.history_open = false;
+            return;
+        };
+        let modal = egui::Modal::new("session-history".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.label(RichText::new("Sessions").size(16.0).strong());
+                ui.add_space(4.0);
+                self.terminal_launcher(ui, path.clone());
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        match self.history.show(ui, &self.sessions, &path) {
+                            Ok(Some(id)) => {
+                                self.attach_session(path.clone(), id);
+                                self.history_open = false;
+                            }
+                            Ok(None) => {}
+                            Err(e) => self.error = Some(e.to_string()),
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if controls::ghost_button(ui, true, "Close").clicked() {
+                        self.history_open = false;
+                    }
+                });
+            });
+        // A session started from the launcher closes the history too.
+        if modal.should_close() || self.session_start.is_some() {
+            self.history_open = false;
         }
     }
 }
