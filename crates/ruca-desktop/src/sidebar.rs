@@ -1482,24 +1482,14 @@ impl Desktop {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
-                let board_open = matches!(self.front_tab(), Some(Tab::Board));
-                let board_label = if board_open {
+                let board_label = if self.board_open {
                     "Close workspace board"
                 } else {
                     "Workspace board"
                 };
                 if controls::small_icon_button(ui, Icon::Kanban, board_label).clicked() {
-                    if board_open {
-                        if let Some(bench) = self
-                            .workspace
-                            .as_ref()
-                            .and_then(|w| self.benches.get_mut(w))
-                        {
-                            bench.close(bench.front);
-                        }
-                    } else {
-                        self.show_tab(Tab::Board);
-                    }
+                    self.board_open = !self.board_open;
+                    self.page = crate::Page::Workbench;
                 }
                 let current = self.workspace.is_some();
                 // Orca's Reveal current, which says why it cannot when nothing is open.
@@ -2328,8 +2318,8 @@ impl Desktop {
                         ui.close();
                     }
                     ui.menu_button("Status", |ui| {
-                        let choices =
-                            std::iter::once(("", "No status")).chain(crate::board::STATUSES);
+                        let choices = std::iter::once((String::new(), "No status".to_owned()))
+                            .chain(crate::board::statuses());
                         for (id, label) in choices {
                             if ui.selectable_label(status == id, label).clicked() {
                                 meta_change = patch(Patch {
@@ -2812,6 +2802,7 @@ impl Desktop {
 
     /// Asks for a new worktree of the open project, which has to be a Git repository.
     pub(crate) fn open_worktree_form(&mut self) {
+        self.create_status = None;
         // One worktree is created at a time.
         if !self.is_git() || self.creation.is_some() {
             return;
@@ -3206,19 +3197,19 @@ impl Desktop {
                         let label = ui
                             .add(Label::new(RichText::new("Status").size(13.0)).selectable(false));
                         let shown = match status.as_str() {
-                            "" => "No status",
+                            "" => "No status".to_owned(),
                             id => crate::board::status_label(id),
                         };
                         egui::ComboBox::from_id_salt("workspace-status")
-                            .selected_text(shown.to_owned())
+                            .selected_text(shown)
                             .show_ui(ui, |ui| {
-                                let known = crate::board::STATUSES;
+                                let known = crate::board::statuses();
                                 let other = (!status.is_empty()
                                     && !known.iter().any(|(id, _)| id == status))
                                 .then(|| status.clone());
                                 ui.selectable_value(status, String::new(), "No status");
                                 for (id, name) in known {
-                                    ui.selectable_value(status, id.to_owned(), name);
+                                    ui.selectable_value(status, id, name);
                                 }
                                 if let Some(other) = other {
                                     ui.selectable_value(status, other.clone(), other);

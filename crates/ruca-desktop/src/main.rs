@@ -425,6 +425,12 @@ struct Desktop {
     palette_more: bool,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
     switcher: Option<usize>,
+    /// Orca's workspace board drawer, what its search holds, and the cards selected on it.
+    board_open: bool,
+    board_search: String,
+    board_selected: std::collections::BTreeSet<PathBuf>,
+    /// The status a worktree asked for from a board lane's New workspace gets once made.
+    create_status: Option<String>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
     scroll_to_current: bool,
     /// The page the window shows beside the sidebars.
@@ -544,6 +550,10 @@ impl Desktop {
             manual_switch: None,
             palette_more: false,
             switcher: None,
+            board_open: false,
+            board_search: String::new(),
+            board_selected: Default::default(),
+            create_status: None,
             palette: None,
             scroll_to_current: false,
             page: Page::Workbench,
@@ -728,15 +738,15 @@ impl Desktop {
                     }
                 }
                 SavedTab::Image(path) => list.push(Tab::Image(path.into())),
-                // Pages and the old session page are not tabs any more.
+                // Pages, the old session page and the board, now a drawer, are not tabs any more.
                 SavedTab::NewSession
                 | SavedTab::Issues
                 | SavedTab::Automations
-                | SavedTab::Settings => {}
+                | SavedTab::Settings
+                | SavedTab::Board => {}
                 SavedTab::Chat => list.push(Tab::Chat),
                 SavedTab::Browser => list.push(Tab::Browser),
                 SavedTab::Changes => list.push(Tab::Changes),
-                SavedTab::Board => list.push(Tab::Board),
             }
             // Only a tab that came back can be the one beside the front.
             if Some(index) == saved.side && list.len() > before {
@@ -797,7 +807,6 @@ impl Desktop {
                     Tab::Chat => Some(SavedTab::Chat),
                     Tab::Browser => Some(SavedTab::Browser),
                     Tab::Changes => Some(SavedTab::Changes),
-                    Tab::Board => Some(SavedTab::Board),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
@@ -893,6 +902,8 @@ impl Desktop {
             parent,
             sparse,
         } = asked;
+        // A board lane's New workspace gives the worktree that lane's status.
+        let status = self.create_status.take();
         let Some(project) = self.project.clone() else {
             return;
         };
@@ -912,6 +923,13 @@ impl Desktop {
                 )?;
                 if let Some(parent) = parent {
                     store.set_parent(&target, &workspace.path, Some(&parent))?;
+                }
+                if let Some(status) = status {
+                    let patch = ruca_workspace::workspace_meta::Patch {
+                        status: Some(status),
+                        ..Default::default()
+                    };
+                    store.workspace_metadata(&target, &workspace, patch)?;
                 }
                 Ok(workspace)
             }),
@@ -1506,6 +1524,7 @@ impl Desktop {
             custom: self.settings.open_in_apps.clone(),
         };
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(sidebar::OPEN_IN), apps));
+        board::use_statuses(&self.settings.board_statuses);
         let customize = egui::Id::new(sidebar::CUSTOMIZE_APPS);
         if ctx.data_mut(|d| d.remove_temp::<bool>(customize)).is_some() {
             self.settings_pane = settings::Pane::General;
@@ -1519,6 +1538,9 @@ impl Desktop {
         let list_hidden = self.settings.app_rail && self.page != Page::Workbench;
         if self.sidebar_open && self.page != Page::Settings && !list_hidden {
             self.sidebar(ctx);
+        }
+        if self.page == Page::Workbench {
+            self.board_drawer(ctx);
         }
         if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
             self.right_sidebar(ctx);
@@ -2178,7 +2200,7 @@ mod tests {
             .benches
             .get_mut(&workspace)
             .unwrap()
-            .reveal(Tab::Board);
+            .reveal(Tab::Browser);
         // The once-a-second save has just run, so it is not the one that writes this.
         harness.state_mut().saved_at = std::time::Instant::now();
         let viewport = harness
@@ -2188,7 +2210,7 @@ mod tests {
             .or_default();
         viewport.events.push(egui::ViewportEvent::Close);
         harness.run_steps(1);
-        assert!(saved(root.path())?.contains("Board"));
+        assert!(saved(root.path())?.contains("Browser"));
         Ok(())
     }
 
@@ -2572,7 +2594,7 @@ mod tests {
         let mut harness = window(root.path())?;
         harness.get_by_label("Workspace board").click();
         harness.run_steps(3);
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Board)));
+        assert!(harness.state().board_open);
         harness.get_by_label("No status  1");
         let status = |harness: &egui_kittest::Harness<'_, Desktop>| {
             let noted = harness.state().metadata.values().next();

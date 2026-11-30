@@ -104,6 +104,17 @@ pub struct Settings {
     pub open_in_apps: Vec<(String, String)>,
     /// Orca's Tab order for Switch Tab: the most recent first, or else the strip's order.
     pub tab_order_recent: bool,
+    /// The board's statuses in order, as Board settings rename, color and add them.
+    pub board_statuses: Vec<BoardStatus>,
+}
+
+/// A status of Orca's workspace board: the id workspaces store, its name and its color.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoardStatus {
+    pub id: String,
+    pub label: String,
+    /// `#rrggbb`; none is the muted text color.
+    pub color: Option<String>,
 }
 
 impl Default for Settings {
@@ -142,6 +153,14 @@ impl Default for Settings {
             open_in_hidden: vec![],
             open_in_apps: vec![],
             tab_order_recent: true,
+            board_statuses: crate::board::STATUSES
+                .iter()
+                .map(|(id, label)| BoardStatus {
+                    id: (*id).to_owned(),
+                    label: (*label).to_owned(),
+                    color: None,
+                })
+                .collect(),
         }
     }
 }

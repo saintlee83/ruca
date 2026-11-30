@@ -16,8 +16,6 @@ pub enum Tab {
     Chat,
     Browser,
     Changes,
-    /// The workspaces of every project by status.
-    Board,
     /// A document of the explorer, by its path in the workspace.
     File(PathBuf),
     /// A picture of the workspace, shown and not edited.
@@ -33,7 +31,6 @@ impl Tab {
             Tab::Chat => "Chat".to_owned(),
             Tab::Browser => "Browser".to_owned(),
             Tab::Changes => "Changes".to_owned(),
-            Tab::Board => "Board".to_owned(),
             Tab::File(path) | Tab::Image(path) => path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -297,17 +294,17 @@ mod tests {
 
     #[test]
     fn pinned_tabs_gather_at_the_start_and_a_close_keeps_the_count() {
-        let mut tabs = Tabs::new(vec![Tab::Chat, Tab::Browser, Tab::Changes, Tab::Board], 0);
+        let mut tabs = Tabs::new(vec![Tab::Chat, Tab::Browser, Tab::Changes, file("d")], 0);
         tabs.pin(2);
         assert!(matches!(tabs.list[0], Tab::Changes));
         assert_eq!(tabs.pinned, 1);
         tabs.pin(3);
-        assert!(matches!(tabs.list[..2], [Tab::Changes, Tab::Board]));
+        assert!(matches!(tabs.list[..2], [Tab::Changes, Tab::File(_)]));
         // Pinning a pinned tab changes nothing; unpinning puts it right after the pins.
         tabs.pin(0);
         assert_eq!(tabs.pinned, 2);
         tabs.unpin(0);
-        assert!(matches!(tabs.list[..2], [Tab::Board, Tab::Changes]));
+        assert!(matches!(tabs.list[..2], [Tab::File(_), Tab::Changes]));
         assert_eq!(tabs.pinned, 1);
         tabs.close(0);
         assert_eq!(tabs.pinned, 0);

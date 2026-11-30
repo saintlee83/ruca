@@ -817,7 +817,6 @@ impl Desktop {
                 Tab::Chat => (Icon::Chat, "Close tab"),
                 Tab::Browser => (Icon::Globe, "Close tab"),
                 Tab::Changes => (Icon::Diff, "Close tab"),
-                Tab::Board => (Icon::Kanban, "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
                     crate::file_icons::for_path(&path.to_string_lossy()),
                     "Close tab",
@@ -1144,7 +1143,6 @@ impl Desktop {
                 let file = file.clone();
                 self.picture(ui, &path, &file);
             }
-            Some(Tab::Board) => self.board(ui),
             // A workspace with no tab left offers the page that starts a session.
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }

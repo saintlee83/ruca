@@ -1,10 +1,11 @@
 //! The workspaces of every project as cards in a column per status.
 
 use crate::controls::{self, RowFill};
+use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
 use crate::theme;
 use crate::{Desktop, sidebar};
-use eframe::egui::{self, Frame, Margin, RichText, Ui, pos2, vec2};
+use eframe::egui::{self, Frame, Margin, RichText, Sense, Ui, pos2, vec2};
 use ruca_workspace::workspace_meta::Patch;
 use ruca_workspace::{Project, Workspace};
 
@@ -16,10 +17,41 @@ pub const STATUSES: [(&str, &str); 4] = [
     ("completed", "Done"),
 ];
 
+/// The statuses the settings give, as the board and the cards read them. Cards are drawn
+/// where the settings are out of reach, so the app sets them here each frame.
+static IN_USE: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+
+/// Takes the settings' statuses for this frame.
+pub fn use_statuses(statuses: &[crate::state::BoardStatus]) {
+    let wanted: Vec<(String, String)> = statuses
+        .iter()
+        .map(|s| (s.id.clone(), s.label.clone()))
+        .collect();
+    let mut in_use = IN_USE.write().unwrap_or_else(|e| e.into_inner());
+    if *in_use != wanted {
+        *in_use = wanted;
+    }
+}
+
+/// The statuses in order, by id and name: the settings' ones, or the defaults before them.
+pub fn statuses() -> Vec<(String, String)> {
+    let in_use = IN_USE.read().unwrap_or_else(|e| e.into_inner());
+    if in_use.is_empty() {
+        STATUSES
+            .iter()
+            .map(|(id, label)| ((*id).to_owned(), (*label).to_owned()))
+            .collect()
+    } else {
+        in_use.clone()
+    }
+}
+
 /// What a status id reads as; one that is not a known id reads as itself.
-pub fn status_label(id: &str) -> &str {
-    let known = STATUSES.iter().find(|(known, _)| *known == id);
-    known.map_or(id, |(_, label)| label)
+pub fn status_label(id: &str) -> String {
+    statuses()
+        .into_iter()
+        .find(|(known, _)| known == id)
+        .map_or_else(|| id.to_owned(), |(_, label)| label)
 }
 
 struct Item {
@@ -27,16 +59,18 @@ struct Item {
     workspace: Workspace,
     title: String,
     status: Option<String>,
+    pinned: bool,
 }
 
-/// The columns in order: no status, the known ones, then any other in use, by name.
+/// The columns in order: no status, the settings' ones, then any other in use, by name.
 fn columns(items: &[Item]) -> Vec<Option<String>> {
+    let known = statuses();
     let mut columns: Vec<Option<String>> = vec![None];
-    columns.extend(STATUSES.iter().map(|(id, _)| Some((*id).to_owned())));
+    columns.extend(known.iter().map(|(id, _)| Some(id.clone())));
     let mut others: Vec<&String> = items
         .iter()
         .filter_map(|item| item.status.as_ref())
-        .filter(|status| !STATUSES.iter().any(|(id, _)| id == status))
+        .filter(|status| !known.iter().any(|(id, _)| id == *status))
         .collect();
     others.sort();
     others.dedup();
@@ -44,9 +78,134 @@ fn columns(items: &[Item]) -> Vec<Option<String>> {
     columns
 }
 
+/// A `#rrggbb` color, or none for anything else.
+fn parse_color(hex: &str) -> Option<[u8; 3]> {
+    let hex = hex.strip_prefix('#')?;
+    let value = u32::from_str_radix(hex, 16)
+        .ok()
+        .filter(|_| hex.len() == 6)?;
+    Some([(value >> 16) as u8, (value >> 8) as u8, value as u8])
+}
+
+/// What dropping cards on the board does.
+enum Drop {
+    Status(Option<String>),
+    Pin,
+}
+
 impl Desktop {
-    pub(crate) fn board(&mut self, ui: &mut Ui) {
+    /// Orca's workspace board: a drawer beside the sidebar with a lane per status.
+    pub(crate) fn board_drawer(&mut self, ctx: &egui::Context) {
+        if !self.board_open {
+            return;
+        }
+        let quiet = self.form.is_none() && self.prompt.is_none() && self.palette.is_none();
+        if quiet && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.board_open = false;
+            return;
+        }
+        let p = theme::palette(ctx);
+        egui::SidePanel::left("workspace-board")
+            .frame(controls::surface(p.background).inner_margin(Margin::symmetric(12, 10)))
+            .default_width(760.0)
+            .width_range(420.0..=1400.0)
+            .show(ctx, |ui| self.board(ui));
+    }
+
+    fn board_header(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Workspace board").size(15.0).strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.board_search)
+                    .hint_text("Search workspaces")
+                    .desired_width(220.0),
+            );
+            if !self.board_search.is_empty()
+                && controls::small_icon_button(ui, Icon::Close, "Clear search").clicked()
+            {
+                self.board_search.clear();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if controls::small_icon_button(ui, Icon::Close, "Close").clicked() {
+                    self.board_open = false;
+                }
+                let settings = controls::small_icon_button(ui, Icon::Settings, "Board settings");
+                egui::Popup::menu(&settings)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.board_settings(ui));
+            });
+        });
+        ui.label(
+            RichText::new("Organize workspaces by status and open workspace cards.")
+                .size(12.0)
+                .color(p.muted_foreground),
+        );
+    }
+
+    /// Orca's Board settings: the statuses to rename, color, reorder, remove and add.
+    fn board_settings(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Statuses").size(12.0).weak());
+        let statuses = &mut self.settings.board_statuses;
+        let count = statuses.len();
+        let (mut swap, mut remove) = (None, None);
+        for (at, status) in statuses.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let mut rgb = status
+                    .color
+                    .as_deref()
+                    .and_then(parse_color)
+                    .unwrap_or([128, 128, 128]);
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    status.color = Some(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]));
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut status.label)
+                        .char_limit(40)
+                        .desired_width(150.0),
+                );
+                let up = ui.add_enabled_ui(at > 0, |ui| {
+                    controls::small_icon_button(ui, Icon::ArrowUp, "Move up")
+                });
+                if up.inner.clicked() {
+                    swap = Some(at - 1);
+                }
+                let down = ui.add_enabled_ui(at + 1 < count, |ui| {
+                    controls::small_icon_button(ui, Icon::ArrowDown, "Move down")
+                });
+                if down.inner.clicked() {
+                    swap = Some(at);
+                }
+                if controls::small_icon_button(ui, Icon::Trash2, "Remove status").clicked() {
+                    remove = Some(at);
+                }
+            });
+        }
+        if let Some(at) = swap {
+            statuses.swap(at, at + 1);
+        }
+        if let Some(at) = remove {
+            // Workspaces keep a removed status, which then shows as a column of its own.
+            statuses.remove(at);
+        }
+        if ui.button("Add status").clicked() {
+            let id = (1..)
+                .map(|n| format!("status-{n}"))
+                .find(|id| !statuses.iter().any(|s| &s.id == id))
+                .unwrap_or_default();
+            statuses.push(crate::state::BoardStatus {
+                id,
+                label: "New status".to_owned(),
+                color: None,
+            });
+        }
+    }
+
+    fn board(&mut self, ui: &mut Ui) {
+        self.board_header(ui);
+        ui.add_space(8.0);
+        let p = theme::palette(ui.ctx());
+        let wanted = self.board_search.trim().to_lowercase();
         let items: Vec<Item> = self
             .projects
             .iter()
@@ -59,27 +218,79 @@ impl Desktop {
                         workspace: workspace.clone(),
                         title: sidebar::card_title(workspace, meta).to_owned(),
                         status: meta.and_then(|meta| meta.status.clone()),
+                        pinned: meta.is_some_and(|meta| meta.pinned),
                     }
                 })
             })
+            .filter(|item| {
+                let branch = item.workspace.branch.as_deref().unwrap_or_default();
+                [item.title.as_str(), item.project.name.as_str(), branch]
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&wanted))
+            })
+            .collect();
+        let colors: Vec<(String, Option<[u8; 3]>)> = self
+            .settings
+            .board_statuses
+            .iter()
+            .map(|s| (s.id.clone(), s.color.as_deref().and_then(parse_color)))
             .collect();
         let fill = RowFill {
             hover: p.hover(p.card),
             current: p.accent,
         };
-        // A card dropped on a column, or sent there from its menu.
-        let mut moved: Option<(usize, Option<String>)> = None;
+        let command = ui.input(|i| i.modifiers.command);
+        // Cards dropped on a lane or on Pinned, or sent there from a menu.
+        let mut dropped: Option<(Vec<usize>, Drop)> = None;
         let mut opened = None;
+        let mut toggled = None;
+        let mut create: Option<Option<String>> = None;
+        let mut card_rects: Vec<(usize, egui::Rect)> = vec![];
+        if items.is_empty() {
+            controls::empty_state(ui, "No workspaces match");
+        }
+        // Orca's Pinned: dropping cards here pins them.
+        let pinned = items.iter().filter(|item| item.pinned).count();
+        let strip = Frame::new()
+            .fill(p.card)
+            .corner_radius(8)
+            .inner_margin(Margin::same(8));
+        let (_, pin_drop) = ui.dnd_drop_zone::<Vec<usize>, _>(strip, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!("Pinned  {pinned}"))
+                    .size(12.5)
+                    .color(p.muted_foreground),
+            );
+        });
+        if let Some(cards) = pin_drop {
+            dropped = Some(((*cards).clone(), Drop::Pin));
+        }
+        ui.add_space(8.0);
+        let selection_key = egui::Id::new("board-box-start");
         egui::ScrollArea::horizontal()
             .id_salt("board")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // Orca's box selection: a drag over the board's free space selects the cards
+                // it covers. Laid first, so the cards above it keep their own drags.
+                let area = ui.available_rect_before_wrap();
+                let background =
+                    ui.interact(area, ui.id().with("board-area"), Sense::click_and_drag());
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.add_space(12.0);
                     let height = ui.available_height() - 12.0;
                     for column in columns(&items) {
-                        let label = column.as_deref().map_or("No status", status_label);
+                        let label = column
+                            .as_deref()
+                            .map_or_else(|| "No status".to_owned(), status_label);
+                        let color = column
+                            .as_ref()
+                            .and_then(|id| colors.iter().find(|(known, _)| known == id))
+                            .and_then(|(_, rgb)| *rgb)
+                            .map_or(p.muted_foreground, |[r, g, b]| {
+                                egui::Color32::from_rgb(r, g, b)
+                            });
                         let cards: Vec<usize> = (0..items.len())
                             .filter(|at| items[*at].status == column)
                             .collect();
@@ -87,44 +298,77 @@ impl Desktop {
                             vec2(240.0, height),
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
-                                ui.add_space(12.0);
                                 let frame = Frame::new()
                                     .fill(p.card)
                                     .corner_radius(8)
                                     .inner_margin(Margin::same(8));
-                                let (_, dropped) = ui.dnd_drop_zone::<usize, _>(frame, |ui| {
+                                let (_, landed) = ui.dnd_drop_zone::<Vec<usize>, _>(frame, |ui| {
                                     ui.set_width(224.0);
                                     ui.set_min_height(height - 40.0);
                                     ui.spacing_mut().item_spacing.y = 4.0;
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("{label}  {}", cards.len()))
-                                                .size(12.5)
-                                                .color(p.muted_foreground),
-                                        )
-                                        .selectable(false),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        let (dot, _) =
+                                            ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                        ui.painter().circle_filled(dot.center(), 3.5, color);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("{label}  {}", cards.len()))
+                                                    .size(12.5)
+                                                    .color(p.muted_foreground),
+                                            )
+                                            .selectable(false),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let name = format!("New workspace in {label}");
+                                                if controls::small_icon_button(
+                                                    ui,
+                                                    Icon::Plus,
+                                                    &name,
+                                                )
+                                                .clicked()
+                                                {
+                                                    create = Some(column.clone());
+                                                }
+                                            },
+                                        );
+                                    });
                                     ui.add_space(4.0);
                                     for at in cards {
                                         let item = &items[at];
                                         let label =
                                             format!("{}, {}", item.title, item.project.name);
+                                        let selected =
+                                            self.board_selected.contains(&item.workspace.path);
                                         let (rect, card) =
-                                            controls::row(ui, 46.0, false, true, fill, &label);
+                                            controls::row(ui, 46.0, selected, true, fill, &label);
+                                        card_rects.push((at, rect));
                                         // A card stands out from its column until the pointer
                                         // gives it the row's own highlight.
-                                        if !card.hovered() {
+                                        if !card.hovered() && !selected {
                                             ui.painter().rect_filled(rect, 6, p.wash(0.05));
                                         }
                                         let left = rect.left() + 10.0;
-                                        controls::text(
+                                        let used = controls::text(
                                             ui,
                                             pos2(left, rect.top() + 15.0),
-                                            rect.width() - 20.0,
+                                            rect.width() - 36.0,
                                             &item.title,
                                             theme::sans(13.5),
                                             p.foreground,
                                         );
+                                        if item.pinned {
+                                            icons::paint(
+                                                ui.painter(),
+                                                egui::Rect::from_center_size(
+                                                    pos2(left + used + 10.0, rect.top() + 15.0),
+                                                    vec2(11.0, 11.0),
+                                                ),
+                                                Icon::Pin,
+                                                p.muted_foreground,
+                                            );
+                                        }
                                         controls::text(
                                             ui,
                                             pos2(left, rect.top() + 32.0),
@@ -134,39 +378,98 @@ impl Desktop {
                                             p.muted_foreground,
                                         );
                                         // The card itself is what is dragged: a drag source
-                                        // laid over it would take its clicks.
-                                        let card = card.interact(egui::Sense::click_and_drag());
-                                        card.dnd_set_drag_payload(at);
+                                        // laid over it would take its clicks. A selected card
+                                        // takes the whole selection with it.
+                                        let card = card.interact(Sense::click_and_drag());
+                                        let carried: Vec<usize> = if selected {
+                                            (0..items.len())
+                                                .filter(|i| {
+                                                    self.board_selected
+                                                        .contains(&items[*i].workspace.path)
+                                                })
+                                                .collect()
+                                        } else {
+                                            vec![at]
+                                        };
+                                        card.dnd_set_drag_payload(carried.clone());
                                         if card.clicked() {
-                                            opened = Some(at);
+                                            if command {
+                                                toggled = Some(item.workspace.path.clone());
+                                            } else {
+                                                opened = Some(at);
+                                            }
                                         }
                                         card.context_menu(|ui| {
                                             for target in columns(&items) {
                                                 if target == item.status {
                                                     continue;
                                                 }
-                                                let name = target
-                                                    .as_deref()
-                                                    .map_or("No status", status_label);
+                                                let name = target.as_deref().map_or_else(
+                                                    || "No status".to_owned(),
+                                                    status_label,
+                                                );
                                                 if ui.button(format!("Move to {name}")).clicked() {
-                                                    moved = Some((at, target));
+                                                    dropped = Some((
+                                                        carried.clone(),
+                                                        Drop::Status(target),
+                                                    ));
                                                     ui.close();
                                                 }
+                                            }
+                                            ui.separator();
+                                            if !item.pinned && ui.button("Pin").clicked() {
+                                                dropped = Some((carried.clone(), Drop::Pin));
+                                                ui.close();
                                             }
                                         });
                                     }
                                 });
-                                if let Some(at) = dropped {
-                                    moved = Some((*at, column.clone()));
+                                if let Some(cards) = landed {
+                                    dropped =
+                                        Some(((*cards).clone(), Drop::Status(column.clone())));
                                 }
                             },
                         );
                     }
-                    ui.add_space(12.0);
                 });
+                if background.drag_started()
+                    && let Some(start) = background.interact_pointer_pos()
+                {
+                    ui.data_mut(|d| d.insert_temp(selection_key, start));
+                }
+                let start: Option<egui::Pos2> = ui.data(|d| d.get_temp(selection_key));
+                if let (Some(start), Some(now)) = (start, ui.ctx().pointer_latest_pos()) {
+                    let area = egui::Rect::from_two_pos(start, now);
+                    if background.dragged() {
+                        ui.painter().rect(
+                            area,
+                            2,
+                            p.primary.gamma_multiply(0.12),
+                            (1.0, p.primary),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if background.drag_stopped() {
+                        self.board_selected = card_rects
+                            .iter()
+                            .filter(|(_, rect)| rect.intersects(area))
+                            .map(|(at, _)| items[*at].workspace.path.clone())
+                            .collect();
+                        ui.data_mut(|d| d.remove::<egui::Pos2>(selection_key));
+                    }
+                }
+                if background.clicked() {
+                    self.board_selected.clear();
+                }
             });
+        if let Some(path) = toggled
+            && !self.board_selected.remove(&path)
+        {
+            self.board_selected.insert(path);
+        }
         if let Some(at) = opened {
             let item = &items[at];
+            self.board_selected.clear();
             if self.workspace.as_ref() != Some(&item.workspace.path) {
                 self.next = Some(Navigation::Open(
                     item.project.clone(),
@@ -174,21 +477,32 @@ impl Desktop {
                 ));
             }
         }
-        if let Some((at, status)) = moved
-            && items[at].status != status
-        {
-            let item = &items[at];
-            let patch = Patch {
-                // An empty status clears it.
-                status: Some(status.unwrap_or_default()),
-                ..Default::default()
-            };
-            let saved = self
-                .store
-                .workspace_metadata(&item.project, &item.workspace, patch);
-            match saved {
-                Ok(_) => self.reload_metadata(&item.project),
-                Err(e) => self.error = Some(e.to_string()),
+        if let Some(status) = create {
+            self.open_worktree_form();
+            self.create_status = status;
+        }
+        if let Some((cards, drop)) = dropped {
+            for at in cards {
+                let item = &items[at];
+                let patch = match &drop {
+                    Drop::Status(status) if *status != item.status => Patch {
+                        // An empty status clears it.
+                        status: Some(status.clone().unwrap_or_default()),
+                        ..Default::default()
+                    },
+                    Drop::Pin if !item.pinned => Patch {
+                        pinned: Some(true),
+                        ..Default::default()
+                    },
+                    _ => continue,
+                };
+                let saved = self
+                    .store
+                    .workspace_metadata(&item.project, &item.workspace, patch);
+                match saved {
+                    Ok(_) => self.reload_metadata(&item.project),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
             }
         }
     }
@@ -197,6 +511,14 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_color_is_a_six_digit_hex() {
+        assert_eq!(parse_color("#ff8000"), Some([255, 128, 0]));
+        assert_eq!(parse_color("ff8000"), None);
+        assert_eq!(parse_color("#fff"), None);
+        assert_eq!(parse_color("#gg0000"), None);
+    }
 
     #[test]
     fn columns_are_the_known_statuses_and_then_the_others_in_use() {
@@ -214,6 +536,7 @@ mod tests {
             },
             title: String::new(),
             status: status.map(str::to_owned),
+            pinned: false,
         };
         let items = [
             item(Some("waiting")),
@@ -226,8 +549,7 @@ mod tests {
             .map(|column| {
                 column
                     .as_deref()
-                    .map_or("No status", status_label)
-                    .to_owned()
+                    .map_or_else(|| "No status".to_owned(), status_label)
             })
             .collect();
         assert_eq!(

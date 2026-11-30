@@ -41,6 +41,7 @@ icons! {
     ChevronsUpDown = "ChevronsUpDown",
     ChevronsDownUp = "ChevronsDownUp",
     ArrowUp = "ArrowUp",
+    ArrowDown = "ArrowDown",
     Folder = "Folder",
     FolderPlus = "FolderPlus",
     File = "File",
