@@ -262,6 +262,8 @@ pub struct TerminalPrefs {
     pub osc52: bool,
     pub right_click_paste: bool,
     pub word_separators: String,
+    /// Orca's Option as Alt on macOS: Option with a key sends Escape and the key.
+    pub option_as_alt: bool,
 }
 
 pub fn terminal_prefs(ctx: &egui::Context) -> TerminalPrefs {

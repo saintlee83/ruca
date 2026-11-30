@@ -458,6 +458,12 @@ impl Terminal {
         {
             ui.ctx().copy_text(text);
         }
+        // A program that asks for the kitty keyboard flags hears them.
+        if let Some(answer) = self.session.take_kitty_query()
+            && let Err(err) = self.session.send(&answer)
+        {
+            self.error = Some(err.to_string());
+        }
         // A drag is a press where it starts, a move for every cell it crosses, and a release.
         if running && drags {
             let origin = ui.input(|i| i.pointer.press_origin());
@@ -526,8 +532,53 @@ impl Terminal {
             let (application_cursor, bracketed) = self
                 .session
                 .with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
+            let kitty = self.session.kitty_flags() > 0;
+            let option_as_alt =
+                cfg!(target_os = "macos") && theme::terminal_prefs(ui.ctx()).option_as_alt;
+            // The character macOS composes for an Option key sent as Alt is not typed too.
+            let mut composed = false;
             for event in ui.input(|i| i.events.clone()) {
+                // Orca's Option as Alt: Escape, then the key's own character.
+                if let Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } = &event
+                    && option_as_alt
+                    && modifiers.alt
+                    && !modifiers.ctrl
+                    && !modifiers.mac_cmd
+                    && let Some(c) = key_char(*key, modifiers.shift)
+                {
+                    composed = true;
+                    let mut bytes = vec![0x1b];
+                    bytes.extend(c.to_string().into_bytes());
+                    if let Err(err) = self.session.send(&bytes) {
+                        self.error = Some(err.to_string());
+                    }
+                    continue;
+                }
                 let bytes = match event {
+                    Event::Text(_) if std::mem::take(&mut composed) => continue,
+                    // Orca's Shift+Enter: a new line for an agent, as the kitty protocol has it
+                    // when the program asked for it and as Alt+Enter otherwise.
+                    Event::Key {
+                        key: Key::Enter,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } if modifiers.shift
+                        && !modifiers.ctrl
+                        && !modifiers.alt
+                        && !modifiers.mac_cmd =>
+                    {
+                        if kitty {
+                            b"\x1b[13;2u".to_vec()
+                        } else {
+                            b"\x1b\r".to_vec()
+                        }
+                    }
                     Event::Copy if self.selection.is_some() => {
                         ui.ctx().copy_text(self.selected_text().unwrap_or_default());
                         continue;
@@ -913,6 +964,23 @@ fn paste(text: &str, bracketed: bool) -> Vec<u8> {
     bytes
 }
 
+/// The character a key types on a US layout, for keys Option as Alt sends: letters,
+/// digits and punctuation.
+fn key_char(key: Key, shift: bool) -> Option<char> {
+    let name = key.symbol_or_name();
+    let mut chars = name.chars();
+    let c = chars.next()?;
+    // Arrows and the like have symbols of their own, outside ASCII.
+    if chars.next().is_some() || !c.is_ascii_graphic() {
+        return None;
+    }
+    Some(if shift {
+        c.to_ascii_uppercase()
+    } else {
+        c.to_ascii_lowercase()
+    })
+}
+
 fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
     if m.mac_cmd {
         return Vec::new();
@@ -1127,6 +1195,16 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn option_as_alt_sends_a_key_s_own_character() {
+        assert_eq!(key_char(Key::B, false), Some('b'));
+        assert_eq!(key_char(Key::B, true), Some('B'));
+        assert_eq!(key_char(Key::Num1, false), Some('1'));
+        assert_eq!(key_char(Key::Period, false), Some('.'));
+        assert_eq!(key_char(Key::ArrowLeft, false), None);
+        assert_eq!(key_char(Key::Space, false), None);
+    }
 
     #[test]
     fn a_double_click_selects_the_word_up_to_its_separators() {

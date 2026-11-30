@@ -132,6 +132,8 @@ pub struct Settings {
     pub osc52_clipboard: bool,
     pub right_click_paste: bool,
     pub word_separators: String,
+    /// Orca's Option as Alt: the macOS Option key sends Alt/Esc sequences.
+    pub option_as_alt: bool,
 }
 
 /// Orca's quick command: what it is called, the text it types, whether that is a prompt for
@@ -286,6 +288,7 @@ impl Default for Settings {
             osc52_clipboard: true,
             right_click_paste: false,
             word_separators: " ()[]{}<>'\"`,;:|".to_owned(),
+            option_as_alt: false,
         }
     }
 }

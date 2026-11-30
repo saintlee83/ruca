@@ -134,7 +134,7 @@ impl Pane {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
                  window padding panes inactive opacity dim divider thickness link routing url \
                  click browser middle shell default custom arguments osc 52 clipboard paste \
-                 right word separators select"
+                 right word separators select option alt"
             }
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
@@ -567,6 +567,16 @@ impl Desktop {
                         .size(12.5)
                         .weak(),
                 );
+                if cfg!(target_os = "macos") {
+                    ui.checkbox(&mut self.settings.option_as_alt, "Option as Alt");
+                    ui.label(
+                        RichText::new(
+                            "Controls whether the macOS Option key sends Alt/Esc sequences or composes characters.",
+                        )
+                        .size(12.5)
+                        .weak(),
+                    );
+                }
                 // Orca's Link routing and Terminal URL clicks.
                 section(ui, "Link routing");
                 let mut in_ruca = self.settings.links_in_ruca.unwrap_or(true);

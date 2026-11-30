@@ -1618,6 +1618,7 @@ impl Desktop {
                 osc52: self.settings.osc52_clipboard,
                 right_click_paste: self.settings.right_click_paste,
                 word_separators: self.settings.word_separators.clone(),
+                option_as_alt: self.settings.option_as_alt,
             },
         );
         // Outermost first: the status bar spans the window, the sidebars span the height above

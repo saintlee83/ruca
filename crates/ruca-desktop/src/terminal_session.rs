@@ -29,7 +29,16 @@ pub(super) struct Attachment {
 /// The title the program last gave its window, as agents name their conversation, the
 /// bells it rang since they were last counted, and the directory its shell last reported.
 #[derive(Default)]
-struct Titles(String, u32, Option<std::path::PathBuf>, Option<String>);
+struct Titles(
+    String,
+    u32,
+    Option<std::path::PathBuf>,
+    Option<String>,
+    /// The kitty keyboard flags the program pushed, the latest last, and whether it asked
+    /// for them and waits for the answer.
+    Vec<u16>,
+    bool,
+);
 
 impl Callbacks for Titles {
     fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
@@ -46,6 +55,39 @@ impl Callbacks for Titles {
             && let Some(dir) = reported_dir(&rest.join(&b';'))
         {
             self.2 = Some(dir);
+        }
+    }
+
+    /// The kitty keyboard protocol: `CSI > flags u` pushes, `CSI < n u` pops, `CSI = flags u`
+    /// sets, and `CSI ? u` asks for the flags in use.
+    fn unhandled_csi(
+        &mut self,
+        _: &mut Screen,
+        i1: Option<u8>,
+        _: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        if c != 'u' {
+            return;
+        }
+        let first = params.first().and_then(|p| p.first()).copied();
+        match i1 {
+            Some(b'>') => self.4.push(first.unwrap_or(1)),
+            Some(b'<') => {
+                let n = usize::from(first.unwrap_or(1).max(1));
+                let keep = self.4.len().saturating_sub(n);
+                self.4.truncate(keep);
+            }
+            Some(b'=') => {
+                let flags = first.unwrap_or(0);
+                match self.4.last_mut() {
+                    Some(top) => *top = flags,
+                    None => self.4.push(flags),
+                }
+            }
+            Some(b'?') => self.5 = true,
+            _ => {}
         }
     }
 
@@ -90,6 +132,20 @@ impl Attachment {
     /// The title the program gave its window, empty when it gave none.
     pub fn window_title(&self) -> &str {
         &self.parser.callbacks().0
+    }
+
+    /// The kitty keyboard flags in use; none is the legacy encoding.
+    pub fn kitty_flags(&self) -> u16 {
+        self.parser.callbacks().4.last().copied().unwrap_or(0)
+    }
+
+    /// The answer a program's question for the kitty keyboard flags waits for, once.
+    pub fn take_kitty_query(&mut self) -> Option<Vec<u8>> {
+        let titles = self.parser.callbacks_mut();
+        std::mem::take(&mut titles.5).then(|| {
+            let flags = titles.4.last().copied().unwrap_or(0);
+            format!("\x1b[?{flags}u").into_bytes()
+        })
     }
 
     /// What a program last copied with OSC 52 and nobody has taken yet.
@@ -352,6 +408,12 @@ mod tests {
             parser.callbacks().2.as_deref(),
             Some(std::path::Path::new("/a;b"))
         );
+        // The kitty keyboard flags are pushed, set, popped, and told when asked.
+        parser.process(b"\x1b[>1u\x1b[=3u\x1b[?u");
+        assert_eq!(parser.callbacks().4, [3]);
+        assert!(parser.callbacks().5);
+        parser.process(b"\x1b[<u");
+        assert!(parser.callbacks().4.is_empty());
         // OSC 52 copies the text it carries; a question for the clipboard copies nothing.
         parser.process(b"\x1b]52;c;aGVsbG8=\x07");
         assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("hello"));
