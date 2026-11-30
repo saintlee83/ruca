@@ -72,6 +72,53 @@ fn cased(found: &str, replacement: &str) -> String {
     }
 }
 
+/// The bracket beside character `at` (before it, else after) and its partner, as character
+/// indices, opening first. A partner past 100 000 characters is not looked for.
+pub fn bracket_pair(text: &str, at: usize) -> Option<(usize, usize)> {
+    const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
+    let chars: Vec<char> = text.chars().collect();
+    let side = |i: usize| {
+        chars
+            .get(i)
+            .copied()
+            .filter(|c| PAIRS.iter().any(|(o, c2)| c == o || c == c2))
+    };
+    let (index, bracket) = at
+        .checked_sub(1)
+        .and_then(|i| side(i).map(|c| (i, c)))
+        .or_else(|| side(at).map(|c| (at, c)))?;
+    let (open, close) = PAIRS
+        .iter()
+        .copied()
+        .find(|(o, c)| *o == bracket || *c == bracket)?;
+    let mut depth = 0usize;
+    if bracket == open {
+        for (i, c) in chars.iter().enumerate().skip(index).take(100_000) {
+            if *c == open {
+                depth += 1;
+            } else if *c == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((index, i));
+                }
+            }
+        }
+    } else {
+        for i in (index.saturating_sub(100_000)..=index).rev() {
+            let c = chars[i];
+            if c == close {
+                depth += 1;
+            } else if c == open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((i, index));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The line a query like `:42` names, counted from one.
 pub fn line_query(query: &str) -> Option<usize> {
     let number = query.strip_prefix(':')?.trim().parse().ok()?;
@@ -337,6 +384,17 @@ mod tests {
         find.preserve_case = true;
         assert_eq!(find.replace_all(&mut text), 3);
         assert_eq!(text, "Frry frry FRRY");
+    }
+
+    #[test]
+    fn a_bracket_beside_the_cursor_finds_its_partner() {
+        let text = "f(a[1], {b})";
+        assert_eq!(bracket_pair(text, 2), Some((1, 11)));
+        assert_eq!(bracket_pair(text, 12), Some((1, 11)));
+        assert_eq!(bracket_pair(text, 4), Some((3, 5)));
+        assert_eq!(bracket_pair(text, 9), Some((8, 10)));
+        assert_eq!(bracket_pair("(open", 1), None);
+        assert_eq!(bracket_pair("plain", 2), None);
     }
 
     #[test]

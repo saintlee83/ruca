@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 // Laying out a megabyte again after an edit takes about 50 ms in a debug build.
-const MAX_BYTES: usize = 1024 * 1024;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct Document {
     pub path: PathBuf,
@@ -46,7 +46,7 @@ fn read_text(file: impl Read) -> io::Result<String> {
     file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_BYTES {
         return Err(io::Error::other(
-            "This file exceeds the 1 MiB editor limit.",
+            "This file exceeds the 4 MiB editor limit.",
         ));
     }
     if bytes.contains(&0) {
@@ -171,7 +171,7 @@ impl Document {
         let bytes = self.encoded(&self.text);
         if bytes.len() > MAX_BYTES || bytes.as_bytes().contains(&0) {
             return Err(io::Error::other(
-                "Save requires UTF-8 text up to 1 MiB without NUL bytes.",
+                "Save requires UTF-8 text up to 4 MiB without NUL bytes.",
             ));
         }
 

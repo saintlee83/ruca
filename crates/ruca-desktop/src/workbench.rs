@@ -23,7 +23,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The largest file the editor colors.
-const HIGHLIGHT_LIMIT: usize = 64 * 1024;
+const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
 /// Whether the path names a picture the window can show instead of opening it as text.
 pub(crate) fn is_picture(path: &Path) -> bool {
@@ -2825,6 +2825,27 @@ impl Desktop {
                 }
                 let text = doc.text.as_str();
                 let origin = output.galley_pos.to_vec2();
+                // Orca's bracket matching: the bracket by the cursor and its partner, boxed.
+                if let Some(range) = output.state.cursor.char_range()
+                    && let Some((a, b)) = find::bracket_pair(&doc.text, range.primary.index)
+                {
+                    use egui::text::CCursor;
+                    for at in [a, b] {
+                        let left = output.galley.pos_from_cursor(CCursor::new(at));
+                        let right = output.galley.pos_from_cursor(CCursor::new(at + 1));
+                        let rect = egui::Rect::from_min_max(
+                            left.min,
+                            pos2(right.min.x.max(left.min.x + 4.0), left.max.y),
+                        )
+                        .translate(origin);
+                        ui.painter().rect_stroke(
+                            rect,
+                            2.0,
+                            (1.0, p.muted_foreground.gamma_multiply(0.7)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
                 let clip = ui.clip_rect();
                 // The galley counts characters, the matches bytes.
                 let (mut byte, mut chars) = (0, 0);
