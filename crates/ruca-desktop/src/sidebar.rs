@@ -3703,6 +3703,8 @@ impl Desktop {
         };
         let p = theme::palette(ctx);
         let mut confirmed = false;
+        // Orca's choice for a worktree with children: delete them too, or keep them detached.
+        let mut lineage = None::<bool>;
         let modal = egui::Modal::new("sidebar-prompt".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
@@ -3839,7 +3841,23 @@ impl Desktop {
                                     format!("It contains {} other checkouts.", plan.nested.len()),
                                 );
                             }
-                            quiet(ui, "Resolve this, then delete it.".into());
+                            let only_children = !plan.children.is_empty()
+                                && !plan.dirty_or_ignored
+                                && !plan.locked
+                                && plan.nested.is_empty();
+                            if only_children {
+                                // Orca's two ways on: its children go with it, or stay as their own.
+                                ui.horizontal(|ui| {
+                                    if controls::destructive_button(ui, true, "Delete all").clicked() {
+                                        lineage = Some(true);
+                                    }
+                                    if controls::ghost_button(ui, true, "Detach and keep child workspaces").clicked() {
+                                        lineage = Some(false);
+                                    }
+                                });
+                            } else {
+                                quiet(ui, "Resolve this, then delete it.".into());
+                            }
                             (None, false)
                         }
                     }
@@ -3936,6 +3954,15 @@ impl Desktop {
         if modal.should_close() {
             self.prompt = None;
             self.error = None;
+            return;
+        }
+        if let Some(delete_all) = lineage
+            && let Some(Prompt::Delete(plan)) = self.prompt.take()
+        {
+            let path = plan.workspace.path.clone();
+            if let Err(e) = self.delete_with_children(plan, delete_all) {
+                self.card_notices.insert(path, e.to_string());
+            }
             return;
         }
         if !confirmed {
@@ -4083,6 +4110,40 @@ impl Desktop {
     }
 
     /// Stops the worktree's sessions and removes its checkout.
+    /// Deletes a worktree that has children: with `delete_all` they go first, each as it
+    /// would be deleted alone, else they are detached and stay as workspaces of their own.
+    fn delete_with_children(&mut self, plan: Removal, delete_all: bool) -> io::Result<()> {
+        let Some(project) = self.project.clone() else {
+            return Err(io::Error::other("No project is open."));
+        };
+        for child in &plan.children {
+            if delete_all {
+                let child_plan = self.store.preview_removal(&project, child)?;
+                if child_plan.children.is_empty() {
+                    if !child_plan.removable {
+                        return Err(io::Error::other(format!(
+                            "{} holds uncommitted or ignored files, or is locked: resolve it, then delete again.",
+                            child.display()
+                        )));
+                    }
+                    self.delete_worktree(child_plan)?;
+                } else {
+                    self.delete_with_children(child_plan, true)?;
+                }
+            } else {
+                self.store.set_parent(&project, child, None)?;
+            }
+        }
+        // Read again: with its children gone or detached, it can go as any other.
+        let again = self.store.preview_removal(&project, &plan.workspace.path)?;
+        if !again.removable {
+            return Err(io::Error::other(
+                "It still cannot be deleted: resolve what holds it.",
+            ));
+        }
+        self.delete_worktree(again)
+    }
+
     fn delete_worktree(&mut self, plan: Removal) -> io::Result<()> {
         let path = &plan.workspace.path;
         if self.workspace.as_ref() == Some(path) && self.has_edits() {

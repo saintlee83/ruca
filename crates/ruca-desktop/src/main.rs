@@ -5580,6 +5580,73 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_with_children_is_deleted_with_them_or_leaves_them_detached() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("readme"), "hi")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        let store = Store::new(root.path().join("state"));
+        let project = store.add(&repo)?;
+        let made = |branch: &str, parent: Option<&Path>| -> io::Result<ruca_workspace::Workspace> {
+            let at = root.path().join(branch.replace('/', "-"));
+            let workspace = store.create_worktree(&project, branch, Some(&at))?;
+            if let Some(parent) = parent {
+                store.set_parent(&project, &workspace.path, Some(parent))?;
+            }
+            Ok(workspace)
+        };
+        let kept_parent = made("keep/parent", None)?;
+        let kept_child = made("keep/child", Some(&kept_parent.path))?;
+        let gone_parent = made("gone/parent", None)?;
+        let gone_child = made("gone/child", Some(&gone_parent.path))?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let press = |harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str, button| {
+            let pos = harness.get_by_label(label).rect().center();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+        let delete =
+            |harness: &mut egui_kittest::Harness<'_, Desktop>, card: &str, choice: &str| {
+                press(harness, card, egui::PointerButton::Secondary);
+                harness.get_by_label("Delete").click();
+                harness.run_steps(2);
+                press(harness, choice, egui::PointerButton::Primary);
+                harness.run_steps(4);
+            };
+        delete(
+            &mut harness,
+            "keep/parent",
+            "Detach and keep child workspaces",
+        );
+        assert!(!kept_parent.path.exists());
+        assert!(kept_child.path.exists());
+        let lineage = harness.state().store.lineage(&project)?;
+        assert!(!lineage.contains_key(&kept_child.path));
+        delete(&mut harness, "gone/parent", "Delete all");
+        assert!(!gone_parent.path.exists());
+        assert!(!gone_child.path.exists());
+        Ok(())
+    }
+
+    #[test]
     fn every_project_lists_its_workspaces_and_any_of_them_opens() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let store = Store::new(root.path().join("state"));
