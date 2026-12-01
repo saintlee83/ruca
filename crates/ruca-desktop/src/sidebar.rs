@@ -1472,16 +1472,6 @@ impl Desktop {
         }
     }
 
-    /// Shows `tab` in front in the open workspace.
-    pub(crate) fn show_tab(&mut self, tab: Tab) {
-        if let Some(workspace) = &self.workspace {
-            self.benches
-                .entry(workspace.clone())
-                .or_default()
-                .reveal(tab);
-        }
-    }
-
     fn sidebar_header(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
         controls::window_drag(ui);

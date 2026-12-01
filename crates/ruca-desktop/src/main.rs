@@ -3891,6 +3891,50 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_automation_is_made_from_a_template() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        std::fs::write(bin.join("codex"), "#!/bin/sh\n")?;
+        std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755))?;
+        let mut harness = window(root.path())?;
+        let app = harness.state_mut();
+        app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        app.page = Page::Automations;
+        harness.run_steps(3);
+        harness.get_by_label("Start from a template");
+        harness.get_by_label("Weekday repo audit").click();
+        harness.run_steps(3);
+        harness.get_by_label("What should it do?");
+        // A Modal's row takes pointer presses, not accessibility clicks.
+        let at = harness.get_by_label("Create").rect().center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
+        assert!(
+            harness.state().automations_error().is_none(),
+            "{:?}",
+            harness.state().automations_error()
+        );
+        harness.get_by_label("Weekdays at 09:00");
+        harness.get_by_label("Never ran");
+        Ok(())
+    }
+
     #[test]
     fn the_onboarding_sets_where_agents_open_and_the_look() -> io::Result<()> {
         let root = tempfile::tempdir()?;
