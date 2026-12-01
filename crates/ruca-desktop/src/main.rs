@@ -4299,6 +4299,46 @@ mod tests {
     }
 
     #[test]
+    fn a_session_of_another_folder_opens_in_its_own_workspace() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let open = harness.state().workspace.clone().unwrap();
+        let other = root.path().join("other");
+        std::fs::create_dir(&other)?;
+        let provider = ruca_sessions::chat::Provider::Codex;
+        let id = harness.state().sessions.chats()?.create(&other, provider)?;
+        let app = harness.state_mut();
+        app.activity = right_sidebar::Activity::Agents;
+        app.agent_list.everywhere = true;
+        let name = id.to_string();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label(&name).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.get_by_label(&name).click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Resume in New Tab").click();
+        harness.run_steps(2);
+        let owner = other.canonicalize()?;
+        let tabs = &harness.state().benches;
+        assert!(tabs.get(&owner).is_some_and(|t| {
+            t.list
+                .iter()
+                .any(|tab| matches!(tab, Tab::Conversation(shown, _) if *shown == id))
+        }));
+        assert!(
+            !tabs[&open]
+                .list
+                .iter()
+                .any(|tab| matches!(tab, Tab::Conversation(..)))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_chat_opens_in_a_tab_of_its_own() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;

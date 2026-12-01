@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone)]
 pub struct Row {
     pub chat: Uuid,
+    /// The folder the session works in, which with Folder All need not be the one open.
+    pub cwd: PathBuf,
     pub agent: String,
     /// The agent's own id for the session, as Copy Session ID gives it.
     pub session: String,
@@ -172,6 +174,7 @@ fn rows(listing: &Value) -> Vec<Row> {
                 updated_ms: item["updatedAt"].as_str().and_then(iso_ms).unwrap_or(0),
                 messages: item["messageCount"].as_u64().unwrap_or(0),
                 last_prompt: text("lastUserPrompt"),
+                cwd: PathBuf::from(text("cwd").unwrap_or_default()),
                 preview,
             })
         })

@@ -1412,16 +1412,20 @@ impl Desktop {
                                 }
                             });
                             if response.clicked() {
-                                asked = Some(SessionAsk::Open(row.chat));
+                                asked = Some(SessionAsk::Open(row.chat, row.cwd.clone()));
                             }
                             // Orca's session row menu.
                             response.context_menu(|ui| {
                                 if ui.button("Open").clicked() {
-                                    asked = Some(SessionAsk::Open(row.chat));
+                                    asked = Some(SessionAsk::Open(row.chat, row.cwd.clone()));
                                     ui.close();
                                 }
                                 if ui.button("Resume in New Tab").clicked() {
-                                    asked = Some(SessionAsk::Tab(row.chat, title.clone()));
+                                    asked = Some(SessionAsk::Tab(
+                                        row.chat,
+                                        title.clone(),
+                                        row.cwd.clone(),
+                                    ));
                                     ui.close();
                                 }
                                 if ui.button("Hand off to agent").clicked() {
@@ -1459,21 +1463,27 @@ impl Desktop {
             self.agent_list.shown += crate::agent_list::PAGE;
         }
         match asked {
-            Some(SessionAsk::Open(id)) => {
-                self.chat_panes
-                    .entry(workspace.to_owned())
-                    .or_default()
-                    .open(id);
+            // A session opens in its own workspace, which may not be the one open.
+            Some(SessionAsk::Open(id, folder)) => {
+                let owner = self.workspace_of(&folder, workspace);
+                self.chat_panes.entry(owner.clone()).or_default().open(id);
                 self.benches
-                    .entry(workspace.to_owned())
+                    .entry(owner.clone())
                     .or_default()
                     .reveal(Tab::Chat);
+                if owner != workspace {
+                    self.next = Some(Navigation::Workspace(owner));
+                }
             }
-            Some(SessionAsk::Tab(id, title)) => {
+            Some(SessionAsk::Tab(id, title, folder)) => {
+                let owner = self.workspace_of(&folder, workspace);
                 self.benches
-                    .entry(workspace.to_owned())
+                    .entry(owner.clone())
                     .or_default()
                     .reveal(Tab::Conversation(id, title));
+                if owner != workspace {
+                    self.next = Some(Navigation::Workspace(owner));
+                }
             }
             Some(SessionAsk::Handoff(id)) => {
                 // Orca's Hand off: the session's recent turns, for another agent to take up.
@@ -1494,10 +1504,26 @@ impl Desktop {
     }
 }
 
+impl Desktop {
+    /// The workspace a session's folder is, by the path the app knows it under; the folder
+    /// itself when it is none of them. The open one is `open`.
+    fn workspace_of(&self, folder: &Path, open: &Path) -> PathBuf {
+        let known = std::iter::once(open.to_owned()).chain(
+            self.listings
+                .values()
+                .flat_map(|l| l.workspaces.iter().map(|w| w.path.clone())),
+        );
+        known
+            .into_iter()
+            .find(|w| w.canonicalize().is_ok_and(|w| w == folder))
+            .unwrap_or_else(|| folder.to_owned())
+    }
+}
+
 /// What a row of the Agents list asked for.
 enum SessionAsk {
-    Open(ruca_sessions::Uuid),
-    Tab(ruca_sessions::Uuid, String),
+    Open(ruca_sessions::Uuid, PathBuf),
+    Tab(ruca_sessions::Uuid, String, PathBuf),
     Handoff(ruca_sessions::Uuid),
 }
 
