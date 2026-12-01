@@ -5656,6 +5656,44 @@ mod tests {
         delete(&mut harness, "gone/parent", "Delete all");
         assert!(!gone_parent.path.exists());
         assert!(!gone_child.path.exists());
+        // A worktree that changed after it was chosen is not deleted.
+        let moved = made_after(&harness, "moved/parent", None)?;
+        made_after(&harness, "moved/child", Some(&moved.path))?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        press(&mut harness, "moved/parent", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        std::fs::write(moved.path.join("later"), "x")?;
+        git(&moved.path, &["add", "later"])?;
+        git(&moved.path, &["commit", "-q", "-m", "later"])?;
+        press(
+            &mut harness,
+            "Detach and keep child workspaces",
+            egui::PointerButton::Primary,
+        );
+        harness.run_steps(4);
+        assert!(moved.path.exists());
+        // Its child was not detached for a deletion that did not happen.
+        let lineage = harness.state().store.lineage(&project)?;
+        assert!(lineage.values().any(|parent| *parent == moved.path));
+        // Delete all touches nothing when a worktree below would lose work: here a pinned
+        // child, whose own child stays too.
+        let top = made_after(&harness, "deep/top", None)?;
+        let middle = made_after(&harness, "deep/middle", Some(&top.path))?;
+        let bottom = made_after(&harness, "deep/bottom", Some(&middle.path))?;
+        let pin = ruca_workspace::workspace_meta::Patch {
+            pinned: Some(true),
+            ..Default::default()
+        };
+        harness
+            .state()
+            .store
+            .workspace_metadata(&project, &middle, pin)?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        delete(&mut harness, "deep/top", "Delete all");
+        assert!(top.path.exists() && middle.path.exists() && bottom.path.exists());
         // A pinned parent is not offered either: its children would go before it refused.
         let pinned_parent = made_after(&harness, "pin/parent", None)?;
         let pinned_child = made_after(&harness, "pin/child", Some(&pinned_parent.path))?;

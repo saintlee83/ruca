@@ -4122,32 +4122,68 @@ impl Desktop {
         let Some(project) = self.project.clone() else {
             return Err(io::Error::other("No project is open."));
         };
-        for child in &plan.children {
-            if delete_all {
-                let child_plan = self.store.preview_removal(&project, child)?;
-                if child_plan.children.is_empty() {
-                    if !child_plan.removable {
-                        return Err(io::Error::other(format!(
-                            "{} holds uncommitted or ignored files, or is locked: resolve it, then delete again.",
-                            child.display()
-                        )));
-                    }
-                    self.delete_worktree(child_plan)?;
-                } else {
-                    self.delete_with_children(child_plan, true)?;
-                }
-            } else {
+        // The worktree chosen is still the one there before its children are touched.
+        let unchanged = |plan_now: &Removal| plan_now.workspace.head == plan.workspace.head;
+        let changed = || {
+            io::Error::other("It changed since it was chosen for deletion: open the dialog again.")
+        };
+        if !unchanged(&self.store.preview_removal(&project, &plan.workspace.path)?) {
+            return Err(changed());
+        }
+        if delete_all {
+            // Every worktree below is checked before any is touched, then they go deepest first.
+            self.check_below(&project, &plan.children)?;
+            self.delete_below(&project, &plan.children)?;
+        } else {
+            for child in &plan.children {
                 self.store.set_parent(&project, child, None)?;
             }
         }
-        // Read again: with its children gone or detached, it can go as any other.
+        // Read again: with its children gone or detached, it can go as any other, as long as
+        // it is still the checkout that was chosen.
         let again = self.store.preview_removal(&project, &plan.workspace.path)?;
+        if !unchanged(&again) {
+            return Err(changed());
+        }
         if !again.removable {
             return Err(io::Error::other(
                 "It still cannot be deleted: resolve what holds it.",
             ));
         }
         self.delete_worktree(again)
+    }
+
+    /// Refuses when a worktree below holds what deleting it would lose: uncommitted or
+    /// ignored files, a lock, a pin, or other checkouts.
+    fn check_below(&self, project: &Project, children: &[PathBuf]) -> io::Result<()> {
+        for child in children {
+            let plan = self.store.preview_removal(project, child)?;
+            if plan.dirty_or_ignored || plan.locked || plan.pinned || !plan.nested.is_empty() {
+                return Err(io::Error::other(format!(
+                    "{} holds uncommitted or ignored files, is locked or pinned, or holds other checkouts: resolve it, then delete again.",
+                    child.display()
+                )));
+            }
+            self.check_below(project, &plan.children)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the worktrees below, each after its own children.
+    fn delete_below(&mut self, project: &Project, children: &[PathBuf]) -> io::Result<()> {
+        for child in children {
+            let plan = self.store.preview_removal(project, child)?;
+            self.delete_below(project, &plan.children)?;
+            let plan = self.store.preview_removal(project, child)?;
+            if !plan.removable {
+                return Err(io::Error::other(format!(
+                    "{} cannot be deleted: resolve what holds it, then delete again.",
+                    child.display()
+                )));
+            }
+            self.delete_worktree(plan)?;
+        }
+        Ok(())
     }
 
     fn delete_worktree(&mut self, plan: Removal) -> io::Result<()> {
