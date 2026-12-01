@@ -172,11 +172,24 @@ impl Find {
 
     /// What a match is replaced with: a regular expression's groups filled in, and the
     /// match's casing kept with Preserve Case.
-    fn replacement_for(&self, matched: &str) -> String {
+    /// What replaces the match at `range` of `text`. A regex's groups are read from the
+    /// whole text there, so what the pattern reads around its match still holds.
+    fn replacement_for(&self, text: &str, range: Range<usize>) -> String {
+        let matched = &text[range.clone()];
         let plain = match self.pattern() {
             Ok(pattern) if self.regex => {
                 let with = braced(&self.replacement);
-                pattern.replace(matched, with.as_str()).into_owned()
+                match pattern
+                    .captures_at(text, range.start)
+                    .filter(|c| c.get(0).map(|m| m.range()) == Some(range.clone()))
+                {
+                    Some(groups) => {
+                        let mut out = String::new();
+                        groups.expand(&with, &mut out);
+                        out
+                    }
+                    None => self.replacement.clone(),
+                }
             }
             _ => self.replacement.clone(),
         };
@@ -214,7 +227,7 @@ impl Find {
     pub fn replace(&mut self, text: &mut String) -> Option<Range<usize>> {
         let found = self.found(text);
         if let Some(current) = self.current.take().filter(|c| found.contains(c)) {
-            let with = self.replacement_for(&text[current.clone()]);
+            let with = self.replacement_for(text, current.clone());
             text.replace_range(current.clone(), &with);
             self.cursor = current.start + with.len();
         }
@@ -225,8 +238,12 @@ impl Find {
     /// Replaces every match and reports how many there were.
     pub fn replace_all(&mut self, text: &mut String) -> usize {
         let found = self.found(text);
-        for range in found.iter().rev() {
-            let with = self.replacement_for(&text[range.clone()]);
+        // Each replacement is read from the text as it was, before any of them is made.
+        let replaced: Vec<String> = found
+            .iter()
+            .map(|range| self.replacement_for(text, range.clone()))
+            .collect();
+        for (range, with) in found.iter().zip(replaced).rev() {
             text.replace_range(range.clone(), &with);
         }
         self.current = None;
@@ -384,6 +401,17 @@ mod tests {
         find.preserve_case = true;
         assert_eq!(find.replace_all(&mut text), 3);
         assert_eq!(text, "Frry frry FRRY");
+        // A pattern that reads around its match keeps that reading when it replaces.
+        find.preserve_case = false;
+        find.query = r"\B(foo)".into();
+        find.replacement = "bar".into();
+        let mut text = String::from("xfoo foo");
+        assert_eq!(find.replace_all(&mut text), 1);
+        assert_eq!(text, "xbar foo");
+        let mut text = String::from("xfoo");
+        find.replace(&mut text);
+        find.replace(&mut text);
+        assert_eq!(text, "xbar");
     }
 
     #[test]
