@@ -5233,6 +5233,61 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_conflicted_path_that_is_a_link_is_not_followed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "base\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "base"])?;
+        git(&repo, &["checkout", "-q", "-b", "feature"])?;
+        std::fs::write(repo.join("file"), "feature\n")?;
+        git(&repo, &["commit", "-qam", "feature"])?;
+        git(&repo, &["checkout", "-q", "main"])?;
+        std::fs::write(repo.join("file"), "main\n")?;
+        git(&repo, &["commit", "-qam", "main"])?;
+        let merged = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "merge",
+                "feature",
+            ])
+            .output()?;
+        assert!(!merged.status.success());
+        // The conflicted path is now a link to a file outside the worktree.
+        let outside = root.path().join("outside");
+        let markers = "<<<<<<< a\nmine\n=======\ntheirs\n>>>>>>> b\n";
+        std::fs::write(&outside, markers)?;
+        std::fs::remove_file(repo.join("file"))?;
+        std::os::unix::fs::symlink(&outside, repo.join("file"))?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let app = Desktop::new(store)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(3);
+        let workspace = harness.state().workspace.clone().unwrap();
+        harness
+            .state_mut()
+            .benches
+            .entry(workspace)
+            .or_default()
+            .reveal(Tab::Conflicts);
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Accept Incoming").is_none());
+        assert_eq!(std::fs::read_to_string(&outside)?, markers);
+        Ok(())
+    }
+
     #[test]
     fn the_git_graph_tab_makes_a_branch_at_a_commit() -> io::Result<()> {
         let root = tempfile::tempdir()?;

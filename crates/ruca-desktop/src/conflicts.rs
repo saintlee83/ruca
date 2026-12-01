@@ -6,6 +6,9 @@ use crate::theme;
 use eframe::egui::{self, RichText, Ui};
 use std::path::{Path, PathBuf};
 
+/// The most of a conflicted file the tab reads.
+const LIMIT: u64 = 4 * 1024 * 1024;
+
 /// One conflict of a file: the lines it spans, and its current and incoming sides.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Region {
@@ -196,9 +199,27 @@ impl ConflictReview {
             });
         let path = self.selected.clone()?;
         let file = self.worktree.join(&path);
-        let text = match std::fs::read(&file) {
+        // Only a regular file, and no more of it than is shown: a link could lead anywhere,
+        // even to a device that never ends.
+        let read = std::fs::symlink_metadata(&file)
+            .and_then(|meta| {
+                if meta.file_type().is_file() {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other("not a regular file"))
+                }
+            })
+            .and_then(|()| {
+                use std::io::Read;
+                let mut bytes = vec![];
+                std::fs::File::open(&file)?
+                    .take(LIMIT + 1)
+                    .read_to_end(&mut bytes)?;
+                Ok(bytes)
+            });
+        let text = match read {
             // Only text read whole is offered for settling: it is written back whole.
-            Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 && !bytes.contains(&0) => {
+            Ok(bytes) if bytes.len() as u64 <= LIMIT && !bytes.contains(&0) => {
                 match String::from_utf8(bytes) {
                     Ok(text) => text,
                     Err(_) => {
