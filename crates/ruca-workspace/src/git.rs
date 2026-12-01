@@ -224,9 +224,11 @@ pub fn create_worktree(
         false,
         "HEAD",
         None,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn add_worktree(
     profile: &Path,
     project: &Project,
@@ -235,9 +237,20 @@ pub(super) fn add_worktree(
     choose_available: bool,
     base_ref: &str,
     parent_plan: Option<&crate::lineage::CreateParent>,
+    existing: bool,
 ) -> io::Result<Workspace> {
     verify_checkout(project)?;
     check_branch(&project.path, branch)?;
+    // Orca's Existing branch: one the repository has, checked out as it is.
+    if existing {
+        let found = git(&project.path)
+            .args(["rev-parse", "--verify", "--quiet"])
+            .arg(format!("refs/heads/{branch}"))
+            .output()?;
+        if !found.status.success() {
+            return Err(invalid(format!("No local branch is named {branch}")));
+        }
+    }
 
     let dest = std::path::absolute(destination)?;
     let parent = directory(
@@ -263,7 +276,11 @@ pub(super) fn add_worktree(
     if in_git_dir.status.success() && git_line(&in_git_dir.stdout)? == "true" {
         return Err(invalid("A worktree cannot be placed inside Git metadata"));
     }
-    let resolved = super::repo_settings::resolve_base(project, base_ref)?;
+    let resolved = if existing {
+        branch.to_owned()
+    } else {
+        super::repo_settings::resolve_base(project, base_ref)?
+    };
     let head = resolved.as_str();
     let base = dest.file_name().unwrap().to_owned();
     let mut dest = dest;
@@ -292,11 +309,15 @@ pub(super) fn add_worktree(
         })?;
     let result = (|| {
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
-        git(&project.path)
-            .args(["worktree", "add", "-b", branch, "--"])
-            .args([dest.as_os_str(), OsStr::new(head)])
-            .output()
-            .and_then(checked)
+        let mut add = git(&project.path);
+        add.args(["worktree", "add"]);
+        if existing {
+            add.arg("--").arg(&dest).arg(branch);
+        } else {
+            add.args(["-b", branch, "--"])
+                .args([dest.as_os_str(), OsStr::new(head)]);
+        }
+        add.output().and_then(checked)
     })();
     if let Err(error) = result {
         // A failing post-checkout hook can leave a fully populated checkout and branch.
