@@ -369,6 +369,9 @@ impl Chat {
             self.permission = options.permission;
             self.goal = options.goal;
             self.thread = chats.thread(id)?;
+        } else {
+            // A conversation not made yet has no goal, and no thread for its CLI to resume.
+            (self.goal, self.thread) = (None, None);
         }
         Ok(())
     }

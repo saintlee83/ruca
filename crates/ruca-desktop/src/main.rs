@@ -4267,6 +4267,36 @@ mod tests {
     }
 
     #[test]
+    fn a_new_conversation_drops_the_last_one_s_goal() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let provider = ruca_sessions::chat::Provider::Codex;
+        let chats = harness.state().sessions.chats()?;
+        let id = chats.create(&workspace, provider)?;
+        chats.options(id, None, Some(Some("Ship it".into())))?;
+        let app = harness.state_mut();
+        app.chat_panes
+            .entry(workspace.clone())
+            .or_default()
+            .open(id);
+        app.benches
+            .entry(workspace.clone())
+            .or_default()
+            .reveal(Tab::Chat);
+        harness.run_steps(3);
+        harness.get_by_label("Exit goal mode");
+        let app = harness.state_mut();
+        app.chat_panes
+            .get_mut(&workspace)
+            .unwrap()
+            .start_with(provider, None, None, String::new());
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Exit goal mode").is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_chat_opens_in_a_tab_of_its_own() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
