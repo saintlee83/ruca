@@ -249,6 +249,11 @@ enum Form {
         sparse: Option<String>,
         /// Orca's Note, kept on the new workspace.
         note: String,
+        /// The agent starts in Full access. Off when the prompt came from a GitHub issue,
+        /// which its author wrote: it is then a choice made for this launch.
+        full_access: bool,
+        /// The prompt came from a GitHub issue.
+        from_issue: bool,
     },
 }
 
@@ -501,14 +506,29 @@ fn agent_argv(
     settings: &state::Settings,
     prompt: Option<&str>,
 ) -> io::Result<Vec<std::ffi::OsString>> {
+    agent_argv_with(agent, settings, prompt, true)
+}
+
+/// The agent's command, in Full access or, with `full_access` off, without its bypass of
+/// approvals: none of Orca's default, and the configured arguments without it.
+fn agent_argv_with(
+    agent: &Agent,
+    settings: &state::Settings,
+    prompt: Option<&str>,
+    full_access: bool,
+) -> io::Result<Vec<std::ffi::OsString>> {
     let mut argv = agent.argv(prompt)?;
     // After the agent's own arguments, before what carries the prompt.
     let at = agent.command().len();
     // An agent the settings say nothing of starts in Full access, as in Orca.
-    let extra = settings
-        .agent_arguments
-        .get(agent.id)
-        .map_or_else(|| full_access_arguments(agent.id), String::as_str);
+    let bypass = full_access_arguments(agent.id);
+    let extra = match (settings.agent_arguments.get(agent.id), full_access) {
+        (Some(args), true) => args.clone(),
+        (None, true) => bypass.to_owned(),
+        (Some(args), false) if !bypass.is_empty() => args.replace(bypass, " "),
+        (Some(args), false) => args.clone(),
+        (None, false) => String::new(),
+    };
     argv.splice(at..at, extra.split_whitespace().map(Into::into));
     // Orca's binary path: the agent's program where PATH does not find it.
     if let Some(path) = settings
@@ -2017,6 +2037,8 @@ impl Desktop {
                         parent,
                         sparse,
                         note,
+                        full_access,
+                        from_issue,
                     } => {
                         ui.label(egui::RichText::new("Create workspace").size(16.0).strong());
                         ui.add_space(8.0);
@@ -2234,6 +2256,20 @@ impl Desktop {
                                     .desired_width(f32::INFINITY),
                             )
                             .on_hover_text("First prompt");
+                        }
+                        // Full access, a choice for this launch: off for an issue's prompt.
+                        if agent.is_some() {
+                            ui.checkbox(full_access, "Full access")
+                                .on_hover_text("Never asks before edits or commands");
+                            if *from_issue {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "The prompt comes from a GitHub issue, which anyone who can write it wrote: the agent asks before edits and commands unless Full access is on.",
+                                    )
+                                    .size(12.0)
+                                    .weak(),
+                                );
+                            }
                         }
                         ui.add_space(8.0);
                         let label = field_label(ui, "Note");
@@ -2534,6 +2570,8 @@ impl Desktop {
                                     parent,
                                     sparse,
                                     note,
+                                    full_access,
+                                    ..
                                 } => {
                                     // The branch given, else one made from the name, else an
                                     // automatic one.
@@ -2550,10 +2588,11 @@ impl Desktop {
                                     // dialog can still say why.
                                     let argv =
                                         match self.agents.iter().find(|a| Some(a.id) == *agent) {
-                                            Some(agent) => agent_argv(
+                                            Some(agent) => agent_argv_with(
                                                 agent,
                                                 &self.settings,
                                                 Some(prompt.as_str()),
+                                                *full_access,
                                             ),
                                             None => Ok(vec![]),
                                         };
@@ -4311,6 +4350,16 @@ mod tests {
             full[own_codex(codex)..],
             added.map(std::ffi::OsString::from)
         );
+        // Without Full access, chosen per launch for an issue's prompt, the bypass is left out:
+        // Orca's default, and the part of the arguments set for the agent that bypasses.
+        assert_eq!(
+            agent_argv_with(codex, &app.settings, None, false)?,
+            codex.command()
+        );
+        let model_given = ["--model", "opus"].map(std::ffi::OsString::from);
+        let safe = agent_argv_with(claude, &app.settings, Some("fix it"), false)?;
+        assert_eq!(safe[own..own + 2], model_given);
+        assert!(!safe.iter().any(|a| a == "--dangerously-skip-permissions"));
         app.settings
             .agent_arguments
             .insert("codex".into(), String::new());

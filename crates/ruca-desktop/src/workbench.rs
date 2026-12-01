@@ -1307,11 +1307,15 @@ impl Desktop {
                 branch,
                 agent,
                 prompt,
+                full_access,
+                from_issue,
                 ..
             }) = &mut self.form
             {
                 *branch = start.branch;
                 *prompt = start.prompt;
+                // The issue's author wrote the prompt: Full access waits for a choice.
+                (*full_access, *from_issue) = (false, true);
                 let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
                 *agent = prompted.map(|a| a.id);
             }

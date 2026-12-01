@@ -3397,6 +3397,8 @@ impl Desktop {
             parent: None,
             sparse: None,
             note: String::new(),
+            full_access: true,
+            from_issue: false,
         });
     }
 
