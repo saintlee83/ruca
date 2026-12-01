@@ -5091,6 +5091,7 @@ dependencies = [
  "regex",
  "rfd",
  "ruca-artifacts",
+ "ruca-plugins",
  "ruca-remote",
  "ruca-sessions",
  "ruca-terminal",

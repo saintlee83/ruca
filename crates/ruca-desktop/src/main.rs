@@ -30,6 +30,7 @@ use ruca_workspace::file_metadata;
 mod navigation;
 mod notify;
 mod onboarding;
+mod plugins;
 mod ports;
 mod pulls;
 mod rail;
@@ -838,6 +839,8 @@ struct Desktop {
     renaming_bot: Option<(ruca_sessions::Uuid, String)>,
     /// Orca's Skills page.
     skills: skills::Skills,
+    /// Orca's Plugins settings page.
+    plugins: plugins::Plugins,
     /// Orca's Artifacts page.
     artifacts: artifacts::ArtifactsPage,
     /// Orca's onboarding, while it is open.
@@ -1027,6 +1030,7 @@ impl Desktop {
             chat_watch: None,
             bot_list: None,
             skills: Default::default(),
+            plugins: Default::default(),
             artifacts: Default::default(),
             new_bot: None,
             renaming_bot: None,
@@ -4195,6 +4199,53 @@ mod tests {
         press(&mut harness, "Set up later");
         let app = harness.state();
         assert!(app.onboarding.is_none() && app.settings.onboarded);
+        Ok(())
+    }
+
+    #[test]
+    fn the_plugins_page_lists_a_theme_pack_and_removes_it() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let pack = root.path().join("pack");
+        std::fs::create_dir(&pack)?;
+        std::fs::write(
+            pack.join("orca-plugin.json"),
+            r#"{"manifestVersion":2,"execution":"data","id":"palette","name":"Palette","version":"1.0","contributes":{"themes":[{"id":"dawn","title":"Dawn","path":"theme.json"}]}}"#,
+        )?;
+        std::fs::write(
+            pack.join("theme.json"),
+            r##"{"schemaVersion":1,"base":"light","tokens":{"--foreground":"#123456"}}"##,
+        )?;
+        harness.state().store.install_theme_pack(&pack)?;
+        let app = harness.state_mut();
+        app.page = Page::Settings;
+        app.settings_pane = settings::Pane::Plugins;
+        harness.run_steps(3);
+        harness.get_by_label("Palette");
+        harness.get_by_label("App theme · 1.0");
+        harness.get_by_label("Actions").click();
+        harness.run_steps(2);
+        harness.get_by_label("Remove…").click();
+        harness.run_steps(2);
+        harness.get_by_label("Remove Palette?");
+        // A Modal's row takes pointer presses, not accessibility clicks.
+        let at = harness.get_by_label("Remove").rect().center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
+        assert!(harness.state().store.installed_theme_packs()?.is_empty());
+        harness.get_by_label("No plugins installed");
         Ok(())
     }
 
