@@ -1648,6 +1648,17 @@ impl Desktop {
                     }
                     skills.context_menu(|ui| hide(ui, &mut self.settings.rail_skills));
                 }
+                // Orca's Artifacts row, hidden by default too.
+                if self.settings.rail_artifacts {
+                    let open = self.page == crate::Page::Artifacts;
+                    let (rect, row) = controls::row(ui, 30.0, open, true, fill, "Artifacts");
+                    let color = if open { p.foreground } else { dim };
+                    self.nav_row_content(ui, rect, Icon::FileText, "Artifacts", color);
+                    if row.clicked() {
+                        self.page = crate::Page::Artifacts;
+                    }
+                    row.context_menu(|ui| hide(ui, &mut self.settings.rail_artifacts));
+                }
             });
     }
 

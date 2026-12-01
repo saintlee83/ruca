@@ -15,6 +15,7 @@ tao = "0.37"
 wry = { version = "0.57", features = ["devtools"] }
 url = "2"
 ruca-sessions = { path = "../ruca-sessions" }
+ruca-artifacts = { path = "../ruca-artifacts" }
 ruca-remote = { path = "../ruca-remote" }
 serde.workspace = true
 serde_json.workspace = true

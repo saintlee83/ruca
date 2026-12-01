@@ -179,6 +179,8 @@ pub struct Settings {
     pub rail_automations: bool,
     /// Orca's Skills entry, hidden by default.
     pub rail_skills: bool,
+    /// Orca's Artifacts entry, hidden by default.
+    pub rail_artifacts: bool,
     /// Confirmations the user asked not to see again, by name.
     pub skipped_confirmations: Vec<String>,
     /// The app's name beside the window buttons; Orca's Hide App Name turns it off.
@@ -408,6 +410,7 @@ impl Default for Settings {
             rail_tasks: true,
             rail_automations: true,
             rail_skills: false,
+            rail_artifacts: false,
             skipped_confirmations: vec![],
             show_app_name: true,
             hidden_projects: vec![],

@@ -180,7 +180,7 @@ fn rows(listing: &Value) -> Vec<Row> {
 
 /// Milliseconds since the epoch of a UTC time as the store writes it,
 /// `2026-11-30T12:34:56.789Z`.
-fn iso_ms(text: &str) -> Option<u64> {
+pub(crate) fn iso_ms(text: &str) -> Option<u64> {
     let part = |from: usize, to: usize| -> Option<i64> { text.get(from..to)?.parse().ok() };
     let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
     let (hour, minute, second) = (part(11, 13)?, part(14, 16)?, part(17, 19)?);

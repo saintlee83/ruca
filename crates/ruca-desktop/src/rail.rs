@@ -94,12 +94,24 @@ impl Desktop {
                     {
                         self.page = Page::Skills;
                     }
+                    if self.settings.rail_artifacts
+                        && rail_button(
+                            ui,
+                            Icon::FileText,
+                            "Artifacts",
+                            self.page == Page::Artifacts,
+                        )
+                        .clicked()
+                    {
+                        self.page = Page::Artifacts;
+                    }
                     let customize = rail_button(ui, Icon::Ellipsis, "Customize", false);
                     egui::Popup::menu(&customize).show(|ui| {
                         ui.label(egui::RichText::new("Show in rail").size(11.0).weak());
                         ui.checkbox(&mut self.settings.rail_tasks, "Tasks");
                         ui.checkbox(&mut self.settings.rail_automations, "Automations");
                         ui.checkbox(&mut self.settings.rail_skills, "Skills");
+                        ui.checkbox(&mut self.settings.rail_artifacts, "Artifacts");
                     });
                 });
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {

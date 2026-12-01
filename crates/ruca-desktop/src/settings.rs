@@ -196,6 +196,7 @@ impl Pane {
                 "Show tasks button",
                 "Show automations button",
                 "Show skills button",
+                "Show artifacts button",
                 "Worktree cards",
                 "Left sidebar appearance",
                 "Show Git-ignored files",
@@ -2673,6 +2674,11 @@ impl Desktop {
             "Show automations button",
         );
         controls::switch_row(ui, &mut self.settings.rail_skills, "Show skills button");
+        controls::switch_row(
+            ui,
+            &mut self.settings.rail_artifacts,
+            "Show artifacts button",
+        );
         // Orca's View > Status Bar.
         controls::switch_row(ui, &mut self.settings.status_bar, "Status bar");
         // Orca's Chat appearance: how wide the transcript runs.

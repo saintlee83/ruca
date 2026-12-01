@@ -3,6 +3,7 @@
 mod activity;
 mod agent_list;
 mod agent_marks;
+mod artifacts;
 mod automations;
 mod blame;
 mod board;
@@ -208,6 +209,8 @@ pub(crate) enum Page {
     Automations,
     /// Orca's Skills page.
     Skills,
+    /// Orca's Artifacts page.
+    Artifacts,
 }
 
 // One form shows at a time, so the larger variant's size costs nothing worth a box.
@@ -813,6 +816,8 @@ struct Desktop {
     renaming_bot: Option<(ruca_sessions::Uuid, String)>,
     /// Orca's Skills page.
     skills: skills::Skills,
+    /// Orca's Artifacts page.
+    artifacts: artifacts::ArtifactsPage,
     /// Orca's onboarding, while it is open.
     onboarding: Option<onboarding::Onboarding>,
     /// When chats were last looked at for turns that finished, and the time of the last one.
@@ -1000,6 +1005,7 @@ impl Desktop {
             chat_watch: None,
             bot_list: None,
             skills: Default::default(),
+            artifacts: Default::default(),
             new_bot: None,
             renaming_bot: None,
             activity_group: Default::default(),
@@ -4007,6 +4013,48 @@ mod tests {
         );
         harness.get_by_label("Weekdays at 09:00");
         harness.get_by_label("Never ran");
+        Ok(())
+    }
+
+    #[test]
+    fn an_artifact_is_previewed_and_deleted() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let profile = harness.state().store.profile_dir().to_owned();
+        let store = ruca_artifacts::Artifacts::at(&profile, &workspace)?;
+        let doc = ruca_artifacts::Document {
+            filename: "notes.md",
+            title: Some("Release notes"),
+            mime: "text/markdown",
+            content: "# Shipped today\n",
+        };
+        store.publish("release-notes", &doc)?;
+        harness.state_mut().page = Page::Artifacts;
+        harness.run_steps(3);
+        harness.get_by_label("Release notes").click();
+        harness.run_steps(3);
+        harness.get_by_label("Shipped today");
+        harness.get_by_label("Delete artifact").click();
+        harness.run_steps(2);
+        // A Modal's row takes pointer presses, not accessibility clicks.
+        let at = harness.get_by_label("Delete").rect().center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(3);
+        harness.get_by_label("No shared artifacts");
+        assert!(store.list(None, 10)?.artifacts.is_empty());
         Ok(())
     }
 
