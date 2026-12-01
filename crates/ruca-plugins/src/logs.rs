@@ -62,8 +62,7 @@ pub fn owner_logs(
     plugin: &str,
     after: Option<&str>,
     clear: bool,
-    json_output: bool,
-) -> io::Result<()> {
+) -> io::Result<Value> {
     if after.is_some_and(|cursor| cursor.len() > 64) {
         return Err(invalid("Worker log cursors may contain at most 64 bytes"));
     }
@@ -97,11 +96,5 @@ pub fn owner_logs(
             .collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?
     };
     tx.commit().map_err(io::Error::other)?;
-    let value = json!({"pluginKey":plugin,"lines":lines,"cursor":format!("{nonce}:{last}")});
-    super::super::print(
-        json_output,
-        "logs",
-        &value,
-        [serde_json::to_string_pretty(&value)?],
-    )
+    Ok(json!({"pluginKey":plugin,"lines":lines,"cursor":format!("{nonce}:{last}")}))
 }
