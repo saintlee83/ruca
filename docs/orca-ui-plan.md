@@ -396,18 +396,18 @@ Visible browser toolbar feature, no accounts; heavy page-script work kept togeth
 
 Default-visible page; schedules, runs and calendar parsing exist in ruca_sessions — 작업 14개 (S 2 · M 11 · L 1)
 
-- [M] List every project's automations with Automations/Runs tabs, count and Refresh — `automations.rs`
-- [S] Show the Start from a template empty state — `automations.rs`
-- [M] Turn rows into a sortable, grouped table with last-run status — `automations.rs`
-- [S] Add automation search and filters — `automations.rs`
-- [M] Add the create/edit dialog and row menu with Run Now and Edit — `automations.rs`
-- [M] Pick the project, workspace or bot an automation targets — `automations.rs bot_for`
-- [M] Add Hourly/Daily/Weekdays/Weekly/cron cadence with time of day — `automations.rs`
-- [M] Add the automation detail pane — `automations.rs`
-- [M] Add the runs rail, Runs tab and run page; fix Last run not showing — `automations.rs, sidebar.rs show_tab`
-- [M] Add the runs dashboard across automations — `automations.rs`
+- ✓ [M] List every project's automations with Automations/Runs tabs, count and Refresh — `automations.rs`
+- ✓ [S] Show the Start from a template empty state — `automations.rs`
+- ✓ [M] Turn rows into a sortable, grouped table with last-run status — `automations.rs`
+- ✓ [S] Add automation search and filters — `automations.rs`
+- ◐ [M] Add the create/edit dialog and row menu with Run Now and Edit — `automations.rs` — (Edit은 새 일정으로 바꿔 넣음)
+- ◐ [M] Pick the project, workspace or bot an automation targets — `automations.rs bot_for` — (워크스페이스만; 봇 대상 없음)
+- ✓ [M] Add Hourly/Daily/Weekdays/Weekly/cron cadence with time of day — `automations.rs`
+- ✓ [M] Add the automation detail pane — `automations.rs`
+- ◐ [M] Add the runs rail, Runs tab and run page; fix Last run not showing — `automations.rs, sidebar.rs show_tab` — (Runs 탭과 최근 실행; 실행 페이지는 채팅으로 엶)
+- ◐ [M] Add the runs dashboard across automations — `automations.rs` — (Runs 탭 목록만)
 - [M] Show automation cards in chat — `chat.rs`
-- [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations.rs`
+- ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations.rs` — (설치된 에이전트만; 터미널 열기·세션 재사용 없음)
 - [L] Run each automation in a fresh worktree (New run mode) — `automations.rs`
 - [M] Add missed-run grace, precheck and extra arguments — `automations.rs`
 
