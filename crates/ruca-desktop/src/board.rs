@@ -189,10 +189,8 @@ impl Desktop {
             statuses.remove(at);
         }
         if ui.button("Add status").clicked() {
-            let id = (1..)
-                .map(|n| format!("status-{n}"))
-                .find(|id| !statuses.iter().any(|s| &s.id == id))
-                .unwrap_or_default();
+            // Never one used before: workspaces keep a removed status's id.
+            let id = format!("status-{}", ruca_sessions::Uuid::new_v4().simple());
             statuses.push(crate::state::BoardStatus {
                 id,
                 label: "New status".to_owned(),
