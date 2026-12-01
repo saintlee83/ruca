@@ -7196,6 +7196,11 @@ mod tests {
                 });
                 harness.run_steps(3);
             };
+        // The explorer is open beside: it takes only what lands on it.
+        let app = harness.state_mut();
+        app.right_sidebar_open = true;
+        app.activity = right_sidebar::Activity::Explorer;
+        harness.run_steps(2);
         // Over the workbench the drop is not the sidebar's; neither is a file anywhere.
         drop(&mut harness, &extra, egui::pos2(700.0, 400.0));
         drop(
@@ -7213,6 +7218,15 @@ mod tests {
             .collect();
         assert!(names.contains(&"extra".to_owned()), "{names:?}");
         assert_eq!(harness.state().error, None);
+        // The explorer copies in only what is dropped on it, not on the sidebar or the workbench.
+        assert!(!root.path().join("project/extra").exists());
+        assert!(!root.path().join("project/readme").exists());
+        // Dropped on the explorer, a file is copied into the workspace it shows.
+        let note = root.path().join("note.txt");
+        std::fs::write(&note, "n")?;
+        drop(&mut harness, &note, egui::pos2(1200.0, 400.0));
+        let shown = harness.state().workspace.clone().unwrap();
+        assert!(shown.join("note.txt").is_file());
         Ok(())
     }
 

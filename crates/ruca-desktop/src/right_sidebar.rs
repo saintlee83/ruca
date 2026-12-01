@@ -590,6 +590,8 @@ impl Desktop {
 
     fn explorer_panel(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
+        // Where the explorer is: only a drop there is its import.
+        let panel = ui.max_rect();
         let (Some(explorer), Some(workspace)) = (&mut self.explorer, self.workspace.clone()) else {
             return;
         };
@@ -1121,7 +1123,12 @@ impl Desktop {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
+        let over = ui
+            .ctx()
+            .pointer_latest_pos()
+            .is_some_and(|pos| panel.contains(pos));
         if !landed.is_empty()
+            && over
             && let Some(explorer) = &mut self.explorer
         {
             let folder = hovered_folder.unwrap_or_default();
