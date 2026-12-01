@@ -4060,6 +4060,35 @@ mod tests {
         );
         harness.get_by_label("Weekdays at 09:00");
         harness.get_by_label("Never ran");
+        // Paused, it stays paused through an edit.
+        let chats = harness.state().sessions.chats()?;
+        let id = chats.schedules(None)?[0].id;
+        chats.set_schedule_enabled(id, false)?;
+        harness.state_mut().automations_refresh();
+        harness.run_steps(2);
+        harness.get_by_label("Weekday repo audit").click();
+        harness.run_steps(2);
+        harness.get_by_label("Edit").click();
+        harness.run_steps(2);
+        let at = harness.get_by_label("Save Changes").rect().center();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            harness.run_steps(1);
+        }
+        harness.run_steps(2);
+        let after = chats.schedules(None)?;
+        assert_eq!(after.len(), 1);
+        assert_ne!(after[0].id, id);
+        assert!(!after[0].enabled);
         Ok(())
     }
 

@@ -924,6 +924,12 @@ impl Desktop {
                 page.editor = None;
             }
         }
+        // An edit keeps the automation as it was, paused or not.
+        let enabled = saved
+            .as_ref()
+            .and_then(|s| s.0)
+            .and_then(|id| rows.iter().find(|r| r.schedule.id == id))
+            .is_none_or(|r| r.schedule.enabled);
         // Orca asks before an automation goes, unless told not to.
         let mut delete = None;
         let mut toggle = None;
@@ -969,7 +975,7 @@ impl Desktop {
                 let bot = bot_for(&chats, &place, provider)?;
                 chats.save_prompt(bot, &name, &prompt)?;
                 // The new one is made before the old one goes: a refused cadence loses nothing.
-                chats.schedule_calendar(bot, &name, &expression, None, true)?;
+                chats.schedule_calendar(bot, &name, &expression, None, enabled)?;
                 if let Some(old) = replaces {
                     chats.delete_schedule(old)?;
                 }
@@ -1004,6 +1010,12 @@ impl Desktop {
             self.page = crate::Page::Workbench;
             self.next = Some(crate::navigation::Navigation::Workspace(place));
         }
+    }
+
+    /// Reads the automations again on the next frame.
+    #[cfg(test)]
+    pub(crate) fn automations_refresh(&mut self) {
+        self.automations.listed = None;
     }
 
     /// What the page last failed with.
