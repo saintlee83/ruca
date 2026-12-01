@@ -415,14 +415,14 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 
 Orca shows a Bots section by default and ChatStore bots exist; local only, no connectors — 작업 10개 (S 1 · M 8 · L 1)
 
-- [M] Add the Bots sidebar section with fold and reordering against Projects — `sidebar.rs`
-- [M] Add the New bot dialog — `new bots.rs`
-- [M] Add bot templates — `bots.rs`
+- ◐ [M] Add the Bots sidebar section with fold and reordering against Projects — `sidebar.rs` — (접기만; Projects와 순서 바꾸기 없음)
+- ✓ [M] Add the New bot dialog — `new bots.rs`
+- ◐ [M] Add bot templates — `bots.rs` — (Ruca 자체 템플릿 4개; Orca의 원격 카탈로그 없음)
 - [L] Add bot pictures — `bots.rs`
-- [M] Add bot rows with status and the bot menu (rename, pause, delete) — `sidebar.rs, bots.rs`
+- ◐ [M] Add bot rows with status and the bot menu (rename, pause, delete) — `sidebar.rs, bots.rs` — (이름 바꾸기·숨기기; 일시정지·삭제는 저장소에 없음)
 - [S] Add bot sort, filters and search — `sidebar.rs`
-- [M] List a bot's chats, threads and runs under it — `sidebar.rs`
-- [M] Add the bot page with a pinned Home Chat tab — `bots.rs, tabs.rs, chat.rs`
+- ◐ [M] List a bot's chats, threads and runs under it — `sidebar.rs` — (최근 실행 3개)
+- ◐ [M] Add the bot page with a pinned Home Chat tab — `bots.rs, tabs.rs, chat.rs` — (봇을 고르면 그 폴더의 채팅에 새 대화; 고정 탭 없음)
 - [M] Add bots to the palette and composer @ mentions — `sidebar.rs jump_palette, chat.rs`
 - [M] Add the Bots settings page (enable, agent, permissions) — `settings.rs`
 
