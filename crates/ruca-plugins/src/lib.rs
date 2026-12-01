@@ -203,10 +203,13 @@ fn saved_manifest(db: &Connection, plugin: &str) -> io::Result<Value> {
     Ok(serde_json::from_str(&raw)?)
 }
 
+/// Saves the worker in `path`; with `off` it is saved turned off in the same transaction, so
+/// its code is never committed as on.
 fn install(
     db: &mut Connection,
     path: &Path,
     refresh: Option<(&str, Option<&str>)>,
+    off: bool,
 ) -> io::Result<Value> {
     let (path, folder) = PluginFolder::open_worker(path)?;
     let origin = path
@@ -270,6 +273,13 @@ fn install(
         params![id, snapshot, serde_json::to_string(&sources)?],
     )
     .map_err(io::Error::other)?;
+    if off {
+        tx.execute(
+            "INSERT OR IGNORE INTO disabled_workers(worker_id) VALUES(?1)",
+            [&id],
+        )
+        .map_err(io::Error::other)?;
+    }
     tx.commit().map_err(io::Error::other)?;
     Ok(
         json!({"id":id,"name":manifest.name,"version":manifest.version,"snapshotId":snapshot,"moduleCount":count}),
@@ -285,22 +295,13 @@ pub fn refresh(store: &Store, plugin: &str, approval: Option<&str>) -> io::Resul
         .optional()
         .map_err(io::Error::other)?
         .ok_or_else(|| invalid("Unknown installed worker"))?;
-    install(&mut db, Path::new(&origin), Some((plugin, approval)))
+    install(&mut db, Path::new(&origin), Some((plugin, approval)), false)
 }
 
 /// Installs the worker in `path`, or takes in its new version, turned off: it runs only once
 /// it is turned on with the consent fingerprint of what it can do.
 pub fn install_folder(store: &Store, path: &Path) -> io::Result<Value> {
-    let mut db = database(store.profile_dir())?;
-    let installed = install(&mut db, path, None)?;
-    if let Some(id) = installed["id"].as_str() {
-        db.execute(
-            "INSERT OR IGNORE INTO disabled_workers(worker_id) VALUES(?1)",
-            [id],
-        )
-        .map_err(io::Error::other)?;
-    }
-    Ok(installed)
+    install(&mut database(store.profile_dir())?, path, None, true)
 }
 
 /// The installed workers, by key.
@@ -578,7 +579,7 @@ pub fn workspace_created(
 pub fn run(store: &Store, action: Action) -> io::Result<Value> {
     let mut db = database(store.profile_dir())?;
     let result = match action {
-        Action::Install { path } => install(&mut db, &path, None)?,
+        Action::Install { path } => install(&mut db, &path, None, false)?,
         Action::List => json!(installed(store)?),
         Action::Show {
             plugin,
