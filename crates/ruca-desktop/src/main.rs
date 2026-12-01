@@ -1154,9 +1154,16 @@ impl Desktop {
         }
         let known = self.sessions.list()?;
         let here = workspace.canonicalize()?;
+        // A pane the saved tabs name is the workspace's wherever it started: a split opens
+        // where the pane beside it last said it was, which may be a folder inside.
         let ended: Vec<ruca_sessions::Uuid> = known
             .iter()
-            .filter(|s| s.cwd == here && s.state != ruca_sessions::State::Running)
+            .filter(|s| s.state != ruca_sessions::State::Running)
+            .map(|s| s.id)
+            .collect();
+        let live: Vec<ruca_sessions::Uuid> = known
+            .iter()
+            .filter(|s| s.state == ruca_sessions::State::Running)
             .map(|s| s.id)
             .collect();
         let mut running = running_in(known, &here);
@@ -1189,6 +1196,7 @@ impl Desktop {
                                 running.remove(at);
                                 true
                             }
+                            None if live.contains(&id) => true,
                             None if ended.contains(&id) => false,
                             None => return None,
                         };
