@@ -100,10 +100,12 @@ fn resolve(dir: &Path, link: &str) -> Option<PathBuf> {
 }
 
 /// The text with each picture of the workspace it links to given to egui and linked by its
-/// `bytes://` address instead. `read` gives a picture's bytes by its workspace path.
+/// `bytes://` address instead. `read` gives a picture's bytes by its workspace path; the
+/// address names the workspace, as two can hold a picture at the same path.
 pub fn with_pictures(
     ctx: &egui::Context,
     text: &str,
+    workspace: &Path,
     dir: &Path,
     given: &mut std::collections::HashSet<String>,
     read: impl Fn(&Path) -> Option<Vec<u8>>,
@@ -115,7 +117,11 @@ pub fn with_pictures(
         let Some(path) = resolve(dir, &found[2]) else {
             return whole;
         };
-        let uri = format!("bytes://workspace/{}", path.display());
+        let uri = format!(
+            "bytes://workspace{}/{}",
+            workspace.display(),
+            path.display()
+        );
         if !given.contains(&uri) {
             let Some(bytes) = read(&path) else {
                 return whole;
@@ -194,13 +200,29 @@ mod tests {
         let shown = with_pictures(
             &ctx,
             "![a](img/a.png) ![b](https://x/b.png)",
+            Path::new("/w"),
             Path::new("docs"),
             &mut given,
             |_| Some(vec![1]),
         );
         assert_eq!(
             shown,
-            "![a](bytes://workspace/docs/img/a.png) ![b](https://x/b.png)"
+            "![a](bytes://workspace/w/docs/img/a.png) ![b](https://x/b.png)"
         );
+        // Another workspace's picture at the same path is read for it, not taken from the first.
+        let read = std::cell::Cell::new(0);
+        let other = with_pictures(
+            &ctx,
+            "![a](img/a.png)",
+            Path::new("/v"),
+            Path::new("docs"),
+            &mut given,
+            |_| {
+                read.set(read.get() + 1);
+                Some(vec![2])
+            },
+        );
+        assert_eq!(other, "![a](bytes://workspace/v/docs/img/a.png)");
+        assert_eq!(read.get(), 1);
     }
 }

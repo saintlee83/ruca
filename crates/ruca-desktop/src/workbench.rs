@@ -2794,9 +2794,11 @@ impl Desktop {
             }
             if preview || side {
                 let explorer = self.explorer.as_ref();
+                let root = self.workspace.clone().unwrap_or_default();
                 let shown = crate::markdown::with_pictures(
                     ui.ctx(),
                     &source_body,
+                    &root,
                     &dir,
                     &mut self.md_images,
                     |picture| explorer?.picture(picture).ok(),
