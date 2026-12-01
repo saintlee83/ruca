@@ -131,6 +131,12 @@ impl Chat {
         &self.prompt
     }
 
+    /// The conversation shown, none for a new one.
+    #[cfg(test)]
+    pub(crate) fn conversation(&self) -> Option<Uuid> {
+        self.current
+    }
+
     /// Orca's agent opened as a chat: a new conversation with `provider`, on the defaults.
     pub(crate) fn start_new(&mut self, provider: Provider) {
         self.start_with(
@@ -167,6 +173,8 @@ impl Chat {
         self.provider = provider;
         self.bot = None;
         self.current = None;
+        // A first read would otherwise open the newest conversation instead.
+        self.loaded = true;
         self.model = model;
         self.permission = permission;
         if !prompt.is_empty() {

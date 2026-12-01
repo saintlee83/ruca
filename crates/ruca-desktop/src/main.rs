@@ -4169,6 +4169,36 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_started_before_its_pane_shows_stays_new() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let provider = ruca_sessions::chat::Provider::Codex;
+        harness
+            .state()
+            .sessions
+            .chats()?
+            .create(&workspace, provider)?;
+        let app = harness.state_mut();
+        // A pane the window has not shown yet, as a launch can reach before it.
+        let chat = app
+            .chat_panes
+            .entry(workspace.clone())
+            .insert_entry(chat::Chat::default());
+        chat.into_mut()
+            .start_with(provider, None, None, "fix it".into());
+        app.benches
+            .entry(workspace.clone())
+            .or_default()
+            .reveal(Tab::Chat);
+        harness.run_steps(3);
+        let chat = &harness.state().chat_panes[&workspace];
+        assert_eq!(chat.conversation(), None);
+        assert_eq!(chat.composer(), "fix it");
+        Ok(())
+    }
+
+    #[test]
     fn a_chat_opens_in_a_tab_of_its_own() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
