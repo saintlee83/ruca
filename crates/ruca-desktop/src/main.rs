@@ -40,6 +40,7 @@ mod search;
 mod settings;
 mod shortcuts;
 mod sidebar;
+mod skills;
 mod split;
 mod state;
 mod status_bar;
@@ -205,6 +206,8 @@ pub(crate) enum Page {
     Settings,
     Tasks,
     Automations,
+    /// Orca's Skills page.
+    Skills,
 }
 
 // One form shows at a time, so the larger variant's size costs nothing worth a box.
@@ -808,6 +811,8 @@ struct Desktop {
     bot_list: Option<(std::time::Instant, Vec<bots::Listed>)>,
     new_bot: Option<bots::NewBot>,
     renaming_bot: Option<(ruca_sessions::Uuid, String)>,
+    /// Orca's Skills page.
+    skills: skills::Skills,
     /// Orca's onboarding, while it is open.
     onboarding: Option<onboarding::Onboarding>,
     /// When chats were last looked at for turns that finished, and the time of the last one.
@@ -994,6 +999,7 @@ impl Desktop {
             activity_view: false,
             chat_watch: None,
             bot_list: None,
+            skills: Default::default(),
             new_bot: None,
             renaming_bot: None,
             activity_group: Default::default(),
@@ -4001,6 +4007,29 @@ mod tests {
         );
         harness.get_by_label("Weekdays at 09:00");
         harness.get_by_label("Never ran");
+        Ok(())
+    }
+
+    #[test]
+    fn the_skills_page_lists_a_skill_and_shows_its_details() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("home");
+        std::fs::create_dir_all(home.join(".claude/skills/pdf"))?;
+        std::fs::write(
+            home.join(".claude/skills/pdf/SKILL.md"),
+            "---\nname: pdf\ndescription: Read PDFs\n---\n# Reading PDFs\n",
+        )?;
+        let mut harness = window(root.path())?;
+        let app = harness.state_mut();
+        app.skills.home = Some(home);
+        app.page = Page::Skills;
+        harness.run_steps(3);
+        harness.get_by_label("1 skills");
+        harness.get_by_label("Global skills");
+        harness.get_by_label("Read PDFs").click();
+        harness.run_steps(3);
+        harness.get_by_label("About this skill");
+        harness.get_by_label("Reading PDFs");
         Ok(())
     }
 

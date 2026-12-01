@@ -1264,6 +1264,7 @@ impl Desktop {
                             (Page::Settings, _) => app.settings_page(ui),
                             (Page::Tasks, Some(path)) => app.tasks_page(ui, path),
                             (Page::Automations, Some(path)) => app.automations_page(ui, &path),
+                            (Page::Skills, _) => app.skills_page(ui),
                             _ => controls::empty_state(ui, "Open a workspace first."),
                         }
                     })
@@ -1425,6 +1426,7 @@ impl Desktop {
         let title = match self.page {
             Page::Tasks => "Tasks",
             Page::Automations => "Automations",
+            Page::Skills => "Skills",
             _ => "",
         };
         // Escape leaves the page unless a field or a menu is taking the keys.
@@ -3718,7 +3720,7 @@ impl Desktop {
             // On a rail page the list is hidden: the toggle goes back to the workspaces, open.
             Command::ToggleSidebar
                 if self.settings.app_rail
-                    && matches!(self.page, Page::Tasks | Page::Automations) =>
+                    && matches!(self.page, Page::Tasks | Page::Automations | Page::Skills) =>
             {
                 self.page = Page::Workbench;
                 self.sidebar_open = true;

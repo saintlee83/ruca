@@ -1626,18 +1626,28 @@ impl Desktop {
                     }
                     tasks.context_menu(|ui| hide(ui, &mut self.settings.rail_tasks));
                 }
-                if !self.settings.rail_automations {
-                    return;
+                if self.settings.rail_automations {
+                    let automations_open = self.page == crate::Page::Automations;
+                    let (rect, automations) =
+                        controls::row(ui, 30.0, automations_open, true, fill, "Automations");
+                    let color = if automations_open { p.foreground } else { dim };
+                    self.nav_row_content(ui, rect, Icon::Automations, "Automations", color);
+                    if automations.clicked() {
+                        self.page = crate::Page::Automations;
+                    }
+                    automations.context_menu(|ui| hide(ui, &mut self.settings.rail_automations));
                 }
-                let automations_open = self.page == crate::Page::Automations;
-                let (rect, automations) =
-                    controls::row(ui, 30.0, automations_open, true, fill, "Automations");
-                let color = if automations_open { p.foreground } else { dim };
-                self.nav_row_content(ui, rect, Icon::Automations, "Automations", color);
-                if automations.clicked() {
-                    self.page = crate::Page::Automations;
+                // Orca's Skills row, hidden by default.
+                if self.settings.rail_skills {
+                    let skills_open = self.page == crate::Page::Skills;
+                    let (rect, skills) = controls::row(ui, 30.0, skills_open, true, fill, "Skills");
+                    let color = if skills_open { p.foreground } else { dim };
+                    self.nav_row_content(ui, rect, Icon::Skills, "Skills", color);
+                    if skills.clicked() {
+                        self.page = crate::Page::Skills;
+                    }
+                    skills.context_menu(|ui| hide(ui, &mut self.settings.rail_skills));
                 }
-                automations.context_menu(|ui| hide(ui, &mut self.settings.rail_automations));
             });
     }
 

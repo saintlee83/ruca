@@ -87,11 +87,19 @@ impl Desktop {
                     {
                         self.page = Page::Automations;
                     }
+                    // Orca's Skills, hidden until the rail's Customize shows it.
+                    if self.settings.rail_skills
+                        && rail_button(ui, Icon::Skills, "Skills", self.page == Page::Skills)
+                            .clicked()
+                    {
+                        self.page = Page::Skills;
+                    }
                     let customize = rail_button(ui, Icon::Ellipsis, "Customize", false);
                     egui::Popup::menu(&customize).show(|ui| {
                         ui.label(egui::RichText::new("Show in rail").size(11.0).weak());
                         ui.checkbox(&mut self.settings.rail_tasks, "Tasks");
                         ui.checkbox(&mut self.settings.rail_automations, "Automations");
+                        ui.checkbox(&mut self.settings.rail_skills, "Skills");
                     });
                 });
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
