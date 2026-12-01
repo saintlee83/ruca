@@ -3399,6 +3399,7 @@ impl Desktop {
             note: String::new(),
             full_access: true,
             from_issue: false,
+            existing_branch: false,
         });
     }
 

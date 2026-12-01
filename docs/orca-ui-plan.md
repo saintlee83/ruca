@@ -467,7 +467,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 - [L] Sleep workspaces: stop their sessions, dim cards, resume on open — `sidebar.rs, split.rs, main.rs`
 - [L] Hide worktrees not made in Ruca with Show/Keep hidden and a visibility dialog — `sidebar.rs, settings.rs`
 - [M] Show a creation progress pane with phases, cancel and retry — `workbench.rs, main.rs`
-- [M] Create a worktree on an existing branch — `main.rs`
+- ✓ [M] Create a worktree on an existing branch — `main.rs`
 - ✓ [M] Delete a worktree with its descendants or detach them — `sidebar.rs prompt_dialog`
 - [M] Suggest and save a local setup script; add run policy to project settings — `sidebar.rs, settings.rs`
 - [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`

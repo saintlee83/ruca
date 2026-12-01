@@ -112,3 +112,34 @@ fn reclaims_clean_checkout_and_restores_current_branch_without_overwriting_an_oc
     assert_eq!(fs::read(base.join("winner-dir/winner"))?, b"other");
     Ok(())
 }
+
+#[test]
+fn a_worktree_checks_out_an_existing_branch_as_it_is() -> io::Result<()> {
+    let tmp = tempdir()?;
+    let base = canonical_path(tmp.path())?;
+    let repo = base.join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("file"), "main\n")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "seed"]);
+    git(&repo, &["branch", "topic"]);
+    git(&repo, &["checkout", "-q", "topic"]);
+    fs::write(repo.join("file"), "topic\n")?;
+    git(&repo, &["commit", "-qam", "on topic"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let store = Store::new(base.join("profile"));
+    let p = store.add(&repo)?;
+    let w = store.create_worktree_on_branch(&p, "topic", None, None)?;
+    assert_eq!(w.branch.as_deref(), Some("topic"));
+    assert_eq!(fs::read_to_string(w.path.join("file"))?, "topic\n");
+    assert_eq!(git(&w.path, &["log", "-1", "--format=%s"]), "on topic");
+    // A branch the repository does not have is refused, and nothing is made for it.
+    assert!(
+        store
+            .create_worktree_on_branch(&p, "nowhere", None, None)
+            .is_err()
+    );
+    assert!(!base.join("profile/worktrees/repo/nowhere").exists());
+    Ok(())
+}

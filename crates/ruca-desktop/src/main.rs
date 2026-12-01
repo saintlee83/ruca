@@ -254,6 +254,8 @@ enum Form {
         full_access: bool,
         /// The prompt came from a GitHub issue.
         from_issue: bool,
+        /// Orca's Existing branch: the worktree checks out a branch the repository has.
+        existing_branch: bool,
     },
 }
 
@@ -414,6 +416,8 @@ struct NewWorktree {
     /// The note it is made with, and the name it goes by in the sidebar.
     note: String,
     name: String,
+    /// It checks out a branch the repository already has, instead of a new one.
+    existing: bool,
 }
 
 /// Where a new worktree goes under Orca's workspace directory: in a folder named after the
@@ -1599,6 +1603,7 @@ impl Desktop {
             sparse,
             note,
             name,
+            existing,
         } = asked;
         // A board lane's New workspace gives the worktree that lane's status.
         let status = self.create_status.take();
@@ -1609,13 +1614,22 @@ impl Desktop {
             argv,
             title,
             result: job::Job::start(ctx, move || {
-                let workspace = store.create_worktree_with(
-                    &target,
-                    &branch,
-                    path.as_deref(),
-                    base.as_deref(),
-                    sparse.as_deref(),
-                )?;
+                let workspace = if existing {
+                    store.create_worktree_on_branch(
+                        &target,
+                        &branch,
+                        path.as_deref(),
+                        sparse.as_deref(),
+                    )?
+                } else {
+                    store.create_worktree_with(
+                        &target,
+                        &branch,
+                        path.as_deref(),
+                        base.as_deref(),
+                        sparse.as_deref(),
+                    )?
+                };
                 if let Some(parent) = parent {
                     store.set_parent(&target, &workspace.path, Some(&parent))?;
                 }
@@ -2041,6 +2055,7 @@ impl Desktop {
                         note,
                         full_access,
                         from_issue,
+                        existing_branch,
                     } => {
                         ui.label(egui::RichText::new("Create workspace").size(16.0).strong());
                         ui.add_space(8.0);
@@ -2287,6 +2302,19 @@ impl Desktop {
                         egui::CollapsingHeader::new("Advanced")
                             .id_salt("new-worktree-advanced")
                             .show(ui, |ui| {
+                                // Orca's Branch for this worktree: a new one, or one there is.
+                                ui.label(egui::RichText::new("Branch for this worktree").size(12.5));
+                                let choices = [(false, "New branch"), (true, "Existing branch")];
+                                if let Some(existing) = controls::segmented(ui, *existing_branch, &choices) {
+                                    *existing_branch = existing;
+                                }
+                                if *existing_branch {
+                                    ui.label(
+                                        egui::RichText::new("A local branch the repository has, checked out as it is.")
+                                            .size(12.0)
+                                            .weak(),
+                                    );
+                                }
                                 let label = field_label(ui, "Branch name");
                                 let made = branch_for(name, "", &prefix, 0);
                                 ui.add(
@@ -2573,6 +2601,7 @@ impl Desktop {
                                     sparse,
                                     note,
                                     full_access,
+                                    existing_branch,
                                     ..
                                 } => {
                                     // The branch given, else one made from the name, else an
@@ -2643,6 +2672,7 @@ impl Desktop {
                                                 sparse: sparse.clone(),
                                                 note: note.clone(),
                                                 name: name.clone(),
+                                                existing: *existing_branch,
                                             })
                                         }
                                         Err(e) => self.error = Some(e.to_string()),

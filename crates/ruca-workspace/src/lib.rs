@@ -347,6 +347,32 @@ impl Store {
         preset: Option<&str>,
         parent: Option<&lineage::CreateParent>,
     ) -> io::Result<Workspace> {
+        self.add_worktree(project, branch, destination, base, preset, parent, false)
+    }
+
+    /// Orca's Existing branch: a worktree that checks out a local branch the repository
+    /// already has, instead of a new one.
+    pub fn create_worktree_on_branch(
+        &self,
+        project: &Project,
+        branch: &str,
+        destination: Option<&Path>,
+        preset: Option<&str>,
+    ) -> io::Result<Workspace> {
+        self.add_worktree(project, branch, destination, None, preset, None, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_worktree(
+        &self,
+        project: &Project,
+        branch: &str,
+        destination: Option<&Path>,
+        base: Option<&str>,
+        preset: Option<&str>,
+        parent: Option<&lineage::CreateParent>,
+        existing: bool,
+    ) -> io::Result<Workspace> {
         let settings = self.repo_settings(&project.path)?;
         let dirs = preset
             .map(|name| {
@@ -366,6 +392,7 @@ impl Store {
                 false,
                 base,
                 parent,
+                existing,
             )?
         } else {
             if project.kind != ProjectKind::Git {
@@ -392,6 +419,7 @@ impl Store {
                 true,
                 base,
                 parent,
+                existing,
             )?
         };
         if let Some(dirs) = dirs {
