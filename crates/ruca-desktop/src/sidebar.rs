@@ -4127,8 +4127,23 @@ impl Desktop {
         let changed = || {
             io::Error::other("It changed since it was chosen for deletion: open the dialog again.")
         };
-        if !unchanged(&self.store.preview_removal(&project, &plan.workspace.path)?) {
+        // Before any child is touched, the worktree is read again: still the one chosen, with
+        // the same children, and nothing but them holding it, unsaved edits included.
+        let now = self.store.preview_removal(&project, &plan.workspace.path)?;
+        let same_children = {
+            let (mut was, mut is) = (plan.children.clone(), now.children.clone());
+            was.sort();
+            is.sort();
+            was == is
+        };
+        if !unchanged(&now) || !same_children {
             return Err(changed());
+        }
+        let edited = self.workspace.as_ref() == Some(&plan.workspace.path) && self.has_edits();
+        if now.dirty_or_ignored || now.locked || now.pinned || !now.nested.is_empty() || edited {
+            return Err(io::Error::other(
+                "It holds uncommitted, ignored or unsaved work, is locked or pinned, or holds other checkouts: resolve it, then delete again.",
+            ));
         }
         if delete_all {
             // Every worktree below is checked before any is touched, then they go deepest first.

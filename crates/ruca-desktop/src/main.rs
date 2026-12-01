@@ -5677,6 +5677,29 @@ mod tests {
         // Its child was not detached for a deletion that did not happen.
         let lineage = harness.state().store.lineage(&project)?;
         assert!(lineage.values().any(|parent| *parent == moved.path));
+        // Nor when, after the dialog opened, the parent got work or its children changed.
+        let busy = made_after(&harness, "busy/parent", None)?;
+        let busy_child = made_after(&harness, "busy/child", Some(&busy.path))?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        press(&mut harness, "busy/parent", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        std::fs::write(busy.path.join("unsaved work"), "x")?;
+        press(&mut harness, "Delete all", egui::PointerButton::Primary);
+        harness.run_steps(4);
+        assert!(busy.path.exists() && busy_child.path.exists());
+        std::fs::remove_file(busy.path.join("unsaved work"))?;
+        press(&mut harness, "busy/parent", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        harness
+            .state()
+            .store
+            .set_parent(&project, &busy_child.path, None)?;
+        press(&mut harness, "Delete all", egui::PointerButton::Primary);
+        harness.run_steps(4);
+        assert!(busy.path.exists() && busy_child.path.exists());
         // Delete all touches nothing when a worktree below would lose work: here a pinned
         // child, whose own child stays too.
         let top = made_after(&harness, "deep/top", None)?;
