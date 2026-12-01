@@ -275,6 +275,12 @@ impl Explorer {
         let name = source.file_name().filter(|_| plain);
         let name = name.ok_or_else(|| io::Error::other("Drop onto a folder of the workspace."))?;
         let target = self.path.join(folder).join(name);
+        // A folder copied into itself would copy its own copy, over and over.
+        if let (Ok(from), Ok(into)) = (source.canonicalize(), self.path.join(folder).canonicalize())
+            && into.starts_with(&from)
+        {
+            return Err(io::Error::other("A folder cannot be copied into itself."));
+        }
         if target.symlink_metadata().is_ok() {
             return Err(io::Error::other(format!(
                 "{} is already there.",
@@ -665,6 +671,9 @@ mod tests {
             e.import(&outside.join("note.md"), Path::new("../x"))
                 .is_err()
         );
+        // A folder dropped into itself is refused before anything is made.
+        assert!(e.import(&root.join("docs"), Path::new("docs/kit")).is_err());
+        assert!(!root.join("docs/kit/docs").exists());
         Ok(())
     }
 
