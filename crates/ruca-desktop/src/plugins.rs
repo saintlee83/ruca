@@ -88,10 +88,12 @@ impl Desktop {
         let store = self.store.clone();
         // Orca's switch for the whole plugin system.
         let mut on = store.plugin_system_enabled().unwrap_or(false);
-        if controls::switch_row(ui, &mut on, "Plugins").changed()
-            && let Err(e) = store.set_plugin_system_enabled(on)
-        {
-            self.error = Some(e.to_string());
+        if controls::switch_row(ui, &mut on, "Plugins").changed() {
+            match store.set_plugin_system_enabled(on) {
+                // The themes plugins give come and go with them.
+                Ok(()) => self.appearance = None,
+                Err(e) => self.error = Some(e.to_string()),
+            }
         }
         if !on {
             quiet(ui, "Plugins are off");
@@ -204,6 +206,7 @@ impl Desktop {
                 self.error = Some(e.to_string());
             }
             page.listed = None;
+            self.appearance = None;
         }
         // The confirmations.
         let Some(asking) = &page.asking else { return };
@@ -258,10 +261,26 @@ impl Desktop {
         if !confirmed {
             return;
         }
+        // A worker added comes in turned off: Enable plugin then asks about what it can do.
+        let mut then = None;
         let done = match asking {
             Some(Asking::Add(folder, found)) => {
                 if found["execution"] == "trusted-worker" {
-                    ruca_plugins::install_folder(&store, &folder).map(drop)
+                    ruca_plugins::install_folder(&store, &folder)
+                        .and_then(|added| {
+                            let id = added["id"].as_str().unwrap_or_default().to_owned();
+                            ruca_plugins::status(&store, &id, Some(Kind::Worker)).map(|w| (id, w))
+                        })
+                        .map(|(id, worker)| {
+                            if let Some(fingerprint) = worker["approvalFingerprint"].as_str() {
+                                then = Some(Asking::Enable(
+                                    id,
+                                    text(&worker, "name"),
+                                    access(&worker),
+                                    fingerprint.to_owned(),
+                                ));
+                            }
+                        })
                 } else {
                     store.install_theme_pack(&folder).map(drop)
                 }
@@ -284,5 +303,8 @@ impl Desktop {
             self.error = Some(e.to_string());
         }
         self.plugins.listed = None;
+        self.plugins.asking = then;
+        // The themes chosen from read the plugins again.
+        self.appearance = None;
     }
 }

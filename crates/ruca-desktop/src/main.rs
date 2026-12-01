@@ -4218,6 +4218,8 @@ mod tests {
         )?;
         harness.state().store.install_theme_pack(&pack)?;
         let app = harness.state_mut();
+        // The themes the app offers are read again with the pack in them.
+        app.appearance = None;
         app.page = Page::Settings;
         app.settings_pane = settings::Pane::Plugins;
         harness.run_steps(3);
@@ -4246,6 +4248,9 @@ mod tests {
         harness.run_steps(3);
         assert!(harness.state().store.installed_theme_packs()?.is_empty());
         harness.get_by_label("No plugins installed");
+        // Its themes are no longer offered.
+        let offered = harness.state().appearance.as_ref().map(|a| a.packs.len());
+        assert_eq!(offered, Some(0));
         Ok(())
     }
 
