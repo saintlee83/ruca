@@ -12,7 +12,10 @@ pub struct Document {
     pub path: PathBuf,
     pub text: String,
     saved: String,
+    /// The line endings the next save writes, CRLF or LF, and the ones the file has on disk:
+    /// what the edits started from is compared in those.
     crlf: bool,
+    disk_crlf: bool,
     identity: Handle,
     /// The file on disk is no longer the one the edits started from: Orca's banner asks.
     pub stale: bool,
@@ -79,6 +82,7 @@ impl Document {
             saved: text.clone(),
             text,
             crlf,
+            disk_crlf: crlf,
             identity,
             stale: false,
             read_only: false,
@@ -96,6 +100,7 @@ impl Document {
             saved: text.clone(),
             text,
             crlf: false,
+            disk_crlf: false,
             identity: Handle::from_file(file.into_std())?,
             stale: false,
             read_only: true,
@@ -112,7 +117,7 @@ impl Document {
             return true;
         };
         Handle::from_file(file.into_std()).map_or(true, |handle| {
-            handle != self.identity || disk != self.encoded(&self.saved)
+            handle != self.identity || disk != encode(&self.saved, self.disk_crlf)
         })
     }
 
@@ -121,7 +126,9 @@ impl Document {
     pub fn adopt_disk(&mut self, root: &Dir) -> io::Result<()> {
         let file = regular_file(root, &self.path, false)?;
         let raw = read_text(&file)?;
-        let text = if self.crlf {
+        // The disk's version is read in its own line endings, which may be new ones.
+        self.disk_crlf = raw.contains("\r\n") && !raw.replace("\r\n", "").contains('\n');
+        let text = if self.disk_crlf {
             raw.replace("\r\n", "\n")
         } else {
             raw
@@ -141,11 +148,7 @@ impl Document {
     }
 
     fn encoded<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        if self.crlf {
-            Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
-        } else {
-            Cow::Borrowed(text)
-        }
+        encode(text, self.crlf)
     }
 
     /// Orca's save options: a newline the text ends with, and the line endings it is written
@@ -218,7 +221,7 @@ impl Document {
         replacement.write_all(bytes.as_bytes())?;
         replacement.as_file().sync_all()?;
         let identity = Handle::from_file(replacement.as_file().try_clone()?.into_std())?;
-        if read_text(current.as_file())? != self.encoded(&self.saved) {
+        if read_text(current.as_file())? != encode(&self.saved, self.disk_crlf) {
             return Err(conflict());
         }
         let final_path = regular_file(&parent, Path::new(name), false)?;
@@ -227,8 +230,18 @@ impl Document {
         }
         replacement.replace(name)?;
         self.identity = identity;
+        self.disk_crlf = self.crlf;
         self.saved.clone_from(&self.text);
         Ok(())
+    }
+}
+
+/// Text in the line endings asked for: CRLF, or LF as it is kept.
+fn encode(text: &str, crlf: bool) -> Cow<'_, str> {
+    if crlf {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 
@@ -253,6 +266,28 @@ mod tests {
         assert!(doc.dirty() && !doc.stale);
         doc.save(&root)?;
         assert_eq!(fs::read_to_string(tmp.path().join("file"))?, "mine\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_is_saved_in_other_line_endings_than_it_had() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        let path = tmp.path().join("file");
+        for (before, crlf, after) in [
+            ("one\ntwo\n", true, "one\r\ntwo\r\nthree\r\n"),
+            ("one\r\ntwo\r\n", false, "one\ntwo\nthree\n"),
+        ] {
+            fs::write(&path, before)?;
+            let mut doc = Document::open(&root, "file".into())?;
+            doc.text.push_str("three\n");
+            doc.prepare(false, Some(crlf));
+            // The file on disk is the one the edits started from, whatever is written next.
+            assert!(!doc.changed_on_disk(&root));
+            doc.save(&root)?;
+            assert_eq!(fs::read_to_string(&path)?, after);
+            assert!(!doc.changed_on_disk(&root));
+        }
         Ok(())
     }
 
