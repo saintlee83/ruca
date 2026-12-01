@@ -195,6 +195,7 @@ impl Pane {
             Self::Appearance => &[
                 "Show tasks button",
                 "Show automations button",
+                "Show skills button",
                 "Worktree cards",
                 "Left sidebar appearance",
                 "Show Git-ignored files",
@@ -2671,6 +2672,7 @@ impl Desktop {
             &mut self.settings.rail_automations,
             "Show automations button",
         );
+        controls::switch_row(ui, &mut self.settings.rail_skills, "Show skills button");
         // Orca's View > Status Bar.
         controls::switch_row(ui, &mut self.settings.status_bar, "Status bar");
         // Orca's Chat appearance: how wide the transcript runs.
