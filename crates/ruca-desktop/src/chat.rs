@@ -109,6 +109,8 @@ pub(super) struct Chat {
     files: Option<FileList>,
     /// What the model picker is searched for.
     model_query: String,
+    /// The skills the / picker offers, as last found for a workspace.
+    skill_names: Option<(Instant, PathBuf, Vec<String>)>,
     /// The provider's id for the conversation, and the CLI asked to resume it.
     thread: Option<String>,
     pub(crate) continue_cli: Option<Vec<std::ffi::OsString>>,
@@ -243,6 +245,22 @@ impl Chat {
         list
     }
 
+    /// The names of the skills found for the workspace, read again every so often.
+    fn skills(&mut self, cwd: &Path) -> &[String] {
+        let fresh = self
+            .skill_names
+            .as_ref()
+            .is_some_and(|(at, place, _)| place == cwd && at.elapsed() < Duration::from_secs(10));
+        if !fresh {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let found = crate::skills::discover(home.as_deref(), Some(cwd));
+            let mut names: Vec<String> = found.into_iter().map(|s| s.name).collect();
+            names.dedup();
+            self.skill_names = Some((Instant::now(), cwd.to_owned(), names));
+        }
+        self.skill_names.as_ref().map_or(&[], |(.., names)| names)
+    }
+
     /// The conversation's title, once the store has given it.
     pub(crate) fn title(&self) -> Option<String> {
         let shown = self.list.iter().find(|c| Some(c.id) == self.current)?;
@@ -298,6 +316,7 @@ impl Default for Chat {
             mention_at: 0,
             files: None,
             model_query: String::new(),
+            skill_names: None,
             thread: None,
             continue_cli: None,
         }
@@ -792,16 +811,29 @@ impl Chat {
                                 self.files = None;
                             }
                             self.mentioning = mention.is_some();
-                            let picks: Vec<String> = match &mention {
-                                Some(query) => self
+                            // Orca's / picker: the skills found for this workspace, while the
+                            // prompt is a command being typed.
+                            let slash = slash_query(&self.prompt).map(str::to_lowercase);
+                            let picks: Vec<String> = match (&slash, &mention) {
+                                (Some(query), _) => self
+                                    .skills(cwd)
+                                    .iter()
+                                    .filter(|name| name.to_lowercase().contains(query.as_str()))
+                                    .take(8)
+                                    .cloned()
+                                    .collect(),
+                                (None, Some(query)) => self
                                     .files(cwd, ui.ctx())
                                     .iter()
                                     .filter(|file| file.to_lowercase().contains(query.as_str()))
                                     .take(8)
                                     .cloned()
                                     .collect(),
-                                None => vec![],
+                                (None, None) => vec![],
                             };
+                            if slash.is_some() && picks.is_empty() {
+                                ui.label(RichText::new("No matching skills").size(12.5).weak());
+                            }
                             let mut picked = None;
                             if !picks.is_empty() && ui.memory(|m| m.has_focus(field_id)) {
                                 let count = picks.len();
@@ -821,16 +853,21 @@ impl Chat {
                                 });
                             }
                             for (index, file) in picks.iter().enumerate() {
+                                let shown = if slash.is_some() { format!("Skill: {file}") } else { file.clone() };
                                 let row = ui.selectable_label(
                                     index == self.mention_at,
-                                    RichText::new(file).size(13.0),
+                                    RichText::new(shown).size(13.0),
                                 );
                                 if row.clicked() {
                                     picked = Some(index);
                                 }
                             }
                             if let Some(file) = picked.and_then(|index| picks.get(index)) {
-                                take_mention(&mut self.prompt, file);
+                                if slash.is_some() {
+                                    self.prompt = format!("/{file} ");
+                                } else {
+                                    take_mention(&mut self.prompt, file);
+                                }
                                 self.mention_at = 0;
                                 // The cursor goes after the file, the field keeps the keys.
                                 if let Some(mut state) =
@@ -1846,6 +1883,12 @@ fn mention_query(prompt: &str) -> Option<&str> {
     prompt.rsplit(char::is_whitespace).next()?.strip_prefix('@')
 }
 
+/// What follows the / of a prompt that is a command being typed: no space yet.
+fn slash_query(prompt: &str) -> Option<&str> {
+    let rest = prompt.strip_prefix('/')?;
+    (!rest.contains(char::is_whitespace)).then_some(rest)
+}
+
 /// The mention being written, replaced by the file chosen for it.
 fn take_mention(prompt: &mut String, file: &str) {
     if let Some(query) = mention_query(prompt) {
@@ -2018,6 +2061,14 @@ mod tests {
         assert_eq!(span(72_000), "1m 12s");
         assert_eq!(span(7_380_000), "2h 3m");
         assert_eq!(clock((13 * 60 + 5) * 60_000), "13:05");
+    }
+
+    #[test]
+    fn a_slash_command_is_picked_while_it_is_typed() {
+        assert_eq!(slash_query("/pd"), Some("pd"));
+        assert_eq!(slash_query("/"), Some(""));
+        assert_eq!(slash_query("/pdf read this"), None);
+        assert_eq!(slash_query("look /pd"), None);
     }
 
     #[test]
