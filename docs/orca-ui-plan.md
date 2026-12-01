@@ -487,7 +487,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 작�
 - [L] Show subagent rows and a subagent sheet — `chat.rs`
 - [M] Name chats and tabs with an agent, with Regenerate name — `chat.rs, workbench.rs`
 - [M] Show the context usage ring — `chat.rs`
-- [M] Add the / command and skills picker — `chat.rs`
+- ◐ [M] Add the / command and skills picker — `chat.rs` — (스킬만; 명령 목록 없음)
 - [L] Offer resuming chats cut off by a quit — `chat.rs, main.rs`
 - [L] Add Chat UI behavior settings — `settings.rs, chat.rs`
 - [M] Parse usage limits and offer auto-continue at reset — `chat.rs`
