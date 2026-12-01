@@ -409,7 +409,7 @@ impl Desktop {
                     *picked = now;
                 }
             }
-            self.tree_undo = Some((to, from));
+            self.tree_undo = self.workspace.clone().map(|here| (here, to, from));
         }
         if matches!(prompt, Prompt::TrashMany(_)) && result.is_ok() {
             self.tree_selection.clear();
@@ -497,7 +497,13 @@ impl Desktop {
         }
         // Undo and Escape need no row under the cursor.
         if pressed(ui, Modifiers::COMMAND, Key::Z) {
-            if let Some((now, was)) = self.tree_undo.take() {
+            // Only a change made in this workspace's explorer is undone here.
+            let here = self.workspace.clone();
+            if let Some((_, now, was)) = self
+                .tree_undo
+                .take()
+                .filter(|(made, ..)| Some(made) == here.as_ref())
+            {
                 let undone = if now.parent() == was.parent() {
                     let name = was
                         .file_name()

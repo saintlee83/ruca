@@ -746,7 +746,9 @@ struct Desktop {
     tree_anchor: Option<PathBuf>,
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
-    tree_undo: Option<(PathBuf, PathBuf)>,
+    /// The explorer's last rename or move, as where it is now and where it was, in the
+    /// workspace it was made in.
+    tree_undo: Option<(PathBuf, PathBuf, PathBuf)>,
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
     /// anyway ask what next.
     open_failed: Option<(PathBuf, String)>,
@@ -6994,6 +6996,14 @@ mod tests {
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
         assert!(folder.join("gamma").is_file());
+        // A rename made in another workspace is not undone in this one.
+        let made = harness.state().tree_undo.clone().unwrap();
+        harness.state_mut().tree_undo = Some(("/elsewhere".into(), made.1.clone(), made.2.clone()));
+        harness.state_mut().tree_keys = true;
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        harness.run_steps(3);
+        assert!(folder.join("gamma").is_file());
+        harness.state_mut().tree_undo = Some(made);
         harness.state_mut().tree_keys = true;
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run_steps(3);
