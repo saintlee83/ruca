@@ -3826,6 +3826,9 @@ impl Desktop {
                             if plan.locked {
                                 quiet(ui, "It is locked.".into());
                             }
+                            if plan.pinned {
+                                quiet(ui, "It is pinned.".into());
+                            }
                             if !plan.children.is_empty() {
                                 quiet(
                                     ui,
@@ -3841,9 +3844,12 @@ impl Desktop {
                                     format!("It contains {} other checkouts.", plan.nested.len()),
                                 );
                             }
+                            // Only when the children are all that hold it: a pinned or locked
+                            // worktree would refuse after they were deleted or detached.
                             let only_children = !plan.children.is_empty()
                                 && !plan.dirty_or_ignored
                                 && !plan.locked
+                                && !plan.pinned
                                 && plan.nested.is_empty();
                             if only_children {
                                 // Orca's two ways on: its children go with it, or stay as their own.

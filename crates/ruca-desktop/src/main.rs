@@ -5598,6 +5598,19 @@ mod tests {
             }
             Ok(workspace)
         };
+        // Worktrees made once the window is up, by the same store.
+        let made_after = |harness: &egui_kittest::Harness<'_, Desktop>,
+                          branch: &str,
+                          parent: Option<&Path>|
+         -> io::Result<ruca_workspace::Workspace> {
+            let store = &harness.state().store;
+            let at = root.path().join(branch.replace('/', "-"));
+            let workspace = store.create_worktree(&project, branch, Some(&at))?;
+            if let Some(parent) = parent {
+                store.set_parent(&project, &workspace.path, Some(parent))?;
+            }
+            Ok(workspace)
+        };
         let kept_parent = made("keep/parent", None)?;
         let kept_child = made("keep/child", Some(&kept_parent.path))?;
         let gone_parent = made("gone/parent", None)?;
@@ -5643,6 +5656,25 @@ mod tests {
         delete(&mut harness, "gone/parent", "Delete all");
         assert!(!gone_parent.path.exists());
         assert!(!gone_child.path.exists());
+        // A pinned parent is not offered either: its children would go before it refused.
+        let pinned_parent = made_after(&harness, "pin/parent", None)?;
+        let pinned_child = made_after(&harness, "pin/child", Some(&pinned_parent.path))?;
+        let patch = ruca_workspace::workspace_meta::Patch {
+            pinned: Some(true),
+            ..Default::default()
+        };
+        harness
+            .state()
+            .store
+            .workspace_metadata(&project, &pinned_parent, patch)?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        press(&mut harness, "pin/parent", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        harness.get_by_label("It is pinned.");
+        assert!(harness.query_by_label("Delete all").is_none());
+        assert!(pinned_child.path.exists());
         Ok(())
     }
 
