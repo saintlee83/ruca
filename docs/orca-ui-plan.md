@@ -496,16 +496,16 @@ Turn details need ruca_sessions to keep more of each provider's stream — 작�
 
 Orca hides both entries by default; local discovery and the ruca-artifacts store need no account — 작업 10개 (S 2 · M 7 · L 1)
 
-- [M] Add the Skills page and its hidden-by-default row — `main.rs Page, sidebar.rs, new skills.rs`
-- [L] Discover skills in agent roots and list them with sources — `skills.rs`
-- [S] Add skills views, agent filter and empty/error states — `skills.rs`
-- [S] Add skill row actions and the details dialog — `skills.rs`
+- ✓ [M] Add the Skills page and its hidden-by-default row — `main.rs Page, sidebar.rs, new skills.rs`
+- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — (.claude/.codex/.agents의 홈·워크스페이스 폴더; 플러그인·번들 소스 없음)
+- ✓ [S] Add skills views, agent filter and empty/error states — `skills.rs`
+- ◐ [S] Add skill row actions and the details dialog — `skills.rs` — (상세 대화상자에서 Copy path·Reveal file)
 - [M] Add skills selection mode — `skills.rs`
 - [M] Add Manage installs with install targets — `skills.rs`
-- [M] Add the Artifacts page, its row and empty states — `new artifacts.rs, main.rs, Cargo.toml`
-- [M] Add the artifacts table with search and filters — `artifacts.rs`
-- [M] Add artifact row actions, multi-select and confirmed delete — `artifacts.rs`
-- [M] Add the artifact detail drawer — `artifacts.rs`
+- ✓ [M] Add the Artifacts page, its row and empty states — `new artifacts.rs, main.rs, Cargo.toml`
+- ✓ [M] Add the artifacts table with search and filters — `artifacts.rs`
+- ◐ [M] Add artifact row actions, multi-select and confirmed delete — `artifacts.rs` — (체크와 일괄 삭제; 행 메뉴 없음)
+- ◐ [M] Add the artifact detail drawer — `artifacts.rs` — (HTML은 소스로 보임)
 
 ### 31. GitHub Tasks lists (needs a GitHub token)
 
