@@ -174,10 +174,16 @@ impl Find {
     /// match's casing kept with Preserve Case.
     /// What replaces the match at `range` of `text`. A regex's groups are read from the
     /// whole text there, so what the pattern reads around its match still holds.
-    fn replacement_for(&self, text: &str, range: Range<usize>) -> String {
+    /// `pattern` is the search compiled once for the whole replacement; none for plain text.
+    fn replacement_for(
+        &self,
+        pattern: Option<&regex::Regex>,
+        text: &str,
+        range: Range<usize>,
+    ) -> String {
         let matched = &text[range.clone()];
-        let plain = match self.pattern() {
-            Ok(pattern) if self.regex => {
+        let plain = match pattern {
+            Some(pattern) => {
                 let with = braced(&self.replacement);
                 match pattern
                     .captures_at(text, range.start)
@@ -227,7 +233,8 @@ impl Find {
     pub fn replace(&mut self, text: &mut String) -> Option<Range<usize>> {
         let found = self.found(text);
         if let Some(current) = self.current.take().filter(|c| found.contains(c)) {
-            let with = self.replacement_for(text, current.clone());
+            let pattern = self.regex.then(|| self.pattern().ok()).flatten();
+            let with = self.replacement_for(pattern.as_ref(), text, current.clone());
             text.replace_range(current.clone(), &with);
             self.cursor = current.start + with.len();
         }
@@ -239,9 +246,10 @@ impl Find {
     pub fn replace_all(&mut self, text: &mut String) -> usize {
         let found = self.found(text);
         // Each replacement is read from the text as it was, before any of them is made.
+        let pattern = self.regex.then(|| self.pattern().ok()).flatten();
         let replaced: Vec<String> = found
             .iter()
-            .map(|range| self.replacement_for(text, range.clone()))
+            .map(|range| self.replacement_for(pattern.as_ref(), text, range.clone()))
             .collect();
         for (range, with) in found.iter().zip(replaced).rev() {
             text.replace_range(range.clone(), &with);
