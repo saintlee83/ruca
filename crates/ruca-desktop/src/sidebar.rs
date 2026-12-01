@@ -2023,6 +2023,7 @@ impl Desktop {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     self.project_list(ui, &p, fill);
+                    self.bots_section(ui, &p);
                 });
         });
     }

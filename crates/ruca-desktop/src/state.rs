@@ -117,6 +117,9 @@ pub struct Settings {
     /// Orca's onboarding was finished or put off; its Getting started row was hidden.
     pub onboarded: bool,
     pub checklist_hidden: bool,
+    /// Orca's Bots section folded, and the bots hidden from it, by id.
+    pub bots_folded: bool,
+    pub hidden_bots: Vec<String>,
     /// Orca's Default search engine for the browser's address bar.
     pub search_engine: String,
     /// Orca's action recipes: a command template per Source Control AI action, by its key,
@@ -372,6 +375,8 @@ impl Default for Settings {
             onboarded: false,
             checklist_hidden: false,
             search_engine: "google".to_owned(),
+            bots_folded: false,
+            hidden_bots: Vec::new(),
             terminal_first: false,
             activity_order: vec![],
             activity_hidden: vec![],

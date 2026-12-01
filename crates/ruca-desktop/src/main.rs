@@ -6,6 +6,7 @@ mod agent_marks;
 mod automations;
 mod blame;
 mod board;
+mod bots;
 mod browser;
 mod chat;
 mod checks_panel;
@@ -802,6 +803,11 @@ struct Desktop {
     /// Due automations being started, and when that was last asked.
     dispatching: Option<job::Job<()>>,
     dispatched_at: Option<std::time::Instant>,
+    /// Orca's Bots in the sidebar as last read, the New bot dialog, and the bot being
+    /// renamed with the name typed so far.
+    bot_list: Option<(std::time::Instant, Vec<bots::Listed>)>,
+    new_bot: Option<bots::NewBot>,
+    renaming_bot: Option<(ruca_sessions::Uuid, String)>,
     /// Orca's onboarding, while it is open.
     onboarding: Option<onboarding::Onboarding>,
     /// When chats were last looked at for turns that finished, and the time of the last one.
@@ -987,6 +993,9 @@ impl Desktop {
             agent_list: Default::default(),
             activity_view: false,
             chat_watch: None,
+            bot_list: None,
+            new_bot: None,
+            renaming_bot: None,
             activity_group: Default::default(),
             activity_unread_only: false,
             agent_search: String::new(),
@@ -2823,6 +2832,7 @@ impl Desktop {
             self.status_bar(ctx);
         }
         self.onboarding_dialog(ctx);
+        self.new_bot_dialog(ctx);
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
         self.dispatch_automations(ctx);
@@ -3888,6 +3898,65 @@ mod tests {
         harness.get_all_by_label("Activity").next().unwrap().click();
         harness.run_steps(2);
         assert!(harness.query_by_label("No activity yet.").is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bot_is_made_from_a_template_and_renamed() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir()?;
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        std::fs::write(bin.join("codex"), "#!/bin/sh\n")?;
+        std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755))?;
+        let mut harness = window(root.path())?;
+        harness.state_mut().installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+        harness.run_steps(2);
+        harness.get_by_label("No bots yet.");
+        harness.get_by_label("New bot").click();
+        harness.run_steps(2);
+        // A Modal's row takes pointer presses, not accessibility clicks.
+        let press = |harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str| {
+            harness.run_steps(1);
+            let at = harness.get_by_label(label).rect().center();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(1);
+            }
+        };
+        press(&mut harness, "Code reviewer");
+        press(&mut harness, "Create");
+        harness.run_steps(3);
+        assert!(
+            harness.state().new_bot.is_none(),
+            "{:?}",
+            harness.state().error
+        );
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        let made = harness.state().sessions.chats()?.bots()?;
+        assert_eq!(made.len(), 1);
+        harness.get_by_label("Code reviewer").click_secondary();
+        harness.run_steps(2);
+        harness.get_by_label("Rename…").click();
+        harness.run_steps(2);
+        harness.state_mut().renaming_bot.as_mut().unwrap().1 = "Reviewer".into();
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert_eq!(
+            harness.state().sessions.chats()?.bot(made[0].id)?.role.name,
+            "Reviewer"
+        );
+        harness.get_by_label("Reviewer");
         Ok(())
     }
 

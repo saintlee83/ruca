@@ -139,6 +139,17 @@ impl Chat {
         );
     }
 
+    /// A new conversation with a bot: its home chat, the first message going to the bot.
+    pub(crate) fn start_with_bot(&mut self, bot: Uuid) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.current = None;
+        self.bot = Some(bot);
+        // A first read would otherwise open the newest conversation instead.
+        self.loaded = true;
+    }
+
     /// A new conversation with `provider`, the model and permission mode chosen, and a
     /// prompt waiting in the composer to be sent.
     pub(crate) fn start_with(
