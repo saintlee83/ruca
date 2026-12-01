@@ -1,5 +1,6 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
+use crate::Page;
 use crate::controls;
 use crate::find::{self, Step};
 use crate::icons::{self, Icon};
@@ -22,15 +23,228 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The largest file the editor colors.
-const HIGHLIGHT_LIMIT: usize = 64 * 1024;
+const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
 /// Whether the path names a picture the window can show instead of opening it as text.
 pub(crate) fn is_picture(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
-        ["png", "jpg", "jpeg"]
+        ["png", "jpg", "jpeg", "bmp", "ico", "tif", "tiff", "svg"]
             .iter()
             .any(|known| e.eq_ignore_ascii_case(known))
     })
+}
+
+/// What a row of the empty workbench's landing starts.
+enum Landing {
+    /// The agent at this place among those offered.
+    Agent(usize),
+    Terminal,
+    Browser,
+    Markdown,
+    File(PathBuf),
+}
+
+/// What a row of the + menu's search does.
+enum PlusAction {
+    Launch(Vec<std::ffi::OsString>),
+    /// The open tab at this place.
+    Switch(usize),
+    Open(PathBuf),
+    Url(String),
+    /// A file of the workspace to make, by its path in it.
+    Create(PathBuf),
+}
+
+/// An item of the + menu's row: its id in the settings, name, icon and command.
+#[derive(Clone, Copy)]
+struct PlusItem {
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    command: Option<Command>,
+}
+
+/// The + menu's row in Orca's order.
+const PLUS_ITEMS: [PlusItem; 6] = [
+    PlusItem {
+        id: "terminal",
+        label: "New Terminal",
+        icon: Icon::Terminal,
+        command: Some(Command::NewTerminal),
+    },
+    PlusItem {
+        id: "browser",
+        label: "New Browser Tab",
+        icon: Icon::Globe,
+        command: Some(Command::NewBrowser),
+    },
+    PlusItem {
+        id: "markdown-new",
+        label: "New Markdown",
+        icon: Icon::FilePlus,
+        command: None,
+    },
+    PlusItem {
+        id: "markdown-open",
+        label: "Open Markdown...",
+        icon: Icon::FileText,
+        command: None,
+    },
+    PlusItem {
+        id: "chat",
+        label: "Chat",
+        icon: Icon::Chat,
+        command: None,
+    },
+    PlusItem {
+        id: "changes",
+        label: "Changes",
+        icon: Icon::Diff,
+        command: None,
+    },
+];
+
+/// The confirmation Orca asks before a pinned tab closes, by the key Don't ask again keeps.
+pub(crate) const CLOSE_PINNED_KEY: &str = "close-pinned-tab";
+/// Orca's Stop the running command?, by the key its Don't ask again is kept under.
+const CLOSE_BUSY_KEY: &str = "close-busy-terminal";
+
+/// Orca's Tab Color swatches by name, none first.
+const TAB_COLORS: [(&str, Option<&str>); 10] = [
+    ("None", None),
+    ("Blue", Some("#3b82f6")),
+    ("Purple", Some("#a855f7")),
+    ("Pink", Some("#ec4899")),
+    ("Red", Some("#ef4444")),
+    ("Orange", Some("#f97316")),
+    ("Yellow", Some("#eab308")),
+    ("Green", Some("#22c55e")),
+    ("Teal", Some("#14b8a6")),
+    ("Gray", Some("#9ca3af")),
+];
+
+/// Orca's overflowing strip: chevrons at the ends with more tabs past them, a thumb along
+/// the bottom for the part in view, and a scroll toward an end a dragged tab nears.
+fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
+    let view = strip.inner_rect;
+    let width = strip.content_size.x;
+    let room = width - view.width();
+    if room <= 1.0 {
+        return;
+    }
+    let mut state = strip.state;
+    let offset = state.offset.x;
+    let mut wanted = offset;
+    let p = theme::palette(ui.ctx());
+    let step = view.width() * 0.6;
+    let ends = [
+        (
+            offset > 0.5,
+            view.left() + 12.0,
+            Icon::ChevronLeft,
+            "Scroll tabs left",
+            -step,
+        ),
+        (
+            offset < room - 0.5,
+            view.right() - 12.0,
+            Icon::ChevronRight,
+            "Scroll tabs right",
+            step,
+        ),
+    ];
+    for (shown, x, icon, label, by) in ends {
+        if !shown {
+            continue;
+        }
+        let at = Rect::from_center_size(pos2(x, view.center().y), vec2(22.0, 22.0));
+        ui.painter().rect_filled(at, 4, p.tab_inactive);
+        let button = ui.put(at, |ui: &mut Ui| {
+            controls::small_icon_button(ui, icon, label)
+        });
+        if button.clicked() {
+            wanted += by;
+        }
+    }
+    // A tab dragged near an end keeps the strip moving that way.
+    if ui.ctx().dragged_id().is_some()
+        && let Some(pointer) = ui.ctx().pointer_latest_pos()
+        && view.y_range().contains(pointer.y)
+    {
+        if pointer.x < view.left() + 32.0 {
+            wanted -= 8.0;
+        } else if pointer.x > view.right() - 32.0 {
+            wanted += 8.0;
+        }
+        ui.ctx().request_repaint();
+    }
+    let thumb_width = view.width() * view.width() / width;
+    let left = view.left() + (view.width() - thumb_width) * (offset / room);
+    let thumb = Rect::from_min_size(pos2(left, view.bottom() - 2.0), vec2(thumb_width, 2.0));
+    ui.painter().rect_filled(thumb, 1, p.wash(0.25));
+    let wanted = wanted.clamp(0.0, room);
+    if wanted != offset {
+        state.offset.x = wanted;
+        state.store(ui.ctx(), strip.id);
+    }
+}
+
+/// The command a custom shell starts with: the program, found as a path or on the PATH,
+/// then its arguments split at spaces; or Orca's Shell not found.
+fn shell_argv(shell: &str, arguments: &str) -> Result<Vec<OsString>, String> {
+    let path = Path::new(shell);
+    let found = if path.is_absolute() {
+        path.is_file().then(|| path.to_owned())
+    } else {
+        let search = ruca_workspace::diagnostics::search_path().unwrap_or_default();
+        ruca_workspace::diagnostics::locate(shell, &search)
+    };
+    let Some(program) = found else {
+        return Err(format!("Shell not found: {shell}"));
+    };
+    let mut argv = vec![program.into_os_string()];
+    argv.extend(arguments.split_whitespace().map(OsString::from));
+    Ok(argv)
+}
+
+/// Orca's warning on the empty main area that a tool it needs is missing; says whether it
+/// was dismissed.
+fn missing_tool(ui: &mut Ui, title: &str, body: &str, install: &str, url: &str) -> bool {
+    let p = theme::palette(ui.ctx());
+    let mut dismissed = false;
+    ui.add_space(20.0);
+    egui::Frame::new()
+        .stroke((1.0, theme::mix(p.status_warning, 0.5, p.background)))
+        .corner_radius(8)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(RichText::new(title).strong());
+            ui.label(RichText::new(body).size(12.5).weak());
+            ui.horizontal(|ui| {
+                if ui.button(install).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+                dismissed = ui.button("Dismiss").clicked();
+            });
+        });
+    dismissed
+}
+
+/// A terminal tab with one pane, whose pane closing closes the tab.
+fn single(tab: Option<&Tab>) -> bool {
+    matches!(tab, Some(Tab::Terminal(split)) if split.leaves().len() == 1)
+}
+
+/// A `#rrggbb` color.
+fn parse_hex(hex: &str) -> Option<Color32> {
+    let digits = hex.strip_prefix('#').filter(|d| d.len() == 6)?;
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    Some(Color32::from_rgb(
+        (value >> 16) as u8,
+        (value >> 8) as u8,
+        value as u8,
+    ))
 }
 
 struct TabButton<'a> {
@@ -43,8 +257,19 @@ struct TabButton<'a> {
     indicator: bool,
     /// Pinned with Orca's Pin Tab: a pin stands where the close button shows on hover.
     pinned: bool,
+    /// Orca's Tab Color, a line along the tab's top.
+    color: Option<Color32>,
+    /// Orca's preview tab, in italics until it is kept.
+    preview: bool,
+    /// OSC 9;4 progress of the tab's sessions: state and percent.
+    progress: Option<(u8, u8)>,
+    /// A file tab whose file is gone, struck through.
+    missing: bool,
     title: &'a str,
+    /// What the hover card says under the title: the tab's state.
     tooltip: Option<String>,
+    /// The hover card's program row: a terminal's command, or a file's path.
+    program: Option<String>,
     active: bool,
     /// What the close button does, for its tooltip. The tools of a workspace have none and stay.
     close: Option<&'a str>,
@@ -53,6 +278,8 @@ struct TabButton<'a> {
     working: bool,
     /// A session of the tab holds output nobody has looked at.
     unseen: bool,
+    /// A session rang the bell and waits to be used: Orca's Needs attention.
+    rung: bool,
     /// Scroll the strip to this tab: it just came to the front.
     reveal: bool,
 }
@@ -81,13 +308,27 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         (wanted.size().x + chrome).clamp(144.0, 300.0)
     };
     // Placeholder ink: the state color is chosen after the hit test.
-    let title = controls::truncated(
-        ui,
-        tab.title,
-        theme::sans(12.0),
-        Color32::PLACEHOLDER,
-        width - chrome,
+    let mut job = egui::text::LayoutJob::single_section(
+        tab.title.to_owned(),
+        egui::TextFormat {
+            font_id: theme::sans(12.0),
+            color: Color32::PLACEHOLDER,
+            italics: tab.preview,
+            strikethrough: if tab.missing {
+                egui::Stroke::new(1.0_f32, p.muted_foreground)
+            } else {
+                egui::Stroke::NONE
+            },
+            ..Default::default()
+        },
     );
+    job.wrap = egui::text::TextWrapping {
+        max_width: (width - chrome).max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let title = ui.fonts(|fonts| fonts.layout_job(job));
     // Dragging reorders the strip, so a tab senses drags as well as clicks.
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, HEADER_HEIGHT), Sense::click_and_drag());
@@ -113,6 +354,23 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         };
         painter.rect_filled(rect, 0, fill);
         painter.vline(rect.right() - 0.5, rect.y_range(), p.hairline());
+        if let Some(color) = tab.color {
+            let line = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + 2.0));
+            painter.rect_filled(line, 0, color);
+        }
+        // Progress a program reports runs along the tab's bottom: red while it fails, amber
+        // while paused, a full faint bar when it gives no percent.
+        if let Some((state, percent)) = tab.progress {
+            let (color, share) = match state {
+                2 => (p.destructive, f32::from(percent.max(1)) / 100.0),
+                3 => (p.primary.gamma_multiply(0.5), 1.0),
+                4 => (p.status_warning, f32::from(percent) / 100.0),
+                _ => (p.primary, f32::from(percent) / 100.0),
+            };
+            let width = rect.width() * share;
+            let bar = Rect::from_min_size(pos2(rect.left(), rect.bottom() - 2.0), vec2(width, 2.0));
+            painter.rect_filled(bar, 0, color);
+        }
         // Orca hides the bar when the strip holds a single tab.
         if tab.active && tab.indicator {
             let bar =
@@ -135,13 +393,21 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
             Some(agent) => icons::paint_agent(painter, glyph, agent, glyph_ink),
             None => icons::paint(painter, glyph, tab.icon, glyph_ink),
         }
-        // A mark on the icon's corner: unseen output outranks work still going on.
+        // A mark on the icon's corner: a bell outranks unseen output, which outranks work
+        // still going on.
         let mark = match (tab.unseen, tab.working) {
             (true, _) => Some(p.unread),
             (_, true) => Some(p.status_warning),
             _ => None,
         };
-        if let Some(color) = mark {
+        if tab.rung {
+            let corner = Rect::from_center_size(
+                pos2(rect.left() + 27.0, rect.center().y - 6.0),
+                vec2(10.0, 10.0),
+            );
+            painter.circle_filled(corner.center(), 6.0, fill);
+            icons::paint(painter, corner, Icon::Bell, p.status_warning);
+        } else if let Some(color) = mark {
             let center = pos2(rect.left() + 26.0, rect.center().y - 6.0);
             painter.circle_filled(center, 4.5, fill);
             painter.circle_filled(center, 3.0, color);
@@ -191,10 +457,25 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
     if tab.reveal {
         response.scroll_to_me(None);
     }
-    let response = match &tab.tooltip {
-        Some(tooltip) => response.on_hover_text(tooltip),
-        None => response,
-    };
+    // Orca's tab hover card: the title, its state, then the program by its icon.
+    let response = response.on_hover_ui(|ui| {
+        ui.set_max_width(320.0);
+        ui.label(RichText::new(tab.title).strong());
+        if let Some(state) = &tab.tooltip {
+            ui.label(RichText::new(state).size(12.0).weak());
+        }
+        if let Some(program) = &tab.program {
+            ui.horizontal(|ui| {
+                let (mark, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let ink = ui.visuals().weak_text_color();
+                match tab.agent {
+                    Some(agent) => icons::paint_agent(ui.painter(), mark, agent, ink),
+                    None => icons::paint(ui.painter(), mark, tab.icon, ink),
+                }
+                ui.label(RichText::new(program).size(12.0));
+            });
+        }
+    });
     let event = if closed {
         TabEvent::Close
     } else if selected {
@@ -226,7 +507,7 @@ impl Desktop {
         let documents = self.explorer.as_ref().map_or(&[][..], |e| &e.documents);
         tabs.retain(|tab| match tab {
             Tab::File(path) => documents.iter().any(|d| &d.path == path),
-            Tab::Changes | Tab::Issues => git,
+            Tab::Changes => git,
             _ => true,
         });
         for document in documents {
@@ -303,6 +584,178 @@ impl Desktop {
         }
     }
 
+    /// Orca's Sleep: stops the workspace's terminals and closes their tabs; the rest stay.
+    pub(crate) fn sleep_workspace(&mut self, workspace: &Path) {
+        let count = self
+            .benches
+            .get(workspace)
+            .map_or(0, |tabs| tabs.list.len());
+        for index in (0..count).rev() {
+            let terminal = self
+                .benches
+                .get(workspace)
+                .is_some_and(|tabs| matches!(tabs.list.get(index), Some(Tab::Terminal(_))));
+            if terminal {
+                self.close_tab(workspace, index);
+            }
+        }
+    }
+
+    /// Orca's Switch Tab: lists the open workspace's tabs while Ctrl is held after Ctrl+Tab,
+    /// and shows the one marked when Ctrl is let go. Escape leaves the front tab as it is.
+    pub(crate) fn tab_switcher(&mut self, ctx: &egui::Context) {
+        let tabs = self
+            .workspace
+            .as_ref()
+            .and_then(|w| self.benches.get_mut(w));
+        let Some(tabs) = tabs else {
+            self.switcher = None;
+            return;
+        };
+        tabs.settle_groups();
+        tabs.seen();
+        let Some(marked) = self.switcher else {
+            return;
+        };
+        let order: Vec<usize> = if self.settings.tab_order_recent {
+            tabs.by_recency()
+        } else {
+            (0..tabs.list.len()).collect()
+        };
+        if order.len() < 2 {
+            self.switcher = None;
+            return;
+        }
+        let back = ctx.input_mut(|i| {
+            i.consume_key(
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                egui::Key::Tab,
+            )
+        });
+        let marked = (marked + if back { order.len() - 1 } else { 0 }) % order.len();
+        self.switcher = Some(marked);
+        let (held, escape) = ctx.input(|i| (i.modifiers.ctrl, i.key_pressed(egui::Key::Escape)));
+        if escape {
+            self.switcher = None;
+            return;
+        }
+        if !held {
+            tabs.focus(order[marked]);
+            self.switcher = None;
+            return;
+        }
+        let p = theme::palette(ctx);
+        let mut picked = None;
+        egui::Area::new(egui::Id::new("switch-tab"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 96.0))
+            .show(ctx, |ui| {
+                controls::dialog_frame(ctx).inner_margin(8).show(ui, |ui| {
+                    ui.set_width(360.0);
+                    ui.label(
+                        RichText::new("Switch Tab")
+                            .size(11.0)
+                            .color(p.muted_foreground),
+                    );
+                    for (row, index) in order.iter().enumerate() {
+                        let title = tabs.list[*index].title();
+                        if ui.selectable_label(row == marked, title).clicked() {
+                            picked = Some(*index);
+                        }
+                    }
+                });
+            });
+        if let Some(index) = picked {
+            tabs.focus(index);
+            self.switcher = None;
+        }
+    }
+
+    /// Closes a tab, unless it is pinned: then Orca's Close pinned tab? asks first, as long
+    /// as Don't ask again was not ticked.
+    pub(crate) fn close_or_ask(&mut self, workspace: &Path, index: usize) {
+        let pinned = self
+            .benches
+            .get(workspace)
+            .is_some_and(|tabs| index < tabs.pinned);
+        let skipped = self
+            .settings
+            .skipped_confirmations
+            .iter()
+            .any(|key| key == CLOSE_PINNED_KEY);
+        // Orca's Stop the running command? for a terminal with a program at work.
+        let busy = self
+            .benches
+            .get(workspace)
+            .and_then(|tabs| match tabs.list.get(index) {
+                Some(Tab::Terminal(split)) => split
+                    .leaves()
+                    .iter()
+                    .find(|t| t.working && !t.ended)
+                    .map(|t| t.agent().is_some()),
+                _ => None,
+            });
+        let ask_busy = !self
+            .settings
+            .skipped_confirmations
+            .iter()
+            .any(|key| key == CLOSE_BUSY_KEY);
+        if pinned && !skipped {
+            self.closing_pinned = Some(index);
+        } else if let Some(agent) = busy.filter(|_| ask_busy) {
+            self.closing_busy = Some((index, agent));
+        } else {
+            self.close_tab(workspace, index);
+        }
+    }
+
+    fn busy_close_dialog(&mut self, ctx: &egui::Context, workspace: &Path) {
+        let Some((index, agent)) = self.closing_busy else {
+            return;
+        };
+        let (title, body, action) = if agent {
+            (
+                "Stop this agent?",
+                "Its current work stops and won’t resume.",
+                "Stop agent",
+            )
+        } else {
+            ("Stop the running command?", "", "Stop and close")
+        };
+        match controls::confirm(ctx, CLOSE_BUSY_KEY, title, body, action) {
+            Some(controls::Answer::Confirm { remember }) => {
+                if remember {
+                    self.settings
+                        .skipped_confirmations
+                        .push(CLOSE_BUSY_KEY.to_owned());
+                }
+                self.closing_busy = None;
+                self.close_tab(workspace, index);
+            }
+            Some(controls::Answer::Cancel) => self.closing_busy = None,
+            None => {}
+        }
+    }
+
+    fn pinned_close_dialog(&mut self, ctx: &egui::Context, workspace: &Path) {
+        let Some(index) = self.closing_pinned else {
+            return;
+        };
+        let body = "This tab is pinned. Are you sure you want to close it?";
+        match controls::confirm(ctx, CLOSE_PINNED_KEY, "Close pinned tab?", body, "Close") {
+            Some(controls::Answer::Confirm { remember }) => {
+                if remember {
+                    let key = CLOSE_PINNED_KEY.to_owned();
+                    self.settings.skipped_confirmations.push(key);
+                }
+                self.closing_pinned = None;
+                self.close_tab(workspace, index);
+            }
+            Some(controls::Answer::Cancel) => self.closing_pinned = None,
+            None => {}
+        }
+    }
+
     /// Closes every tab `keep` does not spare. A file with unsaved edits stays open: several
     /// prompts in a row would hide which file each one is about.
     fn close_tabs(&mut self, workspace: &Path, keep: impl Fn(usize) -> bool) {
@@ -358,35 +811,154 @@ impl Desktop {
     }
 
     /// The menu behind the strip's plus button: start a session or open a workspace tool.
+    /// The + menu's row items in their order, the hidden ones left out unless asked for.
+    fn plus_items(&self, hidden_too: bool) -> Vec<PlusItem> {
+        let mut items: Vec<PlusItem> = PLUS_ITEMS
+            .iter()
+            .copied()
+            .filter(|item| item.id != "changes" || self.is_git())
+            .collect();
+        let place = |item: &PlusItem| {
+            let order = &self.settings.plus_order;
+            order
+                .iter()
+                .position(|id| id == item.id)
+                .unwrap_or(order.len())
+        };
+        items.sort_by_key(place);
+        if !hidden_too {
+            items.retain(|item| !self.settings.plus_hidden.iter().any(|id| id == item.id));
+        }
+        items
+    }
+
     fn new_tab_menu(&mut self, ui: &mut Ui, workspace: &Path) {
-        ui.set_min_width(180.0);
+        ui.set_min_width(240.0);
         let mut launch = None;
         let mut reveal = None;
-        // One session starts at a time.
-        ui.add_enabled_ui(self.session_start.is_none(), |ui| {
-            if ui.button("New Terminal").clicked() {
-                launch = Some(vec![]);
+        // Orca's search over the open tabs, files, addresses and agents.
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.plus_query)
+                .hint_text("Search open tabs, history, files, URLs, agents…")
+                .desired_width(f32::INFINITY),
+        );
+        if ui.memory(|m| m.focused().is_none()) {
+            field.request_focus();
+        }
+        let query = self.plus_query.trim().to_owned();
+        if !query.is_empty() {
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            match self.plus_search(ui, workspace, &query, enter) {
+                Some(PlusAction::Launch(argv)) => launch = Some(argv),
+                Some(PlusAction::Switch(index)) => {
+                    if let Some(tabs) = self.benches.get_mut(workspace) {
+                        tabs.focus(index);
+                    }
+                    ui.close();
+                }
+                Some(PlusAction::Open(path)) => {
+                    self.next = Some(Navigation::File(path));
+                    ui.close();
+                }
+                Some(PlusAction::Url(url)) => {
+                    if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                        self.error = Some(e.to_string());
+                    }
+                    ui.close();
+                }
+                Some(PlusAction::Create(path)) => {
+                    let parent = path.parent().map(Path::to_owned).unwrap_or_default();
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.prompt = Some(crate::sidebar::Prompt::Create {
+                        directory: parent,
+                        folder: false,
+                        name: name.into_owned(),
+                    });
+                    ui.close();
+                }
+                None => {}
             }
+            ui.separator();
+        }
+        let customizing_id = ui.id().with("plus-customize");
+        let customizing: bool = ui.data(|d| d.get_temp(customizing_id)).unwrap_or(false);
+        // Orca's row of icons, then Customize at its end.
+        let mut chosen = None;
+        ui.horizontal(|ui| {
+            for item in self.plus_items(false) {
+                let keys = item.command.and_then(|command| {
+                    shortcuts::keys(ui.ctx(), &self.settings.shortcuts, command)
+                });
+                let tip = match keys {
+                    Some(keys) => format!("{}  {keys}", item.label),
+                    None => item.label.to_owned(),
+                };
+                let enabled = item.id != "terminal" || self.session_start.is_none();
+                let button = ui.add_enabled_ui(enabled, |ui| {
+                    controls::icon_button_tip(ui, item.icon, item.label, &tip)
+                });
+                if button.inner.clicked() {
+                    chosen = Some(item.id);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if controls::small_icon_button(ui, Icon::Ellipsis, "Customize").clicked() {
+                    ui.data_mut(|d| d.insert_temp(customizing_id, !customizing));
+                }
+            });
+        });
+        if customizing {
+            self.plus_customize(ui);
+        }
+        match chosen {
+            Some("terminal") => launch = Some(vec![]),
+            Some("browser") => reveal = Some(Tab::Browser),
+            Some("chat") => reveal = Some(Tab::Chat),
+            Some("changes") => reveal = Some(Tab::Changes),
+            // The file is named first, then made and opened: a document lives in a file.
+            Some("markdown-new") => {
+                self.prompt = Some(crate::sidebar::Prompt::Create {
+                    directory: PathBuf::new(),
+                    folder: false,
+                    name: "Untitled.md".to_owned(),
+                });
+                ui.close();
+            }
+            Some("markdown-open") => {
+                ui.close();
+                self.open_markdown(workspace);
+            }
+            _ => {}
+        }
+        ui.separator();
+        // The agents, each by its mark, then where they are set up.
+        ui.add_enabled_ui(self.session_start.is_none(), |ui| {
+            let ink = ui.visuals().widgets.inactive.fg_stroke.color;
             for agent in &self.agents {
-                if ui.button(agent.id).clicked() {
-                    launch = crate::agent_argv(agent, &self.settings.agent_arguments, None).ok();
+                let mark = icons::agent_widget(agent.id, 14.0, ink)
+                    .unwrap_or_else(|| icons::widget(Icon::Terminal, 14.0, ink));
+                if ui
+                    .add(egui::Button::image_and_text(mark, agent.id))
+                    .clicked()
+                {
+                    launch = crate::agent_argv(agent, &self.settings, None).ok();
                 }
             }
         });
+        // Orca's agent launch picker.
+        if controls::menu_item(ui, Icon::Search, "Select agent…").clicked() {
+            self.open_agent_launch(workspace.to_owned());
+            ui.close();
+        }
+        if controls::menu_item(ui, Icon::Settings, "Agent settings").clicked() {
+            self.settings_pane = crate::settings::Pane::Agents;
+            self.page = Page::Settings;
+            ui.close();
+        }
         ui.separator();
-        if ui.button("Chat").clicked() {
-            reveal = Some(Tab::Chat);
-        }
-        if ui.button("New Browser Tab").clicked() {
-            reveal = Some(Tab::Browser);
-        }
-        // Tasks and the workspace board are reached from the sidebar, as in Orca.
-        if self.is_git() && ui.button("Changes").clicked() {
-            reveal = Some(Tab::Changes);
-        }
-        ui.separator();
-        if ui.button("Session history…").clicked() {
-            reveal = Some(Tab::NewSession);
+        if controls::menu_item(ui, Icon::History, "Session history…").clicked() {
+            self.history_open = true;
+            ui.close();
         }
         if let Some(argv) = launch {
             self.start_session(ui.ctx(), workspace.to_owned(), argv, None);
@@ -401,6 +973,269 @@ impl Desktop {
         }
     }
 
+    /// Orca's Open Markdown...: a Markdown file of the workspace, picked from disk.
+    fn open_markdown(&mut self, workspace: &Path) {
+        if cfg!(test) {
+            return;
+        }
+        let picked = rfd::FileDialog::new()
+            .set_directory(workspace)
+            .add_filter("Markdown", &["md", "markdown"])
+            .pick_file();
+        let Some(picked) = picked else {
+            return;
+        };
+        // The editor opens files of the workspace, by their place in it.
+        let inside = workspace.canonicalize().ok().and_then(|root| {
+            Some(
+                picked
+                    .canonicalize()
+                    .ok()?
+                    .strip_prefix(root)
+                    .ok()?
+                    .to_owned(),
+            )
+        });
+        match inside {
+            Some(path) => self.next = Some(Navigation::File(path)),
+            None => self.error = Some("Choose a Markdown file inside this workspace.".to_owned()),
+        }
+    }
+
+    /// The + menu search's rows for `query`, best first; Enter takes the first.
+    fn plus_search(
+        &mut self,
+        ui: &mut Ui,
+        workspace: &Path,
+        query: &str,
+        enter: bool,
+    ) -> Option<PlusAction> {
+        if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(workspace) {
+            self.plus_files = Some(crate::search::FileList::start(
+                ui.ctx(),
+                workspace.to_owned(),
+            ));
+        }
+        let files = self.plus_files.as_mut()?;
+        files.poll();
+        let wanted = query.to_lowercase();
+        let mut rows: Vec<(String, &str, PlusAction)> = vec![];
+        for agent in &self.agents {
+            if agent.id.contains(&wanted)
+                && let Ok(argv) = crate::agent_argv(agent, &self.settings, None)
+            {
+                rows.push((
+                    agent.id.to_owned(),
+                    "Launch agent",
+                    PlusAction::Launch(argv),
+                ));
+            }
+        }
+        if let Some(tabs) = self.benches.get(workspace) {
+            let open = tabs.list.iter().enumerate();
+            let matching = open.filter(|(_, tab)| tab.title().to_lowercase().contains(&wanted));
+            for (index, tab) in matching.take(3) {
+                rows.push((tab.title(), "Switch to tab", PlusAction::Switch(index)));
+            }
+        }
+        for path in crate::search::matches(&files.files, query, 5) {
+            rows.push((
+                path.display().to_string(),
+                "Open file",
+                PlusAction::Open(path),
+            ));
+        }
+        // An address opens in the browser tab; other words are searched for there.
+        let spaced = query.contains(char::is_whitespace);
+        let address = query.contains("://")
+            || query.starts_with("www.")
+            || query.starts_with("localhost")
+            || (!spaced
+                && query.contains('.')
+                && !Path::new(query)
+                    .extension()
+                    .is_some_and(|e| files.files.iter().any(|f| f.extension() == Some(e))));
+        if address {
+            rows.push((
+                query.to_owned(),
+                "Open URL",
+                PlusAction::Url(query.to_owned()),
+            ));
+        } else {
+            let url = format!(
+                "https://www.google.com/search?q={}",
+                query.replace(' ', "+")
+            );
+            rows.push((
+                format!("Search Google for “{query}”"),
+                "Open page",
+                PlusAction::Url(url),
+            ));
+        }
+        // A file name that is not there yet can be made.
+        let named = Path::new(query);
+        if !spaced && named.extension().is_some() && !workspace.join(named).exists() {
+            let label = format!("Create file {query}");
+            rows.push((label, "Create file", PlusAction::Create(named.to_owned())));
+        }
+        let mut chosen = None;
+        for (index, (title, detail, action)) in rows.into_iter().enumerate() {
+            let row = ui.add(egui::Button::new(title).shortcut_text(detail));
+            if row.clicked() || (enter && index == 0) {
+                chosen = Some(action);
+            }
+        }
+        chosen
+    }
+
+    /// The quick commands for the open project: the global ones and its own.
+    fn quick_commands_here(&self) -> Vec<crate::state::QuickCommand> {
+        let project = self.project.as_ref().map(|p| p.path.to_string_lossy());
+        let here = |c: &&crate::state::QuickCommand| {
+            c.project
+                .as_deref()
+                .is_none_or(|path| Some(path) == project.as_deref())
+        };
+        self.settings
+            .quick_commands
+            .iter()
+            .filter(here)
+            .cloned()
+            .collect()
+    }
+
+    /// Orca's Command button beside the + menu: the quick commands, each to run, copy, edit
+    /// or delete, and Add command.
+    fn quick_commands_menu(&mut self, ui: &mut Ui, workspace: &Path) {
+        ui.set_min_width(260.0);
+        let commands = self.quick_commands_here();
+        if commands.is_empty() {
+            ui.label(RichText::new("No quick commands").size(12.5).weak());
+        }
+        let terminal = self.benches.get(workspace).is_some_and(|tabs| {
+            matches!(tabs.front(), Some(Tab::Terminal(split)) if split.leaves().iter().any(|t| !t.ended))
+        });
+        let (mut run, mut edit, mut remove) = (None, None, None);
+        for command in &commands {
+            ui.horizontal(|ui| {
+                let at = self
+                    .settings
+                    .quick_commands
+                    .iter()
+                    .position(|c| c == command);
+                ui.add_enabled_ui(terminal, |ui| {
+                    if controls::small_icon_button(ui, Icon::Play, "Run").clicked() {
+                        run = Some(command.clone());
+                    }
+                });
+                ui.label(command.name()).on_hover_text(&command.text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if controls::small_icon_button(ui, Icon::Trash2, "Delete").clicked() {
+                        remove = at;
+                    }
+                    if controls::small_icon_button(ui, Icon::Pencil, "Edit").clicked() {
+                        edit = at;
+                    }
+                    let copy = format!("Copy {}", command.name());
+                    if controls::small_icon_button(ui, Icon::Copy, &copy).clicked() {
+                        crate::toast::copy(ui.ctx(), command.text.clone(), "command");
+                    }
+                });
+            });
+        }
+        ui.separator();
+        if controls::menu_item(ui, Icon::Plus, "Add command").clicked() {
+            self.quick_edit = Some((None, crate::state::QuickCommand::default()));
+            ui.close();
+        }
+        if let Some(command) = run
+            && let Some(Tab::Terminal(split)) = self.benches.get_mut(workspace).and_then(|tabs| {
+                let front = tabs.front;
+                tabs.list.get_mut(front)
+            })
+        {
+            split
+                .focused_mut()
+                .quick(&command.text, command.append_enter);
+            ui.close();
+        }
+        if let Some(at) = edit {
+            self.quick_edit = Some((Some(at), self.settings.quick_commands[at].clone()));
+            ui.close();
+        }
+        if let Some(at) = remove {
+            self.settings.quick_commands.remove(at);
+        }
+    }
+
+    /// Orca's Customize for the + menu: what the row shows, in what order, and what it hides.
+    fn plus_customize(&mut self, ui: &mut Ui) {
+        let items = self.plus_items(true);
+        let hidden = |id: &str| self.settings.plus_hidden.iter().any(|h| h == id);
+        let (shown, kept_back): (Vec<PlusItem>, Vec<PlusItem>) =
+            items.iter().partition(|item| !hidden(item.id));
+        let mut order: Vec<&'static str> = items.iter().map(|item| item.id).collect();
+        let (mut hide, mut show, mut swap) = (None, None, None);
+        ui.label(RichText::new("In the + menu").size(11.0).weak());
+        for (at, item) in shown.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add(icons::widget(item.icon, 14.0, ui.visuals().text_color()));
+                ui.label(item.label);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Hide").clicked() {
+                        hide = Some(item.id);
+                    }
+                    if at + 1 < shown.len()
+                        && controls::small_icon_button(ui, Icon::ArrowDown, "Down").clicked()
+                    {
+                        swap = Some((item.id, shown[at + 1].id));
+                    }
+                    if at > 0 && controls::small_icon_button(ui, Icon::ArrowUp, "Up").clicked() {
+                        swap = Some((item.id, shown[at - 1].id));
+                    }
+                });
+            });
+        }
+        ui.label(RichText::new("Hidden").size(11.0).weak());
+        if kept_back.is_empty() {
+            ui.label(
+                RichText::new("Drag items here to hide them")
+                    .size(11.5)
+                    .weak(),
+            );
+        }
+        for item in &kept_back {
+            ui.horizontal(|ui| {
+                ui.label(item.label);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Show").clicked() {
+                        show = Some(item.id);
+                    }
+                });
+            });
+        }
+        if ui.button("Reset Order").clicked() {
+            self.settings.plus_order.clear();
+            self.settings.plus_hidden.clear();
+        }
+        if let Some((a, b)) = swap
+            && let (Some(x), Some(y)) = (
+                order.iter().position(|id| *id == a),
+                order.iter().position(|id| *id == b),
+            )
+        {
+            order.swap(x, y);
+            self.settings.plus_order = order.iter().map(|id| (*id).to_owned()).collect();
+        }
+        if let Some(id) = hide {
+            self.settings.plus_hidden.push(id.to_owned());
+        }
+        if let Some(id) = show {
+            self.settings.plus_hidden.retain(|h| h != id);
+        }
+        ui.separator();
+    }
+
     pub(crate) fn workbench(&mut self, ctx: &egui::Context) {
         let p = theme::palette(ctx);
         self.finish_session_start();
@@ -413,54 +1248,282 @@ impl Desktop {
             tabs.reveal(Tab::Browser);
         }
         self.settle_tabs();
+        // A page other than the workbench fills the column without the tab strip.
+        if self.page != Page::Workbench {
+            if self.page != Page::Settings {
+                egui::TopBottomPanel::top("page-header")
+                    .frame(controls::surface(p.background))
+                    .exact_height(HEADER_HEIGHT)
+                    .show(ctx, |ui| self.page_header(ui));
+            }
+            egui::CentralPanel::default()
+                .frame(controls::surface(p.background))
+                .show(ctx, |ui| {
+                    self.guarded(ui, "page", |app, ui| {
+                        match (app.page, app.workspace.clone()) {
+                            (Page::Settings, _) => app.settings_page(ui),
+                            (Page::Tasks, Some(path)) => app.tasks_page(ui, path),
+                            (Page::Automations, Some(path)) => app.automations_page(ui, &path),
+                            (Page::Skills, _) => app.skills_page(ui),
+                            (Page::Artifacts, Some(path)) => app.artifacts_page(ui, &path),
+                            _ => controls::empty_state(ui, "Open a workspace first."),
+                        }
+                    })
+                });
+            return;
+        }
         egui::TopBottomPanel::top("tab-strip")
             .frame(controls::surface(p.card))
             .exact_height(HEADER_HEIGHT)
             .show(ctx, |ui| self.tab_strip(ui));
-        if self.form.is_none()
-            && let Some(error) = self.error.clone()
-        {
-            egui::TopBottomPanel::bottom("error")
-                .frame(
-                    Frame::new()
-                        .fill(theme::mix(p.destructive, 0.1, p.card))
-                        .inner_margin(Margin::symmetric(12, 6)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        if controls::small_icon_button(ui, Icon::Close, "Dismiss").clicked() {
-                            self.error = None;
-                        }
-                        ui.add(
-                            Label::new(RichText::new(error).size(13.0).color(p.destructive)).wrap(),
-                        );
-                    });
-                });
-        }
         let fill = match self.front_tab() {
             Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
             _ => p.background,
         };
         egui::CentralPanel::default()
             .frame(controls::surface(fill))
-            .show(ctx, |ui| self.contents(ui));
+            .show(ctx, |ui| {
+                self.guarded(ui, "workbench", |app, ui| app.contents(ui))
+            });
+    }
+
+    /// Orca's Tasks page for the open workspace's repository.
+    fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
+        // What was read for another workspace is not this one's.
+        if self.issues.as_ref().is_none_or(|pane| pane.path != path) {
+            self.issues = Some(crate::issues::Issues::open(&path, ui.ctx()));
+        }
+        let pane = self.issues.as_mut().unwrap();
+        let (start, page) = pane.show(ui, &mut self.markdown);
+        if let Some(url) = page
+            && let Err(e) = self.browser.open(&url, ui.ctx())
+        {
+            self.error = Some(e.to_string());
+        }
+        if let Some(start) = start {
+            self.open_worktree_form();
+            // The form opens only when a worktree can be created now.
+            if let Some(Form::Worktree {
+                branch,
+                agent,
+                prompt,
+                full_access,
+                from_issue,
+                ..
+            }) = &mut self.form
+            {
+                *branch = start.branch;
+                *prompt = start.prompt;
+                // The issue's author wrote the prompt: Full access waits for a choice.
+                (*full_access, *from_issue) = (false, true);
+                let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
+                *agent = prompted.map(|a| a.id);
+            }
+        }
+    }
+
+    /// Draws `draw` so that a panic in it costs only this part of the window: Orca's
+    /// "This part of Orca hit an error." with Retry, until Retry draws it again.
+    fn guarded(&mut self, ui: &mut Ui, part: &'static str, draw: impl FnOnce(&mut Self, &mut Ui)) {
+        if let Some(message) = self.broken_parts.get(part).cloned() {
+            let p = theme::palette(ui.ctx());
+            ui.add_space((ui.available_height() * 0.3).max(24.0));
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("This part of Ruca hit an error.").size(15.0));
+                ui.label(
+                    RichText::new(
+                        "The rest of the app is still running. Retry this surface or switch away and come back.",
+                    )
+                    .size(13.0)
+                    .color(p.muted_foreground),
+                );
+                ui.label(RichText::new(&message).size(12.0).color(p.muted_foreground).monospace());
+                ui.add_space(8.0);
+                if controls::primary_button(ui, true, "Retry").clicked() {
+                    self.broken_parts.remove(part);
+                }
+            });
+            return;
+        }
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(self, ui)));
+        if let Err(panic) = drawn {
+            let message = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_else(|| "It stopped unexpectedly.".to_owned());
+            self.broken_parts.insert(part, message);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Orca's landing, where no workspace is open: the mark, the next step, and a warning when
+    /// Git is missing.
+    fn landing(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        let runs = |program: &str| {
+            std::process::Command::new(program)
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        };
+        let git = *self.git_present.get_or_insert_with(|| runs("git"));
+        let gh = *self.gh_present.get_or_insert_with(|| runs("gh"));
+        ui.add_space((ui.available_height() * 0.28).max(24.0));
+        ui.vertical_centered(|ui| {
+            ui.add(
+                egui::Image::new(egui::include_image!("../assets/ruca.png"))
+                    .fit_to_exact_size(egui::vec2(64.0, 64.0))
+                    .corner_radius(14),
+            );
+            ui.label(
+                RichText::new("RUCA")
+                    .size(12.0)
+                    .extra_letter_spacing(4.0)
+                    .color(p.muted_foreground),
+            );
+            ui.add_space(16.0);
+            if self.projects.is_empty() {
+                ui.label(RichText::new("Add a project to get started.").size(14.0));
+                ui.add_space(8.0);
+                if controls::primary_button(ui, true, "Add project").clicked() {
+                    self.open_project_form();
+                }
+            } else if self.is_git() {
+                if controls::primary_button(ui, self.creation.is_none(), "Create worktree")
+                    .clicked()
+                {
+                    self.open_worktree_form();
+                }
+            } else {
+                ui.label(RichText::new("Choose a workspace in the sidebar.").weak());
+            }
+            if !git && !self.git_warning_dismissed {
+                self.git_warning_dismissed = missing_tool(
+                    ui,
+                    "Git is not installed",
+                    "Worktrees, changes and branches need Git on the PATH.",
+                    "Install Git",
+                    "https://git-scm.com/downloads",
+                );
+            }
+            if !gh && !self.gh_warning_dismissed {
+                self.gh_warning_dismissed = missing_tool(
+                    ui,
+                    "GitHub CLI is not installed",
+                    "Ruca uses the GitHub CLI (gh) to show pull requests, issues, and checks.",
+                    "Install GitHub CLI",
+                    "https://cli.github.com",
+                );
+            }
+        });
+    }
+
+    /// Orca's page header: the page's name, and Close · Esc back to the workspaces.
+    fn page_header(&mut self, ui: &mut Ui) {
+        let p = theme::palette(ui.ctx());
+        controls::window_drag(ui);
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            ui.max_rect().bottom() - 0.5,
+            p.hairline(),
+        );
+        let title = match self.page {
+            Page::Tasks => "Tasks",
+            Page::Automations => "Automations",
+            Page::Skills => "Skills",
+            Page::Artifacts => "Artifacts",
+            _ => "",
+        };
+        // Escape leaves the page unless a field or a menu is taking the keys.
+        let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+        let escape = free && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        ui.horizontal_centered(|ui| {
+            // The window buttons reach over the start of the bar when the list is hidden.
+            let list = self.sidebar_open && !self.settings.app_rail;
+            let rail = if self.settings.app_rail {
+                crate::rail::WIDTH
+            } else {
+                0.0
+            };
+            let room = if list {
+                0.0
+            } else {
+                (theme::TRAFFIC_LIGHTS - rail).max(0.0)
+            };
+            ui.add_space(room + 12.0);
+            ui.label(RichText::new(title).size(13.0).color(p.foreground).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                let close = ui
+                    .add(egui::Button::new(RichText::new("Close · Esc").size(12.0)).frame(false))
+                    .on_hover_text("Back to the workspaces");
+                if close.clicked() || escape {
+                    self.page = Page::Workbench;
+                }
+            });
+        });
     }
 
     fn tab_strip(&mut self, ui: &mut Ui) {
         controls::window_drag(ui);
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Orca's Collapse pane, while a pane of the front tab takes the whole tab.
+            let expanded = self
+                .workspace
+                .as_ref()
+                .and_then(|w| self.benches.get_mut(w));
+            if let Some(Tab::Terminal(split)) = expanded.and_then(|tabs| {
+                let front = tabs.front;
+                tabs.list.get_mut(front)
+            }) && split.leaves().iter().any(|t| t.expanded)
+            {
+                ui.add_space(6.0);
+                let tip = shortcuts::tip(
+                    ui.ctx(),
+                    &self.settings.shortcuts,
+                    "Collapse pane",
+                    Command::ExpandPane,
+                );
+                if controls::icon_button_tip(ui, Icon::Minimize2, "Collapse pane", &tip).clicked() {
+                    for pane in split.leaves_mut() {
+                        pane.expanded = false;
+                    }
+                }
+            }
             if !self.right_sidebar_open && self.workspace.is_some() {
                 ui.add_space(6.0);
-                if controls::icon_button(ui, Icon::PanelRight, "Toggle right sidebar").clicked() {
+                let tip = shortcuts::tip(
+                    ui.ctx(),
+                    &self.settings.shortcuts,
+                    "Toggle right sidebar",
+                    Command::ToggleRightSidebar,
+                );
+                if controls::icon_button_tip(ui, Icon::PanelRight, "Toggle right sidebar", &tip)
+                    .clicked()
+                {
                     self.right_sidebar_open = true;
                 }
                 ui.add_space(6.0);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if !self.sidebar_open {
-                    ui.add_space(theme::TRAFFIC_LIGHTS + 8.0);
-                    if controls::icon_button(ui, Icon::PanelLeft, "Toggle sidebar").clicked() {
+                    let rail = if self.settings.app_rail {
+                        crate::rail::WIDTH
+                    } else {
+                        0.0
+                    };
+                    ui.add_space((theme::TRAFFIC_LIGHTS - rail).max(0.0) + 8.0);
+                    let tip = shortcuts::tip(
+                        ui.ctx(),
+                        &self.settings.shortcuts,
+                        "Toggle sidebar",
+                        Command::ToggleSidebar,
+                    );
+                    if controls::icon_button_tip(ui, Icon::PanelLeft, "Toggle sidebar", &tip)
+                        .clicked()
+                    {
                         self.sidebar_open = true;
                     }
                     ui.add_space(8.0);
@@ -472,7 +1535,7 @@ impl Desktop {
                 if self.workspace.is_none() {
                     return;
                 }
-                egui::ScrollArea::horizontal()
+                let strip = egui::ScrollArea::horizontal()
                     .id_salt("tabs")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
@@ -480,14 +1543,30 @@ impl Desktop {
                         ui.allocate_ui_with_layout(
                             vec2(ui.available_width(), HEADER_HEIGHT),
                             Layout::left_to_right(Align::Min),
-                            |ui| self.tab_buttons(ui),
+                            |ui| self.tab_buttons(ui, false),
                         );
                     });
+                // A pane dropped on the strip gets a tab of its own.
+                let area = strip.inner_rect;
+                let drop = ui.interact(area, ui.id().with("pane-drop"), Sense::hover());
+                if drop.dnd_hover_payload::<Uuid>().is_some() {
+                    let p = theme::palette(ui.ctx());
+                    ui.painter()
+                        .rect_stroke(area, 0, (2.0, p.primary), egui::StrokeKind::Inside);
+                }
+                if let Some(pane) = drop.dnd_release_payload::<Uuid>()
+                    && let Some(workspace) = self.workspace.clone()
+                {
+                    self.detach_pane(&workspace, *pane);
+                }
+                strip_overflow(ui, strip);
             });
         });
     }
 
-    fn tab_buttons(&mut self, ui: &mut Ui) {
+    /// The tabs of one group: the first, whose strip is the title bar's, or the second, whose
+    /// strip heads its half of a split workbench.
+    fn tab_buttons(&mut self, ui: &mut Ui, second: bool) {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
@@ -510,27 +1589,34 @@ impl Desktop {
         let mut beside: Option<Option<usize>> = None;
         // A tab to move one place, and a terminal tab to name.
         let (mut moved, mut rename) = (None, None);
+        // A terminal tab to split, down or not; a tab's new color, by who it is.
+        let mut split_tab: Option<(usize, bool)> = None;
+        let mut keep_preview = false;
+        let mut renaming_file: Option<(PathBuf, String)> = None;
+        let mut markdown_preview: Option<(usize, PathBuf)> = None;
+        let mut recolor: Option<(String, Option<String>)> = None;
+        // A tab to move into or out of the second group: where, by down and before.
+        let mut to_group: Option<(usize, bool, bool, bool)> = None;
+        let mut close_group = false;
+        let fronts = tabs.group_fronts();
+        // The places of the tabs this strip shows, in its order.
+        let mut visible = vec![];
         for (i, tab) in tabs.list.iter().enumerate() {
-            let (icon, title, close_hint) = match tab {
-                Tab::Terminal(split) => (
-                    Icon::Terminal,
-                    split.title(),
-                    "Close tab and stop its sessions",
-                ),
-                Tab::NewSession => (Icon::Plus, "New session".to_owned(), "Close tab"),
-                Tab::Chat => (Icon::Chat, "Chat".to_owned(), "Close tab"),
-                Tab::Browser => (Icon::Globe, "Browser".to_owned(), "Close tab"),
-                Tab::Changes => (Icon::Diff, "Changes".to_owned(), "Close tab"),
-                Tab::Issues => (Icon::List, "Tasks".to_owned(), "Close tab"),
-                Tab::Board => (Icon::Kanban, "Board".to_owned(), "Close tab"),
-                Tab::Automations => (Icon::Automations, "Automations".to_owned(), "Close tab"),
-                Tab::Settings => (Icon::Settings, "Settings".to_owned(), "Close tab"),
+            if tabs.in_group(i) != second {
+                continue;
+            }
+            visible.push(i);
+            let title = tab.title();
+            let (icon, close_hint) = match tab {
+                Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
+                Tab::NewSession => (Icon::Plus, "Close tab"),
+                Tab::Chat | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
+                Tab::Browser => (Icon::Globe, "Close tab"),
+                Tab::Changes => (Icon::Diff, "Close tab"),
+                Tab::Graph => (Icon::GitBranch, "Close tab"),
+                Tab::Conflicts => (Icon::Diff, "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
-                    Icon::File,
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned(),
+                    crate::file_icons::for_path(&path.to_string_lossy()),
                     "Close tab",
                 ),
             };
@@ -549,9 +1635,15 @@ impl Desktop {
                 ),
                 _ => (false, false),
             };
-            let state = match (unseen, working) {
-                (true, _) => Some("New output".to_owned()),
-                (_, true) => Some("At work".to_owned()),
+            let rung = match tab {
+                Tab::Terminal(split) => split.leaves().iter().any(|terminal| terminal.rung),
+                _ => false,
+            };
+            // Orca's words for an agent's state.
+            let state = match (rung, unseen, working) {
+                (true, ..) => Some("Needs attention".to_owned()),
+                (_, true, _) => Some("Done".to_owned()),
+                (.., true) => Some("Working".to_owned()),
                 _ => None,
             };
             let (event, response) = tab_button(
@@ -562,11 +1654,33 @@ impl Desktop {
                     terminal: matches!(tab, Tab::Terminal(_)),
                     indicator: tabs.list.len() > 1,
                     pinned: i < tabs.pinned,
+                    color: tabs.colors.get(&tab.key()).and_then(|hex| parse_hex(hex)),
+                    preview: file.is_some() && tabs.preview.as_ref() == file,
+                    progress: match tab {
+                        Tab::Terminal(split) => split
+                            .leaves()
+                            .iter()
+                            .find_map(|terminal| terminal.progress()),
+                        _ => None,
+                    },
+                    missing: file.is_some_and(|path| !workspace.join(path).exists()),
                     title: &title,
-                    tooltip: file.map(|path| path.display().to_string()).or(state),
+                    tooltip: state,
+                    program: match tab {
+                        Tab::Terminal(split) => {
+                            let panes = split.leaves();
+                            let pane = panes.iter().find(|t| t.focused).or(panes.first());
+                            pane.map(|t| t.title.clone())
+                        }
+                        _ => file.map(|path| path.display().to_string()),
+                    },
                     working,
                     unseen,
-                    active: i == tabs.front || tabs.beside() == Some(i),
+                    rung,
+                    active: match fronts {
+                        Some((first, other)) => i == first || i == other,
+                        None => i == tabs.front || tabs.beside() == Some(i),
+                    },
                     close: Some(close_hint),
                     dirty: file.is_some_and(|path| {
                         self.explorer.as_ref().is_some_and(|e| {
@@ -581,12 +1695,151 @@ impl Desktop {
                 TabEvent::Close => close = Some(i),
                 TabEvent::None => {}
             }
+            // Orca's double-click: a preview tab stays; a terminal tab takes a new title.
+            if response.double_clicked() {
+                if file.is_some() && tabs.preview.as_ref() == file {
+                    keep_preview = true;
+                } else if matches!(tab, Tab::Terminal(_)) {
+                    rename = Some(i);
+                }
+            }
             rects.push(response.rect);
             if response.dragged() || response.drag_stopped() {
                 dragged = Some(i);
                 dropped = response.drag_stopped();
             }
             response.context_menu(|ui| {
+                let ctx = ui.ctx().clone();
+                let keys = |command| {
+                    shortcuts::keys(&ctx, &self.settings.shortcuts, command).unwrap_or_default()
+                };
+                // Orca's order: the split, pin, close, the title, then this app's own moves.
+                if matches!(tab, Tab::Terminal(_)) {
+                    ui.label(RichText::new("Split terminal").size(11.0).weak());
+                    for (label, command, down) in [
+                        ("Split terminal right", Command::SplitRight, false),
+                        ("Split terminal down", Command::SplitDown, true),
+                    ] {
+                        let item = egui::Button::new(label).shortcut_text(keys(command));
+                        if ui.add(item).clicked() {
+                            split_tab = Some((i, down));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                }
+                // Orca's Move Tab to Split: the tab to the other half of a split workbench.
+                ui.menu_button("Move Tab to Split", |ui| {
+                    for (label, down, before) in [
+                        ("Right", false, false),
+                        ("Left", false, true),
+                        ("Down", true, false),
+                        ("Up", true, true),
+                    ] {
+                        if ui.button(label).clicked() {
+                            to_group = Some((i, !second, down, before));
+                            ui.close();
+                        }
+                    }
+                });
+                if tabs.group.is_some() && ui.button("Close split pane").clicked() {
+                    close_group = true;
+                    ui.close();
+                }
+                ui.separator();
+                let pinned = i < tabs.pinned;
+                if ui
+                    .button(if pinned { "Unpin Tab" } else { "Pin Tab" })
+                    .clicked()
+                {
+                    pin = Some((i, !pinned));
+                    ui.close();
+                }
+                ui.separator();
+                if ui
+                    .add(egui::Button::new("Close").shortcut_text(keys(Command::CloseTab)))
+                    .clicked()
+                {
+                    close = Some(i);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(count > 1, egui::Button::new("Close Others"))
+                    .clicked()
+                {
+                    // Pinned tabs stay through the bulk closes, as in Orca.
+                    let pins = tabs.pinned;
+                    spare = Some(Box::new(move |other| other == i || other < pins));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new("Close to the Right"))
+                    .clicked()
+                {
+                    let pins = tabs.pinned;
+                    spare = Some(Box::new(move |other| other <= i || other < pins));
+                    ui.close();
+                }
+                // Orca's editor tab items: all editor tabs, then the file's own.
+                if let Some(path) = file {
+                    if ui.button("Close All Editor Tabs").clicked() {
+                        let pins = tabs.pinned;
+                        let editors: Vec<bool> = tabs
+                            .list
+                            .iter()
+                            .map(|t| matches!(t, Tab::File(_) | Tab::Image(_)))
+                            .collect();
+                        spare = Some(Box::new(move |other| !editors[other] || other < pins));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Rename").clicked() {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        renaming_file = Some((path.clone(), name.into_owned()));
+                        ui.close();
+                    }
+                    let markdown = path.extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
+                    });
+                    if markdown && ui.button("Open Markdown Preview").clicked() {
+                        markdown_preview = Some((i, path.clone()));
+                        ui.close();
+                    }
+                    crate::sidebar::location_menu(ui, &workspace.join(path));
+                    if ui.button("Copy Relative Path").clicked() {
+                        crate::toast::copy(ui.ctx(), path.display().to_string(), "relative path");
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                // `tab.rename`: a terminal tab goes by its first pane.
+                if matches!(tab, Tab::Terminal(_))
+                    && ui
+                        .add(
+                            egui::Button::new("Change Title")
+                                .shortcut_text(keys(Command::RenameTab)),
+                        )
+                        .clicked()
+                {
+                    rename = Some(i);
+                    ui.close();
+                }
+                // Orca's Copy Tab ID: a terminal tab's is its first session's.
+                let id = match tab {
+                    Tab::Terminal(split) => split.leaves().first().map(|t| t.id().to_string()),
+                    _ => None,
+                };
+                if ui
+                    .add_enabled(id.is_some(), egui::Button::new("Copy Tab ID"))
+                    .clicked()
+                {
+                    if let Some(id) = id {
+                        ui.ctx().copy_text(id);
+                        crate::toast::info(ui.ctx(), "Tab ID copied");
+                    }
+                    ui.close();
+                }
+                ui.separator();
                 if tabs.beside() == Some(i) {
                     if ui.button("Stop Showing Beside").clicked() {
                         beside = Some(None);
@@ -614,74 +1867,115 @@ impl Desktop {
                     moved = Some((i, i + 1));
                     ui.close();
                 }
-                // `tab.rename`: a terminal tab goes by its first pane.
-                if matches!(tab, Tab::Terminal(_)) && ui.button("Change Title").clicked() {
-                    rename = Some(i);
-                    ui.close();
-                }
-                let pinned = i < tabs.pinned;
-                if ui
-                    .button(if pinned { "Unpin Tab" } else { "Pin Tab" })
-                    .clicked()
-                {
-                    pin = Some((i, !pinned));
-                    ui.close();
-                }
+                // Orca's Tab Color swatches: none, then its nine colors.
                 ui.separator();
-                if ui.button("Close").clicked() {
-                    close = Some(i);
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(count > 1, egui::Button::new("Close Others"))
-                    .clicked()
-                {
-                    // Pinned tabs stay through the bulk closes, as in Orca.
-                    let pins = tabs.pinned;
-                    spare = Some(Box::new(move |other| other == i || other < pins));
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Close to the Right"))
-                    .clicked()
-                {
-                    let pins = tabs.pinned;
-                    spare = Some(Box::new(move |other| other <= i || other < pins));
-                    ui.close();
-                }
+                ui.label(RichText::new("Tab Color").size(11.0).weak());
+                ui.horizontal(|ui| {
+                    let current = tabs.colors.get(&tab.key()).cloned();
+                    for (name, hex) in TAB_COLORS {
+                        let (dot, hit) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                        let hit = hit.on_hover_text(name);
+                        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+                        let chosen = current.as_deref() == hex;
+                        match hex.and_then(parse_hex) {
+                            Some(color) => {
+                                ui.painter().circle_filled(dot.center(), 7.0, color);
+                            }
+                            None => {
+                                let ink = ui.visuals().weak_text_color();
+                                ui.painter().circle_stroke(dot.center(), 6.5, (1.0, ink));
+                                ui.painter().line_segment(
+                                    [
+                                        dot.left_bottom() + vec2(4.0, -4.0),
+                                        dot.right_top() + vec2(-4.0, 4.0),
+                                    ],
+                                    (1.0, ink),
+                                );
+                            }
+                        }
+                        if chosen {
+                            let ring = ui.visuals().strong_text_color();
+                            ui.painter().circle_stroke(dot.center(), 8.5, (1.0, ring));
+                        }
+                        if hit.clicked() {
+                            recolor = Some((tab.key(), hex.map(str::to_owned)));
+                            ui.close();
+                        }
+                    }
+                });
             });
         }
         // A dragged tab lands where the pointer is; a line shows the place while it moves.
+        // Places in this strip, then the tabs at them.
         let target = dragged.and_then(|from| {
             let pointer = ui.ctx().pointer_latest_pos()?;
-            let to = rects
+            // Below the strip the tab is over the work area, where it splits instead.
+            let band = rects.first()?.y_range();
+            if !band.contains(pointer.y) {
+                return None;
+            }
+            let from_at = visible.iter().position(|i| *i == from)?;
+            let to_at = rects
                 .iter()
-                .position(|rect| pointer.x < rect.right())
-                .unwrap_or(count - 1);
-            (to != from).then_some((from, to))
+                .position(|rect: &Rect| pointer.x < rect.right())
+                .unwrap_or(rects.len().saturating_sub(1));
+            (to_at != from_at).then_some((from_at, to_at))
         });
-        if let Some((from, to)) = target
+        if let Some((from_at, to_at)) = target
             && !dropped
         {
-            let x = if to < from {
-                rects[to].left()
+            let x = if to_at < from_at {
+                rects[to_at].left()
             } else {
-                rects[to].right()
+                rects[to_at].right()
             };
             ui.painter()
-                .vline(x, rects[to].y_range(), (2.0, p.foreground));
+                .vline(x, rects[to_at].y_range(), (2.0, p.foreground));
         }
+        let target = target.map(|(from_at, to_at)| (visible[from_at], visible[to_at]));
 
-        let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
-        let mut button = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-        );
-        let new_tab = controls::icon_button(&mut button, Icon::Plus, "New tab");
-        egui::Popup::menu(&new_tab).show(|ui| self.new_tab_menu(ui, &workspace));
+        // The + menu and the Command button belong to the first strip.
+        if !second {
+            let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
+            let mut button = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            let new_tab = controls::icon_button(&mut button, Icon::Plus, "New tab");
+            // Customize works inside the menu; its other items close it themselves.
+            let menu = egui::Popup::menu(&new_tab)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.new_tab_menu(ui, &workspace));
+            if menu.is_none() {
+                self.plus_query.clear();
+            }
+            // Orca's Command button: the quick commands, run in the front terminal.
+            let (rect, _) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::hover());
+            let mut button = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            let commands = controls::icon_button(&mut button, Icon::Play, "Command");
+            egui::Popup::menu(&commands)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| self.quick_commands_menu(ui, &workspace));
+        }
         self.revealed = Some(shown);
 
+        // The work area learns of a tab dragged out of the strip, to split there.
+        if let Some(index) = dragged {
+            self.tab_dragging = Some((index, dropped));
+        }
+        if let Some((index, into_second, down, before)) = to_group
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            tabs.move_to_group(index, into_second, down, before);
+        }
+        if close_group && let Some(tabs) = self.benches.get_mut(&workspace) {
+            tabs.group = None;
+        }
         if let Some(index) = select
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
@@ -709,9 +2003,42 @@ impl Desktop {
                 None => tabs.side = None,
             }
         }
-        if let Some(index) = close {
-            self.close_tab(&workspace, index);
+        if keep_preview && let Some(tabs) = self.benches.get_mut(&workspace) {
+            tabs.preview = None;
         }
+        if let Some((path, name)) = renaming_file {
+            self.prompt = Some(crate::sidebar::Prompt::Rename { path, name });
+        }
+        if let Some((index, path)) = markdown_preview {
+            if let Some(tabs) = self.benches.get_mut(&workspace) {
+                tabs.focus(index);
+            }
+            self.previews.insert(path);
+        }
+        if let Some((key, color)) = recolor
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            match color {
+                Some(color) => tabs.colors.insert(key, color),
+                None => tabs.colors.remove(&key),
+            };
+        }
+        if let Some((index, down)) = split_tab
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            tabs.focus(index);
+            let command = if down {
+                Command::SplitDown
+            } else {
+                Command::SplitRight
+            };
+            self.run_command(ui.ctx(), command);
+        }
+        if let Some(index) = close {
+            self.close_or_ask(&workspace, index);
+        }
+        self.pinned_close_dialog(ui.ctx(), &workspace);
+        self.busy_close_dialog(ui.ctx(), &workspace);
         if let Some((index, on)) = pin
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
@@ -728,21 +2055,21 @@ impl Desktop {
 
     fn contents(&mut self, ui: &mut Ui) {
         let Some(path) = self.workspace.clone() else {
-            ui.add_space((ui.available_height() * 0.3).max(24.0));
-            ui.vertical_centered(|ui| {
-                if self.project.is_none() {
-                    ui.label(RichText::new("Add a project to open a workspace.").weak());
-                    ui.add_space(8.0);
-                    if controls::primary_button(ui, true, "Add project").clicked() {
-                        self.open_project_form();
-                    }
-                } else {
-                    ui.label(RichText::new("No workspace is open in this project.").weak());
-                }
-            });
+            self.landing(ui);
             return;
         };
+        self.edge_drop(ui, &path);
         let shown = self.benches.get(&path);
+        // Orca's split workbench: the second group, with a strip of its own, on its side.
+        let split = shown.and_then(|tabs| {
+            let (first, second) = tabs.group_fronts()?;
+            let group = tabs.group.as_ref()?;
+            Some((first, second, group.down, group.before))
+        });
+        if let Some((first, second, down, before)) = split {
+            self.split_contents(ui, path, first, second, down, before);
+            return;
+        }
         let (front, beside) = shown.map_or((0, None), |tabs| (tabs.front, tabs.beside()));
         let Some(beside) = beside else {
             self.tab_contents(ui, path, front);
@@ -770,6 +2097,263 @@ impl Desktop {
             .show_inside(ui, |ui| self.tab_contents(ui, path, front));
     }
 
+    /// Orca's drop on the work area's edges: a tab dragged from the strip toward a side shows
+    /// the half it would take and, let go there, moves to a group on that side.
+    fn edge_drop(&mut self, ui: &mut Ui, path: &Path) {
+        let Some((index, released)) = self.tab_dragging else {
+            return;
+        };
+        // A release is taken this frame, wherever it was; a drag that ended is forgotten.
+        if released || ui.ctx().dragged_id().is_none() {
+            self.tab_dragging = None;
+        }
+        let area = ui.max_rect();
+        let Some(pointer) = ui
+            .ctx()
+            .pointer_latest_pos()
+            .filter(|at| area.contains(*at))
+        else {
+            return;
+        };
+        // The side the pointer is nearest, as a fraction of the area across.
+        let x = (pointer.x - area.left()) / area.width();
+        let y = (pointer.y - area.top()) / area.height();
+        let (down, before) = [
+            (x, false, true),
+            (1.0 - x, false, false),
+            (y, true, true),
+            (1.0 - y, true, false),
+        ]
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, down, before)| (down, before))
+        .unwrap_or_default();
+        let half = match (down, before) {
+            (false, true) => area.with_max_x(area.center().x),
+            (false, false) => area.with_min_x(area.center().x),
+            (true, true) => area.with_max_y(area.center().y),
+            (true, false) => area.with_min_y(area.center().y),
+        };
+        let p = theme::palette(ui.ctx());
+        ui.painter().rect(
+            half,
+            0,
+            p.primary.gamma_multiply(0.08),
+            (2.0, p.primary),
+            egui::StrokeKind::Inside,
+        );
+        if released && let Some(tabs) = self.benches.get_mut(path) {
+            let second = !tabs.in_group(index);
+            tabs.move_to_group(index, second, down, before);
+        }
+    }
+
+    /// Opens a link from a terminal as it was clicked: a file in its tab, an address where
+    /// links open, or in the other place; or offers Orca's actions for it.
+    pub(crate) fn open_link(
+        &mut self,
+        ctx: &egui::Context,
+        link: Link,
+        click: crate::terminal::LinkClick,
+    ) {
+        use crate::terminal::LinkClick;
+        match (link, click) {
+            (link, LinkClick::Actions(at)) => self.link_actions = Some((link, at)),
+            (Link::File(file), _) => self.next = Some(Navigation::File(file)),
+            (link @ Link::Url(_), LinkClick::Open) if self.settings.links_in_ruca.is_none() => {
+                // Asked once where links open, then remembered.
+                self.link_asking = Some(link);
+            }
+            (Link::Url(url), click) => {
+                let in_ruca = self.settings.links_in_ruca.unwrap_or(true);
+                self.open_url(ctx, &url, in_ruca == (click == LinkClick::Open));
+            }
+        }
+    }
+
+    /// Opens an address in Ruca's browser tab, or in the system's browser.
+    fn open_url(&mut self, ctx: &egui::Context, url: &str, in_ruca: bool) {
+        if in_ruca {
+            if let Err(e) = self.browser.open(url, ctx) {
+                self.error = Some(e.to_string());
+            }
+        } else {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+    }
+
+    /// Orca's link actions where a link was clicked, and the question of where links open.
+    pub(crate) fn link_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some((link, at)) = self.link_actions.clone() {
+            let mut done = false;
+            let area = egui::Area::new(egui::Id::new("link-actions"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(at)
+                .show(ctx, |ui| {
+                    controls::dialog_frame(ctx)
+                        .inner_margin(6)
+                        .show(ui, |ui| match &link {
+                            Link::Url(url) => {
+                                if ui.button("Open in Ruca Browser").clicked() {
+                                    self.open_url(ctx, url, true);
+                                    done = true;
+                                }
+                                if ui.button("Open in default browser").clicked() {
+                                    self.open_url(ctx, url, false);
+                                    done = true;
+                                }
+                                if ui.button("Copy").clicked() {
+                                    crate::toast::copy(ctx, url.clone(), "link");
+                                    done = true;
+                                }
+                            }
+                            Link::File(file) => {
+                                if ui.button("Open file").clicked() {
+                                    self.next = Some(Navigation::File(file.clone()));
+                                    done = true;
+                                }
+                            }
+                        })
+                });
+            let outside = ctx.input(|i| i.pointer.any_pressed())
+                && !ctx
+                    .pointer_interact_pos()
+                    .is_some_and(|pos| area.response.rect.contains(pos));
+            if done || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.link_actions = None;
+            }
+        }
+        if let Some(Link::Url(url)) = self.link_asking.clone() {
+            let mut answer = None;
+            let modal = egui::Modal::new("link-routing".into())
+                .frame(controls::dialog_frame(ctx))
+                .show(ctx, |ui| {
+                    ui.set_width(420.0);
+                    ui.label(RichText::new("Where should links open?").size(16.0).strong());
+                    ui.label(
+                        RichText::new(
+                            "Links from the terminal can open in Ruca's browser or your system browser. You can change this in Settings.",
+                        )
+                        .size(13.0)
+                        .weak(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if controls::primary_button(ui, true, "Open in Ruca").clicked() {
+                            answer = Some(true);
+                        }
+                        if controls::ghost_button(ui, true, "Open in default browser").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            if let Some(in_ruca) = answer {
+                self.settings.links_in_ruca = Some(in_ruca);
+                self.link_asking = None;
+                self.open_url(ctx, &url, in_ruca);
+            } else if modal.should_close() {
+                self.link_asking = None;
+            }
+        }
+    }
+
+    /// The workbench split in two groups: the second, below or beside, before or after the
+    /// first, heads its half with its own strip. A press in a half gives its group the keyboard.
+    fn split_contents(
+        &mut self,
+        ui: &mut Ui,
+        path: PathBuf,
+        first: usize,
+        second: usize,
+        down: bool,
+        before: bool,
+    ) {
+        let p = theme::palette(ui.ctx());
+        let pressed = ui.input(|i| {
+            i.pointer
+                .any_pressed()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        let id = egui::Id::new("tab-group");
+        let mut second_half = |ui: &mut Ui| {
+            let rect = ui.max_rect();
+            egui::TopBottomPanel::top("tab-group-strip")
+                .frame(controls::surface(p.tab_inactive))
+                .exact_height(HEADER_HEIGHT)
+                .show_inside(ui, |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("tab-group-tabs")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), HEADER_HEIGHT),
+                                Layout::left_to_right(Align::Min),
+                                |ui| self.tab_buttons(ui, true),
+                            );
+                        });
+                });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show_inside(ui, |ui| self.tab_contents(ui, path.clone(), second));
+            rect
+        };
+        let other = if down {
+            let space = ui.available_height();
+            let panel = if before {
+                egui::TopBottomPanel::top(id)
+            } else {
+                egui::TopBottomPanel::bottom(id)
+            };
+            panel
+                .frame(egui::Frame::NONE)
+                .resizable(true)
+                .default_height(space / 2.0)
+                .height_range(120.0..=(space - 120.0).max(120.0))
+                .show_inside(ui, &mut second_half)
+                .inner
+        } else {
+            let space = ui.available_width();
+            let panel = if before {
+                egui::SidePanel::left(id)
+            } else {
+                egui::SidePanel::right(id)
+            };
+            panel
+                .frame(egui::Frame::NONE)
+                .resizable(true)
+                .default_width(space / 2.0)
+                .width_range(200.0..=(space - 200.0).max(200.0))
+                .show_inside(ui, &mut second_half)
+                .inner
+        };
+        let main = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show_inside(ui, |ui| {
+                let rect = ui.max_rect();
+                self.tab_contents(ui, path.clone(), first);
+                rect
+            })
+            .inner;
+        // The half pressed in has the keyboard: its tab comes to the front.
+        let wanted = pressed.and_then(|at| {
+            if other.contains(at) {
+                Some(second)
+            } else if main.contains(at) {
+                Some(first)
+            } else {
+                None
+            }
+        });
+        if let Some(index) = wanted
+            && let Some(tabs) = self.benches.get_mut(&path)
+            && tabs.front != index
+        {
+            tabs.focus(index);
+        }
+    }
+
     /// Draws the tab at `index` of the workspace's strip.
     fn tab_contents(&mut self, ui: &mut Ui, path: PathBuf, index: usize) {
         // The sessions review notes can go to, read before the tab is borrowed.
@@ -788,20 +2372,29 @@ impl Desktop {
             .as_ref()
             .and_then(|e| e.documents.get(e.active));
         let active = active.map(|document| document.path.clone());
+        let quick = self.quick_commands_here();
         let front = self
             .benches
             .get_mut(&path)
             .and_then(|tabs| tabs.list.get_mut(index));
+        // Orca's Continue in CLI from a chat, started once the tab is drawn.
+        let mut resume = None;
+        let here = path.clone();
         match front {
             // shortcut: one file is edited at a time, give each file tab its own editor state to show two.
             Some(Tab::File(file)) if Some(&*file) != active.as_ref() => {
                 controls::empty_state(ui, "The other file in view is the one being edited.");
             }
-            Some(Tab::Terminal(split)) => match split.show(ui, &self.settings.quick_commands) {
+            Some(Tab::Terminal(split)) => match split.show(ui, &quick) {
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                Some((pane, Action::Swap(other))) => {
+                    split.swap(&|t: &Terminal| t.id() == pane, &|t: &Terminal| {
+                        t.id() == other
+                    });
+                }
                 Some((pane, Action::Restart)) => {
                     let ended = split.leaves().into_iter().find(|t| t.id() == pane);
                     if let Some(argv) = ended.map(|t| t.restart_argv(&self.installed_agents)) {
@@ -811,24 +2404,88 @@ impl Desktop {
                         }
                     }
                 }
-                Some((_, Action::Open(Link::File(file)))) => {
-                    self.next = Some(Navigation::File(file));
-                }
-                Some((_, Action::Open(Link::Url(url)))) => {
-                    if let Err(e) = self.browser.open(&url, ui.ctx()) {
-                        self.error = Some(e.to_string());
-                    }
+                Some((_, Action::Open(link, click))) => self.open_link(ui.ctx(), link, click),
+                Some((_, Action::AddToChat(text))) => {
+                    // Quoted, as Orca adds a selection: the agent reads it as context.
+                    let quoted: String = text.lines().map(|line| format!("> {line}\n")).collect();
+                    self.chat_panes
+                        .entry(path.clone())
+                        .or_default()
+                        .add_to_composer(&quoted);
+                    self.benches
+                        .entry(path.clone())
+                        .or_default()
+                        .reveal(Tab::Chat);
                 }
                 // The split settles its own sizes.
                 Some((_, Action::Equalize)) | None => {}
             },
             Some(Tab::Chat) => {
-                self.chat_panes
-                    .entry(path.clone())
-                    .or_default()
-                    .show(ui, &self.sessions, &path)
+                let chat = self.chat_panes.entry(path.clone()).or_default();
+                chat.show(ui, &self.sessions, &path, &mut self.settings.chat_width);
+                // Orca's Open in new tab: the conversation in a tab of its own.
+                let opened = chat.open_tab.take();
+                // Orca opens a reply's file links in the editor.
+                if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
+                    self.next = Some(Navigation::File(file));
+                }
+                if let Some((id, title)) = opened {
+                    self.benches
+                        .entry(path.clone())
+                        .or_default()
+                        .reveal(Tab::Conversation(id, title));
+                }
+                resume = self
+                    .chat_panes
+                    .get_mut(&path)
+                    .and_then(|chat| chat.continue_cli.take());
             }
-            Some(Tab::Browser) => self.browser.show(ui),
+            Some(Tab::Conversation(id, title)) => {
+                let chat = self
+                    .conversations
+                    .entry(*id)
+                    .or_insert_with(|| crate::chat::Chat::of(*id));
+                chat.show(ui, &self.sessions, &path, &mut self.settings.chat_width);
+                resume = chat.continue_cli.take();
+                // The tab keeps the chat's name as it changes.
+                if let Some(now) = chat.title()
+                    && now != *title
+                {
+                    *title = now;
+                }
+                if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
+                    self.next = Some(Navigation::File(file));
+                }
+            }
+            Some(Tab::Browser) => {
+                self.browser.engine = self.settings.search_engine.clone();
+                // shortcut: the ports as the Ports panel last read them, scan here too if the page should list them unasked.
+                self.browser.servers = self.ports.live(&path).iter().map(|l| l.port).collect();
+                self.browser.show(ui);
+                if std::mem::take(&mut self.browser.wants_settings) {
+                    self.page = crate::Page::Settings;
+                    self.settings_pane = crate::settings::Pane::General;
+                }
+            }
+            Some(Tab::Conflicts) => {
+                let review = self
+                    .conflict_reviews
+                    .entry(path.clone())
+                    .or_insert_with(|| crate::conflicts::ConflictReview::open(&path));
+                if let Some(file) = review.show(ui) {
+                    self.next = Some(Navigation::File(file));
+                }
+            }
+            Some(Tab::Graph) => {
+                let graph = self
+                    .graphs
+                    .entry(path.clone())
+                    .or_insert_with(|| crate::history::History::open_graph(&path, ui.ctx()));
+                graph.show(ui, self.settings.split_diff);
+                if let Some(prompt) = graph.take_explain() {
+                    self.open_agent_action(path.clone(), "explainChanges", &prompt);
+                }
+            }
             Some(Tab::Changes) => {
                 // The choice of columns is a setting: it outlives the window.
                 self.review.split = self.settings.split_diff;
@@ -854,36 +2511,20 @@ impl Desktop {
                             self.error = Some(e.to_string());
                         }
                     }
-                    None => {}
-                }
-            }
-            Some(Tab::Issues) => {
-                // What was read for another workspace is not this one's.
-                if self.issues.as_ref().is_none_or(|pane| pane.path != path) {
-                    self.issues = Some(crate::issues::Issues::open(&path, ui.ctx()));
-                }
-                let pane = self.issues.as_mut().unwrap();
-                let (start, page) = pane.show(ui, &mut self.markdown);
-                if let Some(url) = page
-                    && let Err(e) = self.browser.open(&url, ui.ctx())
-                {
-                    self.error = Some(e.to_string());
-                }
-                if let Some(start) = start {
-                    self.open_worktree_form();
-                    // The form opens only when a worktree can be created now.
-                    if let Some(Form::Worktree {
-                        branch,
-                        agent,
-                        prompt,
-                        ..
-                    }) = &mut self.form
-                    {
-                        *branch = start.branch;
-                        *prompt = start.prompt;
-                        let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
-                        *agent = prompted.map(|a| a.id);
+                    Some(crate::review::Ask::Agent(action, prompt)) => {
+                        self.open_agent_action(path.clone(), action, &prompt);
                     }
+                    Some(crate::review::Ask::Chat(text)) => {
+                        self.chat_panes
+                            .entry(path.clone())
+                            .or_default()
+                            .add_to_composer(&text);
+                        self.benches
+                            .entry(path.clone())
+                            .or_default()
+                            .reveal(Tab::Chat);
+                    }
+                    None => {}
                 }
             }
             Some(Tab::File(_)) => self.editor(ui),
@@ -891,20 +2532,22 @@ impl Desktop {
                 let file = file.clone();
                 self.picture(ui, &path, &file);
             }
-            Some(Tab::Settings) => self.settings_page(ui),
-            Some(Tab::Board) => self.board(ui),
-            Some(Tab::Automations) => {
-                if let Some(workspace) = self.workspace.clone() {
-                    self.automations_page(ui, &workspace);
-                }
-            }
-            // A workspace with no tab left offers the same page.
+            // A workspace with no tab left offers the page that starts a session.
             Some(Tab::NewSession) | None => self.session_page(ui, path),
+        }
+        if let Some(argv) = resume {
+            self.start_terminal(ui.ctx(), here, argv, None);
         }
     }
 
     fn editor(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
+        // Orca's editor font, for the code and its highlighting alike.
+        let size = egui::TextStyle::Monospace.resolve(ui.style()).size;
+        let font = theme::editor_font(ui.ctx(), size);
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Monospace, font);
         let Some(explorer) = &mut self.explorer else {
             return;
         };
@@ -925,6 +2568,12 @@ impl Desktop {
                     egui::Key::V,
                 )
             });
+        let full = self
+            .workspace
+            .as_ref()
+            .map(|w| w.join(&doc.path))
+            .unwrap_or_default();
+        let (mut header_rename, mut header_renamed) = (None::<String>, None::<bool>);
         let title = controls::toolbar(ui, p.card, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = controls::primary_button(ui, doc.dirty(), "Save").clicked();
@@ -932,16 +2581,100 @@ impl Desktop {
                     self.next = Some(Navigation::Reload);
                 }
                 let label = if preview { "Source" } else { "Preview" };
-                toggle |= markdown && controls::ghost_button(ui, true, label).clicked();
+                if markdown {
+                    let switch = controls::ghost_button(ui, true, label);
+                    toggle |= switch.clicked();
+                    // Orca's view switcher menu: the view Markdown files open in.
+                    switch.context_menu(|ui| {
+                        ui.label(RichText::new("Default Markdown view").size(11.0).weak());
+                        let view = &mut self.settings.markdown_view;
+                        ui.selectable_value(view, "source".to_owned(), "Source");
+                        ui.selectable_value(view, "preview".to_owned(), "Preview");
+                    });
+                    if controls::small_icon_button(ui, Icon::List, "Table of Contents").clicked() {
+                        self.md_toc = !self.md_toc;
+                    }
+                }
+                // Orca's More actions.
+                let more = controls::small_icon_button(ui, Icon::Ellipsis, "More actions");
+                egui::Popup::menu(&more)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.checkbox(&mut self.settings.word_wrap, "Word Wrap");
+                        ui.checkbox(&mut self.settings.show_whitespace, "Show Whitespace");
+                        if markdown {
+                            let mut side = self.side_previews.contains(&doc.path);
+                            if ui.checkbox(&mut side, "Preview to the Side").changed() {
+                                if side {
+                                    self.side_previews.insert(doc.path.clone());
+                                } else {
+                                    self.side_previews.remove(&doc.path);
+                                }
+                            }
+                        }
+                    });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let path = ui.add(
-                        Label::new(
-                            RichText::new(doc.path.display().to_string())
+                    // Orca's path: a click renames the file there, its menu copies it.
+                    if let Some(typed) = &mut self.header_rename {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(typed)
                                 .font(theme::mono(12.0))
-                                .color(p.muted_foreground),
+                                .desired_width(240.0),
+                        );
+                        if !field.has_focus() && !field.lost_focus() {
+                            field.request_focus();
+                        }
+                        if field.lost_focus() {
+                            header_renamed = Some(ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                        }
+                        return field.id;
+                    }
+                    let name = doc
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let path = ui
+                        .add(
+                            Label::new(
+                                RichText::new(doc.path.display().to_string())
+                                    .font(theme::mono(12.0))
+                                    .color(p.muted_foreground),
+                            )
+                            .truncate()
+                            .sense(egui::Sense::click()),
                         )
-                        .truncate(),
-                    );
+                        .on_hover_text(format!("Rename file {name}"));
+                    if path.clicked() {
+                        header_rename = Some(name);
+                    }
+                    path.context_menu(|ui| {
+                        if ui.button("Copy Path").clicked() {
+                            crate::toast::copy(ui.ctx(), full.display().to_string(), "path");
+                            ui.close();
+                        }
+                        if ui.button("Copy Relative Path").clicked() {
+                            crate::toast::copy(
+                                ui.ctx(),
+                                doc.path.display().to_string(),
+                                "relative path",
+                            );
+                            ui.close();
+                        }
+                        if ui.button("Rename").clicked() {
+                            header_rename = Some(
+                                doc.path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default(),
+                            );
+                            ui.close();
+                        }
+                        if markdown && ui.button("Open Markdown Preview").clicked() {
+                            toggle = !preview;
+                            ui.close();
+                        }
+                    });
                     if doc.dirty() {
                         ui.add(
                             Label::new(RichText::new("Unsaved").size(12.0).color(p.foreground))
@@ -954,40 +2687,179 @@ impl Desktop {
             })
             .inner
         });
+        if header_rename.is_some() {
+            self.header_rename = header_rename;
+        }
+        // Orca's banner for edits over a file that changed on disk.
+        let mut disk = None;
+        if doc.dirty() && doc.stale {
+            let warn = theme::palette(ui.ctx()).status_warning;
+            controls::toolbar(ui, p.card, |ui| {
+                ui.colored_label(warn, "⚠");
+                ui.label(
+                    RichText::new(
+                        "This file changed on disk while you have unsaved edits. Overwrite replaces the newer disk content.",
+                    )
+                    .size(12.0),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if controls::ghost_button(ui, true, "Keep My Edits")
+                        .on_hover_text(
+                            "Keeps your version. Your next save replaces the version on disk.",
+                        )
+                        .clicked()
+                    {
+                        disk = Some(Disk::Keep);
+                    }
+                    if controls::ghost_button(ui, true, "Overwrite").clicked() {
+                        disk = Some(Disk::Overwrite);
+                    }
+                    if controls::ghost_button(ui, true, "Reload from Disk").clicked() {
+                        disk = Some(Disk::Reload);
+                    }
+                });
+            });
+        }
+        if let Some(disk) = disk {
+            let Some(explorer) = &mut self.explorer else {
+                return;
+            };
+            let done = match disk {
+                Disk::Reload => explorer.reload(),
+                Disk::Keep => explorer.keep_edits(),
+                Disk::Overwrite => explorer.keep_edits().map(|()| {
+                    self.save_file();
+                }),
+            };
+            if let Err(e) = done {
+                self.error = Some(e.to_string());
+            }
+            return;
+        }
+        // The header's rename, kept with Enter and dropped when the field is left.
+        if let Some(done) = header_renamed
+            && let Some(name) = self.header_rename.take()
+            && done
+        {
+            let path = doc.path.clone();
+            if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy() != name.trim())
+            {
+                let name = name.trim().to_owned();
+                if let Err(e) = self.change_entry(crate::sidebar::Prompt::Rename { path, name }) {
+                    self.error = Some(e.to_string());
+                }
+            }
+            return;
+        }
         if toggle {
             preview = !preview;
             if !self.previews.remove(&doc.path) {
                 self.previews.insert(doc.path.clone());
             }
         }
-        if preview {
-            egui::ScrollArea::vertical()
-                .id_salt(("preview", &self.workspace, &doc.path))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(24, 16))
-                        .show(ui, |ui| {
-                            ui.set_max_width(ui.available_width().min(820.0));
-                            egui_commonmark::CommonMarkViewer::new().show(
-                                ui,
-                                &mut self.markdown,
-                                &doc.text,
-                            );
-                        });
-                });
-            if save | ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-                self.save_file();
+        // Orca's Markdown: its table of contents, and a preview in place or to the side.
+        let side = markdown && self.side_previews.contains(&doc.path);
+        if markdown && (preview || side || self.md_toc) {
+            let path = doc.path.clone();
+            let (front, body) = crate::markdown::split_front_matter(&doc.text);
+            let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
+            let front = front.map(str::to_owned);
+            let dir = path.parent().map(Path::to_owned).unwrap_or_default();
+            let source_body = body.to_owned();
+            if self.md_toc {
+                let found = crate::markdown::sections(&source_body, first_line);
+                egui::SidePanel::right(egui::Id::new(("md-toc", &path)))
+                    .default_width(220.0)
+                    .frame(Frame::new().fill(p.card).inner_margin(Margin::same(8)))
+                    .show_inside(ui, |ui| {
+                        ui.label(RichText::new("Table of Contents").size(12.0).strong());
+                        egui::ScrollArea::vertical()
+                            .id_salt("md-toc-list")
+                            .show(ui, |ui| {
+                                for (index, section) in
+                                    found.iter().enumerate().filter(|(_, s)| s.level > 0)
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(12.0 * (section.level - 1) as f32);
+                                        if ui.link(&section.title).clicked() {
+                                            if preview {
+                                                self.md_scroll_to = Some(index);
+                                            } else {
+                                                self.reveal_line =
+                                                    Some((path.clone(), section.line));
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                    });
             }
-            return;
+            if preview || side {
+                let explorer = self.explorer.as_ref();
+                let root = self.workspace.clone().unwrap_or_default();
+                let shown = crate::markdown::with_pictures(
+                    ui.ctx(),
+                    &source_body,
+                    &root,
+                    &dir,
+                    &mut self.md_images,
+                    |picture| explorer?.picture(picture).ok(),
+                );
+                let scroll_to = self.md_scroll_to.take();
+                let cache = &mut self.markdown;
+                let mut draw = |ui: &mut Ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("preview", &path))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(24, 16))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(ui.available_width().min(820.0));
+                                    crate::markdown::show(
+                                        ui,
+                                        cache,
+                                        &shown,
+                                        first_line,
+                                        front.as_deref(),
+                                        scroll_to,
+                                    );
+                                });
+                        });
+                };
+                if preview {
+                    draw(ui);
+                    if save
+                        | ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+                    {
+                        self.save_file();
+                    }
+                    return;
+                }
+                // Orca's Preview to the Side: the source stays, the preview beside it.
+                egui::SidePanel::right(egui::Id::new(("md-side", &path)))
+                    .default_width(ui.available_width() / 2.0)
+                    .resizable(true)
+                    .frame(Frame::new())
+                    .show_inside(ui, draw);
+            }
         }
+        let Some(explorer) = &mut self.explorer else {
+            return;
+        };
+        let Some(doc) = explorer.documents.get_mut(explorer.active) else {
+            return;
+        };
         // The find bar changes the text before it is laid out, and names what to show.
         let mut edited = false;
         let mut found = vec![];
         let mut reveal = None;
         let mut closed = false;
         if let Some(find) = &mut self.find {
-            let step = find.bar(ui, &find::occurrences(&doc.text, &find.query));
+            let now = find.found(&doc.text);
+            let step = find.bar(ui, &now);
             match step {
                 Some(Step::Next | Step::Previous) => {
                     reveal = match find::line_query(&find.query) {
@@ -995,10 +2867,7 @@ impl Desktop {
                             let at = find::line_start(&doc.text, line);
                             Some(at..at)
                         }
-                        None => find.step(
-                            &find::occurrences(&doc.text, &find.query),
-                            step == Some(Step::Next),
-                        ),
+                        None => find.step(&now, step == Some(Step::Next)),
                     };
                 }
                 Some(Step::Replace) => {
@@ -1012,7 +2881,7 @@ impl Desktop {
                 Some(Step::Close) => closed = true,
                 None => {}
             }
-            found = find::occurrences(&doc.text, &find.query);
+            found = find.found(&doc.text);
         }
         let current = self.find.as_ref().and_then(|find| find.current.clone());
         if closed {
@@ -1072,6 +2941,23 @@ impl Desktop {
             job.wrap.max_width = wrap_width;
             ui.fonts(|fonts| fonts.layout_job(job))
         };
+        // Orca's inline blame of the cursor line, once it has been read.
+        let inline = self
+            .blame
+            .of_file(&doc.path)
+            .filter(|_| self.settings.inline_blame && !doc.dirty())
+            .map(|(line, blame)| {
+                (
+                    line as usize,
+                    blame.line(crate::blame::now()),
+                    blame.clone(),
+                )
+            });
+        let mut gutter_copy = None::<(usize, Gutter)>;
+        let mut selection_note = None::<crate::diff::Note>;
+        let mut added_to_chat = None::<String>;
+        let gutter_width = gutter;
+        let show_whitespace = self.settings.show_whitespace;
         let cursor = egui::ScrollArea::both()
             .id_salt((&self.workspace, &doc.path))
             .auto_shrink([false, false])
@@ -1098,7 +2984,7 @@ impl Desktop {
                     edited = true;
                     // The matches were found in the text this edit replaced.
                     found = match &self.find {
-                        Some(find) => find::occurrences(&doc.text, &find.query),
+                        Some(find) => find.found(&doc.text),
                         None => vec![],
                     };
                 }
@@ -1107,6 +2993,27 @@ impl Desktop {
                 }
                 let text = doc.text.as_str();
                 let origin = output.galley_pos.to_vec2();
+                // Orca's bracket matching: the bracket by the cursor and its partner, boxed.
+                if let Some(range) = output.state.cursor.char_range()
+                    && let Some((a, b)) = find::bracket_pair(&doc.text, range.primary.index)
+                {
+                    use egui::text::CCursor;
+                    for at in [a, b] {
+                        let left = output.galley.pos_from_cursor(CCursor::new(at));
+                        let right = output.galley.pos_from_cursor(CCursor::new(at + 1));
+                        let rect = egui::Rect::from_min_max(
+                            left.min,
+                            pos2(right.min.x.max(left.min.x + 4.0), left.max.y),
+                        )
+                        .translate(origin);
+                        ui.painter().rect_stroke(
+                            rect,
+                            2.0,
+                            (1.0, p.muted_foreground.gamma_multiply(0.7)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
                 let clip = ui.clip_rect();
                 // The galley counts characters, the matches bytes.
                 let (mut byte, mut chars) = (0, 0);
@@ -1136,6 +3043,48 @@ impl Desktop {
                                 font.clone(),
                                 p.muted_foreground.gamma_multiply(0.7),
                             );
+                            // Orca's gutter menu on the line's number.
+                            let gutter = egui::Rect::from_x_y_ranges(
+                                output.galley_pos.x - gutter_width..=output.galley_pos.x - 4.0,
+                                rect.y_range(),
+                            );
+                            ui.interact(
+                                gutter,
+                                ui.id().with(("gutter", line)),
+                                egui::Sense::click(),
+                            )
+                            .context_menu(|ui| {
+                                for (label, kind) in [
+                                    ("Copy Path to Line", Gutter::Path),
+                                    ("Copy Rel. Path to Line", Gutter::Relative),
+                                    ("Copy Remote URL", Gutter::Remote),
+                                ] {
+                                    if ui.button(label).clicked() {
+                                        gutter_copy = Some((line, kind));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                        // Orca's Show Whitespace: a dot for a space, an arrow for a tab.
+                        if show_whitespace {
+                            for glyph in &row.glyphs {
+                                let mark = match glyph.chr {
+                                    ' ' => "·",
+                                    '\t' => "→",
+                                    _ => continue,
+                                };
+                                ui.painter().text(
+                                    pos2(
+                                        rect.left() + glyph.pos.x + glyph.advance_width / 2.0,
+                                        rect.center().y,
+                                    ),
+                                    egui::Align2::CENTER_CENTER,
+                                    mark,
+                                    font.clone(),
+                                    p.muted_foreground.gamma_multiply(0.5),
+                                );
+                            }
                         }
                         let first = ranges.partition_point(|(m, _)| m.end <= start);
                         for (m, current) in ranges[first..]
@@ -1161,6 +3110,22 @@ impl Desktop {
                             }
                         }
                     }
+                    let last = row.ends_with_newline
+                        || std::ptr::eq(row, output.galley.rows.last().unwrap_or(row));
+                    if let Some((at, said, blame)) = &inline
+                        && *at == line
+                        && last
+                    {
+                        let shown = ui.painter().text(
+                            pos2(rect.right() + 24.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            said,
+                            font.clone(),
+                            p.muted_foreground.gamma_multiply(0.8),
+                        );
+                        ui.interact(shown, ui.id().with("inline-blame"), egui::Sense::hover())
+                            .on_hover_ui(|ui| crate::blame::card(ui, blame));
+                    }
                     start += count;
                     numbered = row.ends_with_newline;
                     line += usize::from(numbered);
@@ -1178,6 +3143,82 @@ impl Desktop {
                     state.store(ui.ctx(), response.id);
                     let at = output.galley.pos_from_cursor(CCursor::new(from));
                     ui.scroll_to_rect(at.translate(origin), Some(Align::Center));
+                }
+                // egui's field collapses the selection on a right press: the one from before
+                // is put back, for the menu to act on.
+                let right = response.hovered() && ui.input(|i| i.pointer.secondary_pressed());
+                let mut selected = output.state.cursor.char_range();
+                let chars = text.chars().count();
+                if right
+                    && let Some(kept) = self.kept_selection.filter(|r| {
+                        !r.is_empty() && r.primary.index.max(r.secondary.index) <= chars
+                    })
+                {
+                    let mut state = output.state.clone();
+                    state.cursor.set_char_range(Some(kept));
+                    state.store(ui.ctx(), response.id);
+                    selected = Some(kept);
+                } else if !right {
+                    self.kept_selection = selected;
+                }
+                // A selection's menu: Orca's Add to chat, and on Markdown its review note,
+                // both from the selection's lines.
+                if let Some(range) = selected.filter(|r| !r.is_empty()) {
+                    let byte_of = |index: usize| {
+                        text.char_indices()
+                            .nth(index)
+                            .map_or(text.len(), |(b, _)| b)
+                    };
+                    let first = byte_of(range.primary.index.min(range.secondary.index));
+                    let last = byte_of(range.primary.index.max(range.secondary.index));
+                    let line = text[..first].matches('\n').count() as u32 + 1;
+                    let end_line = line
+                        + text[first..last]
+                            .trim_end_matches('\n')
+                            .matches('\n')
+                            .count() as u32;
+                    response.context_menu(|ui| {
+                        if ui.button("Add to chat").clicked() {
+                            let lines = if end_line > line {
+                                format!("{line}-{end_line}")
+                            } else {
+                                line.to_string()
+                            };
+                            added_to_chat = Some(format!(
+                                "{}:{lines}\n```\n{}\n```",
+                                doc.path.display(),
+                                text[first..last].trim_end_matches('\n')
+                            ));
+                            ui.close();
+                        }
+                        if !markdown {
+                            return;
+                        }
+                        ui.separator();
+                        let typed = &mut self.selection_note;
+                        ui.set_width(280.0);
+                        ui.label(
+                            RichText::new(format!("{}:{line}", doc.path.display()))
+                                .font(theme::mono(12.0)),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(typed)
+                                .hint_text("Note for the agent")
+                                .desired_width(f32::INFINITY),
+                        );
+                        if controls::ghost_button(ui, !typed.trim().is_empty(), "Add Review Note")
+                            .clicked()
+                        {
+                            selection_note = Some(crate::diff::Note {
+                                path: doc.path.display().to_string(),
+                                line,
+                                text: typed.trim().to_owned(),
+                                sent: false,
+                            });
+                            typed.clear();
+                            ui.close();
+                        }
+                    });
                 }
                 // The next step starts from where the cursor is, focused or not.
                 output.state.cursor.char_range().map(|range| {
@@ -1205,6 +3246,27 @@ impl Desktop {
         if save {
             self.save_file();
         }
+        if let Some((line, kind)) = gutter_copy {
+            self.copy_line_reference(ui.ctx(), line, kind);
+        }
+        if let Some(text) = added_to_chat
+            && let Some(workspace) = self.workspace.clone()
+        {
+            self.chat_panes
+                .entry(workspace.clone())
+                .or_default()
+                .add_to_composer(&text);
+            self.benches
+                .entry(workspace)
+                .or_default()
+                .reveal(crate::tabs::Tab::Chat);
+        }
+        if let Some(note) = selection_note
+            && let Some(workspace) = self.workspace.clone()
+        {
+            self.review.notes.entry(workspace).or_default().push(note);
+            crate::toast::info(ui.ctx(), "Added review note");
+        }
     }
 
     /// Shows a picture of the workspace, scaled down to fit when it is larger than the pane.
@@ -1214,11 +3276,29 @@ impl Desktop {
             return;
         };
         let uri = format!("bytes://{}", workspace.join(file).display());
+        // Orca's viewer: fit to the pane, or a scale of the picture's own size.
+        let zoom = &mut self.picture_zoom;
+        let mut copy = false;
         controls::toolbar(ui, p.card, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if controls::ghost_button(ui, true, "Reload").clicked() {
                     self.pictures.remove(&uri);
                     ui.ctx().forget_image(&uri);
+                }
+                copy = controls::ghost_button(ui, true, "Copy as PNG").clicked();
+                if controls::small_icon_button(ui, Icon::Plus, "Zoom in").clicked() {
+                    *zoom = Some((zoom.unwrap_or(1.0) * 1.25).min(16.0));
+                }
+                let shown = zoom.map_or_else(|| "Fit".to_owned(), |z| format!("{:.0}%", z * 100.0));
+                ui.label(RichText::new(shown).size(12.0).weak());
+                if controls::small_icon_button(ui, Icon::Minus, "Zoom out").clicked() {
+                    *zoom = Some((zoom.unwrap_or(1.0) / 1.25).max(0.05));
+                }
+                if controls::ghost_button(ui, true, "Actual Size").clicked() {
+                    *zoom = Some(1.0);
+                }
+                if controls::ghost_button(ui, zoom.is_some(), "Fit").clicked() {
+                    *zoom = None;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(
@@ -1238,18 +3318,46 @@ impl Desktop {
         });
         match read {
             Ok(bytes) => {
+                if copy {
+                    match image::load_from_memory(bytes) {
+                        Ok(decoded) => {
+                            let rgba = decoded.to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            ui.ctx()
+                                .copy_image(egui::ColorImage::from_rgba_unmultiplied(size, &rgba));
+                            crate::toast::info(ui.ctx(), "Copied picture".to_owned());
+                        }
+                        Err(e) => self.error = Some(format!("Could not copy the picture: {e}")),
+                    }
+                }
+                // Command with the wheel zooms; dragging pans.
+                let wheel = ui.input(|i| (i.modifiers.command, i.smooth_scroll_delta.y));
+                if wheel.0 && wheel.1 != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
+                    let factor = if wheel.1 > 0.0 { 1.1 } else { 1.0 / 1.1 };
+                    *zoom = Some((zoom.unwrap_or(1.0) * factor).clamp(0.05, 16.0));
+                }
+                let zoom = *zoom;
                 egui::ScrollArea::both()
                     .id_salt(&uri)
                     .auto_shrink([false, false])
+                    .scroll_source(egui::scroll_area::ScrollSource::ALL)
                     .show(ui, |ui| {
-                        ui.centered_and_justified(|ui| {
-                            ui.add(
-                                egui::Image::from_bytes(uri.clone(), bytes.clone())
-                                    .alt_text(file.display().to_string())
-                                    .fit_to_original_size(1.0)
-                                    .max_size(ui.available_size()),
-                            );
-                        });
+                        let image = egui::Image::from_bytes(uri.clone(), bytes.clone())
+                            .alt_text(file.display().to_string());
+                        match zoom {
+                            None => {
+                                ui.centered_and_justified(|ui| {
+                                    ui.add(
+                                        image
+                                            .fit_to_original_size(1.0)
+                                            .max_size(ui.available_size()),
+                                    );
+                                });
+                            }
+                            Some(scale) => {
+                                ui.add(image.fit_to_original_size(scale));
+                            }
+                        }
                     });
             }
             Err(error) => controls::empty_state(ui, error),
@@ -1264,11 +3372,56 @@ impl Desktop {
         argv: Vec<OsString>,
         beside: Option<(Uuid, bool)>,
     ) {
+        // Orca's Open agents as Chat: the workspace's chat starts a conversation instead.
+        if beside.is_none()
+            && let Some(provider) = self.opens_as_chat(&argv)
+        {
+            self.chat_panes
+                .entry(workspace.clone())
+                .or_default()
+                .start_new(provider);
+            self.benches.entry(workspace).or_default().reveal(Tab::Chat);
+            return;
+        }
+        self.start_terminal(ctx, workspace, argv, beside);
+    }
+
+    /// Starts `argv` in a terminal, whatever Open agents as says: what the agent launch
+    /// picker's Launch terminal does.
+    pub(crate) fn start_terminal(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        argv: Vec<OsString>,
+        beside: Option<(Uuid, bool)>,
+    ) {
         if self.session_start.is_some() {
             return;
         }
+        // A shell asked for without a program is the one the settings choose, if any.
+        let shell = self.settings.terminal_shell.trim();
+        let argv = if argv.is_empty() && !shell.is_empty() {
+            match shell_argv(shell, &self.settings.shell_arguments) {
+                Ok(argv) => argv,
+                Err(e) => {
+                    self.error = Some(e);
+                    return;
+                }
+            }
+        } else {
+            argv
+        };
         let sessions = self.sessions.clone();
-        let cwd = workspace.clone();
+        // A split starts where the pane it splits last said it is, as Orca's does.
+        let reported = beside.and_then(|(pane, _)| {
+            let tabs = self.benches.get(&workspace)?;
+            let terminal = tabs
+                .terminals()
+                .flat_map(|split| split.leaves())
+                .find(|t| t.id() == pane)?;
+            terminal.reported_dir().filter(|dir| dir.is_dir())
+        });
+        let cwd = reported.unwrap_or_else(|| workspace.clone());
         self.session_start = Some(Launch {
             workspace,
             beside,
@@ -1299,6 +3452,13 @@ impl Desktop {
                 return;
             }
         };
+        // A session started in place of an ended one says so, as Orca's does.
+        if launch.replaces
+            && let Some(started) = &mut terminal
+        {
+            let now = std::time::Instant::now();
+            started.note = Some(("--- previous session unavailable, started fresh ---", now));
+        }
         let tabs = self.benches.entry(launch.workspace).or_default();
         if let Some((pane, down)) = launch.beside
             && let Some(tab) = tabs.list.iter_mut().find(|tab| tab.has_session(pane))
@@ -1333,6 +3493,32 @@ impl Desktop {
     }
 
     /// Stops one terminal pane; its tab goes with the last pane.
+    /// Moves a pane out of its split into a tab of its own, in front.
+    fn detach_pane(&mut self, workspace: &Path, pane: Uuid) {
+        let Some(tabs) = self.benches.get_mut(workspace) else {
+            return;
+        };
+        let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
+            return;
+        };
+        let alone = matches!(&tabs.list[index], Tab::Terminal(split) if split.leaves().len() == 1);
+        if alone {
+            return;
+        }
+        let Tab::Terminal(split) = std::mem::replace(&mut tabs.list[index], Tab::NewSession) else {
+            return;
+        };
+        let (rest, removed) = split.remove(&|t: &Terminal| t.id() == pane);
+        if let Some(rest) = rest {
+            tabs.list[index] = Tab::Terminal(rest);
+        }
+        if let Some(terminal) = removed {
+            tabs.list
+                .push(Tab::Terminal(crate::split::Split::Leaf(terminal)));
+            tabs.focus(tabs.list.len() - 1);
+        }
+    }
+
     fn close_pane(&mut self, workspace: &Path, pane: Uuid) {
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
@@ -1361,9 +3547,7 @@ impl Desktop {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         // Keys are waited for only while the shortcuts page is in front: leaving it by any
         // way gives up the change, so the app's keys never stay off.
-        if !matches!(self.front_tab(), Some(Tab::Settings))
-            || self.settings_pane != crate::settings::Pane::Shortcuts
-        {
+        if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
             self.rebinding = None;
         }
         if self.form.is_some()
@@ -1375,18 +3559,211 @@ impl Desktop {
         {
             return;
         }
-        let Some(command) = shortcuts::pressed(ctx, &self.settings.shortcuts) else {
+        self.zoom_keys(ctx);
+        // Orca's Terminal first: a terminal in focus keeps the keys of commands that do not
+        // run there.
+        let terminal_first = self.settings.terminal_first && self.terminal_has_keyboard();
+        let Some(command) = shortcuts::pressed(ctx, &self.settings.shortcuts, terminal_first)
+        else {
             return;
         };
+        self.run_command(ctx, command);
+    }
+
+    /// The chat provider an agent's launch opens as, by Orca's Open agents as: only a launch
+    /// of the agent as it is, with no prompt carried, and only for an agent the chat runs.
+    pub(crate) fn opens_as_chat(&self, argv: &[OsString]) -> Option<ruca_sessions::chat::Provider> {
+        let id = ruca_terminal::agents::agent_id(ruca_terminal::agents::program(argv)?)?;
+        let chat = match self.settings.agents_open_as.as_str() {
+            "chat" => true,
+            "per-agent" => self
+                .settings
+                .agent_surfaces
+                .get(id)
+                .is_some_and(|s| s == "chat"),
+            _ => false,
+        };
+        let agent = self.agents.iter().find(|a| a.id == id).filter(|_| chat)?;
+        let plain = crate::agent_argv(agent, &self.settings, None).ok()?;
+        (plain == argv).then_some(())?;
+        crate::chat::provider_of(id)
+    }
+
+    /// Orca's Source Control agent: the one the settings name, else the default agent, else
+    /// the first agent offered that can write a commit message headless.
+    pub(crate) fn commit_agent(&self) -> Option<crate::review::CommitAgent> {
+        let able = |id: &str| crate::review::headless_args(id, None).is_some();
+        let named = |id: &str| self.agents.iter().find(|a| a.id == id && able(a.id));
+        let agent = match self.settings.source_control_agent.trim() {
+            "" => self
+                .agent_preferences
+                .default_tui_agent
+                .as_deref()
+                .and_then(named)
+                .or_else(|| self.agents.iter().find(|a| able(a.id))),
+            id => named(id),
+        }?;
+        let program = self
+            .settings
+            .agent_paths
+            .get(agent.id)
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map_or_else(|| agent.executable.clone(), PathBuf::from);
+        let model = self.settings.source_control_model.trim();
+        Some(crate::review::CommitAgent {
+            id: agent.id,
+            program,
+            model: (!model.is_empty()).then(|| model.to_owned()),
+        })
+    }
+
+    /// Orca's gutter copies of the file in front at `line`: its path, its relative path, or
+    /// its page on the repository's host at the commit checked out.
+    fn copy_line_reference(&mut self, ctx: &egui::Context, line: usize, kind: Gutter) {
+        let (Some(workspace), Some(explorer)) = (&self.workspace, &self.explorer) else {
+            return;
+        };
+        let Some(doc) = explorer.documents.get(explorer.active) else {
+            return;
+        };
+        let relative = doc.path.display().to_string();
+        let (text, what) = match kind {
+            Gutter::Path => (
+                format!("{}:{line}", workspace.join(&doc.path).display()),
+                "path",
+            ),
+            Gutter::Relative => (format!("{relative}:{line}"), "relative path"),
+            Gutter::Remote => match remote_url(workspace, &relative, line) {
+                Some(url) => (url, "remote URL"),
+                None => {
+                    self.error = Some("This file has no remote to link to.".to_owned());
+                    return;
+                }
+            },
+        };
+        crate::toast::copy(ctx, text, what);
+    }
+
+    /// Whether a terminal pane of the tab in front has the keyboard.
+    pub(crate) fn terminal_has_keyboard(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|w| self.benches.get(w))
+            .and_then(|tabs| tabs.front())
+            .is_some_and(|tab| {
+                matches!(tab, Tab::Terminal(split) if split.leaves().iter().any(|t| t.focused))
+            })
+    }
+
+    /// Orca's zoom: Command with plus, minus or zero sizes the terminal font while a terminal
+    /// has the keyboard, and the whole window otherwise; an overlay says the size for a moment.
+    fn zoom_keys(&mut self, ctx: &egui::Context) {
+        let command = egui::Modifiers::COMMAND;
+        let step = ctx.input_mut(|i| {
+            // egui lets Shift pass when matching; Command+Shift+0 and minus are other keys.
+            let shift = i.modifiers.shift;
+            if i.consume_key(command, egui::Key::Plus)
+                || i.consume_key(command, egui::Key::Equals)
+                || i.consume_key(command | egui::Modifiers::SHIFT, egui::Key::Equals)
+            {
+                Some(1.0)
+            } else if !shift && i.consume_key(command, egui::Key::Minus) {
+                Some(-1.0)
+            } else if !shift && i.consume_key(command, egui::Key::Num0) {
+                Some(0.0)
+            } else {
+                None
+            }
+        });
+        let Some(step) = step else {
+            return;
+        };
+        let terminal = self.terminal_has_keyboard();
+        let note = if terminal {
+            let size = &mut self.settings.terminal_font_size;
+            *size = if step == 0.0 {
+                14.0
+            } else {
+                (*size + step).clamp(9.0, 24.0)
+            };
+            format!("Terminal font {}px", *size as u32)
+        } else {
+            let zoom = if step == 0.0 {
+                1.0
+            } else {
+                (ctx.zoom_factor() + step * 0.1).clamp(0.5, 2.0)
+            };
+            ctx.set_zoom_factor(zoom);
+            format!("Zoom {}%", (zoom * 100.0).round() as u32)
+        };
+        self.zoom_note = Some((note, std::time::Instant::now()));
+    }
+
+    /// The zoom overlay, for a second after the keys.
+    pub(crate) fn zoom_overlay(&mut self, ctx: &egui::Context) {
+        let Some((note, at)) = &self.zoom_note else {
+            return;
+        };
+        if at.elapsed().as_secs_f32() > 1.2 {
+            self.zoom_note = None;
+            return;
+        }
+        egui::Area::new(egui::Id::new("zoom-note"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 72.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                controls::dialog_frame(ctx).inner_margin(8).show(ui, |ui| {
+                    ui.label(RichText::new(note.as_str()).size(13.0));
+                });
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// Carries out a command, pressed or picked from Orca's palette.
+    pub(crate) fn run_command(&mut self, ctx: &egui::Context, command: Command) {
         let git = self.is_git();
         match command {
+            // On a rail page the list is hidden: the toggle goes back to the workspaces, open.
+            Command::ToggleSidebar
+                if self.settings.app_rail
+                    && matches!(
+                        self.page,
+                        Page::Tasks | Page::Automations | Page::Skills | Page::Artifacts
+                    ) =>
+            {
+                self.page = Page::Workbench;
+                self.sidebar_open = true;
+            }
             Command::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             Command::ToggleRightSidebar => self.right_sidebar_open = !self.right_sidebar_open,
             Command::Explorer => self.toggle_activity(Activity::Explorer),
             Command::SourceControl if git => self.toggle_activity(Activity::SourceControl),
             Command::PreviousWorkspace => self.step_workspace(false),
             Command::NextWorkspace => self.step_workspace(true),
+            // Orca's Select Workspace 1–9: the sidebar's workspace at that place.
+            Command::SelectWorkspace(number) => {
+                if let Some((project, path)) = self.card_order.get(number - 1).cloned() {
+                    self.page = Page::Workbench;
+                    self.next = Some(if self.project.as_ref() == Some(&project) {
+                        Navigation::Workspace(path)
+                    } else {
+                        Navigation::Open(project, path)
+                    });
+                }
+            }
             Command::JumpPalette => self.palette = Some(String::new()),
+            Command::FocusWorkspaces => {
+                self.page = Page::Workbench;
+                self.sidebar_open = true;
+                let current = self
+                    .card_order
+                    .iter()
+                    .position(|(_, path)| Some(path) == self.workspace.as_ref());
+                self.list_cursor = Some(current.unwrap_or(0));
+                ui_focus_release(ctx);
+            }
             Command::HistoryBack => self.step_history(true),
             Command::HistoryForward => self.step_history(false),
             Command::NewWorkspace => self.open_worktree_form(),
@@ -1411,7 +3788,20 @@ impl Desktop {
             return;
         };
         if command == Command::QuickOpen {
-            self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace));
+            // The front file, the other open ones, then those closed lately.
+            let mut recent: Vec<PathBuf> = vec![];
+            if let Some(tabs) = self.benches.get(&workspace) {
+                let front = tabs.list.get(tabs.front).into_iter();
+                let closed = tabs.closed.iter().rev();
+                for tab in front.chain(&tabs.list).chain(closed) {
+                    if let Tab::File(path) | Tab::Image(path) = tab
+                        && !recent.contains(path)
+                    {
+                        recent.push(path.clone());
+                    }
+                }
+            }
+            self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace, recent));
             return;
         }
         let tabs = self.benches.entry(workspace.clone()).or_default();
@@ -1421,16 +3811,50 @@ impl Desktop {
             _ => None,
         };
         match (command, pane) {
-            (Command::NewTerminal, _) => tabs.reveal(Tab::NewSession),
+            // Orca's New Terminal starts a shell at once.
+            (Command::NewTerminal, _) => {
+                self.start_session(ctx, workspace, vec![], None);
+            }
             (Command::NewBrowser, _) => tabs.reveal(Tab::Browser),
-            (Command::Settings, _) => tabs.reveal(Tab::Settings),
+            (Command::Settings, _) => self.page = Page::Settings,
+            // Closing a pinned tab's last pane closes the tab, which Orca asks about first.
+            (Command::CloseTab, Some(_)) if front < tabs.pinned && single(tabs.front()) => {
+                self.close_or_ask(&workspace, front);
+            }
             (Command::CloseTab, Some(pane)) => self.close_pane(&workspace, pane),
-            (Command::CloseTab, None) => self.close_tab(&workspace, front),
+            (Command::CloseTab, None) => self.close_or_ask(&workspace, front),
             (Command::CloseAllTabs, _) => self.close_tabs(&workspace, |_| false),
             (Command::ReopenClosedTab, _) => self.reopen_closed(&workspace),
+            (Command::NextSameType | Command::PreviousSameType, _) => {
+                let forward = command == Command::NextSameType;
+                if let Some(kind) = tabs.front().map(std::mem::discriminant) {
+                    tabs.step_where(forward, |tab| std::mem::discriminant(tab) == kind);
+                }
+            }
+            (Command::NextTerminal | Command::PreviousTerminal, _) => {
+                let forward = command == Command::NextTerminal;
+                tabs.step_where(forward, |tab| matches!(tab, Tab::Terminal(_)));
+            }
+            (Command::NewMarkdown, _) => {
+                self.prompt = Some(crate::sidebar::Prompt::Create {
+                    directory: PathBuf::new(),
+                    folder: false,
+                    name: "Untitled.md".to_owned(),
+                });
+            }
+            (Command::OpenMarkdown, _) => self.open_markdown(&workspace),
+            (Command::NewAgent, _) => {
+                let agent = self.agents.first();
+                let argv =
+                    agent.and_then(|agent| crate::agent_argv(agent, &self.settings, None).ok());
+                if let Some(argv) = argv {
+                    self.start_session(ctx, workspace, argv, None);
+                }
+            }
             (Command::NextTab, _) => tabs.step(true),
             (Command::PreviousTab, _) => tabs.step(false),
-            (Command::RecentTab, _) => tabs.recent(),
+            // Orca's Switch Tab: the first press marks the tab before, each next one the one after.
+            (Command::RecentTab, _) => self.switcher = Some(self.switcher.map_or(1, |m| m + 1)),
             (Command::SelectTab(number), _) => tabs.focus(number - 1),
             (Command::SplitRight | Command::SplitDown, Some(pane)) => {
                 let down = command == Command::SplitDown;
@@ -1482,35 +3906,98 @@ impl Desktop {
     }
 
     /// The page that starts a session and lists the workspace's sessions.
+    /// Orca's landing in an empty workbench: search, a new agent, Terminal, Browser, Markdown
+    /// and, while searching, the files that match.
     fn session_page(&mut self, ui: &mut Ui, path: PathBuf) {
-        egui::ScrollArea::vertical()
-            .id_salt("sessions")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Frame::new().inner_margin(24).show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().min(720.0));
-                    ui.heading("Start a session");
-                    ui.label(
-                        RichText::new("Run a shell or an installed agent in this workspace.")
-                            .size(13.0)
-                            .weak(),
-                    );
-                    ui.add_space(8.0);
-                    if self.session_start.is_some() {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Starting session…");
-                        });
+        let mut chosen: Option<Landing> = None;
+        ui.add_space((ui.available_height() * 0.2).max(16.0));
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(360.0);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.landing_query)
+                    .hint_text("Search")
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.memory(|m| m.focused().is_none()) {
+                field.request_focus();
+            }
+            let wanted = self.landing_query.trim().to_lowercase();
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let matches = |label: &str| wanted.is_empty() || label.to_lowercase().contains(&wanted);
+            let mut rows: Vec<(String, &'static str, Landing)> = vec![];
+            // The default agent first, the others when asked for by name.
+            for (at, agent) in self.agents.iter().enumerate() {
+                let label = format!("New {} agent", agent.id);
+                if (at == 0 && wanted.is_empty()) || (!wanted.is_empty() && matches(&label)) {
+                    let section = if wanted.is_empty() {
+                        "New Agent"
                     } else {
-                        self.terminal_launcher(ui, path.clone());
+                        "Agents"
+                    };
+                    rows.push((label, section, Landing::Agent(at)));
+                }
+            }
+            for (label, landing) in [
+                ("Terminal", Landing::Terminal),
+                ("Browser", Landing::Browser),
+                ("Markdown", Landing::Markdown),
+            ] {
+                if matches(label) {
+                    rows.push((label.to_owned(), "New", landing));
+                }
+            }
+            if !wanted.is_empty() {
+                if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(path.as_path()) {
+                    self.plus_files = Some(crate::search::FileList::start(ui.ctx(), path.clone()));
+                }
+                if let Some(files) = &mut self.plus_files {
+                    files.poll();
+                    for file in crate::search::matches(&files.files, &wanted, 6) {
+                        rows.push((file.display().to_string(), "Files", Landing::File(file)));
                     }
-                    match self.history.show(ui, &self.sessions, &path) {
-                        Ok(Some(id)) => self.attach_session(path, id),
-                        Ok(None) => {}
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
+                }
+            }
+            if rows.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("No matches").size(12.5).weak());
+            }
+            let mut section = None;
+            for (index, (label, heading, landing)) in rows.into_iter().enumerate() {
+                if section != Some(heading) {
+                    section = Some(heading);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(heading).size(11.0).weak());
+                }
+                let busy = matches!(landing, Landing::Agent(_) | Landing::Terminal)
+                    && self.session_start.is_some();
+                let row = ui.add_enabled(!busy, egui::Button::new(label).frame(false));
+                if row.clicked() || (enter && index == 0 && !busy) {
+                    chosen = Some(landing);
+                }
+            }
+        });
+        if chosen.is_some() {
+            self.landing_query.clear();
+        }
+        match chosen {
+            Some(Landing::Agent(at)) => {
+                let agent = &self.agents[at];
+                if let Ok(argv) = crate::agent_argv(agent, &self.settings, None) {
+                    self.start_session(ui.ctx(), path, argv, None);
+                }
+            }
+            Some(Landing::Terminal) => self.start_session(ui.ctx(), path, vec![], None),
+            Some(Landing::Browser) => self.benches.entry(path).or_default().reveal(Tab::Browser),
+            Some(Landing::Markdown) => {
+                self.prompt = Some(crate::sidebar::Prompt::Create {
+                    directory: PathBuf::new(),
+                    folder: false,
+                    name: "Untitled.md".to_owned(),
                 });
-            });
+            }
+            Some(Landing::File(file)) => self.next = Some(Navigation::File(file)),
+            None => {}
+        }
     }
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
@@ -1541,7 +4028,7 @@ impl Desktop {
                     .on_hover_text(agent.executable.display().to_string())
                     .clicked()
                 {
-                    launch = crate::agent_argv(agent, &self.settings.agent_arguments, None).ok();
+                    launch = crate::agent_argv(agent, &self.settings, None).ok();
                 }
             }
             if controls::ghost_button(ui, true, "Refresh programs").clicked() {
@@ -1552,5 +4039,149 @@ impl Desktop {
         if let Some(argv) = launch {
             self.start_session(ui.ctx(), path, argv, None);
         }
+    }
+
+    /// The session history over the window, opened from the plus menu.
+    pub(crate) fn history_dialog(&mut self, ctx: &egui::Context) {
+        if !self.history_open {
+            return;
+        }
+        let Some(path) = self.workspace.clone() else {
+            self.history_open = false;
+            return;
+        };
+        let modal = egui::Modal::new("session-history".into())
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.label(RichText::new("Sessions").size(16.0).strong());
+                ui.add_space(4.0);
+                self.terminal_launcher(ui, path.clone());
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        match self.history.show(ui, &self.sessions, &path) {
+                            Ok(Some(id)) => {
+                                self.attach_session(path.clone(), id);
+                                self.history_open = false;
+                            }
+                            Ok(None) => {}
+                            Err(e) => self.error = Some(e.to_string()),
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if controls::ghost_button(ui, true, "Close").clicked() {
+                        self.history_open = false;
+                    }
+                });
+            });
+        // A session started from the launcher closes the history too.
+        if modal.should_close() || self.session_start.is_some() {
+            self.history_open = false;
+        }
+    }
+}
+
+/// What Orca's disk change banner was asked: the disk's version, the edits kept, or the
+/// edits written over it now.
+#[derive(Clone, Copy)]
+enum Disk {
+    Reload,
+    Keep,
+    Overwrite,
+}
+
+/// What the gutter's menu copies.
+#[derive(Clone, Copy)]
+enum Gutter {
+    Path,
+    Relative,
+    Remote,
+}
+
+/// The page of `file` at `line` on the host of the `origin` remote, at the commit checked
+/// out: `https://github.com/owner/repo/blob/<commit>/<file>#L<line>`.
+fn remote_url(workspace: &Path, file: &str, line: usize) -> Option<String> {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(workspace)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !text.is_empty()).then_some(text)
+    };
+    let remote = git(&["remote", "get-url", "origin"])?;
+    let commit = git(&["rev-parse", "HEAD"])?;
+    Some(format!(
+        "{}/blob/{commit}/{file}#L{line}",
+        web_url(&remote)?
+    ))
+}
+
+/// A remote's address as its web page: `git@host:owner/repo.git` and
+/// `https://host/owner/repo.git` both give `https://host/owner/repo`.
+fn web_url(remote: &str) -> Option<String> {
+    let remote = remote.trim().trim_end_matches('/').trim_end_matches(".git");
+    if let Some(rest) = remote.strip_prefix("git@") {
+        let (host, path) = rest.split_once(':')?;
+        return Some(format!("https://{host}/{path}"));
+    }
+    if let Some(rest) = remote.strip_prefix("ssh://") {
+        let rest = rest.split_once('@').map_or(rest, |(_, r)| r);
+        let (host, path) = rest.split_once('/')?;
+        let host = host.split(':').next()?;
+        return Some(format!("https://{host}/{path}"));
+    }
+    remote.starts_with("https://").then(|| {
+        // Credentials in the address stay out of the link.
+        match remote["https://".len()..].split_once('@') {
+            Some((_, rest)) if !rest.contains('/') || rest.find('/') > Some(0) => {
+                format!("https://{rest}")
+            }
+            _ => remote.to_owned(),
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remote_s_address_becomes_its_web_page() {
+        let page = "https://github.com/owner/repo";
+        assert_eq!(
+            web_url("git@github.com:owner/repo.git").as_deref(),
+            Some(page)
+        );
+        assert_eq!(
+            web_url("https://github.com/owner/repo.git").as_deref(),
+            Some(page)
+        );
+        assert_eq!(
+            web_url("ssh://git@github.com:22/owner/repo.git").as_deref(),
+            Some(page)
+        );
+        assert_eq!(
+            web_url("https://token@github.com/owner/repo").as_deref(),
+            Some(page)
+        );
+        assert_eq!(web_url("/local/path"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_custom_shell_is_found_with_its_arguments_or_said_to_be_missing() {
+        let argv = shell_argv("/bin/sh", " -l  -i ").unwrap();
+        assert_eq!(argv, ["/bin/sh", "-l", "-i"].map(OsString::from));
+        assert_eq!(
+            shell_argv("/no/such/shell", ""),
+            Err("Shell not found: /no/such/shell".to_owned())
+        );
     }
 }

@@ -6,14 +6,21 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 // Laying out a megabyte again after an edit takes about 50 ms in a debug build.
-const MAX_BYTES: usize = 1024 * 1024;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct Document {
     pub path: PathBuf,
     pub text: String,
     saved: String,
+    /// The line endings the next save writes, CRLF or LF, and the ones the file has on disk:
+    /// what the edits started from is compared in those.
     crlf: bool,
+    disk_crlf: bool,
     identity: Handle,
+    /// The file on disk is no longer the one the edits started from: Orca's banner asks.
+    pub stale: bool,
+    /// Orca's Open anyway: text read past what it could decode, so never written back.
+    pub read_only: bool,
 }
 
 fn regular_file(dir: &Dir, path: &Path, writable: bool) -> io::Result<File> {
@@ -42,7 +49,7 @@ fn read_text(file: impl Read) -> io::Result<String> {
     file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_BYTES {
         return Err(io::Error::other(
-            "This file exceeds the 1 MiB editor limit.",
+            "This file exceeds the 4 MiB editor limit.",
         ));
     }
     if bytes.contains(&0) {
@@ -75,8 +82,61 @@ impl Document {
             saved: text.clone(),
             text,
             crlf,
+            disk_crlf: crlf,
             identity,
+            stale: false,
+            read_only: false,
         })
+    }
+
+    /// Orca's Open anyway: a file the editor refused, up to 16 MiB, its bytes read as text
+    /// as far as they go. It stays read-only: saving would change what could not be read.
+    pub fn open_anyway(root: &Dir, path: PathBuf) -> io::Result<Self> {
+        let bytes = read_file(root, &path, 16 * 1024 * 1024)?;
+        let text = String::from_utf8_lossy(&bytes).replace('\0', "\u{2400}");
+        let file = regular_file(root, &path, false)?;
+        Ok(Self {
+            path,
+            saved: text.clone(),
+            text,
+            crlf: false,
+            disk_crlf: false,
+            identity: Handle::from_file(file.into_std())?,
+            stale: false,
+            read_only: true,
+        })
+    }
+
+    /// Whether the file on disk is no longer the one the edits started from: another file
+    /// in its place, other text in it, or none.
+    pub fn changed_on_disk(&self, root: &Dir) -> bool {
+        let Ok(file) = regular_file(root, &self.path, false) else {
+            return true;
+        };
+        let Ok(disk) = read_text(&file) else {
+            return true;
+        };
+        Handle::from_file(file.into_std()).map_or(true, |handle| {
+            handle != self.identity || disk != encode(&self.saved, self.disk_crlf)
+        })
+    }
+
+    /// Orca's Keep My Edits: the version on disk becomes the one the edits started from, so
+    /// the next save writes them over it.
+    pub fn adopt_disk(&mut self, root: &Dir) -> io::Result<()> {
+        let file = regular_file(root, &self.path, false)?;
+        let raw = read_text(&file)?;
+        // The disk's version is read in its own line endings, which may be new ones.
+        self.disk_crlf = raw.contains("\r\n") && !raw.replace("\r\n", "").contains('\n');
+        let text = if self.disk_crlf {
+            raw.replace("\r\n", "\n")
+        } else {
+            raw
+        };
+        self.identity = Handle::from_file(file.into_std())?;
+        self.saved = text;
+        self.stale = false;
+        Ok(())
     }
 
     pub fn discard(&mut self) {
@@ -88,10 +148,17 @@ impl Document {
     }
 
     fn encoded<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        if self.crlf {
-            Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
-        } else {
-            Cow::Borrowed(text)
+        encode(text, self.crlf)
+    }
+
+    /// Orca's save options: a newline the text ends with, and the line endings it is written
+    /// with, `Some(true)` for CRLF, `Some(false)` for LF, none for the file's own.
+    pub fn prepare(&mut self, final_newline: bool, crlf: Option<bool>) {
+        if final_newline && !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+        if let Some(crlf) = crlf {
+            self.crlf = crlf;
         }
     }
 
@@ -99,10 +166,15 @@ impl Document {
         if !self.dirty() {
             return Ok(());
         }
+        if self.read_only {
+            return Err(io::Error::other(
+                "This file was opened anyway: it is kept as it is on disk.",
+            ));
+        }
         let bytes = self.encoded(&self.text);
         if bytes.len() > MAX_BYTES || bytes.as_bytes().contains(&0) {
             return Err(io::Error::other(
-                "Save requires UTF-8 text up to 1 MiB without NUL bytes.",
+                "Save requires UTF-8 text up to 4 MiB without NUL bytes.",
             ));
         }
 
@@ -131,13 +203,25 @@ impl Document {
         if current != self.identity {
             return Err(conflict());
         }
-        current.as_file().try_lock().map_err(io::Error::from)?;
+        // A lock can outlive its holder for a moment: a process spawned elsewhere in the app
+        // between fork and exec carries the descriptor with it. A busy lock is tried again.
+        let mut tries = 0;
+        loop {
+            match current.as_file().try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if tries < 20 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(io::Error::from(e)),
+            }
+        }
         let mut replacement = cap_tempfile::TempFile::new(&parent)?;
         crate::file_metadata::preserve(current.as_file(), replacement.as_file())?;
         replacement.write_all(bytes.as_bytes())?;
         replacement.as_file().sync_all()?;
         let identity = Handle::from_file(replacement.as_file().try_clone()?.into_std())?;
-        if read_text(current.as_file())? != self.encoded(&self.saved) {
+        if read_text(current.as_file())? != encode(&self.saved, self.disk_crlf) {
             return Err(conflict());
         }
         let final_path = regular_file(&parent, Path::new(name), false)?;
@@ -146,8 +230,18 @@ impl Document {
         }
         replacement.replace(name)?;
         self.identity = identity;
+        self.disk_crlf = self.crlf;
         self.saved.clone_from(&self.text);
         Ok(())
+    }
+}
+
+/// Text in the line endings asked for: CRLF, or LF as it is kept.
+fn encode(text: &str, crlf: bool) -> Cow<'_, str> {
+    if crlf {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 
@@ -155,6 +249,63 @@ impl Document {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn edits_over_a_file_changed_on_disk_are_kept_and_then_written_over_it() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        fs::write(tmp.path().join("file"), "one\n")?;
+        let mut doc = Document::open(&root, "file".into())?;
+        doc.text = "mine\n".into();
+        assert!(!doc.changed_on_disk(&root));
+        fs::write(tmp.path().join("file"), "theirs\n")?;
+        assert!(doc.changed_on_disk(&root));
+        // Saved as it was, the edits would be refused; kept, they go over the new version.
+        assert!(doc.save(&root).is_err());
+        doc.adopt_disk(&root)?;
+        assert!(doc.dirty() && !doc.stale);
+        doc.save(&root)?;
+        assert_eq!(fs::read_to_string(tmp.path().join("file"))?, "mine\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_is_saved_in_other_line_endings_than_it_had() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        let path = tmp.path().join("file");
+        for (before, crlf, after) in [
+            ("one\ntwo\n", true, "one\r\ntwo\r\nthree\r\n"),
+            ("one\r\ntwo\r\n", false, "one\ntwo\nthree\n"),
+        ] {
+            fs::write(&path, before)?;
+            let mut doc = Document::open(&root, "file".into())?;
+            doc.text.push_str("three\n");
+            doc.prepare(false, Some(crlf));
+            // The file on disk is the one the edits started from, whatever is written next.
+            assert!(!doc.changed_on_disk(&root));
+            doc.save(&root)?;
+            assert_eq!(fs::read_to_string(&path)?, after);
+            assert!(!doc.changed_on_disk(&root));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_save_can_end_with_a_newline_in_the_line_endings_chosen() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        fs::write(tmp.path().join("file"), "one")?;
+        let mut doc = Document::open(&root, "file".into())?;
+        doc.text = "one\ntwo".into();
+        doc.prepare(true, Some(true));
+        doc.save(&root)?;
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("file"))?,
+            "one\r\ntwo\r\n"
+        );
+        Ok(())
+    }
 
     #[test]
     fn save_preserves_crlf_mode_and_detects_stale_snapshots() -> io::Result<()> {

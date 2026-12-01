@@ -190,7 +190,7 @@ impl Issues {
                     .show(ui, |ui| {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                        icons::paint(ui.painter(), rect, Icon::Github, p.foreground);
+                        icons::paint_brand(ui.painter(), rect, "github", p.foreground);
                         ui.label(egui::RichText::new("GitHub").size(12.0));
                     });
                 ui.add(

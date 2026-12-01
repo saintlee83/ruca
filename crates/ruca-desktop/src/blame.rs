@@ -1,7 +1,8 @@
-//! Who last changed the line the editor's cursor is on, for the status bar.
+//! Who last changed the line the editor's cursor is on, as Orca tells it: in the status bar,
+//! at the end of the line, and in a card on hover.
 
 use crate::job::Job;
-use eframe::egui;
+use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::index::{GitInspect, inspect_git};
 use std::path::{Path, PathBuf};
 
@@ -12,23 +13,137 @@ type Line = (PathBuf, PathBuf, u32);
 pub struct Blame {
     /// The line the answer or the read in flight is for.
     asked: Option<Line>,
-    job: Option<Job<String>>,
-    pub answer: Option<String>,
+    job: Option<Job<LineBlame>>,
+    pub answer: Option<LineBlame>,
 }
 
-/// Reads one line of `git blame -l --date=iso-strict`: the commit, the author and the day.
-fn parse(line: &str) -> Option<String> {
-    let (commit, rest) = line.split_once(" (")?;
-    let commit = commit.trim_start_matches('^').get(..8)?;
-    // The author may hold spaces; the date and the line number after it do not. Git pads
-    // each field to a column, so more than one space can come between them.
-    let inside = rest.split_once(") ").map_or(rest, |(inside, _)| inside);
-    let (before, _) = inside.trim_end().rsplit_once(' ')?;
-    let (author, date) = before.trim_end().rsplit_once(' ')?;
-    if commit.bytes().all(|byte| byte == b'0') {
-        return Some("Not committed yet".into());
+/// One line's last change.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineBlame {
+    pub commit: String,
+    pub author: String,
+    pub email: String,
+    /// When it was written, in seconds since 1970, and the author's zone in minutes east.
+    pub time: i64,
+    pub zone: i32,
+    pub summary: String,
+}
+
+/// Reads `git blame --porcelain` for one line.
+fn parse(porcelain: &str) -> Option<LineBlame> {
+    let mut lines = porcelain.lines();
+    let commit = lines.next()?.split(' ').next()?;
+    if commit.len() < 8 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
-    Some(format!("{}, {} · {commit}", author.trim(), date.get(..10)?))
+    let mut blame = LineBlame {
+        commit: commit.to_owned(),
+        ..Default::default()
+    };
+    for line in lines.take_while(|line| !line.starts_with('\t')) {
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        match key {
+            "author" => blame.author = value.to_owned(),
+            "author-mail" => blame.email = value.trim_matches(['<', '>']).to_owned(),
+            "author-time" => blame.time = value.parse().ok()?,
+            "author-tz" => {
+                let sign = if value.starts_with('-') { -1 } else { 1 };
+                let digits = value.trim_start_matches(['+', '-']);
+                let (hours, minutes) = (digits.get(..2)?, digits.get(2..4)?);
+                blame.zone =
+                    sign * (hours.parse::<i32>().ok()? * 60 + minutes.parse::<i32>().ok()?);
+            }
+            "summary" => blame.summary = value.to_owned(),
+            _ => {}
+        }
+    }
+    Some(blame)
+}
+
+/// Seconds since 1970, now.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Orca's coarse relative time: `just now`, `5 minutes ago`, `3 months ago`.
+fn ago(seconds: i64) -> String {
+    let unit = |n: i64, name: &str| format!("{n} {name}{} ago", if n == 1 { "" } else { "s" });
+    const DAY: i64 = 86_400;
+    match seconds.max(0) {
+        s if s < 60 => "just now".to_owned(),
+        s if s < 3_600 => unit(s / 60, "minute"),
+        s if s < DAY => unit(s / 3_600, "hour"),
+        s if s < 30 * DAY => unit(s / DAY, "day"),
+        s if s < 365 * DAY => unit(s / (30 * DAY), "month"),
+        s => unit(s / (365 * DAY), "year"),
+    }
+}
+
+/// The year, month and day of a day counted from 1970-01-01 (Hinnant's civil_from_days).
+fn civil(days: i64) -> (i64, usize, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month as usize, day)
+}
+
+impl LineBlame {
+    pub fn uncommitted(&self) -> bool {
+        self.commit.bytes().all(|b| b == b'0')
+    }
+
+    /// `Ada Lovelace, 3 months ago`, shared by the line's annotation and the status bar.
+    pub fn line(&self, now: i64) -> String {
+        if self.uncommitted() {
+            "Uncommitted changes".to_owned()
+        } else {
+            format!("{}, {}", self.author, ago(now - self.time))
+        }
+    }
+
+    /// When it was written, in the author's zone: `Jan 31, 2026, 10:00`.
+    fn date(&self) -> String {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let at = self.time + i64::from(self.zone) * 60;
+        let (year, month, day) = civil(at.div_euclid(86_400));
+        let minutes = at.rem_euclid(86_400) / 60;
+        format!(
+            "{} {day}, {year}, {:02}:{:02}",
+            MONTHS[month - 1],
+            minutes / 60,
+            minutes % 60
+        )
+    }
+}
+
+/// Orca's blame hover card: the author and mail, the date and the commit, and its summary.
+pub fn card(ui: &mut Ui, blame: &LineBlame) {
+    if blame.uncommitted() {
+        ui.label("Uncommitted changes");
+        return;
+    }
+    let heading = if blame.email.is_empty() {
+        blame.author.clone()
+    } else {
+        format!("{} <{}>", blame.author, blame.email)
+    };
+    ui.label(RichText::new(heading).strong());
+    ui.horizontal(|ui| {
+        ui.label(format!("{} ·", blame.date()));
+        ui.label(RichText::new(blame.commit.get(..8).unwrap_or_default()).monospace());
+    });
+    if !blame.summary.is_empty() {
+        ui.label(&blame.summary);
+    }
 }
 
 impl Blame {
@@ -47,38 +162,49 @@ impl Blame {
         self.answer = None;
         if let Some((workspace, path, line)) = line {
             self.job = Some(Job::start(ctx, move || {
-                let view = GitInspect::Blame {
-                    path: &path,
-                    lines: Some((line, line)),
-                };
+                let view = GitInspect::BlameLine { path: &path, line };
                 let out = inspect_git(Path::new(&workspace), view)?;
-                parse(out.text.lines().next().unwrap_or_default())
-                    .ok_or_else(|| std::io::Error::other("no blame"))
+                parse(&out.text).ok_or_else(|| std::io::Error::other("no blame"))
             }));
         }
+    }
+
+    /// The blame read for a line of `file`, with the line, once it has been read.
+    pub fn of_file(&self, file: &Path) -> Option<(u32, &LineBlame)> {
+        let (_, path, line) = self.asked.as_ref()?;
+        (path == file).then_some((*line, self.answer.as_ref()?))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::*;
 
     #[test]
-    fn a_blame_line_names_its_author_day_and_commit() {
+    fn a_line_s_blame_is_told_as_orca_tells_it() {
         let id = "a".repeat(40);
-        let line = format!("{id} (Ada Lovelace 2026-01-31T10:00:00+09:00 12) let x = (1) ;");
-        assert_eq!(parse(&line).unwrap(), "Ada Lovelace, 2026-01-31 · aaaaaaaa");
-        // A root commit is marked, and a renamed file is named before the author.
-        let line = format!("^{id} old/name.rs (Ada 2026-01-31T10:00:00+09:00 1)");
-        assert_eq!(parse(&line).unwrap(), "Ada, 2026-01-31 · aaaaaaaa");
-        // A date in UTC ends in "Z" and is padded to the width of one with an offset.
-        let line = format!("{id} (Ada   2026-01-31T01:00:00Z       7) x");
-        assert_eq!(parse(&line).unwrap(), "Ada, 2026-01-31 · aaaaaaaa");
-        let line = format!(
-            "{} (Not Committed Yet 2026-01-31T10:00:00+09:00 3) x",
-            "0".repeat(40)
+        let porcelain = format!(
+            "{id} 12 12 1\nauthor Ada Lovelace\nauthor-mail <ada@example.invalid>\n\
+             author-time 1769821200\nauthor-tz +0900\ncommitter Ada\nsummary Count the engine\n\
+             filename src/lib.rs\n\tlet x = 1;\n"
         );
-        assert_eq!(parse(&line).unwrap(), "Not committed yet");
+        let blame = parse(&porcelain).unwrap();
+        assert_eq!(blame.author, "Ada Lovelace");
+        assert_eq!(blame.email, "ada@example.invalid");
+        assert_eq!(blame.summary, "Count the engine");
+        // 2026-01-31T01:00:00Z is ten in the morning in the author's zone.
+        assert_eq!(blame.date(), "Jan 31, 2026, 10:00");
+        assert_eq!(blame.line(blame.time + 30), "Ada Lovelace, just now");
+        assert_eq!(
+            blame.line(blame.time + 3 * 86_400),
+            "Ada Lovelace, 3 days ago"
+        );
+        assert_eq!(
+            blame.line(blame.time + 400 * 86_400),
+            "Ada Lovelace, 1 year ago"
+        );
+        let none = format!("{} 3 3 1\nauthor Not Committed Yet\n", "0".repeat(40));
+        assert_eq!(parse(&none).unwrap().line(0), "Uncommitted changes");
         assert_eq!(parse(""), None);
     }
 }

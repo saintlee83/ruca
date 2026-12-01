@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 const WORKING: Duration = Duration::from_millis(2500);
 
 type CellPos = (u16, u16);
+/// A search's text, its Case sensitive and Regex choices and the output it read, with the
+/// lines that matched.
+type Found = (String, bool, bool, Option<Instant>, Vec<usize>);
 pub struct Terminal {
     session: Attachment,
     /// The program the session was started with.
@@ -34,6 +37,12 @@ pub struct Terminal {
     pub working: bool,
     /// It went quiet while out of sight: it holds output nobody has looked at.
     pub unseen: bool,
+    /// Its program rang the bell, and nobody has clicked or typed in it since.
+    pub rung: bool,
+    /// It rang or its agent finished, and nobody has used it since: Orca's Terminal attention.
+    pub attention: bool,
+    /// When its program last went quiet, while it stays so: what Orca's cache timer counts from.
+    pub idle_since: Option<Instant>,
     shown_at: Option<Instant>,
     pub focused: bool,
     focus: bool,
@@ -42,6 +51,19 @@ pub struct Terminal {
     dragged: Option<CellPos>,
     preedit: String,
     error: Option<String>,
+    /// What the error's row asked for: true runs the command again, false closes the pane.
+    pub retry: Option<bool>,
+    /// Orca's line over a pane that came back, or started fresh in place of one, and when.
+    pub note: Option<(&'static str, Instant)>,
+    /// Orca's recent images: pictures dropped on the pane, the latest last, shown as chips.
+    images: Vec<std::path::PathBuf>,
+    /// Orca's search choices: Case sensitive and Regex.
+    pub find_case: bool,
+    pub find_regex: bool,
+    /// The lines that match, for the text, choices and output they were found in.
+    found: Option<Found>,
+    /// The match the search is on, by its place among them.
+    find_at: Option<usize>,
 }
 
 impl Terminal {
@@ -72,6 +94,9 @@ impl Terminal {
             ended: false,
             working: false,
             unseen: false,
+            rung: false,
+            attention: false,
+            idle_since: None,
             shown_at: None,
             focused: false,
             focus: true,
@@ -79,6 +104,13 @@ impl Terminal {
             dragged: None,
             preedit: String::new(),
             error: None,
+            retry: None,
+            note: None,
+            images: vec![],
+            find_case: false,
+            find_regex: false,
+            found: None,
+            find_at: None,
         })
     }
     pub(super) fn stop(&self) -> io::Result<()> {
@@ -89,26 +121,75 @@ impl Terminal {
         self.focus = true;
     }
 
-    /// Scrolls toward older output, or back toward newer, until the line that comes into
-    /// view holds the find text.
-    pub fn find_step(&mut self, older: bool) {
-        let Some(text) = self.find.as_deref().filter(|text| !text.is_empty()) else {
-            return;
-        };
-        let text = text.to_ascii_lowercase();
-        loop {
-            let before = self.session.with_screen(Screen::scrollback);
-            self.session.scroll(if older { 1 } else { -1 });
-            let (now, line) = self.session.with_screen(|s| {
-                let (rows, cols) = s.size();
-                let row = if older { 0 } else { rows.get() - 1 };
-                (s.scrollback(), s.contents_between(row, 0, row, cols.get()))
-            });
-            // The scrollback does not move past either end.
-            if now == before || line.to_ascii_lowercase().contains(&text) {
-                break;
+    /// The lines that hold the find text, by the case and regex choices, found again only when
+    /// the text, a choice or the output changes. A pattern that does not read finds nothing.
+    fn matches(&mut self) -> &[usize] {
+        let text = self.find.clone().unwrap_or_default();
+        let key = (
+            text.clone(),
+            self.find_case,
+            self.find_regex,
+            self.session.output_at,
+        );
+        let fresh = self
+            .found
+            .as_ref()
+            .is_some_and(|(t, c, r, at, _)| (t, c, r, at) == (&key.0, &key.1, &key.2, &key.3));
+        if !fresh {
+            let pattern = if self.find_regex {
+                text.clone()
+            } else {
+                regex::escape(&text)
+            };
+            let found = regex::RegexBuilder::new(&pattern)
+                .case_insensitive(!self.find_case)
+                .build()
+                .ok()
+                .filter(|_| !text.is_empty())
+                .map(|re| {
+                    let lines = self.session.lines();
+                    let hits = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, line)| re.is_match(line));
+                    hits.map(|(at, _)| at).collect()
+                })
+                .unwrap_or_default();
+            // New text or choices start over from the newest match.
+            if self
+                .found
+                .as_ref()
+                .is_none_or(|(t, c, r, ..)| (t, c, r) != (&key.0, &key.1, &key.2))
+            {
+                self.find_at = None;
             }
+            self.found = Some((key.0, key.1, key.2, key.3, found));
         }
+        self.found.as_ref().map_or(&[], |(.., hits)| hits)
+    }
+
+    /// Orca's count: the match the search is on, from one, and how many there are.
+    pub fn find_count(&mut self) -> (Option<usize>, usize) {
+        let total = self.matches().len();
+        (self.find_at.map(|at| at + 1), total)
+    }
+
+    /// Moves to the older or the newer match, wrapping at the ends, and scrolls it into view.
+    pub fn find_step(&mut self, older: bool) {
+        let hits = self.matches().to_vec();
+        let count = hits.len();
+        if count == 0 {
+            self.find_at = None;
+            return;
+        }
+        let next = match self.find_at {
+            None if older => count - 1,
+            None => 0,
+            Some(at) if older => (at + count - 1) % count,
+            Some(at) => (at + 1) % count,
+        };
+        self.find_at = Some(next);
+        self.session.show_line(hits[next]);
     }
 
     /// What the pane is called: the name it was given, or else its program.
@@ -120,9 +201,12 @@ impl Terminal {
 
     /// The id of the agent the session runs, such as `claude`, when it runs one.
     pub fn agent(&self) -> Option<&'static str> {
-        let program = self.argv.as_ref().and_then(|argv| argv.first());
+        let program = self
+            .argv
+            .as_deref()
+            .and_then(ruca_terminal::agents::program);
         program
-            .and_then(|program| ruca_terminal::agents::agent_id(program))
+            .and_then(ruca_terminal::agents::agent_id)
             .or_else(|| ruca_terminal::agents::agent_id(std::ffi::OsStr::new(&self.title)))
     }
 
@@ -142,6 +226,22 @@ impl Terminal {
             Err(err) => self.error = Some(err.to_string()),
         }
     }
+    /// Types a quick command's text: pasted whole, so a prompt of several lines stays one, then
+    /// Enter when it asks for it.
+    pub fn quick(&mut self, text: &str, enter: bool) {
+        if enter && !text.contains('\n') {
+            self.run(text);
+            return;
+        }
+        self.paste(text);
+        if enter {
+            match self.session.send(b"\r") {
+                Ok(()) => self.session.scroll(isize::MIN),
+                Err(err) => self.error = Some(err.to_string()),
+            }
+        }
+    }
+
     /// Pastes text at the program's prompt without running it.
     pub fn paste(&mut self, text: &str) {
         let bracketed = self.session.with_screen(|s| s.bracketed_paste());
@@ -170,9 +270,28 @@ impl Terminal {
         let finished = self.working && !working && !seen;
         // Told once: the pane stays unseen until someone looks at it.
         let news = finished && !self.unseen;
+        if working {
+            self.idle_since = None;
+        } else if self.working {
+            self.idle_since = Some(Instant::now());
+        }
         self.working = working;
         self.unseen |= finished;
         news
+    }
+
+    /// The progress the pane's program reports with OSC 9;4, while it is not over.
+    pub fn progress(&self) -> Option<(u8, u8)> {
+        if self.ended {
+            None
+        } else {
+            self.session.progress()
+        }
+    }
+
+    /// The directory the pane's shell last reported it is in, by OSC 7.
+    pub fn reported_dir(&self) -> Option<std::path::PathBuf> {
+        self.session.reported_dir().map(std::path::Path::to_owned)
     }
 
     /// Whether the pane's program rang the terminal bell since the last ask.
@@ -197,15 +316,29 @@ impl Terminal {
 
     /// Paints the terminal and handles its input. Returns the link the user opened, if any,
     /// and the response of the terminal's surface.
-    pub fn show(&mut self, ui: &mut Ui) -> (Option<Link>, egui::Response) {
+    pub fn show(&mut self, ui: &mut Ui) -> (Option<(Link, LinkClick)>, egui::Response) {
         self.shown_at = Some(Instant::now());
         self.unseen = false;
+        // The bell is answered by using the pane.
+        if (self.rung || self.attention)
+            && self.focused
+            && ui.input(|i| {
+                i.pointer.any_pressed()
+                    || i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+                        )
+                    })
+            })
+        {
+            self.rung = false;
+            self.attention = false;
+        }
+        let mut exited = None;
         let running = match self.session.status() {
             Ok(Some(exit)) => {
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(format!("Session ended · {exit}"));
-                });
+                exited = Some(exit);
                 false
             }
             Ok(None) => true,
@@ -215,18 +348,50 @@ impl Terminal {
             }
         };
         self.ended = !running;
-        if let Some(err) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, err);
+        if let Some(err) = self.error.clone() {
+            ui.horizontal(|ui| {
+                ui.colored_label(ui.visuals().error_fg_color, &err);
+                // Orca's terminal error: run it again, close the pane, or take the details. Only
+                // an ended session runs again: a live one would be left behind.
+                if !running && ui.small_button("Retry").clicked() {
+                    self.error = None;
+                    self.retry = Some(true);
+                }
+                if ui.small_button("Close Pane").clicked() {
+                    self.retry = Some(false);
+                }
+                if ui.small_button("Copy error details").clicked() {
+                    crate::toast::copy(ui.ctx(), err.clone(), "error details");
+                }
+                if ui.small_button("Dismiss").clicked() {
+                    self.error = None;
+                }
+            });
         }
         let font = theme::terminal_font(ui.ctx());
         // Default colors follow the app theme; colors a program sets explicitly are its own.
         let p = theme::palette(ui.ctx());
-        let colors = Colors {
-            background: p.background,
-            foreground: p.foreground,
-            selection: ui.visuals().selection.bg_fill,
+        // The theme in use, or the app's own colors before the settings are read.
+        let palette = theme::terminal_prefs(ui.ctx()).palette;
+        let colors = match palette {
+            Some(palette) => Colors {
+                background: rgb(palette.background),
+                foreground: rgb(palette.foreground),
+                selection: rgb(palette.selection),
+                cursor: rgb(palette.cursor),
+                ansi: palette.ansi,
+            },
+            None => Colors {
+                background: p.background,
+                foreground: p.foreground,
+                selection: ui.visuals().selection.bg_fill,
+                cursor: p.foreground,
+                ansi: crate::terminal_themes::BUILT_IN[0].ansi,
+            },
         };
-        let cell = ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
+        let line_height = theme::terminal_prefs(ui.ctx()).line_height.max(0.8);
+        let cell =
+            ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font) * line_height));
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -325,6 +490,40 @@ impl Terminal {
             report.extend(mouse_report(sgr, 0, cell_at(pos), true));
             report.extend(mouse_report(sgr, 0, cell_at(pos), false));
         }
+        // Orca's selection by click: a word on a double click, the whole line on a triple.
+        let prefs = theme::terminal_prefs(ui.ctx());
+        if (!mouse || shift)
+            && (response.double_clicked() || response.triple_clicked())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let (col, row) = cell_at(pos);
+            let line = self
+                .session
+                .with_screen(|s| s.contents_between(row, 0, row, cols));
+            self.selection = Some(if response.triple_clicked() {
+                ((row, 0), (row, cols - 1))
+            } else {
+                let (start, end) = word_bounds(&line, usize::from(col), &prefs.word_separators);
+                ((row, start as u16), (row, end as u16))
+            });
+            if prefs.copy_on_select
+                && let Some(text) = self.selected_text()
+            {
+                ui.ctx().copy_text(text);
+            }
+        }
+        // OSC 52: what a program copies goes to the clipboard, when the settings allow it.
+        if let Some(text) = self.session.take_clipboard()
+            && prefs.osc52
+        {
+            ui.ctx().copy_text(text);
+        }
+        // A program that asks for the kitty keyboard flags hears them.
+        if let Some(answer) = self.session.take_kitty_query()
+            && let Err(err) = self.session.send(&answer)
+        {
+            self.error = Some(err.to_string());
+        }
         // A drag is a press where it starts, a move for every cell it crosses, and a release.
         if running && drags {
             let origin = ui.input(|i| i.pointer.press_origin());
@@ -369,6 +568,23 @@ impl Terminal {
                         .into(),
                 );
             }
+            // Pictures are kept as chips over the pane, their bytes registered once.
+            for path in dropped.iter().filter_map(|file| file.path.as_deref()) {
+                let picture = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    ["png", "jpg", "jpeg"].contains(&e.to_ascii_lowercase().as_str())
+                });
+                let small = std::fs::metadata(path).is_ok_and(|m| m.len() < 20 << 20);
+                if picture
+                    && small
+                    && let Ok(bytes) = std::fs::read(path)
+                {
+                    ui.ctx().include_bytes(image_uri(path), bytes);
+                    self.images.retain(|p| p != path);
+                    self.images.push(path.to_owned());
+                    let keep = self.images.len().saturating_sub(4);
+                    self.images.drain(..keep);
+                }
+            }
             let bracketed = self.session.with_screen(|s| s.bracketed_paste());
             if !words.is_empty()
                 && let Err(err) = self
@@ -393,8 +609,53 @@ impl Terminal {
             let (application_cursor, bracketed) = self
                 .session
                 .with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
+            let kitty = self.session.kitty_flags() > 0;
+            let option_as_alt =
+                cfg!(target_os = "macos") && theme::terminal_prefs(ui.ctx()).option_as_alt;
+            // The character macOS composes for an Option key sent as Alt is not typed too.
+            let mut composed = false;
             for event in ui.input(|i| i.events.clone()) {
+                // Orca's Option as Alt: Escape, then the key's own character.
+                if let Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } = &event
+                    && option_as_alt
+                    && modifiers.alt
+                    && !modifiers.ctrl
+                    && !modifiers.mac_cmd
+                    && let Some(c) = key_char(*key, modifiers.shift)
+                {
+                    composed = true;
+                    let mut bytes = vec![0x1b];
+                    bytes.extend(c.to_string().into_bytes());
+                    if let Err(err) = self.session.send(&bytes) {
+                        self.error = Some(err.to_string());
+                    }
+                    continue;
+                }
                 let bytes = match event {
+                    Event::Text(_) if std::mem::take(&mut composed) => continue,
+                    // Orca's Shift+Enter: a new line for an agent, as the kitty protocol has it
+                    // when the program asked for it and as Alt+Enter otherwise.
+                    Event::Key {
+                        key: Key::Enter,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } if modifiers.shift
+                        && !modifiers.ctrl
+                        && !modifiers.alt
+                        && !modifiers.mac_cmd =>
+                    {
+                        if kitty {
+                            b"\x1b[13;2u".to_vec()
+                        } else {
+                            b"\x1b\r".to_vec()
+                        }
+                    }
                     Event::Copy if self.selection.is_some() => {
                         ui.ctx().copy_text(self.selected_text().unwrap_or_default());
                         continue;
@@ -466,7 +727,13 @@ impl Terminal {
             let cursor = area.min + egui::vec2(f32::from(c) * cell.x, f32::from(r) * cell.y);
             if focused && running && s.scrollback() == 0 {
                 let cursor_rect = Rect::from_min_size(cursor, egui::vec2(2.0, cell.y));
-                if !s.hide_cursor() {
+                // Orca's blinking cursor: half a second shown, half hidden.
+                let half_seconds = (ui.input(|i| i.time) * 2.0) as u64;
+                let shown = !prefs.cursor_blink || half_seconds.is_multiple_of(2);
+                if prefs.cursor_blink {
+                    ui.ctx().request_repaint_after(Duration::from_millis(500));
+                }
+                if !s.hide_cursor() && shown {
                     let shape = match prefs.cursor_shape.as_str() {
                         "block" => Rect::from_min_size(cursor, cell),
                         "underline" => Rect::from_min_size(
@@ -477,9 +744,9 @@ impl Terminal {
                     };
                     // A block shows the character under it through its translucence.
                     let fill = if prefs.cursor_shape == "block" {
-                        colors.foreground.gamma_multiply(0.5)
+                        colors.cursor.gamma_multiply(0.5)
                     } else {
-                        colors.foreground
+                        colors.cursor
                     };
                     painter.rect_filled(shape, 0, fill);
                 }
@@ -495,12 +762,15 @@ impl Terminal {
                 ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { rect, cursor_rect }));
             }
         });
-        // `terminal.links`: with the command key held, a URL or a path of this workspace under
-        // the pointer is a link.
+        // `terminal.links`: a URL or a path of this workspace under the pointer is a link.
+        // Orca's clicks: the command key opens it, with Shift elsewhere; a plain or a middle
+        // click does what the settings say, for a URL.
         let mut opened = None;
-        if ui.input(|i| i.modifiers.command)
-            && let Some(pos) = response.hover_pos()
+        let prefs = theme::terminal_prefs(ui.ctx());
+        let (command, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+        if let Some(pos) = response.hover_pos()
             && area.contains(pos)
+            && !response.dragged()
         {
             let row = (((pos.y - area.top()) / cell.y) as u16).min(rows - 1);
             let column = ((pos.x - area.left()) / cell.x) as usize;
@@ -510,18 +780,64 @@ impl Terminal {
             if let Some((start, word)) = word_at(&line, column)
                 && let Some(link) = resolve(word, &self.cwd)
             {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                let y = area.top() + f32::from(row + 1) * cell.y - 1.0;
-                let left = area.left() + start as f32 * cell.x;
-                painter.hline(
-                    left..=left + word.chars().count() as f32 * cell.x,
-                    y,
-                    (1.0, colors.foreground),
-                );
-                if response.clicked() {
-                    opened = Some(link);
+                let url = matches!(link, Link::Url(_));
+                let plain = |choice: &str| match choice {
+                    "open" => Some(LinkClick::Open),
+                    "actions" => Some(LinkClick::Actions(pos)),
+                    _ => None,
+                };
+                // What a click here would do; a file needs the command key.
+                let click = if command {
+                    Some(if shift {
+                        LinkClick::Elsewhere
+                    } else {
+                        LinkClick::Open
+                    })
+                } else if url {
+                    plain(&prefs.plain_click)
+                } else {
+                    None
+                };
+                let middle = if url {
+                    plain(&prefs.middle_click)
+                } else {
+                    None
+                };
+                if click.is_some() || middle.is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let y = area.top() + f32::from(row + 1) * cell.y - 1.0;
+                    let left = area.left() + start as f32 * cell.x;
+                    painter.hline(
+                        left..=left + word.chars().count() as f32 * cell.x,
+                        y,
+                        (1.0, colors.foreground),
+                    );
+                }
+                if url && !command && prefs.plain_click == "actions" {
+                    let hint = if cfg!(target_os = "macos") {
+                        "Click for actions, Shift+Cmd+click for system browser"
+                    } else {
+                        "Click for actions, Shift+Ctrl+click for system browser"
+                    };
+                    let _ = response.clone().on_hover_text(hint);
+                }
+                if response.clicked()
+                    && let Some(click) = click
+                {
+                    opened = Some((link.clone(), click));
+                }
+                if response.middle_clicked()
+                    && let Some(click) = middle
+                {
+                    opened = Some((link, click));
                 }
             }
+        }
+        // A middle click anywhere else pastes, as terminals do.
+        if running && opened.is_none() && response.middle_clicked() {
+            response.request_focus();
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Terminal"));
@@ -533,16 +849,152 @@ impl Terminal {
         if running {
             ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
+        if let Some(exit) = exited {
+            self.exited_card(ui, rect, &exit);
+        }
+        self.image_chips(ui, rect);
+        // The note fades after a few seconds.
+        if let Some((note, at)) = self.note {
+            let left = 4.0 - at.elapsed().as_secs_f32();
+            if left > 0.0 {
+                let ink = theme::palette(ui.ctx())
+                    .muted_foreground
+                    .gamma_multiply(left.min(1.0));
+                ui.painter().text(
+                    rect.center_top() + egui::vec2(0.0, 10.0),
+                    egui::Align2::CENTER_TOP,
+                    note,
+                    theme::mono(11.5),
+                    ink,
+                );
+                ui.ctx().request_repaint();
+            } else {
+                self.note = None;
+            }
+        }
         (opened, response)
+    }
+
+    /// Orca's recent image chips at the pane's top right: each opens the picture, shows it
+    /// larger on hover, and copies its path from its menu.
+    fn image_chips(&mut self, ui: &mut Ui, pane: egui::Rect) {
+        let mut right = pane.right() - 8.0;
+        let mut forget = None;
+        for path in self.images.iter().rev() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let at = egui::Rect::from_min_max(
+                egui::pos2(right - 28.0, pane.top() + 6.0),
+                egui::pos2(right, pane.top() + 34.0),
+            );
+            right -= 32.0;
+            let image = egui::Image::new(image_uri(path)).corner_radius(4);
+            let chip = ui
+                .put(at, egui::Button::image(image.clone()).frame(true))
+                .on_hover_ui(|ui| {
+                    ui.label(name.as_ref());
+                    ui.add(image.max_size(egui::vec2(240.0, 180.0)));
+                });
+            if chip.clicked() {
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab(format!("file://{}", path.display())));
+            }
+            chip.context_menu(|ui| {
+                if ui.button("Copy path").clicked() {
+                    crate::toast::copy(ui.ctx(), path.display().to_string(), "path");
+                    ui.close();
+                }
+                if ui.button("Remove").clicked() {
+                    forget = Some(path.clone());
+                    ui.close();
+                }
+            });
+        }
+        if let Some(path) = forget {
+            self.images.retain(|p| *p != path);
+        }
+    }
+
+    /// Orca's Terminal exited card over the bottom of the pane, with Close and Restart; the
+    /// output above it stays.
+    fn exited_card(&mut self, ui: &mut Ui, pane: egui::Rect, exit: &str) {
+        let detail = match exit.strip_prefix("exit ") {
+            Some(code) => {
+                format!("The shell process ended with exit code {code}. Its output is preserved.")
+            }
+            None => exit.to_owned(),
+        };
+        let width = (pane.width() - 32.0).min(448.0);
+        let card = egui::Rect::from_min_size(
+            egui::pos2(pane.center().x - width / 2.0, pane.bottom() - 104.0),
+            egui::vec2(width, 88.0),
+        );
+        let p = theme::palette(ui.ctx());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
+            egui::Frame::new()
+                .fill(p.card)
+                .stroke((1.0, p.border))
+                .corner_radius(8)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_width(width - 24.0);
+                    ui.label(egui::RichText::new("Terminal exited").size(13.5).strong());
+                    ui.label(egui::RichText::new(detail).size(12.0).weak());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::controls::primary_button(ui, true, "Restart").clicked() {
+                            self.retry = Some(true);
+                        }
+                        if crate::controls::ghost_button(ui, true, "Close").clicked() {
+                            self.retry = Some(false);
+                        }
+                    });
+                });
+        });
     }
 }
 
 /// Something a terminal printed that the workbench can open.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum Link {
     Url(String),
     /// A file of the workspace, relative to its root.
     File(std::path::PathBuf),
+}
+
+/// How a link was clicked: to open where links open, in the other place, or to choose.
+#[derive(Clone, Copy, PartialEq)]
+pub enum LinkClick {
+    Open,
+    Elsewhere,
+    Actions(egui::Pos2),
+}
+
+/// Where a dropped picture's bytes are registered for the image loaders.
+fn image_uri(path: &std::path::Path) -> String {
+    format!("bytes://dropped/{}", path.display())
+}
+
+/// The first and last column of the word at `column`, a word ending at whitespace or one of
+/// `separators`; the column alone when it holds no word.
+fn word_bounds(line: &str, column: usize, separators: &str) -> (usize, usize) {
+    let chars: Vec<char> = line.chars().collect();
+    let word = |at: usize| {
+        chars
+            .get(at)
+            .is_some_and(|c| !c.is_whitespace() && !separators.contains(*c))
+    };
+    if !word(column) {
+        return (column, column);
+    }
+    let start = (0..=column)
+        .rev()
+        .take_while(|at| word(*at))
+        .last()
+        .unwrap_or(column);
+    let end = (column..chars.len())
+        .take_while(|at| word(*at))
+        .last()
+        .unwrap_or(column);
+    (start, end)
 }
 
 /// The word at `column` of a screen line and the column it starts at. Brackets and quotes end
@@ -640,6 +1092,23 @@ fn paste(text: &str, bracketed: bool) -> Vec<u8> {
     bytes
 }
 
+/// The character a key types on a US layout, for keys Option as Alt sends: letters,
+/// digits and punctuation.
+fn key_char(key: Key, shift: bool) -> Option<char> {
+    let name = key.symbol_or_name();
+    let mut chars = name.chars();
+    let c = chars.next()?;
+    // Arrows and the like have symbols of their own, outside ASCII.
+    if chars.next().is_some() || !c.is_ascii_graphic() {
+        return None;
+    }
+    Some(if shift {
+        c.to_ascii_uppercase()
+    } else {
+        c.to_ascii_lowercase()
+    })
+}
+
 fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
     if m.mac_cmd {
         return Vec::new();
@@ -715,6 +1184,15 @@ struct Colors {
     background: Color32,
     foreground: Color32,
     selection: Color32,
+    cursor: Color32,
+    /// The sixteen colors programs name by number.
+    ansi: [u32; 16],
+}
+
+/// `0xrrggbb` as a color.
+fn rgb(value: u32) -> Color32 {
+    let [_, r, g, b] = value.to_be_bytes();
+    Color32::from_rgb(r, g, b)
 }
 
 /// The column ranges where `text` occurs in a screen line, ignoring ASCII case.
@@ -754,19 +1232,11 @@ fn windows_word(path: &str) -> Option<String> {
 }
 
 // shortcut: the 16 named colors are tuned for a dark background, add a light set when a light theme needs readable "white".
-const ANSI: [u32; 16] = [
-    0x1d1f21, 0xcc6666, 0xb5bd68, 0xf0c674, 0x81a2be, 0xb294bb, 0x8abeb7, 0xc5c8c6, 0x666666,
-    0xd54e53, 0xb9ca4a, 0xe7c547, 0x7aa6da, 0xc397d8, 0x70c0b1, 0xeaeaea,
-];
-
-fn color(color: Color, default: Color32) -> Color32 {
+fn color(color: Color, default: Color32, ansi: &[u32; 16]) -> Color32 {
     match color {
         Color::Default => default,
         Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
-        Color::Idx(i @ 0..=15) => {
-            let [_, r, g, b] = ANSI[usize::from(i)].to_be_bytes();
-            Color32::from_rgb(r, g, b)
-        }
+        Color::Idx(i @ 0..=15) => rgb(ansi[usize::from(i)]),
         Color::Idx(i @ 16..=231) => {
             let v = [0, 95, 135, 175, 215, 255];
             let n = usize::from(i - 16);
@@ -787,6 +1257,8 @@ fn paint(
 ) {
     let Marks { selection, find } = *marks;
     let (rows, cols) = screen.size();
+    // A row taller than the font, by the line height, keeps its text in the middle.
+    let lift = ((size.y - painter.ctx().fonts(|f| f.row_height(font))) / 2.0).max(0.0);
     for r in 0..rows.get() {
         let found = if find.is_empty() {
             vec![]
@@ -800,8 +1272,8 @@ fn paint(
             if cell.is_wide_continuation() {
                 continue;
             }
-            let mut fg = color(cell.fgcolor(), colors.foreground);
-            let mut bg = color(cell.bgcolor(), colors.background);
+            let mut fg = color(cell.fgcolor(), colors.foreground, &colors.ansi);
+            let mut bg = color(cell.bgcolor(), colors.background, &colors.ansi);
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
@@ -838,11 +1310,12 @@ fn paint(
                 let galley = painter.layout_job(job);
                 // No bold face ships with the app: a second strike one pixel over thickens
                 // the first.
+                let at = pos + egui::vec2(0.0, lift);
                 if cell.bold() {
                     let pixel = 1.0 / painter.ctx().pixels_per_point();
-                    painter.galley(pos + egui::vec2(pixel, 0.0), galley.clone(), fg);
+                    painter.galley(at + egui::vec2(pixel, 0.0), galley.clone(), fg);
                 }
-                painter.galley(pos, galley, fg);
+                painter.galley(at, galley, fg);
             }
             if cell.underline() {
                 painter.line_segment([rect.left_bottom(), rect.right_bottom()], (1.0, fg));
@@ -854,6 +1327,27 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn option_as_alt_sends_a_key_s_own_character() {
+        assert_eq!(key_char(Key::B, false), Some('b'));
+        assert_eq!(key_char(Key::B, true), Some('B'));
+        assert_eq!(key_char(Key::Num1, false), Some('1'));
+        assert_eq!(key_char(Key::Period, false), Some('.'));
+        assert_eq!(key_char(Key::ArrowLeft, false), None);
+        assert_eq!(key_char(Key::Space, false), None);
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word_up_to_its_separators() {
+        let line = "cat src/main.rs (line 3)";
+        let separators = " ()[]{}<>'\"`,;:|";
+        assert_eq!(word_bounds(line, 6, separators), (4, 14));
+        assert_eq!(word_bounds(line, 18, separators), (17, 20));
+        // A separator or a space holds no word: the click selects only its column.
+        assert_eq!(word_bounds(line, 3, separators), (3, 3));
+        assert_eq!(word_bounds(line, 99, separators), (99, 99));
+    }
     #[cfg(unix)]
     #[test]
     fn a_session_restarts_with_its_command_or_the_agent_its_title_names() -> io::Result<()> {

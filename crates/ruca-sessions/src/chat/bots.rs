@@ -124,6 +124,20 @@ impl Chats {
         Ok(id)
     }
 
+    /// Gives a bot another name; the rest of its role stays.
+    pub fn rename_bot(&self, id: Uuid, name: &str) -> io::Result<()> {
+        let mut role = self.bot(id)?.role;
+        role.name = name.to_owned();
+        role.validate()?;
+        self.db
+            .execute(
+                "UPDATE bots SET role=? WHERE id=?",
+                params![serde_json::to_string(&role)?, id.to_string()],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     pub fn bot(&self, id: Uuid) -> io::Result<Bot> {
         let (cwd, provider, role): (Vec<u8>, String, String) = self
             .db

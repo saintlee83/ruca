@@ -234,10 +234,128 @@ fn terminal_font_id() -> egui::Id {
 
 /// The terminal font, at the size chosen in settings.
 pub fn terminal_font(ctx: &egui::Context) -> FontId {
-    mono(
-        ctx.data(|data| data.get_temp(terminal_font_id()))
-            .unwrap_or(14.0),
-    )
+    let size = ctx
+        .data(|data| data.get_temp(terminal_font_id()))
+        .unwrap_or(14.0);
+    let family = ctx.data(|data| data.get_temp::<bool>(egui::Id::new(TERMINAL_FAMILY)));
+    if family == Some(true) {
+        FontId::new(size, egui::FontFamily::Name(TERMINAL_FAMILY.into()))
+    } else {
+        mono(size)
+    }
+}
+
+/// The font family the settings' terminal font is registered under.
+pub const TERMINAL_FAMILY: &str = "terminal";
+
+/// The family the settings' editor font is registered under.
+pub const EDITOR_FAMILY: &str = "editor";
+
+/// Whether the settings' editor font was found and registered.
+pub fn set_editor_family(ctx: &egui::Context, found: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(EDITOR_FAMILY), found));
+}
+
+/// Orca's editor font for editors and diffs: the one the settings name, else the terminal's,
+/// else the built-in monospace.
+pub fn editor_font(ctx: &egui::Context, size: f32) -> FontId {
+    let editor = ctx.data(|data| data.get_temp::<bool>(egui::Id::new(EDITOR_FAMILY)));
+    if editor == Some(true) {
+        FontId::new(size, egui::FontFamily::Name(EDITOR_FAMILY.into()))
+    } else if terminal_family_found(ctx) {
+        FontId::new(size, egui::FontFamily::Name(TERMINAL_FAMILY.into()))
+    } else {
+        mono(size)
+    }
+}
+
+/// Whether the settings' terminal font is in use.
+pub fn terminal_family_found(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(egui::Id::new(TERMINAL_FAMILY)))
+        .unwrap_or(false)
+}
+
+/// Whether the settings' terminal font was found and registered.
+pub fn set_terminal_family(ctx: &egui::Context, found: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new(TERMINAL_FAMILY), found));
+}
+
+/// A font file of the system named `family`, in `weight`: its file named after both, such as
+/// `JetBrainsMono-Bold.ttf`, or after the family alone for Regular.
+pub fn find_font(family: &str, weight: &str) -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let mut dirs: Vec<std::path::PathBuf> = vec![
+        "/System/Library/Fonts".into(),
+        "/Library/Fonts".into(),
+        "/usr/share/fonts".into(),
+        "/usr/local/share/fonts".into(),
+        "C:\\Windows\\Fonts".into(),
+    ];
+    if let Some(home) = home {
+        dirs.extend([
+            home.join("Library/Fonts"),
+            home.join(".local/share/fonts"),
+            home.join(".fonts"),
+        ]);
+    }
+    fn walk(
+        dir: &std::path::Path,
+        depth: u8,
+        found: &mut dyn FnMut(&std::path::Path) -> bool,
+    ) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth > 0 && walk(&path, depth - 1, found) {
+                    return true;
+                }
+            } else if found(&path) {
+                return true;
+            }
+        }
+        false
+    }
+    let mut hit = None;
+    for dir in dirs {
+        let found = walk(&dir, 3, &mut |path| {
+            let font = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| ["ttf", "otf", "ttc"].contains(&e.to_ascii_lowercase().as_str()));
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            let matched = font && font_named(stem, family, weight);
+            if matched {
+                hit = Some(path.to_owned());
+            }
+            matched
+        });
+        if found {
+            break;
+        }
+    }
+    hit
+}
+
+/// Whether a font file named `stem` is `family` in `weight`, spaces, dashes and case aside.
+fn font_named(stem: &str, family: &str, weight: &str) -> bool {
+    let plain = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let (stem, family, weight) = (plain(stem), plain(family), plain(weight));
+    if weight.is_empty() || weight == "regular" {
+        stem == family || stem == format!("{family}regular")
+    } else {
+        stem == format!("{family}{weight}")
+    }
 }
 
 pub fn set_terminal_font_size(ctx: &egui::Context, size: f32) {
@@ -249,6 +367,26 @@ pub fn set_terminal_font_size(ctx: &egui::Context, size: f32) {
 pub struct TerminalPrefs {
     pub cursor_shape: String,
     pub copy_on_select: bool,
+    /// Orca's Inactive pane opacity, Divider thickness and the window's padding.
+    pub inactive_opacity: f32,
+    pub divider: f32,
+    pub padding: (f32, f32),
+    /// Orca's Terminal URL clicks: what a plain and a middle click on a link do, `actions`,
+    /// `open` or `terminal`.
+    pub plain_click: String,
+    pub middle_click: String,
+    /// Orca's interaction: programs may write the clipboard with OSC 52, a right click pastes,
+    /// and what ends a word a double click selects.
+    pub osc52: bool,
+    pub right_click_paste: bool,
+    pub word_separators: String,
+    /// Orca's Option as Alt on macOS: Option with a key sends Escape and the key.
+    pub option_as_alt: bool,
+    /// The height of a row as a share of the font's own, and whether the cursor blinks.
+    pub line_height: f32,
+    pub cursor_blink: bool,
+    /// The palette terminals draw with: the theme in use with its overrides, or the app's.
+    pub palette: Option<crate::terminal_themes::Palette>,
 }
 
 pub fn terminal_prefs(ctx: &egui::Context) -> TerminalPrefs {
@@ -267,23 +405,36 @@ fn palettes_id() -> egui::Id {
 /// The palette for the style egui is painting with, so a system theme switch needs no reload.
 pub fn palette(ctx: &egui::Context) -> Palette {
     let dark = ctx.style().visuals.dark_mode;
-    ctx.data(|data| data.get_temp::<[Palette; 2]>(palettes_id()))
-        .map_or_else(
-            || Palette::resolve(dark, None),
-            |both| both[usize::from(dark)],
+    let (both, tint) = ctx.data(|data| {
+        (
+            data.get_temp::<[Palette; 2]>(palettes_id()),
+            data.get_temp::<Option<(Color32, f32)>>(tint_id()).flatten(),
         )
+    });
+    let mut p = both.map_or_else(
+        || Palette::resolve(dark, None),
+        |both| both[usize::from(dark)],
+    );
+    // Orca's Tinted left sidebar: the tint mixed into its surface.
+    if let Some((tint, strength)) = tint {
+        p.worktree_sidebar = mix(tint, strength, p.worktree_sidebar);
+    }
+    p
 }
 
-pub fn apply(ctx: &egui::Context, theme: Option<&Theme>) {
-    ctx.set_theme(match theme.map(|t| t.dark) {
-        Some(true) => egui::ThemePreference::Dark,
-        Some(false) => egui::ThemePreference::Light,
-        None => egui::ThemePreference::System,
-    });
-    let palettes = [
-        Palette::resolve(false, theme),
-        Palette::resolve(true, theme),
-    ];
+fn tint_id() -> egui::Id {
+    egui::Id::new("ruca-sidebar-tint")
+}
+
+/// Orca's left sidebar tint and its strength, or none for the default surface.
+pub fn set_sidebar_tint(ctx: &egui::Context, tint: Option<(Color32, f32)>) {
+    ctx.data_mut(|data| data.insert_temp(tint_id(), tint));
+}
+
+/// Styles egui with the theme of each mode, the built-in one where there is none; which
+/// mode shows is the settings' Theme.
+pub fn apply(ctx: &egui::Context, light: Option<&Theme>, dark: Option<&Theme>) {
+    let palettes = [Palette::resolve(false, light), Palette::resolve(true, dark)];
     ctx.data_mut(|data| data.insert_temp(palettes_id(), palettes));
     ctx.all_styles_mut(|style| {
         let p = palettes[usize::from(style.visuals.dark_mode)];
@@ -425,5 +576,23 @@ mod tests {
             assert!(surface.b() > surface.r(), "{surface:?} lost the theme tint");
         }
         assert_eq!(p.primary_foreground, hex(0xfafafa));
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::font_named;
+
+    #[test]
+    fn a_font_file_is_known_by_its_family_and_weight() {
+        assert!(font_named(
+            "JetBrainsMono-Regular",
+            "JetBrains Mono",
+            "Regular"
+        ));
+        assert!(font_named("Menlo", "menlo", ""));
+        assert!(font_named("FiraCode-Bold", "Fira Code", "Bold"));
+        assert!(!font_named("FiraCode-Bold", "Fira Code", "Regular"));
+        assert!(!font_named("FiraSans", "Fira Code", "Regular"));
     }
 }

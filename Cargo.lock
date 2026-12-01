@@ -1674,6 +1674,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "pulldown-cmark",
+ "syntect",
 ]
 
 [[package]]
@@ -1727,6 +1728,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "45fd7bc25f769a3c198fe1cf183124bf4de3bd62ef7b4f1eaf6b08711a3af8db"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "emojis"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "589871e639330783bc20ad89d32ac1b049e02c273d96c907ca27478c8bc674a2"
+dependencies = [
+ "phf 0.13.1",
 ]
 
 [[package]]
@@ -4804,6 +4814,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5053,6 +5075,7 @@ dependencies = [
 name = "ruca-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cap-fs-ext",
  "cap-std",
  "cap-tempfile",
@@ -5060,11 +5083,14 @@ dependencies = [
  "egui_commonmark",
  "egui_extras",
  "egui_kittest",
+ "emojis",
  "ignore",
  "image",
  "libc",
  "notify",
+ "regex",
  "rfd",
+ "ruca-artifacts",
  "ruca-remote",
  "ruca-sessions",
  "ruca-terminal",

@@ -413,6 +413,41 @@ impl Chats {
             .map(|r| r.map_err(db_err))
             .collect()
     }
+    /// The turns that finished after `after_ms`, oldest first: their conversation, how they
+    /// ended, and when.
+    pub fn finished_since(&self, after_ms: u64) -> io::Result<Vec<(Uuid, String, u64)>> {
+        let mut query = self
+            .db
+            .prepare("SELECT chat,state,finished FROM turns WHERE finished>? ORDER BY finished")
+            .map_err(db_err)?;
+        let rows = query
+            .query_map([after_ms as i64], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        rows.map(|row| {
+            let (chat, state, at) = row.map_err(db_err)?;
+            Ok((chat.parse().map_err(io::Error::other)?, state, at as u64))
+        })
+        .collect()
+    }
+
+    /// The provider's own id for the conversation, once a turn has given one: what its CLI
+    /// resumes.
+    pub fn thread(&self, id: Uuid) -> io::Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT thread FROM chats WHERE id=?",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
     pub fn info(&self, id: Uuid) -> io::Result<Conversation> {
         self.db
             .query_row(

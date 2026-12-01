@@ -30,6 +30,8 @@ fn literal_path(path: &Path) -> bool {
 }
 
 pub enum GitInspect<'a> {
+    /// The local branches and the remote ones, as `git branch --all` lists them.
+    AllBranches,
     Branches,
     History {
         limit: u16,
@@ -50,6 +52,12 @@ pub enum GitInspect<'a> {
         path: &'a Path,
         lines: Option<(u32, u32)>,
     },
+    /// One line's blame in Git's porcelain form: the commit, its author, mail, time and zone,
+    /// and its summary.
+    BlameLine {
+        path: &'a Path,
+        line: u32,
+    },
 }
 
 pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::Changes> {
@@ -65,6 +73,10 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
     let path = match view {
         GitInspect::Branches => {
             cmd.args(["branch", "--list", "--verbose", "--no-abbrev"]);
+            None
+        }
+        GitInspect::AllBranches => {
+            cmd.args(["branch", "--list", "--verbose", "--no-abbrev", "--all"]);
             None
         }
         GitInspect::History { limit, skip, path } => {
@@ -98,6 +110,14 @@ pub fn inspect_git(worktree: &Path, view: GitInspect<'_>) -> io::Result<crate::C
             ])
             .arg(format!("{commit}^{{commit}}"));
             path
+        }
+        GitInspect::BlameLine { path, line } => {
+            if line == 0 {
+                return Err(invalid("Blame requires a positive line"));
+            }
+            cmd.args(["blame", "--no-textconv", "--porcelain", "-L"])
+                .arg(format!("{line},{line}"));
+            Some(path)
         }
         GitInspect::Blame { path, lines } => {
             cmd.args(["blame", "--no-textconv", "-l", "--date=iso-strict"]);

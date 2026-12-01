@@ -9,7 +9,7 @@ use ruca_sessions::{
 };
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -28,6 +28,17 @@ fn available(installed: &[&str]) -> Vec<Provider> {
     .into_iter()
     .filter_map(|(provider, found)| found.then_some(provider))
     .collect()
+}
+
+/// The chat provider an agent is held with, for those the chat can run.
+pub(crate) fn provider_of(agent: &str) -> Option<Provider> {
+    match agent {
+        "claude" => Some(Provider::Claude),
+        "codex" => Some(Provider::Codex),
+        "gemini" => Some(Provider::Gemini),
+        "opencode" | "opencode2" => Some(Provider::OpenCode),
+        _ => None,
+    }
 }
 
 pub(super) struct Chat {
@@ -59,6 +70,211 @@ pub(super) struct Chat {
     images: Vec<std::path::PathBuf>,
     /// What the agent may do without asking; none leaves it to the agent's settings.
     permission: Option<String>,
+    /// Orca's transcript: the long prompts unfolded, Jump to latest asked, and the turn
+    /// Scroll to top goes to.
+    long_prompts: std::collections::HashSet<u64>,
+    jump_latest: bool,
+    scroll_target: Option<u64>,
+    /// Orca's Find in chat, while open, and which match is current; the Your messages rail
+    /// and its filter.
+    find: Option<String>,
+    find_at: usize,
+    rail: bool,
+    rail_filter: String,
+    /// The pictures of the turns, read once each, by their `bytes://` address; none when
+    /// the store could not give one. The one opened large.
+    pictures: std::collections::HashMap<Uuid, Option<String>>,
+    viewing: Option<String>,
+    /// In a tab of its own: the conversation stays the one it opened with.
+    pinned: bool,
+    /// The conversation asked to open in a tab of its own, with its title.
+    pub(crate) open_tab: Option<(Uuid, String)>,
+    /// The composer: a failure's Details shown, the queued message being edited, the
+    /// thumbnails of the pictures picked, whether the options changed since the last
+    /// message, each conversation's draft, and the checkout and branch it works in.
+    error_details: bool,
+    editing: Option<(usize, String)>,
+    thumbs: std::collections::HashMap<PathBuf, Option<String>>,
+    restarts: bool,
+    // shortcut: drafts last as long as the window, keep them in the state file if that annoys.
+    drafts: std::collections::HashMap<Option<Uuid>, String>,
+    checkout: Option<(Instant, PathBuf, Option<Checkout>)>,
+    /// The conversation's goal, and whether the next message is sent as it.
+    goal: Option<String>,
+    goal_mode: bool,
+    /// The @ picker: whether a mention is being written, the file chosen in its list, and
+    /// the workspace's files as Git lists them.
+    mentioning: bool,
+    mention_at: usize,
+    files: Option<FileList>,
+    /// What the model picker is searched for.
+    model_query: String,
+    /// The skills the / picker offers, as last found for a workspace.
+    skill_names: Option<(Instant, PathBuf, Vec<String>)>,
+    /// The provider's id for the conversation, and the CLI asked to resume it.
+    thread: Option<String>,
+    pub(crate) continue_cli: Option<Vec<std::ffi::OsString>>,
+}
+
+impl Chat {
+    /// Text added to the composer, waiting to be sent.
+    pub(crate) fn add_to_composer(&mut self, text: &str) {
+        if !self.prompt.trim().is_empty() {
+            self.prompt.push_str("\n\n");
+        }
+        self.prompt.push_str(text);
+    }
+
+    /// What the composer holds.
+    #[cfg(test)]
+    pub(crate) fn composer(&self) -> &str {
+        &self.prompt
+    }
+
+    /// The conversation shown, none for a new one.
+    #[cfg(test)]
+    pub(crate) fn conversation(&self) -> Option<Uuid> {
+        self.current
+    }
+
+    /// Orca's agent opened as a chat: a new conversation with `provider`, on the defaults.
+    pub(crate) fn start_new(&mut self, provider: Provider) {
+        self.start_with(
+            provider,
+            None,
+            Some("full-access".to_owned()),
+            String::new(),
+        );
+    }
+
+    /// A new conversation with a bot: its home chat, the first message going to the bot.
+    pub(crate) fn start_with_bot(&mut self, bot: Uuid) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.current = None;
+        self.bot = Some(bot);
+        // A first read would otherwise open the newest conversation instead.
+        self.loaded = true;
+    }
+
+    /// A new conversation with `provider`, the model and permission mode chosen, and a
+    /// prompt waiting in the composer to be sent.
+    pub(crate) fn start_with(
+        &mut self,
+        provider: Provider,
+        model: Option<String>,
+        permission: Option<String>,
+        prompt: String,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.provider = provider;
+        self.bot = None;
+        self.current = None;
+        // A first read would otherwise open the newest conversation instead.
+        self.loaded = true;
+        self.model = model;
+        self.permission = permission;
+        if !prompt.is_empty() {
+            self.prompt = prompt;
+        }
+        self.stalled = false;
+        self.before = None;
+        self.updated = None;
+        self.turns.clear();
+        self.error = None;
+    }
+}
+
+impl Chat {
+    /// One conversation, in a tab of its own.
+    pub(crate) fn of(id: Uuid) -> Self {
+        Self {
+            current: Some(id),
+            pinned: true,
+            ..Self::default()
+        }
+    }
+
+    /// Main checkout or Worktree, and the branch, read again every few seconds.
+    fn branch(&mut self, cwd: &Path) -> Option<Checkout> {
+        let fresh = self
+            .checkout
+            .as_ref()
+            .is_some_and(|(at, path, _)| path == cwd && at.elapsed() < Duration::from_secs(5));
+        if !fresh {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(cwd)
+                .args(["branch", "--show-current"])
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success());
+            let branch = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+            let kind = if cwd.join(".git").is_file() {
+                "Worktree"
+            } else {
+                "Main checkout"
+            };
+            let found = branch.filter(|b| !b.is_empty()).map(|b| (kind, b));
+            self.checkout = Some((Instant::now(), cwd.to_owned(), found));
+        }
+        self.checkout
+            .as_ref()
+            .and_then(|(_, _, found)| found.clone())
+    }
+
+    /// The workspace's files for the @ picker, read off the window's thread.
+    fn files(&mut self, cwd: &Path, ctx: &egui::Context) -> &[String] {
+        if self.files.as_ref().is_none_or(|(root, _, _)| root != cwd) {
+            let root = cwd.to_owned();
+            let job = Job::start(ctx, move || {
+                let out = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+                    .stderr(std::process::Stdio::null())
+                    .output()?;
+                let listed = String::from_utf8_lossy(&out.stdout);
+                Ok(listed.lines().take(50_000).map(str::to_owned).collect())
+            });
+            self.files = Some((cwd.to_owned(), Some(job), vec![]));
+        }
+        let Some((_, job, list)) = self.files.as_mut() else {
+            return &[];
+        };
+        if let Some(result) = job.as_ref().and_then(Job::poll) {
+            *list = result.unwrap_or_default();
+            *job = None;
+        }
+        list
+    }
+
+    /// The names of the skills found for the workspace, read again every so often.
+    fn skills(&mut self, cwd: &Path) -> &[String] {
+        let fresh = self
+            .skill_names
+            .as_ref()
+            .is_some_and(|(at, place, _)| place == cwd && at.elapsed() < Duration::from_secs(10));
+        if !fresh {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let found = crate::skills::discover(home.as_deref(), Some(cwd));
+            let mut names: Vec<String> = found.into_iter().map(|s| s.name).collect();
+            names.dedup();
+            self.skill_names = Some((Instant::now(), cwd.to_owned(), names));
+        }
+        self.skill_names.as_ref().map_or(&[], |(.., names)| names)
+    }
+
+    /// The conversation's title, once the store has given it.
+    pub(crate) fn title(&self) -> Option<String> {
+        let shown = self.list.iter().find(|c| Some(c.id) == self.current)?;
+        let title = shown.title.as_deref()?;
+        Some(title.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
 }
 
 impl Default for Chat {
@@ -83,7 +299,34 @@ impl Default for Chat {
             unfolded: Default::default(),
             model: None,
             images: vec![],
-            permission: None,
+            // A new conversation starts in Full access, Orca's default.
+            permission: Some("full-access".to_owned()),
+            long_prompts: Default::default(),
+            jump_latest: false,
+            scroll_target: None,
+            find: None,
+            find_at: 0,
+            rail: false,
+            rail_filter: String::new(),
+            pictures: Default::default(),
+            viewing: None,
+            pinned: false,
+            open_tab: None,
+            error_details: false,
+            editing: None,
+            thumbs: Default::default(),
+            restarts: false,
+            drafts: Default::default(),
+            checkout: None,
+            goal: None,
+            goal_mode: false,
+            mentioning: false,
+            mention_at: 0,
+            files: None,
+            model_query: String::new(),
+            skill_names: None,
+            thread: None,
+            continue_cli: None,
         }
     }
 }
@@ -124,6 +367,11 @@ impl Chat {
             let options = chats.options(id, None, None)?;
             self.model = options.model;
             self.permission = options.permission;
+            self.goal = options.goal;
+            self.thread = chats.thread(id)?;
+        } else {
+            // A conversation not made yet has no goal, and no thread for its CLI to resume.
+            (self.goal, self.thread) = (None, None);
         }
         Ok(())
     }
@@ -162,7 +410,19 @@ impl Chat {
             .chats()?
             .queue_edit(chat, queued.id, queued.revision, None)
     }
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, sessions: &Store, cwd: &Path) {
+    /// `width` is Orca's chat Width setting: comfortable, wide or full.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        sessions: &Store,
+        cwd: &Path,
+        width: &mut String,
+    ) {
+        let content_width = match width.as_str() {
+            "wide" => 960.0,
+            "full" => f32::INFINITY,
+            _ => CONTENT_WIDTH,
+        };
         if let Some(job) = &self.pending
             && let Some(result) = job.poll()
         {
@@ -171,6 +431,10 @@ impl Chat {
             match result {
                 Ok((id, typed)) => {
                     self.current = Some(id);
+                    self.restarts = false;
+                    if typed {
+                        self.goal_mode = false;
+                    }
                     if typed {
                         self.prompt.clear();
                         self.images.clear();
@@ -223,8 +487,9 @@ impl Chat {
         let agent = selected.map_or(self.provider, |c| c.provider);
         let previous = self.current;
         let p = theme::palette(ui.ctx());
+        let mut open_tab = None;
         controls::toolbar(ui, p.card, |ui| {
-            ui.add_enabled_ui(self.pending.is_none(), |ui| {
+            ui.add_enabled_ui(self.pending.is_none() && !self.pinned, |ui| {
                 egui::ComboBox::from_id_salt("conversation")
                     .selected_text(selected.map_or_else(|| "New conversation".into(), label))
                     .show_ui(ui, |ui| {
@@ -266,7 +531,50 @@ impl Chat {
                         });
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Orca's Chat settings: the transcript's width.
+                    let gear = controls::small_icon_button(ui, Icon::Settings, "Chat settings");
+                    egui::Popup::menu(&gear)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.label(RichText::new("Width").size(11.0).weak());
+                            for (value, label) in [
+                                ("comfortable", "Comfortable"),
+                                ("wide", "Wide"),
+                                ("full", "Full"),
+                            ] {
+                                if ui.radio(width.as_str() == value, label).clicked() {
+                                    *width = value.to_owned();
+                                }
+                            }
+                        });
+                    if controls::small_icon_button(ui, Icon::List, "Your messages").clicked() {
+                        self.rail = !self.rail;
+                    }
+                    if controls::small_icon_button(ui, Icon::Search, "Find in chat").clicked() {
+                        self.find = if self.find.is_some() {
+                            None
+                        } else {
+                            Some(String::new())
+                        };
+                    }
+                    // Orca's Continue in CLI: the agent's own CLI, resumed on this conversation.
+                    if let Some(argv) = self
+                        .thread
+                        .as_deref()
+                        .and_then(|thread| cli_resume(agent, thread))
+                        && controls::small_icon_button(ui, Icon::Terminal, "Continue in CLI")
+                            .clicked()
+                    {
+                        self.continue_cli = Some(argv);
+                    }
+                    if let Some(id) = self.current.filter(|_| !self.pinned)
+                        && controls::small_icon_button(ui, Icon::ExternalLink, "Open in new tab")
+                            .clicked()
+                    {
+                        open_tab = Some(id);
+                    }
                     if self.current.is_some()
+                        && !self.pinned
                         && controls::ghost_button(ui, true, "New conversation").clicked()
                     {
                         self.current = None;
@@ -274,11 +582,22 @@ impl Chat {
                 });
             });
         });
+        if let Some(id) = open_tab {
+            self.open_tab = Some((id, self.title().unwrap_or_default()));
+        }
         if previous != self.current {
+            // Orca keeps each chat's draft.
+            let draft = std::mem::take(&mut self.prompt);
+            if !draft.trim().is_empty() {
+                self.drafts.insert(previous, draft);
+            }
+            self.prompt = self.drafts.remove(&self.current).unwrap_or_default();
+            self.editing = None;
+            self.restarts = false;
             // The next conversation's own settings are read with it; a new one starts on the
-            // defaults.
+            // defaults, Full access among them as in Orca.
             self.model = None;
-            self.permission = None;
+            self.permission = self.current.is_none().then(|| "full-access".to_owned());
             self.stalled = false;
             self.before = None;
             self.updated = None;
@@ -292,7 +611,33 @@ impl Chat {
         let queues = active && self.current.is_some();
         let editable = self.pending.is_none() && (!active || queues) && self.before.is_none();
         let mut send = false;
+        let mut continue_turn = false;
+        let mut open_find = false;
+        let mut viewing = None;
+        let scroll_target = self.scroll_target;
         let mut removed = None;
+        let field_id = ui.id().with("chat-prompt");
+        let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =
+            (false, false, false, false, false);
+        let mut exit_goal = false;
+        let mut edit: Option<(usize, String)> = None;
+        let mut saved: Option<(usize, String)> = None;
+        // Orca takes pictures dropped on the chat into the composer.
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if !dropped.is_empty() && ui.rect_contains_pointer(ui.max_rect()) && !queues {
+            let pictures = dropped.into_iter().filter(|path| {
+                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+                matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg"))
+            });
+            let room = MAX_IMAGES.saturating_sub(self.images.len());
+            self.images.extend(pictures.take(room));
+        }
         let mut chosen_model: Option<Option<String>> = None;
         let mut chosen_permission: Option<Option<String>> = None;
         // The composer stays at the bottom edge; the conversation scrolls above it.
@@ -306,22 +651,156 @@ impl Chat {
             .show_separator_line(false)
             .show_inside(ui, |ui| {
                 controls::column(ui, CONTENT_WIDTH, |ui| {
-                    if let Some(e) = &self.error {
-                        ui.colored_label(p.destructive, e);
+                    // Orca's send failure: its first line, the rest under Details, Copy error,
+                    // and Retry once a send failed.
+                    if let Some(e) = self.error.clone() {
+                        ui.horizontal(|ui| {
+                            let first = e.lines().next().unwrap_or_default();
+                            ui.add(
+                                egui::Label::new(RichText::new(first).color(p.destructive))
+                                    .truncate(),
+                            );
+                            if e.lines().count() > 1 && ui.small_button("Details").clicked() {
+                                self.error_details = !self.error_details;
+                            }
+                            if ui.small_button("Copy error").clicked() {
+                                crate::toast::copy(ui.ctx(), e.clone(), "error");
+                            }
+                            if self.stalled && ui.small_button("Retry").clicked() {
+                                retry = true;
+                            }
+                            if ui.small_button("Dismiss").clicked() {
+                                self.error = None;
+                            }
+                        });
+                        if self.error_details {
+                            ui.label(
+                                RichText::new(&e)
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(p.muted_foreground),
+                            );
+                        }
+                    }
+                    // Orca's queue: what waits for the running turn, each sent now, edited in
+                    // place or deleted, and all cleared at once.
+                    if !self.queued.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Queued ({})", self.queued.len()))
+                                    .size(12.0)
+                                    .weak(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("Clear all").clicked() {
+                                    clear_queue = true;
+                                }
+                            });
+                        });
                     }
                     for (index, queued) in self.queued.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if controls::ghost_button(ui, true, "Remove").clicked() {
-                                removed = Some(index);
-                            }
-                            let line = queued.prompt.split_whitespace().collect::<Vec<_>>();
+                        if let Some((at, text)) = &mut self.editing
+                            && *at == index
+                        {
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!("Queued: {}", line.join(" ")))
-                                        .size(13.0)
-                                        .weak(),
-                                )
-                                .truncate(),
+                                egui::TextEdit::multiline(text)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.horizontal(|ui| {
+                                if ui.small_button("Save").clicked() {
+                                    saved = Some((index, text.clone()));
+                                }
+                                if ui.small_button("Cancel").clicked() {
+                                    cancel_edit = true;
+                                }
+                            });
+                            continue;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if controls::small_icon_button(ui, Icon::Trash2, "Delete").clicked()
+                                {
+                                    removed = Some(index);
+                                }
+                                if controls::small_icon_button(ui, Icon::Pencil, "Edit message")
+                                    .clicked()
+                                {
+                                    edit = Some((index, queued.prompt.clone()));
+                                }
+                                // The first waits for the running turn: stopping it sends this one.
+                                if index == 0
+                                    && active
+                                    && controls::small_icon_button_tip(
+                                        ui,
+                                        Icon::ArrowUp,
+                                        "Send now",
+                                        "Send this message now",
+                                    )
+                                    .clicked()
+                                {
+                                    send_now = true;
+                                }
+                                let line = queued.prompt.split_whitespace().collect::<Vec<_>>();
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(line.join(" ")).size(13.0).weak(),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            });
+                        });
+                    }
+                    // Orca's goal banner: what the conversation works toward, until left.
+                    if let Some(goal) = &self.goal {
+                        Frame::new()
+                            .fill(p.wash(0.05))
+                            .corner_radius(8)
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Goal").size(12.0).strong());
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !active,
+                                                egui::Button::new("Exit goal mode").small(),
+                                            )
+                                            .clicked()
+                                        {
+                                            exit_goal = true;
+                                        }
+                                        ui.with_layout(
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                let line = goal
+                                                    .split_whitespace()
+                                                    .collect::<Vec<_>>()
+                                                    .join(" ");
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(line).size(12.5),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            },
+                                        );
+                                    });
+                                });
+                            });
+                    }
+                    // Orca's worktree chip: where the agent works, and on which branch.
+                    if let Some((checkout, branch)) = self.branch(cwd) {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                            icons::paint(ui.painter(), rect, Icon::GitBranch, p.muted_foreground);
+                            ui.label(
+                                RichText::new(format!("{checkout} · {branch}"))
+                                    .size(12.0)
+                                    .color(p.muted_foreground),
                             );
                         });
                     }
@@ -336,12 +815,114 @@ impl Chat {
                             bottom: 8,
                         })
                         .show(ui, |ui| {
-                            let ready = editable && !self.prompt.trim().is_empty();
-                            // Enter stays a line break, so text being composed is never sent.
-                            send = ready
-                                && ui.input_mut(|i| {
-                                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                            // Orca's @ picker: the workspace's files matching what follows the @.
+                            let mention = mention_query(&self.prompt).map(str::to_lowercase);
+                            if mention.is_some() && !self.mentioning {
+                                // Each mention reads the files afresh.
+                                self.files = None;
+                            }
+                            self.mentioning = mention.is_some();
+                            // Orca's / picker: the skills found for this workspace, while the
+                            // prompt is a command being typed.
+                            let slash = slash_query(&self.prompt).map(str::to_lowercase);
+                            let picks: Vec<String> = match (&slash, &mention) {
+                                (Some(query), _) => self
+                                    .skills(cwd)
+                                    .iter()
+                                    .filter(|name| name.to_lowercase().contains(query.as_str()))
+                                    .take(8)
+                                    .cloned()
+                                    .collect(),
+                                (None, Some(query)) => self
+                                    .files(cwd, ui.ctx())
+                                    .iter()
+                                    .filter(|file| file.to_lowercase().contains(query.as_str()))
+                                    .take(8)
+                                    .cloned()
+                                    .collect(),
+                                (None, None) => vec![],
+                            };
+                            if slash.is_some() && picks.is_empty() {
+                                ui.label(RichText::new("No matching skills").size(12.5).weak());
+                            }
+                            let mut picked = None;
+                            if !picks.is_empty() && ui.memory(|m| m.has_focus(field_id)) {
+                                let count = picks.len();
+                                self.mention_at = self.mention_at.min(count - 1);
+                                ui.input_mut(|i| {
+                                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                                        self.mention_at = (self.mention_at + 1) % count;
+                                    }
+                                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                                        self.mention_at = (self.mention_at + count - 1) % count;
+                                    }
+                                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                                    {
+                                        picked = Some(self.mention_at);
+                                    }
                                 });
+                            }
+                            for (index, file) in picks.iter().enumerate() {
+                                let shown = if slash.is_some() { format!("Skill: {file}") } else { file.clone() };
+                                let row = ui.selectable_label(
+                                    index == self.mention_at,
+                                    RichText::new(shown).size(13.0),
+                                );
+                                if row.clicked() {
+                                    picked = Some(index);
+                                }
+                            }
+                            if let Some(file) = picked.and_then(|index| picks.get(index)) {
+                                if slash.is_some() {
+                                    self.prompt = format!("/{file} ");
+                                } else {
+                                    take_mention(&mut self.prompt, file);
+                                }
+                                self.mention_at = 0;
+                                // The cursor goes after the file, the field keeps the keys.
+                                if let Some(mut state) =
+                                    egui::TextEdit::load_state(ui.ctx(), field_id)
+                                {
+                                    let end = egui::text::CCursor::new(self.prompt.chars().count());
+                                    state
+                                        .cursor
+                                        .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                                    state.store(ui.ctx(), field_id);
+                                }
+                                ui.memory_mut(|m| m.request_focus(field_id));
+                            }
+                            let ready = editable && !self.prompt.trim().is_empty();
+                            // Orca sends on Enter, Shift+Enter keeps a line break; a word still
+                            // being composed in an input method takes the Enter that ends it.
+                            let focused = ui.memory(|m| m.has_focus(field_id));
+                            let composing = ui.input(|i| {
+                                i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
+                            });
+                            send = ready
+                                && ((focused
+                                    && !composing
+                                    && ui.input_mut(|i| {
+                                        i.modifiers.is_none()
+                                            && i.consume_key(
+                                                egui::Modifiers::NONE,
+                                                egui::Key::Enter,
+                                            )
+                                    }))
+                                    || ui.input_mut(|i| {
+                                        i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                                    }));
+                            // Orca's Esc stops the agent while a turn runs.
+                            if active
+                                && self.find.is_none()
+                                && (focused || ui.memory(|m| m.focused().is_none()))
+                                && !egui::Popup::is_any_open(ui.ctx())
+                                && ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                })
+                            {
+                                stop = true;
+                            }
                             let mut unpicked = None;
                             if !self.images.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
@@ -349,10 +930,34 @@ impl Chat {
                                         let name = path.file_name().map_or_else(String::new, |n| {
                                             n.to_string_lossy().into_owned()
                                         });
-                                        if ui
-                                            .button(format!("{name}  ×"))
-                                            .on_hover_text("Remove the image")
-                                            .clicked()
+                                        // Orca's thumbnails, read once each.
+                                        let uri =
+                                            self.thumbs.entry(path.clone()).or_insert_with(|| {
+                                                let bytes = std::fs::read(path).ok()?;
+                                                let uri =
+                                                    format!("bytes://composer/{}", path.display());
+                                                ui.ctx().include_bytes(uri.clone(), bytes);
+                                                Some(uri)
+                                            });
+                                        match uri.clone() {
+                                            Some(uri) => {
+                                                ui.add(
+                                                    egui::Image::new(uri)
+                                                        .max_height(48.0)
+                                                        .corner_radius(4),
+                                                )
+                                                .on_hover_text(&name);
+                                            }
+                                            None => {
+                                                ui.label(RichText::new(&name).size(12.0));
+                                            }
+                                        }
+                                        if controls::small_icon_button(
+                                            ui,
+                                            Icon::Close,
+                                            "Remove the image",
+                                        )
+                                        .clicked()
                                         {
                                             unpicked = Some(index);
                                         }
@@ -365,6 +970,7 @@ impl Chat {
                             ui.add_enabled(
                                 editable,
                                 egui::TextEdit::multiline(&mut self.prompt)
+                                    .id(field_id)
                                     .hint_text("Ask anything, @ to mention files, / for commands")
                                     .font(theme::sans(14.0))
                                     .frame(false)
@@ -434,6 +1040,12 @@ impl Chat {
                                             }
                                             for (mode, label, about) in PERMISSIONS {
                                                 let on = current.as_deref() == Some(mode);
+                                                // Orca words Ask by agent: only Claude reads its settings for it.
+                                                let about = if mode == "ask" && agent != Provider::Claude {
+                                                    "Asks before edits or commands it isn't already allowed to make"
+                                                } else {
+                                                    about
+                                                };
                                                 if ui
                                                     .selectable_label(on, label)
                                                     .on_hover_text(about)
@@ -444,23 +1056,50 @@ impl Chat {
                                             }
                                         });
                                     }
+                                    // Orca's Goal chip: the next message becomes the goal.
+                                    if self.bot.is_none() || self.current.is_some() {
+                                        let chip = ui
+                                            .selectable_label(
+                                                self.goal_mode,
+                                                RichText::new("Goal").size(12.5),
+                                            )
+                                            .on_hover_text(
+                                                "Send this message as the conversation's goal",
+                                            );
+                                        if chip.clicked() {
+                                            self.goal_mode = !self.goal_mode;
+                                        }
+                                    }
+                                    if self.restarts {
+                                        ui.label(
+                                            RichText::new("Changed: restarts on next message")
+                                                .size(11.5)
+                                                .color(p.muted_foreground),
+                                        );
+                                    }
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         // Orca's round send button; while a turn runs with
                                         // nothing written it stops the turn, and what is
                                         // written queues.
                                         if active && self.prompt.trim().is_empty() {
-                                            if round_button(ui, Icon::Square, "Stop turn", true)
-                                                .clicked()
-                                                && let Some(id) = self.current
-                                                && let Err(e) =
-                                                    sessions.chats().and_then(|c| c.cancel(id))
+                                            if round_button(
+                                                ui,
+                                                Icon::Square,
+                                                "Stop the agent",
+                                                true,
+                                            )
+                                            .clicked()
                                             {
-                                                self.error = Some(e.to_string());
+                                                stop = true;
                                             }
                                         } else {
                                             let label = if queues { "Queue" } else { "Send" };
                                             send |= round_button(ui, Icon::ArrowUp, label, ready)
-                                                .on_hover_text("Command+Enter")
+                                                .on_hover_text(if queues {
+                                                    "Enter to queue"
+                                                } else {
+                                                    "Enter to send"
+                                                })
                                                 .clicked();
                                         }
                                         ui.add_space(6.0);
@@ -483,6 +1122,18 @@ impl Chat {
                                             egui::ComboBox::from_id_salt("chat-model")
                                                 .selected_text(shown)
                                                 .show_ui(ui, |ui| {
+                                                    // Orca's Search models….
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(&mut self.model_query)
+                                                            .hint_text("Search models…")
+                                                            .desired_width(220.0),
+                                                    );
+                                                    let wanted = self.model_query.to_lowercase();
+                                                    if !models.iter().any(|(id, label)| {
+                                                        label.to_lowercase().contains(&wanted) || id.contains(&wanted)
+                                                    }) {
+                                                        ui.label(RichText::new("No models match your search.").weak());
+                                                    }
                                                     if ui
                                                         .selectable_label(
                                                             self.model.is_none(),
@@ -492,12 +1143,18 @@ impl Chat {
                                                     {
                                                         chosen_model = Some(None);
                                                     }
-                                                    for (id, label) in models {
+                                                    for (id, label) in models.iter().filter(|(id, label)| {
+                                                            let wanted = self.model_query.to_lowercase();
+                                                            label.to_lowercase().contains(&wanted) || id.contains(&wanted)
+                                                        }) {
                                                         let on = self.model.as_deref() == Some(*id);
-                                                        if ui.selectable_label(on, *label).clicked()
-                                                        {
-                                                            chosen_model =
-                                                                Some(Some((*id).to_owned()));
+                                                        let row = ui.selectable_label(on, *label);
+                                                        // Orca's line under each model, where it has one.
+                                                        if let Some(about) = model_description(id) {
+                                                            ui.label(RichText::new(about).size(11.5).weak());
+                                                        }
+                                                        if row.clicked() {
+                                                            chosen_model = Some(Some((*id).to_owned()));
                                                         }
                                                     }
                                                 });
@@ -509,92 +1166,461 @@ impl Chat {
                 });
             });
 
+        // Orca's Find in chat: the turns whose prompt or reply hold the text, stepped through
+        // with Enter.
+        if let Some(query) = &mut self.find {
+            let wanted = query.to_lowercase();
+            let found_turns: Vec<u64> = if wanted.is_empty() {
+                vec![]
+            } else {
+                self.turns
+                    .iter()
+                    .filter(|t| {
+                        t.prompt.to_lowercase().contains(&wanted)
+                            || t.answer.to_lowercase().contains(&wanted)
+                    })
+                    .map(|t| t.number)
+                    .collect()
+            };
+            let mut close = false;
+            controls::toolbar(ui, p.card, |ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(query)
+                        .hint_text("Find in chat")
+                        .desired_width(240.0),
+                );
+                if field.changed() {
+                    self.find_at = 0;
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter && !found_turns.is_empty() {
+                    self.find_at = (self.find_at + 1) % found_turns.len();
+                    field.request_focus();
+                }
+                if enter || field.changed() {
+                    self.scroll_target = found_turns.get(self.find_at).copied();
+                }
+                let said = match found_turns.len() {
+                    0 if !query.is_empty() => "No results".to_owned(),
+                    0 => String::new(),
+                    n => format!("{} of {n}", self.find_at.min(n - 1) + 1),
+                };
+                ui.label(RichText::new(said).weak());
+                close = controls::small_icon_button(ui, Icon::Close, "Close").clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+            if close {
+                self.find = None;
+            }
+        }
+        // Orca's Your messages rail: this conversation's prompts, filtered, each a way to its
+        // turn.
+        if self.rail {
+            egui::SidePanel::right(ui.id().with("your-messages"))
+                .default_width(220.0)
+                .frame(Frame::new().fill(p.card).inner_margin(8))
+                .show_inside(ui, |ui| {
+                    ui.label(RichText::new("Your messages").strong());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.rail_filter)
+                            .hint_text("Filter your messages")
+                            .desired_width(f32::INFINITY),
+                    );
+                    let wanted = self.rail_filter.to_lowercase();
+                    let mut any = false;
+                    egui::ScrollArea::vertical()
+                        .id_salt("your-messages-list")
+                        .show(ui, |ui| {
+                            for t in &self.turns {
+                                if !t.prompt.to_lowercase().contains(&wanted) {
+                                    continue;
+                                }
+                                any = true;
+                                let first = t.prompt.lines().next().unwrap_or_default();
+                                let short: String = first.chars().take(60).collect();
+                                if ui
+                                    .selectable_label(false, short)
+                                    .on_hover_text(&t.prompt)
+                                    .clicked()
+                                {
+                                    self.scroll_target = Some(t.number);
+                                }
+                            }
+                        });
+                    if !any {
+                        ui.label(RichText::new("No messages match").weak());
+                    }
+                });
+        }
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show_inside(ui, |ui| {
-                egui::ScrollArea::vertical()
+                let jump = std::mem::take(&mut self.jump_latest);
+                let mut area = egui::ScrollArea::vertical()
                     .id_salt(("conversation-history", self.current, self.before))
                     .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        Frame::new().inner_margin(16).show(ui, |ui| {
-                            controls::column(ui, CONTENT_WIDTH, |ui| {
-                                ui.spacing_mut().item_spacing.y = 12.0;
-                                if self.turns.len() == 25
-                                    && controls::ghost_button(ui, true, "Earlier turns").clicked()
-                                {
-                                    self.before = self.turns.first().map(|t| t.number);
-                                    self.updated = None;
-                                }
-                                if self.before.is_some()
-                                    && controls::ghost_button(ui, true, "Latest turns").clicked()
-                                {
-                                    self.before = None;
-                                    self.updated = None;
-                                }
-                                if self.turns.is_empty() {
-                                    controls::empty_state(
-                                        ui,
-                                        "Send a message to start a conversation in this workspace.",
+                    .stick_to_bottom(true);
+                if jump {
+                    area = area.vertical_scroll_offset(f32::MAX);
+                }
+                let mut scroll_to_turn = None;
+                let shown = area.show(ui, |ui| {
+                    Frame::new().inner_margin(16).show(ui, |ui| {
+                        controls::column(ui, content_width, |ui| {
+                            ui.spacing_mut().item_spacing.y = 12.0;
+                            if self.turns.len() == 25
+                                && controls::ghost_button(ui, true, "Earlier turns").clicked()
+                            {
+                                self.before = self.turns.first().map(|t| t.number);
+                                self.updated = None;
+                            }
+                            if self.before.is_some()
+                                && controls::ghost_button(ui, true, "Latest turns").clicked()
+                            {
+                                self.before = None;
+                                self.updated = None;
+                            }
+                            if self.turns.is_empty() {
+                                // Orca's states: still reading, or nothing said yet.
+                                let said = if !self.loaded && self.current.is_some() {
+                                    "Loading chat"
+                                } else {
+                                    "Send a message to start a conversation in this workspace."
+                                };
+                                controls::empty_state(ui, said);
+                            }
+                            let now_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_millis() as u64);
+                            let bubble = ui.available_width() * 0.8;
+                            let last = self.turns.last().map(|t| t.number);
+                            for t in &self.turns {
+                                let top = ui.cursor().top();
+                                if scroll_target == Some(t.number) {
+                                    ui.scroll_to_rect(
+                                        egui::Rect::from_x_y_ranges(
+                                            ui.max_rect().x_range(),
+                                            top..=top + 20.0,
+                                        ),
+                                        Some(Align::TOP),
                                     );
                                 }
-                                let bubble = ui.available_width() * 0.8;
-                                for t in &self.turns {
-                                    // The prompt sits in a bubble at the trailing edge; the answer is plain text.
-                                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                        Frame::new()
-                                            .fill(p.wash(0.07))
-                                            .corner_radius(12)
-                                            .inner_margin(Margin::symmetric(12, 8))
-                                            .show(ui, |ui| {
-                                                ui.set_max_width(bubble);
-                                                ui.with_layout(
-                                                    Layout::top_down(Align::Min),
-                                                    |ui| ui.label(&t.prompt),
-                                                );
+                                // The prompt sits in a bubble at the trailing edge; the answer is plain text.
+                                // Orca folds a long prompt to its start.
+                                let long = t.prompt.lines().count() > 12 || t.prompt.len() > 1200;
+                                let unfolded = self.long_prompts.contains(&t.number);
+                                let shown_prompt = if long && !unfolded {
+                                    let cut: String =
+                                        t.prompt.lines().take(8).collect::<Vec<_>>().join("\n");
+                                    let cut: String = cut.chars().take(600).collect();
+                                    format!("{cut}…")
+                                } else {
+                                    t.prompt.clone()
+                                };
+                                let mut toggle_prompt = false;
+                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                    Frame::new()
+                                        .fill(p.wash(0.07))
+                                        .corner_radius(12)
+                                        .inner_margin(Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_max_width(bubble);
+                                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                                // The pictures sent with the prompt; one opens large.
+                                                if !t.image_attachments.is_empty() {
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        for id in &t.image_attachments {
+                                                            let uri = self
+                                                                .pictures
+                                                                .entry(*id)
+                                                                .or_insert_with(|| {
+                                                                    picture(
+                                                                        ui.ctx(),
+                                                                        sessions,
+                                                                        self.current,
+                                                                        *id,
+                                                                    )
+                                                                });
+                                                            let Some(uri) = uri.clone() else {
+                                                                ui.label(
+                                                                    RichText::new(
+                                                                        "Image unavailable",
+                                                                    )
+                                                                    .size(11.0)
+                                                                    .weak(),
+                                                                );
+                                                                continue;
+                                                            };
+                                                            let shown =
+                                                                egui::Image::new(uri.clone())
+                                                                    .max_height(96.0)
+                                                                    .corner_radius(6)
+                                                                    .sense(egui::Sense::click());
+                                                            if ui
+                                                                .add(shown)
+                                                                .on_hover_text("Open image")
+                                                                .clicked()
+                                                            {
+                                                                viewing = Some(uri);
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                                ui.label(&shown_prompt);
+                                                if long {
+                                                    let label = if unfolded {
+                                                        "Show less"
+                                                    } else {
+                                                        "Show more"
+                                                    };
+                                                    toggle_prompt = ui.link(label).clicked();
+                                                }
+                                                // Orca's time, or Sending… while it waits.
+                                                let when = if t.state == "queued" {
+                                                    "Sending…".to_owned()
+                                                } else {
+                                                    clock(t.created_ms)
+                                                };
+                                                ui.label(RichText::new(when).size(11.0).weak());
                                             });
-                                    });
-                                    let running = t.state == "running" || t.state == "queued";
-                                    if !t.steps.is_empty() || t.finished_ms.is_some() {
-                                        let open = running || self.unfolded.contains(&t.number);
-                                        if worked(ui, t, open).clicked()
-                                            && !running
-                                            && !self.unfolded.remove(&t.number)
-                                        {
-                                            self.unfolded.insert(t.number);
-                                        }
-                                        if open {
-                                            for step in &t.steps {
-                                                step_line(ui, step);
-                                            }
+                                        });
+                                });
+                                if toggle_prompt && !self.long_prompts.remove(&t.number) {
+                                    self.long_prompts.insert(t.number);
+                                }
+                                let running = t.state == "running" || t.state == "queued";
+                                if !t.steps.is_empty() || t.finished_ms.is_some() {
+                                    let open = running || self.unfolded.contains(&t.number);
+                                    if worked(ui, t, open).clicked()
+                                        && !running
+                                        && !self.unfolded.remove(&t.number)
+                                    {
+                                        self.unfolded.insert(t.number);
+                                    }
+                                    if open {
+                                        for step in &t.steps {
+                                            step_line(ui, step);
                                         }
                                     }
-                                    if !t.answer.is_empty() {
-                                        // Agents answer in Markdown. Each turn gets its own
-                                        // ids, or two code blocks would share one.
-                                        ui.push_id(t.number, |ui| {
+                                }
+                                if !t.answer.is_empty() {
+                                    // Agents answer in Markdown. Each turn gets its own
+                                    // ids, or two code blocks would share one.
+                                    let answer = ui
+                                        .push_id(t.number, |ui| {
                                             egui_commonmark::CommonMarkViewer::new().show(
                                                 ui,
                                                 &mut self.markdown,
                                                 &t.answer,
                                             );
+                                        })
+                                        .response;
+                                    // Orca's right-click menu on a reply; opened by hand, as the reply's
+                                    // links and selection keep their clicks.
+                                    let asked = ui.input(|i| i.pointer.secondary_clicked())
+                                        && ui.rect_contains_pointer(answer.rect);
+                                    egui::Popup::menu(&answer)
+                                        .open_memory(
+                                            asked.then_some(egui::SetOpenCommand::Bool(true)),
+                                        )
+                                        .at_pointer_fixed()
+                                        .close_behavior(
+                                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                                        )
+                                        .show(|ui| {
+                                            if ui.button("Copy message").clicked() {
+                                                crate::toast::copy(
+                                                    ui.ctx(),
+                                                    t.answer.clone(),
+                                                    "message",
+                                                );
+                                                ui.close();
+                                            }
+                                            if ui.button("Find in chat").clicked() {
+                                                open_find = true;
+                                                ui.close();
+                                            }
                                         });
-                                    }
-                                    if let Some(e) = &t.error {
-                                        ui.colored_label(p.destructive, e);
-                                    }
-                                    if running {
+                                    // Orca's hover actions on a reply.
+                                    let area = answer.rect.union(egui::Rect::from_min_size(
+                                        answer.rect.left_bottom(),
+                                        egui::vec2(1.0, 26.0),
+                                    ));
+                                    if ui.rect_contains_pointer(area) || last == Some(t.number) {
                                         ui.horizontal(|ui| {
-                                            ui.add(egui::Spinner::new().size(12.0));
-                                            ui.label(RichText::new(&t.state).size(12.0).weak());
+                                            if controls::small_icon_button(
+                                                ui,
+                                                Icon::Copy,
+                                                "Copy message",
+                                            )
+                                            .clicked()
+                                            {
+                                                crate::toast::copy(
+                                                    ui.ctx(),
+                                                    t.answer.clone(),
+                                                    "message",
+                                                );
+                                            }
+                                            if controls::small_icon_button(
+                                                ui,
+                                                Icon::ArrowUp,
+                                                "Scroll to top",
+                                            )
+                                            .clicked()
+                                            {
+                                                scroll_to_turn = Some(t.number);
+                                            }
                                         });
                                     }
                                 }
-                            });
+                                if let Some(e) = &t.error {
+                                    ui.colored_label(p.destructive, format!("Failed: {e}"));
+                                }
+                                match t.state.as_str() {
+                                    "running" | "queued" => {
+                                        // Orca's live clock while the turn works.
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::Spinner::new().size(12.0));
+                                            let since = now_ms.saturating_sub(t.created_ms);
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Working for {}",
+                                                    span(since)
+                                                ))
+                                                .size(12.0)
+                                                .weak(),
+                                            );
+                                        });
+                                        ui.ctx().request_repaint_after(
+                                            std::time::Duration::from_secs(1),
+                                        );
+                                    }
+                                    "failed" if t.error.is_none() => {
+                                        ui.colored_label(p.destructive, "Failed");
+                                    }
+                                    "interrupted" | "canceled" | "cancelled" | "stopped" => {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Interrupted").size(12.0).weak(),
+                                            );
+                                            // Orca's Continue, for the last turn.
+                                            // shortcut: offered only with an empty composer, keep the draft aside if that annoys.
+                                            let free = self.prompt.trim().is_empty();
+                                            if last == Some(t.number)
+                                                && ui
+                                                    .add_enabled(
+                                                        free,
+                                                        egui::Button::new("Continue"),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                continue_turn = true;
+                                            }
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                            }
                         });
                     });
+                });
+                // Orca's Jump to latest, while the conversation is scrolled up.
+                let bottom = shown.state.offset.y + shown.inner_rect.height();
+                if bottom + 80.0 < shown.content_size.y {
+                    let at = egui::pos2(
+                        shown.inner_rect.center().x,
+                        shown.inner_rect.bottom() - 24.0,
+                    );
+                    egui::Area::new(ui.id().with("jump-latest"))
+                        .fixed_pos(at - egui::vec2(60.0, 12.0))
+                        .order(egui::Order::Foreground)
+                        .show(ui.ctx(), |ui| {
+                            if ui.button("Jump to latest").clicked() {
+                                self.jump_latest = true;
+                            }
+                        });
+                }
+                // A turn is scrolled to once.
+                self.scroll_target = scroll_to_turn;
             });
 
+        if viewing.is_some() {
+            self.viewing = viewing;
+        }
+        // Orca's image viewer: the picture as large as the window allows.
+        if let Some(uri) = self.viewing.clone() {
+            let closed = egui::Modal::new(ui.id().with("chat-picture")).show(ui.ctx(), |ui| {
+                let room = ui.ctx().screen_rect().size() * 0.8;
+                ui.add(egui::Image::new(uri).max_size(room));
+                ui.button("Close").clicked()
+            });
+            if closed.inner || closed.should_close() {
+                self.viewing = None;
+            }
+        }
+        if exit_goal && let Some(id) = self.current {
+            match sessions
+                .chats()
+                .and_then(|c| c.options(id, None, Some(None)))
+            {
+                Ok(_) => self.goal = None,
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if stop
+            && let Some(id) = self.current
+            && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
+        {
+            self.error = Some(e.to_string());
+        }
+        // Send now stops the running turn; the queue then sends its first.
+        if send_now
+            && let Some(id) = self.current
+            && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
+        {
+            self.error = Some(e.to_string());
+        }
+        if retry {
+            self.stalled = false;
+            self.error = None;
+            // A message sent by hand is still in the composer: it goes again.
+            send =
+                self.queued.is_empty() && !self.prompt.trim().is_empty() && self.pending.is_none();
+        }
+        if edit.is_some() {
+            self.editing = edit;
+        }
+        if cancel_edit {
+            self.editing = None;
+        }
+        if let Some((index, text)) = saved {
+            self.editing = None;
+            if let (Some(chat), Some(queued)) = (self.current, self.queued.get(index)) {
+                let edited = sessions
+                    .chats()
+                    .and_then(|c| c.queue_edit(chat, queued.id, queued.revision, Some(text)));
+                self.updated = None;
+                if let Err(e) = edited {
+                    self.error = Some(e.to_string());
+                }
+            }
+        }
+        if clear_queue {
+            self.editing = None;
+            while !self.queued.is_empty() {
+                if let Err(e) = self.unqueue(sessions, 0) {
+                    self.error = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if open_find && self.find.is_none() {
+            self.find = Some(String::new());
+        }
+        if continue_turn && self.prompt.trim().is_empty() && !active {
+            self.prompt = CONTINUE_MESSAGE.to_owned();
+            send = true;
+        }
         if let Some(permission) = chosen_permission {
             let stored = match self.current {
                 Some(id) => sessions
@@ -603,7 +1629,10 @@ impl Chat {
                 None => Ok(()),
             };
             match stored {
-                Ok(()) => self.permission = permission,
+                Ok(()) => {
+                    self.restarts = self.current.is_some();
+                    self.permission = permission;
+                }
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
@@ -617,7 +1646,10 @@ impl Chat {
                 None => Ok(()),
             };
             match stored {
-                Ok(()) => self.model = model,
+                Ok(()) => {
+                    self.restarts = self.current.is_some();
+                    self.model = model;
+                }
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
@@ -652,6 +1684,7 @@ impl Chat {
             let images = self.images.clone();
             let bot = self.bot;
             let current = self.current;
+            let as_goal = self.goal_mode;
             let cwd = cwd.to_owned();
             let sessions = sessions.clone();
             self.pending = Some(Job::start(ui.ctx(), move || {
@@ -678,6 +1711,10 @@ impl Chat {
                         id
                     }
                 };
+                // Orca's Sent as goal: the message is kept as the conversation's goal too.
+                if as_goal {
+                    chats.options(id, None, Some(Some(prompt.clone())))?;
+                }
                 let mut attached = vec![];
                 for path in &images {
                     attached.push(upload(&chats, id, path)?);
@@ -799,6 +1836,95 @@ fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
 }
 
 /// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
+/// Takes a link of a reply that names a file of the workspace, for the editor, as Orca opens
+/// them; other links are left to the browser.
+pub(crate) fn take_file_link(ctx: &egui::Context, root: &Path) -> Option<PathBuf> {
+    ctx.output_mut(|o| {
+        let mut found = None;
+        o.commands.retain(|command| {
+            let egui::OutputCommand::OpenUrl(open) = command else {
+                return true;
+            };
+            match file_link(&open.url, root) {
+                Some(file) if found.is_none() => {
+                    found = Some(file);
+                    false
+                }
+                _ => true,
+            }
+        });
+        found
+    })
+}
+
+/// The workspace file a link names, `src/a.rs`, `src/a.rs:12` or `file:///…/src/a.rs#L12`.
+fn file_link(url: &str, root: &Path) -> Option<PathBuf> {
+    let path = url.strip_prefix("file://").unwrap_or(url);
+    if path.contains("://") || path.starts_with("mailto:") {
+        return None;
+    }
+    let path = path.split('#').next()?;
+    // shortcut: the line a link names is dropped, open the file there once the editor takes a line from navigation.
+    let path = match path.rsplit_once(':') {
+        Some((file, line)) if !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) => file,
+        _ => path,
+    };
+    let full = root.join(path);
+    let inside = full.strip_prefix(root).ok()?.to_owned();
+    let plain = inside
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    (plain && full.is_file()).then_some(inside)
+}
+
+/// A turn's picture handed to egui's loaders, by the address it is drawn from.
+fn picture(ctx: &egui::Context, sessions: &Store, chat: Option<Uuid>, id: Uuid) -> Option<String> {
+    let chat = chat?;
+    let (name, _, bytes) = sessions
+        .chats()
+        .and_then(|chats| chats.attachment_preview(chat, id, u64::MAX))
+        .ok()?;
+    let uri = format!("bytes://chat/{id}/{name}");
+    ctx.include_bytes(uri.clone(), bytes);
+    Some(uri)
+}
+
+/// What follows an @ that ends the prompt: the mention being written.
+fn mention_query(prompt: &str) -> Option<&str> {
+    prompt.rsplit(char::is_whitespace).next()?.strip_prefix('@')
+}
+
+/// What follows the / of a prompt that is a command being typed: no space yet.
+fn slash_query(prompt: &str) -> Option<&str> {
+    let rest = prompt.strip_prefix('/')?;
+    (!rest.contains(char::is_whitespace)).then_some(rest)
+}
+
+/// The mention being written, replaced by the file chosen for it.
+fn take_mention(prompt: &mut String, file: &str) {
+    if let Some(query) = mention_query(prompt) {
+        let cut = prompt.len() - query.len() - 1;
+        prompt.truncate(cut);
+        prompt.push_str(&format!("@{file} "));
+    }
+}
+
+/// The workspace a file list was read for, the read still under way, and the files.
+type FileList = (PathBuf, Option<Job<Vec<String>>>, Vec<String>);
+
+/// Main checkout or Worktree, and the branch checked out.
+type Checkout = (&'static str, String);
+
+/// What Orca's Continue sends after an interrupted turn.
+const CONTINUE_MESSAGE: &str = "Continue where you left off.";
+
+/// A turn's time of day, `14:05`, in UTC.
+// shortcut: UTC, show local time once the app reads the time zone.
+fn clock(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+}
+
 fn span(ms: u64) -> String {
     let seconds = ms / 1000;
     match seconds {
@@ -820,7 +1946,7 @@ pub(crate) fn ago(ms: u64, now_ms: u64) -> String {
 }
 
 /// The models Orca offers for an agent, by the name its command takes and the label shown.
-fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
+pub(crate) fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
     match provider {
         Provider::Claude => &[
             ("fable", "Fable"),
@@ -837,6 +1963,29 @@ fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
         ],
         _ => &[],
     }
+}
+
+/// The command that resumes a conversation in its agent's own CLI.
+// shortcut: the agent is run by its name, take the binary path from the agent settings if one is set there.
+fn cli_resume(provider: Provider, thread: &str) -> Option<Vec<std::ffi::OsString>> {
+    let argv: &[&str] = match provider {
+        Provider::Codex => &["codex", "resume", thread],
+        Provider::Claude => &["claude", "--resume", thread],
+        Provider::Gemini => &["gemini", "--resume", thread],
+        _ => return None,
+    };
+    Some(argv.iter().map(Into::into).collect())
+}
+
+/// Orca's line under a model in its picker.
+fn model_description(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "fable" => "Most capable for the hardest, longest-running tasks",
+        "opus" => "Best for everyday, complex tasks",
+        "sonnet" => "Efficient for routine tasks",
+        "haiku" => "Fastest for quick answers",
+        _ => return None,
+    })
 }
 
 /// The most pictures one message takes, as the session store allows.
@@ -858,7 +2007,7 @@ fn upload(chats: &ruca_sessions::chat::Chats, chat: Uuid, path: &Path) -> io::Re
 }
 
 /// Orca's permission modes with its words for them.
-const PERMISSIONS: [(&str, &str, &str); 3] = [
+pub(crate) const PERMISSIONS: [(&str, &str, &str); 3] = [
     (
         "ask",
         "Ask for approval",
@@ -922,6 +2071,43 @@ mod tests {
         assert_eq!(span(4_400), "4s");
         assert_eq!(span(72_000), "1m 12s");
         assert_eq!(span(7_380_000), "2h 3m");
+        assert_eq!(clock((13 * 60 + 5) * 60_000), "13:05");
+    }
+
+    #[test]
+    fn a_slash_command_is_picked_while_it_is_typed() {
+        assert_eq!(slash_query("/pd"), Some("pd"));
+        assert_eq!(slash_query("/"), Some(""));
+        assert_eq!(slash_query("/pdf read this"), None);
+        assert_eq!(slash_query("look /pd"), None);
+    }
+
+    #[test]
+    fn a_mention_is_completed_with_the_file_chosen() {
+        assert_eq!(mention_query("look at @src/ma"), Some("src/ma"));
+        assert_eq!(mention_query("look at @src/main.rs "), None);
+        assert_eq!(mention_query("mail me@"), None);
+        let mut prompt = "look at @ma".to_owned();
+        take_mention(&mut prompt, "src/main.rs");
+        assert_eq!(prompt, "look at @src/main.rs ");
+    }
+
+    #[test]
+    fn a_reply_link_to_a_workspace_file_is_opened_in_the_editor() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir(root.path().join("src"))?;
+        std::fs::write(root.path().join("src/a.rs"), "")?;
+        let at = |url: &str| file_link(url, root.path());
+        assert_eq!(at("src/a.rs"), Some(PathBuf::from("src/a.rs")));
+        assert_eq!(at("src/a.rs:12"), Some(PathBuf::from("src/a.rs")));
+        let full = format!("file://{}#L3", root.path().join("src/a.rs").display());
+        assert_eq!(at(&full), Some(PathBuf::from("src/a.rs")));
+        // The web, files that are not there and files outside the workspace stay links.
+        assert_eq!(at("https://example.com/src/a.rs"), None);
+        assert_eq!(at("src/b.rs"), None);
+        assert_eq!(at("../a.rs"), None);
+        assert_eq!(at("/etc/hosts"), None);
+        Ok(())
     }
 
     #[test]

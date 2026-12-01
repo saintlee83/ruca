@@ -12,7 +12,9 @@ use ruca_workspace::index::remote::{Operation, transfer};
 use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
 };
-use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
+use ruca_workspace::{
+    ChangeView, Changes, Store, commit_staged, read_changes, read_changes_against, stage_paths,
+};
 use std::{
     collections::HashMap,
     io,
@@ -24,7 +26,7 @@ const MAX_ROWS: usize = 400;
 
 #[derive(Default)]
 struct Load {
-    requested: Option<(PathBuf, ChangeView)>,
+    requested: Option<(PathBuf, ChangeView, bool)>,
     pending: Option<Job<Changes>>,
     result: Option<io::Result<Changes>>,
     /// Counts finished reads, so a view built from a result knows when it was replaced.
@@ -37,8 +39,9 @@ impl Load {
         self.pending.is_some()
     }
 
-    fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView) {
-        let current = (worktree.to_owned(), view);
+    /// `upstream` is Orca's Default compare base of the branch view: its upstream.
+    fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView, upstream: bool) {
+        let current = (worktree.to_owned(), view, upstream);
         let moved = self.requested.as_ref() != Some(&current);
         // A refresh keeps the last result on screen. Another worktree's or view's result
         // must go at once, and with it a read still running: its rows would act on this one.
@@ -54,12 +57,169 @@ impl Load {
         }
         if std::mem::take(&mut self.stale) || moved {
             self.requested = Some(current.clone());
-            self.pending = Some(Job::start(ctx, move || read_changes(&current.0, current.1)));
+            self.pending = Some(Job::start(ctx, move || {
+                read_changes_against(&current.0, current.1, current.2)
+            }));
         }
     }
 }
 
-#[derive(Debug, PartialEq)]
+/// Orca's Source Control agent, which writes commit messages: its id, its program and the
+/// model it is asked for, none for Orca's default of each.
+#[derive(Clone)]
+pub struct CommitAgent {
+    pub id: &'static str,
+    pub program: PathBuf,
+    pub model: Option<String>,
+}
+
+/// Orca's prompt for a commit message; the staged diff takes the place of `{{DIFF}}`.
+const COMMIT_PROMPT: &str = "You are generating a single git commit message.
+Read the staged diff below and produce the message.
+
+Rules:
+- First line: imperative mood, <= 72 chars, no trailing period.
+- Optional body: blank line, then wrapped at 72 chars explaining WHY.
+- Output ONLY the commit message - no preamble, no code fences, no quotes.
+- Do not include \"Co-authored-by\" or other git trailers.
+
+Staged diff:
+```diff
+{{DIFF}}
+```
+";
+
+/// How Orca runs an agent once, headless, its prompt read on stdin: Claude printing text
+/// with its hooks off, Codex in a read-only sandbox. None for an agent it does not run so.
+pub fn headless_args(id: &str, model: Option<&str>) -> Option<Vec<String>> {
+    let args: Vec<&str> = match id {
+        "claude" => vec![
+            "-p",
+            "--output-format",
+            "text",
+            "--model",
+            model.unwrap_or("sonnet"),
+            "--strict-mcp-config",
+            "--settings",
+            "{\"disableAllHooks\":true}",
+        ],
+        "codex" => vec![
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "-s",
+            "read-only",
+            "--model",
+            model.unwrap_or("gpt-5.6-terra"),
+        ],
+        _ => return None,
+    };
+    Some(args.into_iter().map(str::to_owned).collect())
+}
+
+/// The message an agent printed, without the fences or trailers it was asked to leave out.
+fn cleaned(out: &str) -> String {
+    let text = out.trim();
+    let text = match text.strip_prefix("```") {
+        Some(fenced) => fenced.split_once('\n').map_or("", |(_, rest)| rest),
+        None => text,
+    };
+    let text = text.trim_end();
+    let text = text.strip_suffix("```").unwrap_or(text);
+    text.lines()
+        .filter(|line| !line.to_ascii_lowercase().starts_with("co-authored-by:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+/// Asks the Source Control agent for a message for what is staged in `worktree`. The agent
+/// is given three minutes.
+fn write_message(worktree: &Path, agent: &CommitAgent) -> io::Result<String> {
+    use std::io::{Read, Write};
+    let staged = read_changes(worktree, ChangeView::Staged)?;
+    if staged.text.trim().is_empty() {
+        return Err(io::Error::other("Stage changes to write a message for."));
+    }
+    let args = headless_args(agent.id, agent.model.as_deref())
+        .ok_or_else(|| io::Error::other(format!("{} cannot write commit messages.", agent.id)))?;
+    let prompt = COMMIT_PROMPT.replace("{{DIFF}}", &staged.text);
+    let mut child = std::process::Command::new(&agent.program)
+        .args(&args)
+        .current_dir(worktree)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    // Each pipe has its own thread: the agent may write while it still reads.
+    let mut stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(stdin) = stdin.as_mut() {
+            let _ = stdin.write_all(prompt.as_bytes());
+        }
+    });
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let out = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other(format!(
+                "{} took too long to write a message.",
+                agent.id
+            )));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let _ = writer.join();
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    if !status.success() {
+        let said = String::from_utf8_lossy(&err);
+        let last = said
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or_default();
+        return Err(io::Error::other(format!(
+            "{} could not write a message: {last}",
+            agent.id
+        )));
+    }
+    let message = cleaned(&String::from_utf8_lossy(&out));
+    if message.is_empty() {
+        return Err(io::Error::other(format!("{} wrote no message.", agent.id)));
+    }
+    Ok(message)
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct Entry {
     code: char,
     path: String,
@@ -100,8 +260,15 @@ enum Op {
     Resolve(PathBuf, Resolution),
     Discard(Vec<PathBuf>),
     Commit,
-    Sync(Operation),
+    /// Orca's Commit & Push and Commit & Sync: the commit, then each remote operation.
+    CommitThen(Vec<Operation>),
+    /// Orca's one remote action, which may take two operations, as Sync does.
+    Remote(Vec<Operation>),
+    /// Orca's Rebase from Base: onto the remote's default branch.
+    RebaseFromBase,
     Switch(String),
+    /// Starts a local branch at a remote branch's commit and switches to it.
+    Track(String, String),
     /// Starts a branch at the checked-out commit and switches to it.
     CreateBranch(String),
     /// Merges the named branch, given with its commit, into the checked-out one.
@@ -132,6 +299,14 @@ fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
     }
 }
 
+/// A commit with its message and the files staged for it, or a push of a branch with the
+/// files changed: what Fix with AI tells the agent.
+#[derive(Clone)]
+enum Attempt {
+    Commit(String, Vec<(String, String)>),
+    Push(String, Vec<(String, String)>),
+}
+
 /// What the panel does once a change to the repository has worked.
 enum After {
     Nothing,
@@ -147,6 +322,8 @@ struct Branch {
     current: bool,
     /// Checked out in another worktree, where Git refuses a second checkout.
     elsewhere: bool,
+    /// A remote's branch, named with its remote, such as `origin/main`.
+    remote: bool,
 }
 
 /// Reads `git branch --list --verbose`. A detached HEAD is not a branch.
@@ -156,11 +333,17 @@ fn parse_branches(text: &str) -> Vec<Branch> {
             let (mark, rest) = (line.get(..1)?, line.get(2..)?);
             let mut fields = rest.split_whitespace();
             let (name, head) = (fields.next()?, fields.next()?);
+            // A remote's HEAD only points at one of its branches.
+            if head == "->" {
+                return None;
+            }
+            let remote = name.strip_prefix("remotes/");
             (!name.starts_with('(')).then(|| Branch {
-                name: name.to_owned(),
+                name: remote.unwrap_or(name).to_owned(),
                 head: head.to_owned(),
                 current: mark == "*",
                 elsewhere: mark == "+",
+                remote: remote.is_some(),
             })
         })
         .collect()
@@ -172,6 +355,261 @@ struct Status {
     tracking: String,
     staged: Vec<Entry>,
     unstaged: Vec<Entry>,
+}
+
+/// Lines added and deleted, by path and whether staged.
+type LineCounts = std::collections::HashMap<(String, bool), (u32, u32)>;
+
+/// Lines added and deleted by each changed file, unstaged and staged, as `git diff --numstat`
+/// counts them; binary files are left out.
+fn line_counts(worktree: &Path) -> LineCounts {
+    let mut counts = std::collections::HashMap::new();
+    for staged in [false, true] {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(worktree).args([
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--numstat",
+            "--no-renames",
+        ]);
+        if staged {
+            git.arg("--cached");
+        }
+        let Ok(out) = git.stderr(std::process::Stdio::null()).output() else {
+            continue;
+        };
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut fields = line.splitn(3, '\t');
+            if let (Some(a), Some(d), Some(path)) = (fields.next(), fields.next(), fields.next())
+                && let (Ok(a), Ok(d)) = (a.parse(), d.parse())
+            {
+                counts.insert((path.to_owned(), staged), (a, d));
+            }
+        }
+    }
+    counts
+}
+
+/// The files a patch changes, with the lines it adds and deletes in each.
+fn patch_files(patch: &str) -> Vec<(String, u32, u32)> {
+    let mut files: Vec<(String, u32, u32)> = vec![];
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let path = rest.rsplit_once(" b/").map_or(rest, |(_, b)| b);
+            files.push((path.to_owned(), 0, 0));
+        } else if let Some(file) = files.last_mut() {
+            if line.starts_with('+') && !line.starts_with("+++") {
+                file.1 += 1;
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                file.2 += 1;
+            }
+        }
+    }
+    files
+}
+
+/// What a row of the Commits section asked for.
+enum CommitAsk {
+    Open(String),
+    Explain(String),
+}
+
+impl Review {
+    /// Orca's Commits section: the latest commits of the checked-out branch, filtered, each
+    /// opening in the history, with Orca's commit menu.
+    fn commits_section(&mut self, ui: &mut Ui, worktree: &Path) -> Option<CommitAsk> {
+        // Read again with the status: a commit, a pull or a switch changes the list.
+        let wanted = (worktree.to_owned(), self.status.generation);
+        if self.commits_for.as_ref() != Some(&wanted) && self.commits_job.is_none() {
+            self.commits_for = Some(wanted);
+            let path = worktree.to_owned();
+            self.commits_job = Some(Job::start(ui.ctx(), move || {
+                let log = GitInspect::History {
+                    limit: 30,
+                    skip: 0,
+                    path: None,
+                };
+                inspect_git(&path, log).map(|out| out.text)
+            }));
+        }
+        if let Some(result) = self.commits_job.as_ref().and_then(Job::poll) {
+            self.commits_job = None;
+            self.commits = result
+                .map(|text| crate::history::log_lines(&text))
+                .unwrap_or_default();
+        }
+        let folded = self.folded.contains("Commits");
+        let label = format!("Commits, {}", self.commits.len());
+        let p = theme::palette(ui.ctx());
+        let fill = RowFill {
+            hover: p.hover(p.sidebar),
+            current: p.sidebar_accent,
+        };
+        let (rect, response) = controls::row(ui, 26.0, false, true, fill, &label);
+        if response.clicked() {
+            if folded {
+                self.folded.remove("Commits");
+            } else {
+                self.folded.insert("Commits");
+            }
+        }
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(10.0, 10.0)),
+            if folded {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            },
+            p.muted_foreground,
+        );
+        let mut header = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(vec2(8.0, 0.0)).with_min_x(rect.left() + 16.0))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        controls::category(&mut header, "Commits");
+        if folded {
+            return None;
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut self.commit_filter)
+                .hint_text("Filter commits")
+                .desired_width(f32::INFINITY),
+        );
+        let wanted = self.commit_filter.trim().to_lowercase();
+        let shown: Vec<_> = self
+            .commits
+            .iter()
+            .filter(|(id, _, summary)| {
+                wanted.is_empty()
+                    || summary.to_lowercase().contains(&wanted)
+                    || id.starts_with(&wanted)
+            })
+            .collect();
+        if self.commits_job.is_some() && self.commits.is_empty() {
+            ui.label(egui::RichText::new("Loading commits…").size(12.0).weak());
+        } else if self.commits.is_empty() {
+            ui.label(egui::RichText::new("No commits yet").size(12.0).weak());
+        } else if shown.is_empty() {
+            ui.label(egui::RichText::new("No matching commits").size(12.0).weak());
+        }
+        let mut asked = None;
+        for (id, day, summary) in shown {
+            let short = &id[..id.len().min(8)];
+            let (rect, response) =
+                controls::row(ui, 24.0, false, true, fill, &format!("{short} {summary}"));
+            let middle = rect.center().y;
+            let used = controls::text(
+                ui,
+                pos2(rect.left() + 8.0, middle),
+                70.0,
+                short,
+                theme::mono(12.0),
+                p.link,
+            );
+            controls::text(
+                ui,
+                pos2(rect.left() + 16.0 + used, middle),
+                rect.width() - used - 24.0,
+                summary,
+                theme::sans(12.5),
+                p.foreground,
+            );
+            response.context_menu(|ui| {
+                if ui.button("Copy commit hash").clicked() {
+                    crate::toast::copy(ui.ctx(), id.clone(), "commit hash");
+                    ui.close();
+                }
+                if ui.button("Copy commit message").clicked() {
+                    crate::toast::copy(ui.ctx(), summary.clone(), "commit message");
+                    ui.close();
+                }
+                if ui.button("Explain changes").clicked() {
+                    asked = Some(CommitAsk::Explain(crate::recipes::explain_commit(
+                        id, summary,
+                    )));
+                    ui.close();
+                }
+            });
+            if response.on_hover_text(format!("{day} · {id}")).clicked() {
+                asked = Some(CommitAsk::Open(id.clone()));
+            }
+        }
+        asked
+    }
+}
+
+/// Runs remote operations in turn and says what each did; the first that fails stops the rest.
+fn remote(path: &Path, operations: &[Operation]) -> io::Result<String> {
+    let mut said = vec![];
+    for operation in operations {
+        let verb = match operation {
+            Operation::Fetch => "Fetched",
+            Operation::Pull { .. } => "Pulled",
+            Operation::Push { .. } => "Pushed",
+        };
+        let target = transfer(path, *operation, None, None).map_err(|e| {
+            // Orca's Pull needs a policy, for a branch that went two ways.
+            let text = e.to_string();
+            if text.contains("fast-forward") || text.contains("diverg") {
+                io::Error::other(format!("Pull needs a policy: Diverged. {text}"))
+            } else {
+                e
+            }
+        })?;
+        said.push(match target.branch {
+            Some(branch) => format!("{verb} {}/{branch}.", target.remote),
+            None => format!("{verb} {}.", target.remote),
+        });
+    }
+    Ok(said.join(" "))
+}
+
+/// The remote's default branch, by name, and the commit it points at.
+fn base_commit(path: &Path) -> io::Result<(String, String)> {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !text.is_empty()).then_some(text)
+    };
+    let name = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
+        .filter(|n| n != "origin/HEAD")
+        .or_else(|| {
+            ["origin/main", "origin/master", "main", "master"]
+                .into_iter()
+                .find(|b| git(&["rev-parse", "--verify", "--quiet", b]).is_some())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| io::Error::other("No base branch to rebase onto."))?;
+    let commit = git(&["rev-parse", "--verify", &format!("{name}^{{commit}}")])
+        .ok_or_else(|| io::Error::other(format!("{name} names no commit.")))?;
+    Ok((name, commit))
+}
+
+/// The upstream of `## branch...upstream [ahead 1, behind 2]`, and how far ahead and behind.
+fn tracking_of(tracking: &str) -> (Option<&str>, usize, usize) {
+    let (upstream, counts) = tracking.split_once(" [").unwrap_or((tracking, ""));
+    let count = |word: &str| {
+        counts
+            .trim_end_matches(']')
+            .split(", ")
+            .find_map(|part| part.strip_prefix(word)?.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    let upstream = upstream.trim();
+    (
+        (!upstream.is_empty()).then_some(upstream),
+        count("ahead "),
+        count("behind "),
+    )
 }
 
 /// Reads `git status --short --branch`.
@@ -234,6 +672,12 @@ pub enum Activation {
     File(PathBuf),
     /// The checkout moved to this branch.
     Branch(String),
+    /// Orca's Source Control AI action, by its recipe's key, with Orca's prompt for it.
+    Agent(&'static str, String),
+    /// Orca's Git Graph tab.
+    Graph,
+    /// Orca's Conflict Review tab.
+    Conflicts,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -258,6 +702,41 @@ pub struct Review {
     patch: Option<(u64, DiffView)>,
     /// The commit message being written.
     message: String,
+    /// Orca's Source Control agent, when one is there, and the message it is writing.
+    pub commit_agent: Option<CommitAgent>,
+    drafting: Option<Job<String>>,
+    /// The commit or push under way, and the one that failed with its output: what Orca's
+    /// Fix with AI asks an agent about.
+    attempt: Option<Attempt>,
+    failed: Option<(Attempt, String)>,
+    /// Orca's folded sections, by title.
+    folded: std::collections::HashSet<&'static str>,
+    /// Orca's Clear Notes waits to be confirmed.
+    clearing_notes: bool,
+    /// Orca's All changes scope in the panel, and what it read.
+    all_changes: bool,
+    branch_scope: Load,
+    /// Orca's line counts by path and whether staged, the read in flight, and the status
+    /// generation they were read for.
+    counts: LineCounts,
+    counts_job: Option<Job<LineCounts>>,
+    counts_for: Option<u64>,
+    /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
+    picked: Vec<(String, ChangeView)>,
+    picked_anchor: Option<(String, ChangeView)>,
+    /// Orca's Commits section: the commits read, the read in flight and what it was for,
+    /// and the filter typed.
+    commits: Vec<(String, String, String)>,
+    commits_job: Option<Job<String>>,
+    commits_for: Option<(PathBuf, u64)>,
+    commit_filter: String,
+    /// Orca's branch search in the branch picker.
+    branch_query: String,
+    /// When Abort was pressed once: Orca's Abort asks for a second press.
+    abort_armed: Option<std::time::Instant>,
+    /// Orca's View as tree, and its Filter files.
+    tree: bool,
+    filter: String,
     /// The repository change in flight.
     op: Option<(Job<String>, After)>,
     /// How the last change ended.
@@ -279,6 +758,10 @@ pub struct Review {
     pub notes: HashMap<PathBuf, Vec<Note>>,
     /// Diffs show the old and the new side in two columns.
     pub split: bool,
+    /// Orca's Default compare base: the branch's upstream instead of the default branch.
+    pub upstream: bool,
+    /// Orca's Source control group order: Staged changes before Changes.
+    pub staged_first: bool,
 }
 
 /// What the changes tab asks the window for.
@@ -287,13 +770,31 @@ pub enum Ask {
     Paste(Uuid, String),
     /// A page to open in the browser.
     Browse(String),
+    /// Orca's Source Control AI action, by its recipe's key, with Orca's prompt for it.
+    Agent(&'static str, String),
+    /// Text for the workspace's chat composer.
+    Chat(String),
+}
+
+/// The notes an agent is sent: those not yet sent, or all of them once every one was.
+fn to_send(notes: &[Note]) -> Vec<Note> {
+    let fresh: Vec<Note> = notes.iter().filter(|n| !n.sent).cloned().collect();
+    if fresh.is_empty() {
+        notes.to_vec()
+    } else {
+        fresh
+    }
 }
 
 /// The notes as one message for an agent's prompt.
 fn message(notes: &[Note]) -> String {
     let mut text = String::from("Review notes on the current changes:\n");
     for note in notes {
-        text += &format!("- {}:{}: {}\n", note.path, note.line, note.text);
+        if note.line == 0 {
+            text += &format!("- {} (whole file): {}\n", note.path, note.text);
+        } else {
+            text += &format!("- {}:{}: {}\n", note.path, note.line, note.text);
+        }
     }
     text
 }
@@ -322,6 +823,29 @@ impl Default for Review {
             focus: None,
             notes: HashMap::new(),
             split: false,
+            upstream: false,
+            staged_first: false,
+            commit_agent: None,
+            drafting: None,
+            attempt: None,
+            failed: None,
+            folded: Default::default(),
+            tree: false,
+            abort_armed: None,
+            branch_query: String::new(),
+            commits: vec![],
+            picked: vec![],
+            counts: Default::default(),
+            all_changes: false,
+            clearing_notes: false,
+            branch_scope: Load::default(),
+            counts_job: None,
+            counts_for: None,
+            picked_anchor: None,
+            commits_job: None,
+            commits_for: None,
+            commit_filter: String::new(),
+            filter: String::new(),
         }
     }
 }
@@ -356,11 +880,39 @@ impl Review {
     fn start(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store, op: Op) {
         let (path, store, message) = (worktree.to_owned(), store.clone(), self.message.clone());
         let after = match &op {
-            Op::Commit => After::ClearMessage,
-            Op::Switch(name) | Op::CreateBranch(name) => After::Branch(name.clone()),
+            Op::Commit | Op::CommitThen(_) => After::ClearMessage,
+            Op::Switch(name) | Op::CreateBranch(name) | Op::Track(name, _) => {
+                After::Branch(name.clone())
+            }
             _ => After::Nothing,
         };
         self.notice = None;
+        let files = |entries: &[Entry]| -> Vec<(String, String)> {
+            entries
+                .iter()
+                .map(|e| (e.path.clone(), e.code.to_string()))
+                .collect()
+        };
+        let parsed = self.parsed.as_ref().map(|(_, status)| status);
+        self.attempt = match &op {
+            Op::Commit | Op::CommitThen(_) => Some(Attempt::Commit(
+                self.message.clone(),
+                parsed.map(|s| files(&s.staged)).unwrap_or_default(),
+            )),
+            Op::Remote(operations)
+                if operations
+                    .iter()
+                    .any(|o| matches!(o, Operation::Push { .. })) =>
+            {
+                Some(Attempt::Push(
+                    parsed.map(|s| s.branch.clone()).unwrap_or_default(),
+                    parsed
+                        .map(|s| [files(&s.staged), files(&s.unstaged)].concat())
+                        .unwrap_or_default(),
+                ))
+            }
+            _ => None,
+        };
         let job = Job::start(ctx, move || match op {
             Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
             Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
@@ -376,16 +928,27 @@ impl Review {
                     .map(|()| String::new())
             }
             Op::Commit => commit_staged(&path, &message),
-            Op::Sync(operation) => {
-                let verb = match operation {
-                    Operation::Fetch => "Fetched",
-                    Operation::Pull { .. } => "Pulled",
-                    Operation::Push { .. } => "Pushed",
-                };
-                transfer(&path, operation, None, None).map(|target| match target.branch {
-                    Some(branch) => format!("{verb} {}/{branch}.", target.remote),
-                    None => format!("{verb} {}.", target.remote),
-                })
+            Op::CommitThen(then) => {
+                let committed = commit_staged(&path, &message)?;
+                let moved = remote(&path, &then)?;
+                Ok(format!("{committed} {moved}").trim().to_owned())
+            }
+            Op::Remote(operations) => remote(&path, &operations),
+            Op::RebaseFromBase => {
+                let base = base_commit(&path)?;
+                change_branch(&path, BranchAction::Rebase { base: &base.1 })
+                    .map(|_| format!("Rebased onto {}.", base.0))
+            }
+            Op::Track(name, head) => {
+                change_branch(
+                    &path,
+                    BranchAction::Create {
+                        name: &name,
+                        start: &head,
+                    },
+                )?;
+                change_branch(&path, BranchAction::Switch { name: &name })?;
+                Ok(format!("Switched to {name}."))
             }
             Op::Switch(name) => change_branch(&path, BranchAction::Switch { name: &name })
                 .map(|_| format!("Switched to {name}.")),
@@ -465,6 +1028,12 @@ impl Review {
         self.enter(worktree);
         let p = theme::palette(ui.ctx());
         let mut switched = None;
+        let mut ask_agent: Option<(&'static str, String)> = None;
+        let mut commit_open = false;
+        let mut review_conflicts = false;
+        let mut clear_picked = false;
+        let mut row_view = None::<(ChangeView, Option<PathBuf>)>;
+        let mut open_view = None;
         if let Some((job, after)) = &self.op
             && let Some(result) = job.poll()
         {
@@ -477,16 +1046,52 @@ impl Review {
                 }
                 _ => {}
             }
+            let attempt = self.attempt.take();
+            self.failed = match &result {
+                Err(e) => attempt.map(|a| (a, e.to_string())),
+                Ok(_) => None,
+            };
             self.notice = Some(result.map_err(|e| e.to_string()));
             self.op = None;
             self.invalidate();
         }
+        if let Some(result) = self.drafting.as_ref().and_then(Job::poll) {
+            self.drafting = None;
+            match result {
+                Ok(message) => self.message = message,
+                Err(e) => self.notice = Some(Err(e.to_string())),
+            }
+        }
         let working = self.op.is_some();
         let mut request = None;
+        let mut draft = false;
         let busy = self.status.busy();
+        let (mut graph, mut compare) = (false, false);
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
             controls::category(ui, "Source Control");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Orca's More source control actions.
+                let more =
+                    controls::small_icon_button(ui, Icon::Ellipsis, "More source control actions");
+                egui::Popup::menu(&more).show(|ui| {
+                    if ui.button("Graph").clicked() {
+                        graph = true;
+                        ui.close();
+                    }
+                    if ui.button("Refresh branch compare").clicked() {
+                        compare = true;
+                        ui.close();
+                    }
+                    let view = if self.tree {
+                        "View as list"
+                    } else {
+                        "View as tree"
+                    };
+                    if ui.button(view).clicked() {
+                        self.tree = !self.tree;
+                        ui.close();
+                    }
+                });
                 ui.add_enabled_ui(!busy, |ui| {
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh changes").clicked()
                 })
@@ -494,10 +1099,15 @@ impl Review {
             })
             .inner
         });
+
+        if compare {
+            self.invalidate();
+        }
         if refresh {
             self.status.stale = true;
         }
-        self.status.poll(ui.ctx(), worktree, ChangeView::Summary);
+        self.status
+            .poll(ui.ctx(), worktree, ChangeView::Summary, false);
         if self.parsed.as_ref().map(|(at, _)| *at) != Some(self.status.generation) {
             self.parsed = match &self.status.result {
                 Some(Ok(data)) => Some((self.status.generation, parse_status(&data.text))),
@@ -508,6 +1118,16 @@ impl Review {
             self.sequence = Some(Job::start(ui.ctx(), move || {
                 ruca_workspace::index::activity::conflict_operation(&path)
             }));
+        }
+        // Orca's line counts, read with the status.
+        if self.counts_for != Some(self.status.generation) && self.counts_job.is_none() {
+            self.counts_for = Some(self.status.generation);
+            let path = worktree.to_owned();
+            self.counts_job = Some(Job::start(ui.ctx(), move || Ok(line_counts(&path))));
+        }
+        if let Some(Ok(counts)) = self.counts_job.as_ref().and_then(Job::poll) {
+            self.counts_job = None;
+            self.counts = counts;
         }
         if let Some(result) = self.sequence.as_ref().and_then(|job| job.poll()) {
             self.sequence = None;
@@ -528,52 +1148,279 @@ impl Review {
             })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
-                ui.add(
+                let field = ui.add(
                     egui::TextEdit::multiline(&mut self.message)
                         .hint_text("Message")
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
+                // Orca's Command-Enter commits from the message.
+                let command_enter = field.has_focus()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+                // Orca's Generate commit message, by the Source Control agent.
+                if let Some(agent) = &self.commit_agent {
+                    ui.horizontal(|ui| {
+                        if self.drafting.is_some() {
+                            ui.add(egui::Spinner::new().size(12.0));
+                            let writing = format!("{} is writing…", agent.id);
+                            ui.label(egui::RichText::new(writing).size(12.0).weak());
+                        } else {
+                            let generate = controls::small_icon_button_tip(
+                                ui,
+                                Icon::Skills,
+                                "Generate commit message",
+                                &format!("Generate commit message with {}", agent.id),
+                            );
+                            draft = staged && !working && generate.clicked();
+                        }
+                    });
+                }
+                // Orca's commit blockers, the reason given where Commit cannot go.
+                let parsed = self.parsed.as_ref().map(|(_, s)| s);
+                let conflicts = parsed.is_some_and(|s| {
+                    s.staged
+                        .iter()
+                        .chain(&s.unstaged)
+                        .any(|e| e.conflict.is_some())
+                });
+                let blocked = if conflicts {
+                    Some("Resolve conflicts before committing")
+                } else if !staged {
+                    Some("Stage at least one file to commit")
+                } else if self.message.trim().is_empty() {
+                    Some("Enter a commit message")
+                } else {
+                    None
+                };
+                let (upstream, ahead, behind) = parsed
+                    .map(|s| tracking_of(&s.tracking))
+                    .map(|(u, a, b)| (u.map(str::to_owned), a, b))
+                    .unwrap_or((None, 0, 0));
+                let detached = parsed.is_some_and(|s| s.branch.starts_with("HEAD (no branch)"));
                 ui.add_enabled_ui(!working, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        let ready = staged && !self.message.trim().is_empty();
-                        if controls::primary_button(ui, ready, "Commit").clicked() {
+                        let commit = controls::primary_button(ui, blocked.is_none(), "Commit");
+                        let commit = match blocked {
+                            Some(why) => commit.on_disabled_hover_text(why),
+                            None => commit,
+                        };
+                        if commit.clicked() || (command_enter && blocked.is_none()) {
                             request = Some(Op::Commit);
                         }
-                        if controls::ghost_button(ui, true, "Fetch").clicked() {
-                            request = Some(Op::Sync(Operation::Fetch));
+                        // Orca's split button: commit, then push or sync.
+                        let more = controls::small_icon_button(
+                            ui,
+                            Icon::ChevronDown,
+                            "More commit and remote actions",
+                        );
+                        egui::Popup::menu(&more).show(|ui| {
+                            let push = upstream.is_some() && !detached;
+                            for (label, then, needs) in [
+                                (
+                                    "Commit & Push",
+                                    vec![Operation::Push {
+                                        force_with_lease: false,
+                                    }],
+                                    push,
+                                ),
+                                (
+                                    "Commit & Sync",
+                                    vec![
+                                        Operation::Pull { ff_only: true },
+                                        Operation::Push {
+                                            force_with_lease: false,
+                                        },
+                                    ],
+                                    push,
+                                ),
+                            ] {
+                                let item = ui.add_enabled(
+                                    blocked.is_none() && needs,
+                                    egui::Button::new(label),
+                                );
+                                let item = if !needs {
+                                    item.on_disabled_hover_text(
+                                        "Publish the branch first to push commits",
+                                    )
+                                } else {
+                                    item
+                                };
+                                if item.clicked() {
+                                    request = Some(Op::CommitThen(then));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        // Orca's one remote action, picked by where the branch stands.
+                        let (label, operation, why) = if detached {
+                            (
+                                "Fetch",
+                                vec![Operation::Fetch],
+                                "Check out a branch before pushing commits".to_owned(),
+                            )
+                        } else if upstream.is_none() {
+                            (
+                                "Publish Branch",
+                                vec![Operation::Push {
+                                    force_with_lease: false,
+                                }],
+                                "Publish the branch to its remote".to_owned(),
+                            )
+                        } else if ahead > 0 && behind > 0 {
+                            (
+                                "Sync",
+                                vec![
+                                    Operation::Pull { ff_only: true },
+                                    Operation::Push {
+                                        force_with_lease: false,
+                                    },
+                                ],
+                                format!("{behind} to pull and {ahead} to push"),
+                            )
+                        } else if behind > 0 {
+                            (
+                                "Pull",
+                                vec![Operation::Pull { ff_only: true }],
+                                format!("{behind} commits to pull"),
+                            )
+                        } else if ahead > 0 {
+                            (
+                                "Push",
+                                vec![Operation::Push {
+                                    force_with_lease: false,
+                                }],
+                                format!("{ahead} commits to push"),
+                            )
+                        } else {
+                            (
+                                "Fetch",
+                                vec![Operation::Fetch],
+                                "Up to date with its upstream".to_owned(),
+                            )
+                        };
+                        if controls::ghost_button(ui, true, label)
+                            .on_hover_text(why)
+                            .clicked()
+                        {
+                            request = Some(Op::Remote(operation));
                         }
-                        // Fast-forward only: a pull that needs a merge is the user's call.
-                        if controls::ghost_button(ui, true, "Pull").clicked() {
-                            request = Some(Op::Sync(Operation::Pull { ff_only: true }));
-                        }
-                        if controls::ghost_button(ui, true, "Push").clicked() {
-                            request = Some(Op::Sync(Operation::Push {
-                                force_with_lease: false,
-                            }));
-                        }
+                        let remote =
+                            controls::small_icon_button(ui, Icon::Ellipsis, "More remote actions");
+                        egui::Popup::menu(&remote).show(|ui| {
+                            for (label, operation) in [
+                                (
+                                    "Push",
+                                    vec![Operation::Push {
+                                        force_with_lease: false,
+                                    }],
+                                ),
+                                (
+                                    "Force Push",
+                                    vec![Operation::Push {
+                                        force_with_lease: true,
+                                    }],
+                                ),
+                                ("Pull", vec![Operation::Pull { ff_only: true }]),
+                                (
+                                    "Sync",
+                                    vec![
+                                        Operation::Pull { ff_only: true },
+                                        Operation::Push {
+                                            force_with_lease: false,
+                                        },
+                                    ],
+                                ),
+                                ("Fetch", vec![Operation::Fetch]),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    request = Some(Op::Remote(operation));
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Rebase from Base").clicked() {
+                                request = Some(Op::RebaseFromBase);
+                                ui.close();
+                            }
+                        });
                         if working {
                             ui.add(egui::Spinner::new().size(12.0));
                         }
                     });
                 });
                 if let Some((name, kind)) = self.stopped {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{name} in progress. Resolve the conflicts and stage the files, \
-                             then continue."
-                        ))
-                        .size(12.0),
-                    );
+                    // Orca's operation row: what is under way, its conflicts, and the way on.
+                    let doing = match name {
+                        "Merge" => "Merging",
+                        "Rebase" => "Rebasing",
+                        "Cherry-pick" => "Cherry-picking",
+                        "Revert" => "Reverting",
+                        other => other,
+                    };
+                    let conflicted: Vec<(String, String)> = self
+                        .parsed
+                        .iter()
+                        .flat_map(|(_, s)| s.staged.iter().chain(&s.unstaged))
+                        .filter_map(|e| Some((e.path.clone(), e.conflict.clone()?)))
+                        .collect();
+                    ui.label(egui::RichText::new(doing).size(13.0).strong());
+                    if !conflicted.is_empty() {
+                        egui::Frame::new()
+                            .stroke((1.0, p.status_warning))
+                            .corner_radius(6)
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("Conflicts").size(12.5).strong());
+                                ui.label(
+                                    egui::RichText::new(format!("{name}: {} unresolved", conflicted.len()))
+                                        .size(12.0),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Resolved files move back to normal changes after they leave the live conflict state.",
+                                    )
+                                    .size(11.5)
+                                    .weak(),
+                                );
+                                ui.horizontal(|ui| {
+                                    if controls::ghost_button(ui, !working, "Resolve with AI").clicked() {
+                                        let prompt = crate::recipes::resolve_conflicts(
+                                            &worktree.display().to_string(),
+                                            &name.to_lowercase(),
+                                            &conflicted,
+                                        );
+                                        ask_agent = Some(("resolveConflicts", prompt));
+                                    }
+                                    if controls::ghost_button(ui, true, "Review conflicts").clicked() {
+                                        review_conflicts = true;
+                                    }
+                                });
+                            });
+                    }
                     ui.add_enabled_ui(!working, |ui| {
                         ui.horizontal(|ui| {
-                            let label = format!("Continue {}", name.to_lowercase());
-                            if controls::ghost_button(ui, true, &label).clicked() {
+                            if conflicted.is_empty() && controls::ghost_button(ui, true, "Continue").clicked() {
                                 request = Some(Op::Continue(kind));
                             }
-                            let label = format!("Abort {}", name.to_lowercase());
+                            // Orca's Abort asks for a second press.
+                            let armed = self
+                                .abort_armed
+                                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(4));
+                            let label = if armed {
+                                "Select again to abort".to_owned()
+                            } else {
+                                format!("Abort {}", name.to_lowercase())
+                            };
                             if controls::ghost_button(ui, true, &label).clicked() {
-                                request = Some(Op::Abort(kind));
+                                if armed {
+                                    self.abort_armed = None;
+                                    request = Some(Op::Abort(kind));
+                                } else {
+                                    self.abort_armed = Some(std::time::Instant::now());
+                                }
+                            }
+                            if armed {
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                             }
                         });
                     });
@@ -584,6 +1431,22 @@ impl Review {
                     }
                     Some(Err(error)) => {
                         ui.colored_label(p.destructive, egui::RichText::new(error).size(12.0));
+                        // Orca's Fix with AI, for a commit or a push that failed.
+                        if let Some((attempt, output)) = &self.failed
+                            && controls::ghost_button(ui, true, "Fix with AI").clicked()
+                        {
+                            let at = worktree.display().to_string();
+                            ask_agent = Some(match attempt {
+                                Attempt::Commit(message, staged) => (
+                                    "fixCommitFailure",
+                                    crate::recipes::fix_commit(&at, message, staged, output),
+                                ),
+                                Attempt::Push(branch, changed) => (
+                                    "fixPushFailure",
+                                    crate::recipes::fix_push(&at, branch, changed, output),
+                                ),
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -593,9 +1456,10 @@ impl Review {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
         };
-        let mut activation = None;
+        // Orca's Graph opens the Git Graph tab.
+        let mut activation = graph.then_some(Activation::Graph);
         let mut open_pulls = false;
-        let mut open_view = None;
+        let mut retry = false;
         egui::ScrollArea::vertical()
             .id_salt("source-control")
             .auto_shrink([false, false])
@@ -607,16 +1471,27 @@ impl Review {
                         let status = match (&self.status.result, &self.parsed) {
                             (Some(Ok(data)), Some((_, status))) => {
                                 if data.truncated {
+                                    // Orca's banner for a status too long to read whole.
+                                    let shown = status.staged.len() + status.unstaged.len();
                                     ui.label(
-                                        egui::RichText::new("Showing the first 256 KiB.")
-                                            .size(12.0)
-                                            .weak(),
+                                        egui::RichText::new(format!(
+                                            "Too many changes detected. Only the first {shown} changes are shown."
+                                        ))
+                                        .size(12.0)
+                                        .weak(),
                                     );
+                                    if ui.add_enabled(!working, egui::Button::new("Stage All")).clicked() {
+                                        request = Some(Op::StageAll);
+                                    }
                                 }
                                 status
                             }
                             (Some(Err(error)), _) => {
-                                ui.colored_label(p.destructive, error.to_string());
+                                ui.colored_label(p.destructive, "Could not refresh Source Control. Try again.");
+                                ui.label(egui::RichText::new(error.to_string()).size(12.0).weak());
+                                if ui.button("Retry").clicked() {
+                                    retry = true;
+                                }
                                 return;
                             }
                             _ => {
@@ -631,7 +1506,7 @@ impl Review {
                         if branch_row.clicked() {
                             let path = worktree.to_owned();
                             self.branches = Some(Job::start(ui.ctx(), move || {
-                                inspect_git(&path, GitInspect::Branches)
+                                inspect_git(&path, GitInspect::AllBranches)
                             }));
                         }
                         // The menu holds a text field, so a click inside must not close it.
@@ -670,6 +1545,13 @@ impl Review {
                                     self.pick = pick;
                                 }
                                 ui.separator();
+                                // Orca's branch search.
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.branch_query)
+                                        .hint_text("Search branches…")
+                                        .desired_width(230.0),
+                                );
+                                let wanted = self.branch_query.trim().to_lowercase();
                                 let branches = match &self.branch_list {
                                     Ok(branches) => branches,
                                     Err(error) => {
@@ -683,7 +1565,15 @@ impl Review {
                                     .max_height(280.0)
                                     .min_scrolled_height(280.0)
                                     .show(ui, |ui| {
-                                        for branch in branches {
+                                        let shown = branches
+                                            .iter()
+                                            .filter(|b| wanted.is_empty() || b.name.to_lowercase().contains(&wanted));
+                                        let mut remote_heading = false;
+                                        for branch in shown {
+                                            if branch.remote && !remote_heading {
+                                                remote_heading = true;
+                                                ui.label(egui::RichText::new("Remote").size(11.0).weak());
+                                            }
                                             // Only a switch needs the branch to be free:
                                             // Git refuses a second checkout of it.
                                             let taken =
@@ -700,6 +1590,16 @@ impl Review {
                                                 let (name, head) =
                                                     (branch.name.clone(), branch.head.clone());
                                                 request = Some(match self.pick {
+                                                    // A remote's branch becomes a local one there.
+                                                    Pick::Switch if branch.remote => {
+                                                        let short = name.split_once('/').map_or(name.as_str(), |(_, b)| b).to_owned();
+                                                        let local = branches.iter().any(|b| !b.remote && b.name == short);
+                                                        if local {
+                                                            Op::Switch(short)
+                                                        } else {
+                                                            Op::Track(short, head)
+                                                        }
+                                                    }
                                                     Pick::Switch => Op::Switch(name),
                                                     Pick::Merge => Op::Merge(name, head),
                                                     Pick::Rebase => Op::Rebase(name, head),
@@ -721,22 +1621,43 @@ impl Review {
                             p.muted_foreground,
                         );
                         x += 22.0;
+                        // Orca's branch line: the name, then Detached, Not published, or how far
+                        // it is from its upstream.
+                        let (upstream, ahead, behind) = tracking_of(&status.tracking);
+                        let detached = status.branch.starts_with("HEAD (no branch)");
+                        let name = if detached { "HEAD" } else { status.branch.as_str() };
                         x += controls::text(
                             ui,
                             pos2(x, rect.center().y),
                             rect.right() - x,
-                            &status.branch,
+                            name,
                             theme::sans(13.0),
                             p.foreground,
                         ) + 8.0;
+                        let badge = if detached {
+                            "Detached".to_owned()
+                        } else if upstream.is_none() {
+                            "Not published".to_owned()
+                        } else {
+                            [(ahead, "↑"), (behind, "↓")]
+                                .iter()
+                                .filter(|(n, _)| *n > 0)
+                                .map(|(n, arrow)| format!("{arrow}{n}"))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        };
                         controls::text(
                             ui,
                             pos2(x, rect.center().y),
                             rect.right() - x,
-                            &status.tracking,
+                            &badge,
                             theme::sans(12.0),
                             p.muted_foreground,
                         );
+                        if let Some(upstream) = upstream {
+                            ui.interact(rect, ui.id().with("tracking"), egui::Sense::hover())
+                                .on_hover_text(format!("Tracks {upstream}"));
+                        }
 
                         let (rect, response) =
                             controls::row(ui, 26.0, false, true, fill, "Pull requests");
@@ -759,24 +1680,189 @@ impl Review {
                         );
                         open_pulls = response.clicked();
 
-                        if status.staged.is_empty() && status.unstaged.is_empty() {
-                            controls::empty_state(ui, "No changes.");
+                        // Orca's scope: the uncommitted changes, or all changes since the branch
+                        // left its base.
+                        ui.add_space(6.0);
+                        let scopes = [(false, "Uncommitted"), (true, "All changes")];
+                        if let Some(all) = controls::segmented(ui, self.all_changes, &scopes) {
+                            self.all_changes = all;
+                        }
+                        if self.all_changes {
+                            self.branch_scope.poll(ui.ctx(), worktree, ChangeView::Branch, self.upstream);
+                            match &self.branch_scope.result {
+                                None => {
+                                    ui.add_space(8.0);
+                                    ui.vertical_centered(|ui| ui.spinner());
+                                }
+                                Some(Err(e)) => {
+                                    ui.colored_label(p.destructive, "Branch compare unavailable");
+                                    ui.label(egui::RichText::new(e.to_string()).size(12.0).weak());
+                                    if ui.button("Retry").clicked() {
+                                        self.branch_scope.stale = true;
+                                    }
+                                }
+                                Some(Ok(patch)) => {
+                                    let files = patch_files(&patch.text);
+                                    if files.is_empty() {
+                                        controls::empty_state(ui, "No changes on this branch");
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(format!("{} files changed vs base", files.len()))
+                                                .size(12.0)
+                                                .weak(),
+                                        );
+                                    }
+                                    for (path, added, deleted) in &files {
+                                        let (rect, response) = controls::row(ui, 24.0, false, true, fill, path);
+                                        let middle = rect.center().y;
+                                        icons::paint(
+                                            ui.painter(),
+                                            Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(13.0, 13.0)),
+                                            crate::file_icons::for_path(path),
+                                            p.muted_foreground,
+                                        );
+                                        controls::text(
+                                            ui,
+                                            pos2(rect.left() + 26.0, middle),
+                                            rect.width() - 100.0,
+                                            path,
+                                            theme::sans(13.0),
+                                            p.foreground,
+                                        );
+                                        ui.painter().text(
+                                            pos2(rect.right() - 8.0, middle),
+                                            egui::Align2::RIGHT_CENTER,
+                                            format!("+{added} −{deleted}"),
+                                            theme::mono(10.5),
+                                            p.muted_foreground,
+                                        );
+                                        if response.clicked() {
+                                            row_view = Some((ChangeView::Branch, Some(PathBuf::from(path))));
+                                        }
+                                    }
+                                }
+                            }
                             return;
                         }
-                        for (title, view, entries) in [
-                            ("Staged changes", ChangeView::Staged, &status.staged),
-                            ("Changes", ChangeView::Unstaged, &status.unstaged),
-                        ] {
+                        if status.staged.is_empty() && status.unstaged.is_empty() {
+                            controls::empty_state(ui, "No uncommitted changes.");
+                            return;
+                        }
+                        // Orca's Conflicts lead; the files in them leave the other sections.
+                        let conflicted: Vec<Entry> = status
+                            .staged
+                            .iter()
+                            .chain(&status.unstaged)
+                            .filter(|e| e.conflict.is_some())
+                            .cloned()
+                            .collect();
+                        let rest = |list: &[Entry]| -> Vec<Entry> {
+                            list.iter().filter(|e| e.conflict.is_none()).cloned().collect()
+                        };
+                        let (staged_rest, unstaged_rest) = (rest(&status.staged), rest(&status.unstaged));
+                        // Orca's Filter files…
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let clear = !self.filter.is_empty();
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.filter)
+                                    .hint_text("Filter files…")
+                                    .desired_width(ui.available_width() - if clear { 28.0 } else { 0.0 }),
+                            );
+                            if clear && controls::small_icon_button(ui, Icon::Close, "Clear and close filter").clicked() {
+                                self.filter.clear();
+                            }
+                        });
+                        let wanted = self.filter.trim().to_lowercase();
+                        let keep = |list: Vec<Entry>| -> Vec<Entry> {
+                            list.into_iter()
+                                .filter(|e| wanted.is_empty() || e.path.to_lowercase().contains(&wanted))
+                                .collect()
+                        };
+                        let (conflicted, staged_rest, unstaged_rest) =
+                            (keep(conflicted), keep(staged_rest), keep(unstaged_rest));
+                        if !wanted.is_empty()
+                            && conflicted.is_empty()
+                            && staged_rest.is_empty()
+                            && unstaged_rest.is_empty()
+                        {
+                            let q = self.filter.trim();
+                            controls::empty_state(ui, &format!("No changed files match \"{q}\""));
+                            return;
+                        }
+                        let mut groups = vec![
+                            ("Staged changes", ChangeView::Staged, &staged_rest),
+                            ("Changes", ChangeView::Unstaged, &unstaged_rest),
+                        ];
+                        // Orca's order puts Changes first unless the settings say otherwise.
+                        if !self.staged_first {
+                            groups.reverse();
+                        }
+                        groups.insert(0, ("Conflicts", ChangeView::Unstaged, &conflicted));
+                        // Orca's bulk bar for the changes picked.
+                        if !self.picked.is_empty() {
+                            let paths_of = |wanted: ChangeView| -> Vec<PathBuf> {
+                                self.picked
+                                    .iter()
+                                    .filter(|(_, v)| *v == wanted)
+                                    .flat_map(|(path, _)| {
+                                        status
+                                            .staged
+                                            .iter()
+                                            .chain(&status.unstaged)
+                                            .find(|e| e.path == *path)
+                                            .map(Entry::paths)
+                                            .unwrap_or_default()
+                                    })
+                                    .collect()
+                            };
+                            let (to_stage, to_unstage) = (paths_of(ChangeView::Unstaged), paths_of(ChangeView::Staged));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("{} selected", self.picked.len())).size(12.0));
+                                if !to_stage.is_empty()
+                                    && ui.add_enabled(!working, egui::Button::new(format!("Stage ({})", to_stage.len()))).clicked()
+                                {
+                                    request = Some(Op::Stage(to_stage.clone()));
+                                    clear_picked = true;
+                                }
+                                if !to_unstage.is_empty()
+                                    && ui.add_enabled(!working, egui::Button::new(format!("Unstage ({})", to_unstage.len()))).clicked()
+                                {
+                                    request = Some(Op::Unstage(to_unstage.clone()));
+                                    clear_picked = true;
+                                }
+                                if controls::small_icon_button(ui, Icon::Close, "Clear selection").clicked() {
+                                    clear_picked = true;
+                                }
+                            });
+                        }
+                        for (title, view, entries) in groups {
                             if entries.is_empty() {
                                 continue;
                             }
                             ui.add_space(8.0);
-                            let label = format!("{title}, {} files, view diff", entries.len());
+                            let label = format!("{title}, {} files", entries.len());
                             let (rect, response) =
                                 controls::row(ui, 26.0, false, true, fill, &label);
+                            // Orca's sections fold from their header.
+                            let folded = self.folded.contains(title);
+                            if response.clicked() {
+                                if folded {
+                                    self.folded.remove(title);
+                                } else {
+                                    self.folded.insert(title);
+                                }
+                            }
+                            icons::paint(
+                                ui.painter(),
+                                Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(10.0, 10.0)),
+                                if folded { Icon::ChevronRight } else { Icon::ChevronDown },
+                                p.muted_foreground,
+                            );
                             let mut header = ui.new_child(
                                 egui::UiBuilder::new()
-                                    .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+                                    .max_rect(rect.shrink2(vec2(8.0, 0.0)).with_min_x(rect.left() + 16.0))
                                     .layout(Layout::left_to_right(Align::Center)),
                             );
                             controls::category(&mut header, title);
@@ -789,15 +1875,21 @@ impl Review {
                             let mut actions = ui.new_child(
                                 egui::UiBuilder::new()
                                     .max_rect(Rect::from_min_max(
-                                        pos2(rect.right() - 52.0, rect.top()),
-                                        pos2(rect.right() - 28.0, rect.bottom()),
+                                        pos2(rect.right() - 76.0, rect.top()),
+                                        pos2(rect.right() - 4.0, rect.bottom()),
                                     ))
                                     .layout(Layout::right_to_left(Align::Center)),
                             );
+                            // Orca's View all: the section's diff.
+                            if controls::small_icon_button(&mut actions, Icon::Diff, "View all").clicked() {
+                                open_view = Some(view);
+                            }
                             if working {
                                 actions.disable();
                             }
-                            if staged_section {
+                            if title == "Conflicts" {
+                                // Settled row by row.
+                            } else if staged_section {
                                 if controls::small_icon_button(
                                     &mut actions,
                                     Icon::Minus,
@@ -810,37 +1902,79 @@ impl Review {
                                     let paths = entries.iter().flat_map(Entry::paths);
                                     request = Some(Op::Unstage(paths.collect()));
                                 }
-                            } else if controls::small_icon_button(
-                                &mut actions,
-                                Icon::Plus,
-                                "Stage all",
-                            )
-                            .clicked()
-                            {
-                                request = Some(Op::StageAll);
+                            } else {
+                                if controls::small_icon_button(&mut actions, Icon::Plus, "Stage all")
+                                    .clicked()
+                                {
+                                    request = Some(Op::StageAll);
+                                }
+                                // Orca's Discard all, asked first.
+                                if controls::small_icon_button(&mut actions, Icon::Undo, "Discard all")
+                                    .clicked()
+                                {
+                                    let paths = entries.iter().flat_map(Entry::paths);
+                                    self.discarding = Some(paths.collect());
+                                }
                             }
-                            icons::paint(
-                                ui.painter(),
-                                Rect::from_center_size(
-                                    pos2(rect.right() - 15.0, rect.center().y),
-                                    vec2(14.0, 14.0),
-                                ),
-                                Icon::Diff,
-                                if response.hovered() {
-                                    p.foreground
-                                } else {
-                                    p.muted_foreground
-                                },
-                            );
-                            if response.on_hover_text("View diff").clicked() {
-                                open_view = Some(view);
+                            if folded {
+                                continue;
                             }
+                            let mut last_folder: Option<&str> = None;
                             for entry in entries.iter().take(MAX_ROWS) {
+                                // Orca's tree: a row for each folder ahead of its files.
+                                let folder = entry.path.rsplit_once('/').map_or("", |(d, _)| d);
+                                if self.tree && !folder.is_empty() && last_folder != Some(folder) {
+                                    last_folder = Some(folder);
+                                    let (rect, _) = controls::row(ui, 22.0, false, true, fill, folder);
+                                    let middle = rect.center().y;
+                                    icons::paint(
+                                        ui.painter(),
+                                        Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(13.0, 13.0)),
+                                        Icon::Folder,
+                                        p.muted_foreground,
+                                    );
+                                    controls::text(
+                                        ui,
+                                        pos2(rect.left() + 26.0, middle),
+                                        rect.width() - 100.0,
+                                        folder,
+                                        theme::sans(12.5),
+                                        p.muted_foreground,
+                                    );
+                                    if ui.rect_contains_pointer(rect) && !working {
+                                        let inside: Vec<PathBuf> = entries
+                                            .iter()
+                                            .filter(|e| e.path.starts_with(&format!("{folder}/")))
+                                            .flat_map(Entry::paths)
+                                            .collect();
+                                        let mut actions = ui.new_child(
+                                            egui::UiBuilder::new()
+                                                .max_rect(Rect::from_min_max(
+                                                    pos2(rect.right() - 70.0, rect.top()),
+                                                    pos2(rect.right() - 4.0, rect.bottom()),
+                                                ))
+                                                .layout(Layout::right_to_left(Align::Center)),
+                                        );
+                                        if view == ChangeView::Staged {
+                                            if controls::small_icon_button(&mut actions, Icon::Minus, "Unstage folder").clicked() {
+                                                request = Some(Op::Unstage(inside));
+                                            }
+                                        } else if title != "Conflicts" {
+                                            if controls::small_icon_button(&mut actions, Icon::Plus, "Stage folder").clicked() {
+                                                request = Some(Op::Stage(inside.clone()));
+                                            }
+                                            if controls::small_icon_button(&mut actions, Icon::Undo, "Discard folder").clicked() {
+                                                self.discarding = Some(inside);
+                                            }
+                                        }
+                                    }
+                                }
                                 // A tracked change has a diff to show even when its file is gone.
+                                let picked = self.picked.iter().any(|(p, v)| *p == entry.path && *v == view);
                                 let (rect, response) = controls::row(
                                     ui,
                                     24.0,
-                                    false,
+                                    picked,
                                     entry.openable || entry.code != 'U',
                                     fill,
                                     &entry.path,
@@ -859,7 +1993,8 @@ impl Review {
                                     }
                                     _ => ("", entry.path.as_str()),
                                 };
-                                let left = rect.left() + 8.0;
+                                let nested = self.tree && !directory.is_empty();
+                                let left = rect.left() + 8.0 + if nested { 18.0 } else { 0.0 };
                                 // The row's own actions appear while the pointer is on it.
                                 let hot = ui.rect_contains_pointer(rect);
                                 let limit = rect.right() - if hot { 94.0 } else { 28.0 };
@@ -956,6 +2091,30 @@ impl Review {
                                         }
                                     }
                                 }
+                                // Orca's file icon, then the name.
+                                icons::paint(
+                                    ui.painter(),
+                                    Rect::from_center_size(pos2(left + 6.0, middle), vec2(13.0, 13.0)),
+                                    crate::file_icons::for_path(name),
+                                    p.muted_foreground,
+                                );
+                                let left = left + 18.0;
+                                // Orca's line counts, before the status letter.
+                                let counts = self.counts.get(&(entry.path.clone(), view == ChangeView::Staged));
+                                let limit = match counts {
+                                    Some((added, deleted)) if !hot => {
+                                        let said = format!("+{added} −{deleted}");
+                                        ui.painter().text(
+                                            pos2(rect.right() - 26.0, middle),
+                                            egui::Align2::RIGHT_CENTER,
+                                            said,
+                                            theme::mono(10.5),
+                                            p.muted_foreground,
+                                        );
+                                        limit - 64.0
+                                    }
+                                    _ => limit,
+                                };
                                 let used = controls::text(
                                     ui,
                                     pos2(left, middle),
@@ -964,15 +2123,70 @@ impl Review {
                                     theme::sans(13.0),
                                     code_color(&p, entry.code),
                                 );
-                                controls::text(
-                                    ui,
-                                    pos2(left + used + 8.0, middle),
-                                    limit - left - used - 8.0,
-                                    directory,
-                                    theme::sans(12.0),
-                                    p.muted_foreground,
-                                );
-                                if response.on_hover_text(&entry.path).clicked() {
+                                // Orca's row menu.
+                                response.context_menu(|ui| {
+                                    if entry.code != 'U' && ui.button("View").clicked() {
+                                        row_view = Some((view, entry.target()));
+                                        ui.close();
+                                    }
+                                    let full = worktree.join(&entry.path);
+                                    if ui.button("Copy Path").clicked() {
+                                        crate::toast::copy(ui.ctx(), full.display().to_string(), "path");
+                                        ui.close();
+                                    }
+                                    if ui.button("Copy Relative Path").clicked() {
+                                        crate::toast::copy(ui.ctx(), entry.path.clone(), "relative path");
+                                        ui.close();
+                                    }
+                                    if ui.button("Open in File Explorer").clicked() {
+                                        crate::sidebar::reveal(&full);
+                                        ui.close();
+                                    }
+                                });
+                                // The tree names the folder on its own row.
+                                if !nested {
+                                    controls::text(
+                                        ui,
+                                        pos2(left + used + 8.0, middle),
+                                        limit - left - used - 8.0,
+                                        directory,
+                                        theme::sans(12.0),
+                                        p.muted_foreground,
+                                    );
+                                }
+                                // Orca's conflict badge, by the kind Git gives.
+                                let hover = match &entry.conflict {
+                                    Some(code) => format!(
+                                        "{}\nUnresolved conflict ({})",
+                                        entry.path,
+                                        crate::recipes::conflict_kind(code)
+                                    ),
+                                    None => entry.path.clone(),
+                                };
+                                let held = ui.input(|i| i.modifiers);
+                                let clicked = response.on_hover_text(hover).clicked();
+                                // Orca's multi-select: Command adds or takes away, Shift takes a run.
+                                if clicked && (held.command || held.shift) {
+                                    let key = (entry.path.clone(), view);
+                                    if held.shift
+                                        && let Some(from) = self.picked_anchor.as_ref().filter(|(_, v)| *v == view)
+                                        && let Some(a) = entries.iter().position(|e| e.path == from.0)
+                                        && let Some(b) = entries.iter().position(|e| e.path == entry.path)
+                                    {
+                                        let (a, b) = (a.min(b), a.max(b));
+                                        for e in &entries[a..=b] {
+                                            if !self.picked.iter().any(|(p, v)| *p == e.path && *v == view) {
+                                                self.picked.push((e.path.clone(), view));
+                                            }
+                                        }
+                                    } else if let Some(at) = self.picked.iter().position(|k| *k == key) {
+                                        self.picked.remove(at);
+                                    } else {
+                                        self.picked.push(key.clone());
+                                    }
+                                    self.picked_anchor = Some(key);
+                                } else if clicked {
+                                    self.picked.clear();
                                     // An untracked file has no diff to show: it opens instead.
                                     if entry.code == 'U' {
                                         activation =
@@ -997,11 +2211,93 @@ impl Review {
                             }
                         }
                     });
+                // Orca's Notes: the review notes of this worktree, to copy or clear.
+                let notes = self.notes.get(worktree).map_or(0, Vec::len);
+                if notes > 0 {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                controls::category(ui, "Notes");
+                                ui.label(egui::RichText::new(notes.to_string()).size(11.0).weak());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if controls::small_icon_button(ui, Icon::Trash2, "Clear Notes").clicked() {
+                                        self.clearing_notes = true;
+                                    }
+                                    if controls::small_icon_button(ui, Icon::Copy, "Copy notes").clicked()
+                                        && let Some(list) = self.notes.get(worktree)
+                                    {
+                                        crate::toast::copy(ui.ctx(), message(list), "notes");
+                                    }
+                                });
+                            });
+                            if let Some(list) = self.notes.get(worktree) {
+                                for note in list {
+                                    ui.label(
+                                        egui::RichText::new(format!("{}:{}", note.path, note.line))
+                                            .font(theme::mono(11.5))
+                                            .weak(),
+                                    );
+                                    ui.add(egui::Label::new(egui::RichText::new(&note.text).size(12.5)).wrap());
+                                }
+                            }
+                        });
+                }
+                // Orca's Commits: the branch's recent commits, under the changes.
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| match self.commits_section(ui, worktree) {
+                        Some(CommitAsk::Open(id)) => {
+                            self.history = Some(History::open_at(worktree, &id, ui.ctx()));
+                            commit_open = true;
+                        }
+                        Some(CommitAsk::Explain(prompt)) => {
+                            ask_agent = Some(("explainChanges", prompt));
+                        }
+                        None => {}
+                    });
             });
+        if commit_open {
+            activation = Some(Activation::Changes);
+        }
+        if clear_picked {
+            self.picked.clear();
+        }
+        // Orca's Review conflicts opens the Conflict Review tab.
+        if review_conflicts {
+            activation = Some(Activation::Conflicts);
+        }
+        if let Some((view, target)) = row_view {
+            self.focus = target.map(|path| path.to_string_lossy().into_owned());
+            (self.github, self.history) = (None, None);
+            self.view = view;
+            activation = Some(Activation::Changes);
+        }
+        if retry {
+            self.invalidate();
+        }
         if let Some(op) = request {
             self.start(ui.ctx(), worktree, store, op);
         }
+        if draft && let Some(agent) = self.commit_agent.clone() {
+            let worktree = worktree.to_owned();
+            self.drafting = Some(Job::start(ui.ctx(), move || {
+                write_message(&worktree, &agent)
+            }));
+        }
         self.discard_dialog(ui.ctx(), worktree, store);
+        // Orca's Clear Notes, asked first.
+        if self.clearing_notes {
+            let body = "Every review note of this worktree goes away.";
+            match controls::confirm(ui.ctx(), "clear-notes", "Clear Notes", body, "Clear Notes") {
+                Some(controls::Answer::Confirm { .. }) => {
+                    self.clearing_notes = false;
+                    self.notes.remove(worktree);
+                }
+                Some(controls::Answer::Cancel) => self.clearing_notes = false,
+                None => {}
+            }
+        }
         if open_pulls {
             self.history = None;
             self.github = Some(Pulls::open(worktree, ui.ctx()));
@@ -1013,7 +2309,9 @@ impl Review {
             activation = Some(Activation::Changes);
         }
         // The moved checkout is reported even when a click landed in the same frame.
-        switched.or(activation)
+        switched
+            .or(activation)
+            .or(ask_agent.map(|(action, prompt)| Activation::Agent(action, prompt)))
     }
 
     /// The workbench tab: one diff at a time, or the pull requests of the origin.
@@ -1093,17 +2391,18 @@ impl Review {
                 history.reload(ui.ctx());
             }
             history.show(ui, self.split);
-            return None;
+            return history
+                .take_explain()
+                .map(|prompt| Ask::Agent("explainChanges", prompt));
         }
         let sent = self
             .notes
             .get_mut(worktree)
-            .and_then(|notes| Self::notes_strip(ui, notes, terminals))
-            .map(|(id, text)| Ask::Paste(id, text));
+            .and_then(|notes| Self::notes_strip(ui, notes, terminals));
         if refresh {
             self.diff.stale = true;
         }
-        self.diff.poll(ui.ctx(), worktree, self.view);
+        self.diff.poll(ui.ctx(), worktree, self.view, self.upstream);
         match &self.diff.result {
             Some(Ok(data)) => {
                 if self.patch.as_ref().map(|(at, _)| *at) != Some(self.diff.generation) {
@@ -1158,7 +2457,7 @@ impl Review {
         ui: &mut Ui,
         notes: &mut Vec<Note>,
         terminals: &[(Uuid, String)],
-    ) -> Option<(Uuid, String)> {
+    ) -> Option<Ask> {
         if notes.is_empty() {
             return None;
         }
@@ -1171,7 +2470,7 @@ impl Review {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                for (index, note) in notes.iter().enumerate() {
+                for (index, note) in notes.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         let label = format!("Remove note {}", index + 1);
                         if controls::small_icon_button(ui, Icon::Close, &label).clicked() {
@@ -1182,9 +2481,34 @@ impl Review {
                                 .font(theme::mono(12.0))
                                 .color(p.muted_foreground),
                         );
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&note.text).size(12.5)).truncate(),
-                        );
+                        // Orca's edit in place: a click on the text, Enter or a click away ends it.
+                        let editing_id = ui.id().with(("editing-note", index));
+                        let editing = ui.data(|d| d.get_temp::<bool>(editing_id)).unwrap_or(false);
+                        if editing {
+                            let field = ui.add(
+                                egui::TextEdit::singleline(&mut note.text).desired_width(240.0),
+                            );
+                            if !field.has_focus() && !field.lost_focus() {
+                                field.request_focus();
+                            }
+                            if field.lost_focus() {
+                                ui.data_mut(|d| d.insert_temp(editing_id, false));
+                                note.sent = false;
+                            }
+                        } else if ui
+                            .add(
+                                egui::Label::new(egui::RichText::new(&note.text).size(12.5))
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("Edit note")
+                            .clicked()
+                        {
+                            ui.data_mut(|d| d.insert_temp(editing_id, true));
+                        }
+                        if note.sent {
+                            ui.label(egui::RichText::new("Sent").size(11.0).weak());
+                        }
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -1195,10 +2519,18 @@ impl Review {
                                 .weak(),
                         );
                     }
+                    let text = message(&to_send(notes));
                     for (id, title) in terminals {
                         if controls::ghost_button(ui, true, &format!("Send to {title}")).clicked() {
-                            sent = Some((*id, message(notes)));
+                            sent = Some(Ask::Paste(*id, text.clone()));
                         }
+                    }
+                    // Orca's other ways to send them: the workspace's chat, or a new agent.
+                    if controls::ghost_button(ui, true, "Send to Chat").clicked() {
+                        sent = Some(Ask::Chat(text.clone()));
+                    }
+                    if controls::ghost_button(ui, true, "Send to new agent").clicked() {
+                        sent = Some(Ask::Agent("reviewNotes", text.clone()));
                     }
                     if controls::ghost_button(ui, true, "Clear Notes").clicked() {
                         notes.clear();
@@ -1208,9 +2540,11 @@ impl Review {
         if let Some(index) = removed {
             notes.remove(index);
         }
-        // Sent notes are done with.
+        // Orca marks the notes sent; they stay until cleared.
         if sent.is_some() {
-            notes.clear();
+            for note in notes.iter_mut() {
+                note.sent = true;
+            }
         }
         sent
     }
@@ -1226,6 +2560,83 @@ pub(crate) fn notice(ui: &mut Ui, message: &str) {
 }
 
 #[cfg(test)]
+mod notes_tests {
+    use super::{message, to_send};
+    use crate::diff::Note;
+
+    #[test]
+    fn notes_name_their_line_or_the_whole_file_and_unsent_ones_go_first() {
+        let note = |line, sent| Note {
+            path: "a.rs".into(),
+            line,
+            text: "fix".into(),
+            sent,
+        };
+        let notes = [note(0, true), note(3, false)];
+        let said = message(&notes);
+        assert!(said.contains("- a.rs (whole file): fix") && said.contains("- a.rs:3: fix"));
+        assert_eq!(to_send(&notes).len(), 1);
+        assert_eq!(to_send(&[note(1, true)]).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::patch_files;
+
+    #[test]
+    fn a_patch_names_its_files_and_their_lines() {
+        let patch = "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1,2 @@\n-a\n+b\n+c\ndiff --git a/two b/two\n+++ b/two\n+x\n";
+        assert_eq!(
+            patch_files(patch),
+            [("one".to_owned(), 2, 1), ("two".to_owned(), 1, 0)]
+        );
+    }
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::tracking_of;
+
+    #[test]
+    fn the_upstream_and_how_far_from_it_are_read() {
+        assert_eq!(
+            tracking_of("origin/main [ahead 1, behind 2]"),
+            (Some("origin/main"), 1, 2)
+        );
+        assert_eq!(
+            tracking_of("origin/main [behind 3]"),
+            (Some("origin/main"), 0, 3)
+        );
+        assert_eq!(tracking_of("origin/main"), (Some("origin/main"), 0, 0));
+        assert_eq!(tracking_of(""), (None, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod commit_message_tests {
+    use super::{cleaned, headless_args};
+
+    #[test]
+    fn an_agent_s_message_is_taken_without_fences_or_trailers() {
+        let said =
+            "```text\nFix the parser\n\nIt dropped the last line.\nCo-authored-by: A <a@b>\n```\n";
+        assert_eq!(cleaned(said), "Fix the parser\n\nIt dropped the last line.");
+        assert_eq!(cleaned("  Add a test \n"), "Add a test");
+        assert_eq!(
+            headless_args("claude", None).unwrap()[..2],
+            ["-p", "--output-format"]
+        );
+        assert!(
+            headless_args("codex", Some("gpt-5.5"))
+                .unwrap()
+                .contains(&"gpt-5.5".to_owned())
+        );
+        assert!(headless_args("aider", None).is_none());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1237,7 +2648,7 @@ mod tests {
             truncated: false,
         };
         let mut load = Load {
-            requested: Some(("/a".into(), ChangeView::Summary)),
+            requested: Some(("/a".into(), ChangeView::Summary, false)),
             // A refresh of the first worktree that is still running.
             pending: Some(Job::start(&ctx, || {
                 std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1250,15 +2661,18 @@ mod tests {
             ..Default::default()
         };
         // The same worktree keeps its last result on screen while the refresh runs.
-        load.poll(&ctx, Path::new("/a"), ChangeView::Summary);
+        load.poll(&ctx, Path::new("/a"), ChangeView::Summary, false);
         assert!(load.result.is_some());
         // Another one must not: its rows would act on this worktree.
-        load.poll(&ctx, Path::new("/b"), ChangeView::Summary);
+        load.poll(&ctx, Path::new("/b"), ChangeView::Summary, false);
         assert!(load.result.is_none());
-        assert_eq!(load.requested, Some(("/b".into(), ChangeView::Summary)));
+        assert_eq!(
+            load.requested,
+            Some(("/b".into(), ChangeView::Summary, false))
+        );
         // The read of "/b" fails at once, there being no such worktree, and is what arrives.
         for _ in 0..200 {
-            load.poll(&ctx, Path::new("/b"), ChangeView::Summary);
+            load.poll(&ctx, Path::new("/b"), ChangeView::Summary, false);
             if load.result.is_some() {
                 break;
             }
@@ -1332,9 +2746,19 @@ mod tests {
                 "  feature/x 1a2b3c4d5e6f [ahead 1] work",
                 "* main      1a2b3c4d5e6f init",
                 "+ other     1a2b3c4d5e6f (/tmp/other) init",
+                "  remotes/origin/HEAD -> origin/main",
+                "  remotes/origin/main 1a2b3c4d5e6f init",
             ]
             .join("\n"),
         );
+        // A remote's branch is named with its remote, and its HEAD is no branch.
+        let remote: Vec<_> = branches
+            .iter()
+            .filter(|b| b.remote)
+            .map(|b| b.name.as_str())
+            .collect();
+        assert_eq!(remote, ["origin/main"]);
+        let branches: Vec<_> = branches.into_iter().filter(|b| !b.remote).collect();
         assert!(branches.iter().all(|b| b.head == "1a2b3c4d5e6f"));
         assert!(sequence("unknown").is_none());
         assert_eq!(

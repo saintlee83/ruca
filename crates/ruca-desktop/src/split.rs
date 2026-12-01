@@ -2,7 +2,9 @@
 
 use crate::controls;
 use crate::icons::Icon;
-use crate::terminal::{Link, Terminal};
+use crate::shortcuts::{self, Command};
+use crate::state::QuickCommand;
+use crate::terminal::{Link, LinkClick, Terminal};
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
 use ruca_sessions::Uuid;
@@ -122,6 +124,23 @@ impl<T> Split<T> {
         }
     }
 
+    /// Trades the places of the leaves `a` and `b` match; nothing moves unless both are here.
+    pub fn swap(&mut self, a: &impl Fn(&T) -> bool, b: &impl Fn(&T) -> bool) {
+        let mut leaves = self.leaves_mut();
+        let (Some(i), Some(j)) = (
+            leaves.iter().position(|leaf| a(leaf)),
+            leaves.iter().position(|leaf| b(leaf)),
+        ) else {
+            return;
+        };
+        if i == j {
+            return;
+        }
+        let (low, high) = (i.min(j), i.max(j));
+        let (left, right) = leaves.split_at_mut(high);
+        std::mem::swap(&mut *left[low], &mut *right[0]);
+    }
+
     /// Takes out the leaf `at` matches; its sibling takes over the space. `None` when nothing is left.
     pub fn remove(self, at: &impl Fn(&T) -> bool) -> (Option<Self>, Option<T>) {
         match self {
@@ -162,10 +181,14 @@ pub enum Action {
     Stop,
     /// Starts the ended session's command again in the same pane.
     Restart,
-    /// Opens a link the pane's program printed.
-    Open(Link),
+    /// Opens a link the pane's program printed, as it was clicked.
+    Open(Link, LinkClick),
+    /// Trades places with the pane dragged onto this one.
+    Swap(Uuid),
     /// Gives the panes of a row or a column the same size again.
     Equalize,
+    /// Orca's Add to chat: the selected text, quoted into the workspace chat's composer.
+    AddToChat(String),
 }
 
 impl Split<Terminal> {
@@ -199,7 +222,7 @@ impl Split<Terminal> {
     }
 
     /// Shows the panes. `commands` are the quick commands every pane offers.
-    pub fn show(&mut self, ui: &mut Ui, commands: &[String]) -> Option<(Uuid, Action)> {
+    pub fn show(&mut self, ui: &mut Ui, commands: &[QuickCommand]) -> Option<(Uuid, Action)> {
         let split = matches!(self, Self::Branch { .. });
         if !split {
             // The last pane left has nothing to stand in front of.
@@ -244,7 +267,12 @@ impl Split<Terminal> {
         }
     }
 
-    fn panes(&mut self, ui: &mut Ui, commands: &[String], split: bool) -> Option<(Uuid, Action)> {
+    fn panes(
+        &mut self,
+        ui: &mut Ui,
+        commands: &[QuickCommand],
+        split: bool,
+    ) -> Option<(Uuid, Action)> {
         match self {
             Self::Leaf(terminal) => pane(ui, terminal, commands, split),
             Self::Branch {
@@ -253,6 +281,9 @@ impl Split<Terminal> {
                 second,
             } => {
                 let id = Self::divider(second);
+                // Orca's Divider thickness, the line the panels draw between the panes.
+                let divider = theme::terminal_prefs(ui.ctx()).divider;
+                ui.visuals_mut().widgets.noninteractive.bg_stroke.width = divider;
                 // The first side's share of the row or the column, by the panes in it.
                 let (before, after) = (first.span(*down), second.span(*down));
                 let share = before as f32 / (before + after) as f32;
@@ -289,159 +320,311 @@ impl Split<Terminal> {
 fn pane(
     ui: &mut Ui,
     terminal: &mut Terminal,
-    commands: &[String],
+    commands: &[QuickCommand],
     split: bool,
 ) -> Option<(Uuid, Action)> {
     let p = theme::palette(ui.ctx());
     let mut action = None;
     // The terminal surface starts right under its bar.
     ui.spacing_mut().item_spacing.y = 0.0;
-    controls::bar(ui, 26.0, 8.0, p.card, |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let close = if terminal.ended {
-                "Close pane"
-            } else {
-                "Stop session"
-            };
-            if controls::small_icon_button(ui, Icon::Close, close).clicked() {
-                action = Some(Action::Stop);
-            }
-            if terminal.ended
-                && controls::small_icon_button(ui, Icon::Refresh, "Restart session").clicked()
-            {
-                action = Some(Action::Restart);
-            }
-            if controls::small_icon_button(ui, Icon::SplitDown, "Split down").clicked() {
-                action = Some(Action::Split { down: true });
-            }
-            if controls::small_icon_button(ui, Icon::SplitRight, "Split right").clicked() {
-                action = Some(Action::Split { down: false });
-            }
-            if !commands.is_empty() && !terminal.ended {
-                let menu = controls::small_icon_button(ui, Icon::Terminal, "Quick commands");
-                egui::Popup::menu(&menu).show(|ui| {
-                    for command in commands {
-                        if ui.button(command).clicked() {
-                            terminal.run(command);
-                            ui.close();
+    // Orca's header shows for a pane with a title, or one being named; the others are
+    // chromeless, their controls over the terminal's top while the pointer is there.
+    let titled = terminal.name.is_some() || terminal.naming.is_some();
+    if titled {
+        controls::bar(ui, 26.0, 8.0, p.card, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                pane_buttons(ui, terminal, commands, &mut action);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if let Some(name) = &mut terminal.naming {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(name)
+                                .font(theme::mono(12.0))
+                                .hint_text("Pane title")
+                                .desired_width(200.0),
+                        );
+                        if field.lost_focus() {
+                            // Escape leaves the name as it was; an empty one drops the title.
+                            let name = terminal.naming.take().unwrap_or_default();
+                            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                let name = name.trim();
+                                terminal.name = (!name.is_empty()).then(|| name.to_owned());
+                            }
+                            terminal.grab_focus();
+                        } else if !field.has_focus() {
+                            field.request_focus();
                         }
+                        return;
                     }
+                    let color = if terminal.focused {
+                        p.foreground
+                    } else {
+                        p.muted_foreground
+                    };
+                    let title = RichText::new(terminal.label())
+                        .font(theme::mono(12.0))
+                        .color(color);
+                    drag_handle(ui, terminal);
+                    let label = ui.add(Label::new(title).selectable(false).truncate());
+                    // The rest of the bar belongs to the title: its menu opens anywhere on it.
+                    let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
+                    let bar = (label | rest)
+                        .on_hover_text(format!("Edit pane title: {}", terminal.label()));
+                    if bar.double_clicked() {
+                        terminal.naming = Some(terminal.label().to_owned());
+                    }
+                    bar.context_menu(|ui| pane_menu(ui, terminal, split, &mut action));
                 });
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                if let Some(name) = &mut terminal.naming {
-                    let field = ui.add(
-                        egui::TextEdit::singleline(name)
-                            .font(theme::mono(12.0))
-                            .hint_text(&terminal.title)
-                            .desired_width(200.0),
-                    );
-                    if field.lost_focus() {
-                        // Escape leaves the name as it was; an empty one is the program's again.
-                        let name = terminal.naming.take().unwrap_or_default();
-                        if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            let name = name.trim();
-                            terminal.name = (!name.is_empty()).then(|| name.to_owned());
-                        }
-                        terminal.grab_focus();
-                    } else if !field.has_focus() {
-                        field.request_focus();
-                    }
-                    return;
-                }
-                let color = if terminal.focused {
-                    p.foreground
-                } else {
-                    p.muted_foreground
-                };
-                let title = RichText::new(terminal.label())
-                    .font(theme::mono(12.0))
-                    .color(color);
-                let label = ui.add(Label::new(title).selectable(false).truncate());
-                // The rest of the bar belongs to the title: its menu opens anywhere on it.
-                let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
-                let bar = label | rest;
-                if bar.double_clicked() {
-                    terminal.naming = Some(terminal.label().to_owned());
-                }
-                bar.context_menu(|ui| pane_menu(ui, terminal, split, &mut action));
             });
         });
-    });
+    }
     if terminal.find.is_some() {
         find_bar(ui, terminal);
     }
-    let (link, surface) = terminal.show(ui);
-    if let Some(link) = link {
-        action = Some(Action::Open(link));
+    // The window's padding around the text, and Orca's dimming of a pane out of focus.
+    let prefs = theme::terminal_prefs(ui.ctx());
+    let (x, y) = prefs.padding;
+    let (link, surface) = Frame::new()
+        .inner_margin(egui::Margin::symmetric(x as i8, y as i8))
+        .show(ui, |ui| terminal.show(ui))
+        .inner;
+    // Orca's Terminal attention: the pane outlined until it is used.
+    let attention = ui.data(|d| {
+        d.get_temp::<bool>(egui::Id::new(ATTENTION))
+            .unwrap_or(false)
+    });
+    if attention && terminal.attention {
+        ui.painter().rect_stroke(
+            surface.rect.expand(2.0),
+            4,
+            (2.0, p.status_warning),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if !titled {
+        let top =
+            egui::Rect::from_min_size(surface.rect.min, egui::vec2(surface.rect.width(), 26.0));
+        if ui.rect_contains_pointer(top) {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
+                ui.painter()
+                    .rect_filled(top, 0, p.card.gamma_multiply(0.92));
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    pane_buttons(ui, terminal, commands, &mut action);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add_space(6.0);
+                        drag_handle(ui, terminal);
+                    });
+                });
+            });
+        }
+    }
+    // A pane dragged by its handle onto this one trades places with it.
+    if let Some(dragged) = surface.dnd_hover_payload::<Uuid>()
+        && *dragged != terminal.id()
+    {
+        ui.painter()
+            .rect_stroke(surface.rect, 0, (2.0, p.primary), egui::StrokeKind::Inside);
+    }
+    if let Some(dragged) = surface.dnd_release_payload::<Uuid>()
+        && *dragged != terminal.id()
+    {
+        action = Some(Action::Swap(*dragged));
+    }
+    if split && !terminal.focused && prefs.inactive_opacity < 1.0 {
+        let veil = theme::palette(ui.ctx()).background;
+        ui.painter().rect_filled(
+            surface.rect,
+            0,
+            veil.gamma_multiply(1.0 - prefs.inactive_opacity),
+        );
+    }
+    if let Some((link, click)) = link {
+        action = Some(Action::Open(link, click));
+    }
+    match terminal.retry.take() {
+        Some(true) => action = Some(Action::Restart),
+        Some(false) => action = Some(Action::Stop),
+        None => {}
+    }
+    // Orca's Right-click to paste: a right click pastes, and Control with it opens the menu.
+    let ctrl = ui.input(|i| i.modifiers.ctrl);
+    let pastes = prefs.right_click_paste && !ctrl;
+    if pastes && !terminal.ended && surface.secondary_clicked() {
+        terminal.grab_focus();
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
     // The terminal's own menu, as Orca has it: what the clipboard does here, then the pane.
-    surface.context_menu(|ui| {
-        let copied = terminal.selected_text();
-        if ui
-            .add_enabled(copied.is_some(), egui::Button::new("Copy"))
-            .clicked()
-        {
-            ui.ctx().copy_text(copied.unwrap_or_default());
-            ui.close();
-        }
-        if ui
-            .add_enabled(!terminal.ended, egui::Button::new("Paste"))
-            .clicked()
-        {
-            // The platform answers with a paste, which goes to the pane with the keyboard.
-            terminal.grab_focus();
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-            ui.close();
-        }
-        if ui.button("Select all").clicked() {
-            terminal.select_all();
-            ui.close();
-        }
-        ui.separator();
-        for (label, down) in [("Split right", false), ("Split down", true)] {
-            if ui.button(label).clicked() {
-                action = Some(Action::Split { down });
+    let menu = if pastes { None } else { Some(&surface) };
+    if let Some(surface) = menu {
+        surface.context_menu(|ui| {
+            let ctx = ui.ctx().clone();
+            // The clipboard's keys are the platform's own on macOS.
+            let platform = |key| {
+                if cfg!(target_os = "macos") {
+                    ctx.format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
+                } else {
+                    String::new()
+                }
+            };
+            let copied = terminal.selected_text();
+            let copy = egui::Button::new("Copy").shortcut_text(platform(egui::Key::C));
+            if ui.add_enabled(copied.is_some(), copy).clicked() {
+                ui.ctx().copy_text(copied.clone().unwrap_or_default());
                 ui.close();
             }
-        }
-        pane_menu(ui, terminal, split, &mut action);
-    });
+            if ui
+                .add_enabled(copied.is_some(), egui::Button::new("Add to chat"))
+                .clicked()
+            {
+                action = copied.map(Action::AddToChat);
+                ui.close();
+            }
+            let select = egui::Button::new("Select All").shortcut_text(platform(egui::Key::A));
+            if ui.add(select).clicked() {
+                terminal.select_all();
+                ui.close();
+            }
+            let paste = egui::Button::new("Paste").shortcut_text(platform(egui::Key::V));
+            if ui.add_enabled(!terminal.ended, paste).clicked() {
+                // The platform answers with a paste, which goes to the pane with the keyboard.
+                terminal.grab_focus();
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                ui.close();
+            }
+            ui.separator();
+            for (label, command, down) in [
+                ("Split Terminal Right", Command::SplitRight, false),
+                ("Split Terminal Down", Command::SplitDown, true),
+            ] {
+                let keys = shortcuts::shared_keys(&ctx, command);
+                if ui
+                    .add(egui::Button::new(label).shortcut_text(keys))
+                    .clicked()
+                {
+                    action = Some(Action::Split { down });
+                    ui.close();
+                }
+            }
+            // Orca's Quick Commands submenu.
+            let agent = terminal.agent().is_some();
+            let offered: Vec<&QuickCommand> =
+                commands.iter().filter(|c| !c.agent || agent).collect();
+            if !offered.is_empty() && !terminal.ended {
+                ui.menu_button("Quick Commands", |ui| quick_items(ui, terminal, &offered));
+            }
+            pane_menu(ui, terminal, split, &mut action);
+        });
+    }
     action.map(|action| (terminal.id(), action))
 }
+
+/// Where the window says whether Terminal attention is on.
+pub(crate) const ATTENTION: &str = "ruca-terminal-attention";
 
 /// What a pane's menu does to the pane: on its bar and, under the clipboard's entries, on
 /// the terminal itself.
 fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Option<Action>) {
+    let ctx = ui.ctx().clone();
+    let keys = |command| shortcuts::shared_keys(&ctx, command);
     if split {
-        let expand = if terminal.expanded {
-            "Restore panes"
-        } else {
-            "Expand pane"
-        };
-        if ui.button(expand).clicked() {
-            terminal.expanded = !terminal.expanded;
-            ui.close();
-        }
-        if ui.button("Equalize pane sizes").clicked() {
+        if ui.button("Equalize Pane Sizes").clicked() {
             *action = Some(Action::Equalize);
             ui.close();
         }
-        ui.separator();
+        let expand = if terminal.expanded {
+            "Collapse Pane"
+        } else {
+            "Expand Pane"
+        };
+        let item = egui::Button::new(expand).shortcut_text(keys(Command::ExpandPane));
+        if ui.add(item).clicked() {
+            terminal.expanded = !terminal.expanded;
+            ui.close();
+        }
     }
-    if !terminal.ended && ui.button("Clear").clicked() {
-        terminal.clear();
-        ui.close();
-    }
-    if ui.button("Set title…").clicked() {
+    ui.separator();
+    let title = egui::Button::new("Set Title…").shortcut_text(keys(Command::RenameTab));
+    if ui.add(title).clicked() {
         terminal.naming = Some(terminal.label().to_owned());
         ui.close();
     }
-    if terminal.name.is_some() && ui.button("Clear title").clicked() {
+    if terminal.name.is_some() && ui.button("Clear Pane Title").clicked() {
         terminal.name = None;
         ui.close();
+    }
+    if ui.button("Copy Terminal ID").clicked() {
+        crate::toast::copy(ui.ctx(), terminal.id().to_string(), "terminal ID");
+        ui.close();
+    }
+    ui.separator();
+    let close =
+        egui::Button::new(egui::RichText::new("Close Pane").color(ui.visuals().error_fg_color))
+            .shortcut_text(keys(Command::CloseTab));
+    if ui.add(close).clicked() {
+        *action = Some(Action::Stop);
+        ui.close();
+    }
+    ui.separator();
+    if !terminal.ended && ui.button("Clear Screen").clicked() {
+        terminal.clear();
+        ui.close();
+    }
+}
+
+/// The grip a pane is dragged by: onto another pane to trade places, or onto the tab strip
+/// to have a tab of its own.
+fn drag_handle(ui: &mut Ui, terminal: &Terminal) {
+    let (rect, handle) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::drag());
+    let handle = handle.on_hover_text("Drag to move the pane");
+    handle.dnd_set_drag_payload(terminal.id());
+    let ink = theme::palette(ui.ctx()).muted_foreground;
+    crate::icons::paint(ui.painter(), rect, Icon::GripVertical, ink);
+}
+
+/// A pane's controls, right to left: Close Pane, Restart for an ended session, the splits,
+/// and its quick commands.
+fn pane_buttons(
+    ui: &mut Ui,
+    terminal: &mut Terminal,
+    commands: &[QuickCommand],
+    action: &mut Option<Action>,
+) {
+    if controls::small_icon_button(ui, Icon::Close, "Close Pane").clicked() {
+        *action = Some(Action::Stop);
+    }
+    if terminal.ended && controls::small_icon_button(ui, Icon::Refresh, "Restart").clicked() {
+        *action = Some(Action::Restart);
+    }
+    if controls::small_icon_button(ui, Icon::SplitDown, "Split Terminal Down").clicked() {
+        *action = Some(Action::Split { down: true });
+    }
+    if controls::small_icon_button(ui, Icon::SplitRight, "Split Terminal Right").clicked() {
+        *action = Some(Action::Split { down: false });
+    }
+    // An agent's prompts are offered only where an agent runs.
+    let agent = terminal.agent().is_some();
+    let offered: Vec<&QuickCommand> = commands.iter().filter(|c| !c.agent || agent).collect();
+    if !offered.is_empty() && !terminal.ended {
+        let menu = controls::small_icon_button(ui, Icon::Terminal, "Quick Commands");
+        egui::Popup::menu(&menu).show(|ui| quick_items(ui, terminal, &offered));
+    }
+}
+
+/// The quick commands a pane offers, each typed into it when picked.
+fn quick_items(ui: &mut Ui, terminal: &mut Terminal, commands: &[&QuickCommand]) {
+    for command in commands {
+        if ui
+            .button(command.name())
+            .on_hover_text(&command.text)
+            .clicked()
+        {
+            terminal.quick(&command.text, command.append_enter);
+            ui.close();
+        }
     }
 }
 
@@ -454,26 +637,41 @@ fn find_bar(ui: &mut Ui, terminal: &mut Terminal) {
         ui.spacing_mut().item_spacing.x = 4.0;
         let field = ui.add(
             egui::TextEdit::singleline(terminal.find.get_or_insert_default())
-                .hint_text("Find in terminal")
-                .desired_width(220.0),
+                .hint_text("Search...")
+                .desired_width(200.0),
         );
         // The bar opens with the keyboard in it; Enter steps to older output, as a shell's
-        // history search does, and Escape gives the keyboard back to the terminal.
+        // history search does, Shift+Enter back to newer, and Escape gives the keyboard back.
         if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            step = Some(true);
+            step = Some(!ui.input(|i| i.modifiers.shift));
             field.request_focus();
         } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         } else if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
             field.request_focus();
         }
-        if controls::small_icon_button(ui, Icon::ArrowUp, "Older match").clicked() {
+        // Orca's choices and count.
+        ui.toggle_value(&mut terminal.find_case, "Aa")
+            .on_hover_text("Case sensitive");
+        ui.toggle_value(&mut terminal.find_regex, ".*")
+            .on_hover_text("Regex");
+        let (at, total) = terminal.find_count();
+        let count = match (at, total) {
+            (_, 0) if terminal.find.as_deref().is_some_and(|t| !t.is_empty()) => {
+                "No results".to_owned()
+            }
+            (_, 0) => String::new(),
+            (Some(at), total) => format!("{at}/{total}"),
+            (None, total) => format!("{total}"),
+        };
+        ui.label(egui::RichText::new(count).size(11.5).weak());
+        if controls::small_icon_button(ui, Icon::ArrowUp, "Previous match").clicked() {
             step = Some(true);
         }
-        if controls::small_icon_button(ui, Icon::ChevronDown, "Newer match").clicked() {
+        if controls::small_icon_button(ui, Icon::ChevronDown, "Next match").clicked() {
             step = Some(false);
         }
-        if controls::small_icon_button(ui, Icon::Close, "Close find").clicked() {
+        if controls::small_icon_button(ui, Icon::Close, "Close").clicked() {
             close = true;
         }
     });
@@ -504,6 +702,18 @@ mod tests {
                 shape(second)
             ),
         }
+    }
+
+    #[test]
+    fn two_panes_trade_places_and_a_missing_one_moves_nothing() {
+        let is = |n: u8| move |leaf: &u8| *leaf == n;
+        let (tree, _) = Split::Leaf(1).insert(&is(1), false, 2);
+        let (mut tree, _) = tree.insert(&is(2), true, 3);
+        assert_eq!(shape(&tree), "(1|(2/3))");
+        tree.swap(&is(1), &is(3));
+        assert_eq!(shape(&tree), "(3|(2/1))");
+        tree.swap(&is(1), &is(9));
+        assert_eq!(shape(&tree), "(3|(2/1))");
     }
 
     #[test]

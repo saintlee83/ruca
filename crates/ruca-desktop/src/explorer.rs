@@ -2,6 +2,7 @@ use crate::document::Document;
 use cap_std::fs::{Dir, OpenOptions};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -50,6 +51,21 @@ pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 
 pub struct Explorer {
     root: Dir,
+    /// The workspace's folder, where Git is asked what it ignores.
+    path: PathBuf,
+    /// Orca's file explorer options: Git-ignored entries left out, and symlinked folders
+    /// opened when they lead to a folder inside the workspace.
+    pub hide_ignored: bool,
+    pub follow_symlinks: bool,
+    /// Orca's Show Dotfiles off: names that start with a dot left out.
+    pub hide_dotfiles: bool,
+    /// Git's mark of each changed, untracked or ignored path, read with the tree: `M`, `A`,
+    /// `D`, `U` for untracked, `C` for a conflict, `I` for ignored.
+    marks: BTreeMap<PathBuf, char>,
+    /// How many entries a folder lists, past the first page of a large one.
+    limits: BTreeMap<PathBuf, usize>,
+    /// The folders that could not be read, with why.
+    pub failed: BTreeMap<PathBuf, String>,
     /// The folders that are open in the tree, by path in the workspace. The workspace root
     /// is the empty path and is always open.
     folders: BTreeMap<PathBuf, Folder>,
@@ -57,10 +73,124 @@ pub struct Explorer {
     pub active: usize,
 }
 
+/// Copies a file, or a folder with what is in it, to `to`; links and other entries are left.
+fn copy_in(from: &Path, to: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        fs::create_dir(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_in(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else if meta.is_file() {
+        fs::copy(from, to).map(drop)
+    } else {
+        Ok(())
+    }
+}
+
+/// Git's marks of the workspace's changed, untracked and ignored paths. Best effort: outside
+/// a repository, or without Git, there are none.
+fn git_marks(workspace: &Path) -> BTreeMap<PathBuf, char> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args([
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=normal",
+        ])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stderr(std::process::Stdio::null())
+        .output();
+    let Some(out) = out.ok().filter(|out| out.status.success()) else {
+        return BTreeMap::new();
+    };
+    marks_of(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Reads `git status --porcelain=v1 -z` into a mark per path.
+fn marks_of(status: &str) -> BTreeMap<PathBuf, char> {
+    let mut marks = BTreeMap::new();
+    let mut fields = status.split('\0').filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        let (Some(code), Some(path)) = (field.get(..2), field.get(3..)) else {
+            continue;
+        };
+        // A rename or copy names its source after it.
+        if code.starts_with(['R', 'C']) {
+            fields.next();
+        }
+        let mark = match code {
+            "??" => 'U',
+            "!!" => 'I',
+            "DD" | "AA" => 'C',
+            _ if code.contains('U') => 'C',
+            _ if code.contains('D') => 'D',
+            _ if code.starts_with('A') => 'A',
+            _ => 'M',
+        };
+        marks.insert(PathBuf::from(path.trim_end_matches('/')), mark);
+    }
+    marks
+}
+
+/// Which of `paths`, relative to the workspace, Git ignores. Best effort: outside a
+/// repository, or without Git, none are.
+fn git_ignored(workspace: &Path, paths: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
+    use std::io::Write;
+    let child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args(["check-ignore", "--stdin", "-z"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return Default::default();
+    };
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        input.push(0);
+    }
+    // Written from a thread: Git answers while it reads, and both pipes have a limit.
+    let stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(&input);
+        }
+    });
+    let out = child.wait_with_output();
+    let _ = writer.join();
+    out.map(|out| {
+        out.stdout
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| PathBuf::from(String::from_utf8_lossy(p).into_owned()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 impl Explorer {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut explorer = Self {
             root: Dir::open_ambient_dir(path, cap_std::ambient_authority())?,
+            path: path.to_owned(),
+            hide_ignored: false,
+            follow_symlinks: false,
+            hide_dotfiles: false,
+            marks: git_marks(path),
+            limits: BTreeMap::new(),
+            failed: BTreeMap::new(),
             folders: BTreeMap::new(),
             documents: vec![],
             active: 0,
@@ -78,17 +208,36 @@ impl Explorer {
         };
         let mut entries = Vec::new();
         // Git's own directory is not part of the work, and its files are not for editing.
-        let mut items = items.filter(|item| !item.as_ref().is_ok_and(|i| i.file_name() == ".git"));
-        for item in items.by_ref().take(MAX_ENTRIES) {
+        let hide_dotfiles = self.hide_dotfiles;
+        let mut items = items.filter(|item| {
+            !item.as_ref().is_ok_and(|i| {
+                let name = i.file_name();
+                name == ".git" || (hide_dotfiles && name.to_string_lossy().starts_with('.'))
+            })
+        });
+        let limit = self.limits.get(directory).copied().unwrap_or(MAX_ENTRIES);
+        for item in items.by_ref().take(limit) {
             let item = item?;
             let kind = item.file_type()?;
+            // A link is followed only inside the workspace: the directory refuses the rest.
+            let linked_dir = kind.is_symlink()
+                && self.follow_symlinks
+                && self
+                    .root
+                    .metadata(directory.join(item.file_name()))
+                    .is_ok_and(|m| m.is_dir());
             entries.push(Entry {
                 name: item.file_name(),
-                is_dir: kind.is_dir(),
-                can_open: kind.is_dir() || kind.is_file(),
+                is_dir: kind.is_dir() || linked_dir,
+                can_open: kind.is_dir() || kind.is_file() || linked_dir,
             });
         }
         let truncated = items.next().transpose()?.is_some();
+        if self.hide_ignored {
+            let names: Vec<_> = entries.iter().map(|e| directory.join(&e.name)).collect();
+            let ignored = git_ignored(&self.path, &names);
+            entries.retain(|e| !ignored.contains(&directory.join(&e.name)));
+        }
         entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
         Ok(Folder { entries, truncated })
     }
@@ -106,10 +255,86 @@ impl Explorer {
         if self.folders.contains_key(&directory) {
             self.folders.retain(|open, _| !open.starts_with(&directory));
         } else {
-            let folder = self.read(&directory)?;
+            // A folder that cannot be read says so under the tree, with Retry.
+            let folder = self.read(&directory).inspect_err(|e| {
+                self.failed.insert(directory.clone(), e.to_string());
+            })?;
+            self.failed.remove(&directory);
             self.folders.insert(directory, folder);
         }
         Ok(())
+    }
+
+    /// Orca's import of a file or folder dropped from the system: copied into `folder` of the
+    /// workspace under its own name, never over something already there. Links inside a
+    /// folder copied are left out.
+    pub fn import(&mut self, source: &Path, folder: &Path) -> io::Result<PathBuf> {
+        let plain = folder
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        let name = source.file_name().filter(|_| plain);
+        let name = name.ok_or_else(|| io::Error::other("Drop onto a folder of the workspace."))?;
+        let target = self.path.join(folder).join(name);
+        // A folder copied into itself would copy its own copy, over and over.
+        if let (Ok(from), Ok(into)) = (source.canonicalize(), self.path.join(folder).canonicalize())
+            && into.starts_with(&from)
+        {
+            return Err(io::Error::other("A folder cannot be copied into itself."));
+        }
+        if target.symlink_metadata().is_ok() {
+            return Err(io::Error::other(format!(
+                "{} is already there.",
+                name.to_string_lossy()
+            )));
+        }
+        copy_in(source, &target)?;
+        let listing = self.read(folder)?;
+        self.folders.insert(folder.to_owned(), listing);
+        Ok(folder.join(name))
+    }
+
+    /// Lists the next page of a large folder.
+    pub fn show_more(&mut self, directory: &Path) -> io::Result<()> {
+        let limit = self
+            .limits
+            .entry(directory.to_owned())
+            .or_insert(MAX_ENTRIES);
+        *limit += MAX_ENTRIES;
+        let folder = self.read(directory)?;
+        self.folders.insert(directory.to_owned(), folder);
+        Ok(())
+    }
+
+    /// The open folders that hold more entries than they list.
+    pub fn truncated_folders(&self) -> Vec<PathBuf> {
+        let cut = self.folders.iter().filter(|(_, f)| f.truncated);
+        cut.map(|(path, _)| path.clone()).collect()
+    }
+
+    /// Git's mark of a row: its own, an ignored or untracked folder's it is in, or for a
+    /// folder the mark of a change inside it.
+    pub fn mark(&self, path: &Path, is_dir: bool) -> Option<char> {
+        if let Some(mark) = self.marks.get(path) {
+            return Some(*mark);
+        }
+        let above = path
+            .ancestors()
+            .skip(1)
+            .filter(|a| !a.as_os_str().is_empty());
+        if let Some(mark) = above
+            .filter_map(|a| self.marks.get(a))
+            .find(|m| matches!(m, 'I' | 'U'))
+        {
+            return Some(*mark);
+        }
+        if !is_dir {
+            return None;
+        }
+        self.marks
+            .range(path.to_owned()..)
+            .take_while(|(p, _)| p.starts_with(path))
+            .map(|(_, m)| *m)
+            .find(|m| *m != 'I')
     }
 
     /// Opens the folders that lead to `path`, so that its row is listed. One that cannot be
@@ -129,11 +354,15 @@ impl Explorer {
     /// Reads every open folder again. A folder that is gone closes. A document without
     /// edits follows the disk; one whose file is gone stays as it was.
     pub fn refresh(&mut self) -> io::Result<()> {
+        self.marks = git_marks(&self.path);
         for doc in &mut self.documents {
-            if !doc.dirty()
-                && let Ok(fresh) = Document::open(&self.root, doc.path.clone())
-            {
-                *doc = fresh;
+            if !doc.dirty() {
+                if let Ok(fresh) = Document::open(&self.root, doc.path.clone()) {
+                    *doc = fresh;
+                }
+            } else {
+                // Edits over a file that changed: Orca's banner asks what to keep.
+                doc.stale = doc.changed_on_disk(&self.root);
             }
         }
         let open: Vec<PathBuf> = self.folders.keys().cloned().collect();
@@ -292,10 +521,6 @@ impl Explorer {
     }
 
     /// Whether any open folder lists only part of its entries.
-    pub fn truncated(&self) -> bool {
-        self.folders.values().any(|folder| folder.truncated)
-    }
-
     pub fn preview(&mut self, path: PathBuf) -> io::Result<()> {
         if let Some(i) = self.documents.iter().position(|d| d.path == path) {
             self.active = i;
@@ -307,6 +532,15 @@ impl Explorer {
             ));
         }
         let doc = Document::open(&self.root, path)?;
+        self.documents.push(doc);
+        self.active = self.documents.len() - 1;
+        Ok(())
+    }
+
+    /// Orca's Open anyway for a file the editor refused.
+    pub fn open_anyway(&mut self, path: PathBuf) -> io::Result<()> {
+        self.documents.retain(|d| d.path != path);
+        let doc = Document::open_anyway(&self.root, path)?;
         self.documents.push(doc);
         self.active = self.documents.len() - 1;
         Ok(())
@@ -340,11 +574,26 @@ impl Explorer {
         true
     }
 
+    /// Orca's Keep My Edits for the document in front.
+    pub fn keep_edits(&mut self) -> io::Result<()> {
+        match self.documents.get_mut(self.active) {
+            Some(doc) => doc.adopt_disk(&self.root),
+            None => Ok(()),
+        }
+    }
+
     pub fn reload(&mut self) -> io::Result<()> {
         if let Some(doc) = self.documents.get_mut(self.active) {
             *doc = Document::open(&self.root, doc.path.clone())?;
         }
         Ok(())
+    }
+
+    /// Lays Orca's save options over every document with edits.
+    pub fn prepare(&mut self, final_newline: bool, crlf: Option<bool>) {
+        for doc in self.documents.iter_mut().filter(|d| d.dirty()) {
+            doc.prepare(final_newline, crlf);
+        }
     }
 
     pub fn save(&mut self) -> io::Result<()> {
@@ -402,6 +651,89 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn a_dropped_file_or_folder_is_copied_in_but_never_over_another() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (root, outside) = (tmp.path().join("w"), tmp.path().join("o"));
+        fs::create_dir_all(root.join("docs"))?;
+        fs::create_dir_all(outside.join("kit/inner"))?;
+        fs::write(outside.join("kit/inner/a.txt"), "a")?;
+        fs::write(outside.join("note.md"), "n")?;
+        let mut e = Explorer::open(&root)?;
+        assert_eq!(
+            e.import(&outside.join("kit"), Path::new("docs"))?,
+            Path::new("docs/kit")
+        );
+        assert_eq!(fs::read_to_string(root.join("docs/kit/inner/a.txt"))?, "a");
+        e.import(&outside.join("note.md"), Path::new(""))?;
+        assert!(e.import(&outside.join("note.md"), Path::new("")).is_err());
+        assert!(
+            e.import(&outside.join("note.md"), Path::new("../x"))
+                .is_err()
+        );
+        // A folder dropped into itself is refused before anything is made.
+        assert!(e.import(&root.join("docs"), Path::new("docs/kit")).is_err());
+        assert!(!root.join("docs/kit/docs").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn git_s_status_marks_each_path_and_folders_take_their_insides() {
+        let status = " M src/main.rs\0?? new/\0!! target/\0R  b.rs\0a.rs\0UU both\0 D gone\0";
+        let marks = marks_of(status);
+        assert_eq!(marks[Path::new("src/main.rs")], 'M');
+        assert_eq!(marks[Path::new("new")], 'U');
+        assert_eq!(marks[Path::new("target")], 'I');
+        assert_eq!(marks[Path::new("b.rs")], 'M');
+        assert!(!marks.contains_key(Path::new("a.rs")));
+        assert_eq!(marks[Path::new("both")], 'C');
+        assert_eq!(marks[Path::new("gone")], 'D');
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignored_entries_and_linked_folders_follow_orca_s_options() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .map(|s| assert!(s.success()))
+        };
+        git(&["init", "-q"])?;
+        fs::write(root.join(".gitignore"), "build/\n*.log\n")?;
+        fs::create_dir(root.join("build"))?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join("run.log"), "")?;
+        // Tracked, though a pattern matches it: still listed.
+        fs::write(root.join("kept.log"), "")?;
+        git(&["add", "-f", "kept.log"])?;
+        std::os::unix::fs::symlink("src", root.join("linked"))?;
+        let mut e = Explorer::open(root)?;
+        let names = |e: &Explorer| -> Vec<(String, bool)> {
+            e.rows()
+                .iter()
+                .map(|r| (r.path.display().to_string(), r.entry.is_dir))
+                .collect()
+        };
+        assert!(names(&e).contains(&("build".into(), true)));
+        assert!(names(&e).contains(&("linked".into(), false)));
+        e.hide_ignored = true;
+        e.follow_symlinks = true;
+        e.refresh()?;
+        let shown = names(&e);
+        assert!(
+            !shown.iter().any(|(n, _)| n == "build" || n == "run.log"),
+            "{shown:?}"
+        );
+        assert!(shown.contains(&("kept.log".into(), false)));
+        assert!(shown.contains(&("linked".into(), true)));
+        Ok(())
+    }
+
     #[test]
     fn entries_are_created_renamed_and_removed_inside_the_workspace() -> io::Result<()> {
         let base = tempfile::tempdir()?;

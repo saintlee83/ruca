@@ -22,7 +22,12 @@ impl Desktop {
     }
 
     pub fn save_file(&mut self) -> bool {
-        let unformatted = self.format_file().err();
+        let unformatted = if self.settings.format_on_save {
+            self.format_file().err()
+        } else {
+            None
+        };
+        self.prepare_save();
         self.error = self
             .explorer
             .as_mut()
@@ -35,6 +40,19 @@ impl Desktop {
             self.error = unformatted.map(|e| format!("Saved without formatting: {e}."));
         }
         saved
+    }
+
+    /// Lays the settings' final newline and line endings over the documents to be saved.
+    pub(crate) fn prepare_save(&mut self) {
+        let crlf = match self.settings.line_endings.as_str() {
+            "lf" => Some(false),
+            "crlf" => Some(true),
+            _ => None,
+        };
+        let final_newline = self.settings.final_newline;
+        if let Some(explorer) = &mut self.explorer {
+            explorer.prepare(final_newline, crlf);
+        }
     }
 
     /// Runs the project's formatter, when it has one, over the file in front. Only a save
@@ -86,7 +104,8 @@ impl Desktop {
                     ui.set_width(400.0);
                     ui.spacing_mut().item_spacing.y = 8.0;
                     let doc = &self.explorer.as_ref().unwrap().documents[i];
-                    ui.heading("Save your changes?");
+                    ui.heading("Unsaved Changes");
+                    ui.label("This file has unsaved changes.");
                     ui.monospace(doc.path.display().to_string());
                     if let Some(error) = &self.error {
                         ui.colored_label(ui.visuals().error_fg_color, error);
@@ -99,10 +118,10 @@ impl Desktop {
                             if controls::primary_button(ui, true, "Save").clicked() {
                                 self.save_file();
                             }
-                            if ui.button("Discard edits").clicked() {
+                            if ui.button("Don't Save").clicked() {
                                 self.explorer.as_mut().unwrap().documents[i].discard();
                             }
-                            if controls::ghost_button(ui, true, "Keep editing").clicked() {
+                            if controls::ghost_button(ui, true, "Cancel").clicked() {
                                 ui.close();
                             }
                         },
@@ -118,8 +137,14 @@ impl Desktop {
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
-            Navigation::Workspace(path) => self.select_workspace(path),
-            Navigation::Open(project, path) => self.select_project(Some(project), Some(path)),
+            Navigation::Workspace(path) => {
+                self.page = crate::Page::Workbench;
+                self.select_workspace(path);
+            }
+            Navigation::Open(project, path) => {
+                self.page = crate::Page::Workbench;
+                self.select_project(Some(project), Some(path));
+            }
             Navigation::Directory(path) => {
                 if let Some(e) = &mut self.explorer {
                     self.error = e.toggle(path).err().map(|e| e.to_string());
@@ -132,6 +157,7 @@ impl Desktop {
                 }
             }
             Navigation::File(path) => {
+                self.page = crate::Page::Workbench;
                 let previews = self.settings.preview_tabs;
                 if let (Some(e), Some(workspace)) = (&mut self.explorer, &self.workspace) {
                     let tabs = self.benches.entry(workspace.clone()).or_default();
@@ -149,7 +175,33 @@ impl Desktop {
                         tabs.close(index);
                     }
                     self.error = e.preview(path.clone()).err().map(|e| e.to_string());
-                    if self.error.is_none() {
+                    // Orca's choices for a file the editor refuses to show as text.
+                    if let Some(why) = self.error.as_ref().filter(|why| {
+                        why.contains("binary") || why.contains("UTF-8") || why.contains("limit")
+                    }) {
+                        // Orca's word for audio and video: played by the default app.
+                        let media = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                            [
+                                "mp3", "wav", "m4a", "aac", "flac", "ogg", "mp4", "mov", "m4v",
+                                "webm", "mkv", "avi",
+                            ]
+                            .contains(&e.to_ascii_lowercase().as_str())
+                        });
+                        let why = if media {
+                            "Audio and video play in your default app.".to_owned()
+                        } else {
+                            why.clone()
+                        };
+                        self.open_failed = Some((path.clone(), why));
+                        self.error = None;
+                    } else if self.error.is_none() {
+                        // Orca's Default Markdown view, for a Markdown file opened afresh.
+                        let markdown = path.extension().is_some_and(|e| {
+                            e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
+                        });
+                        if fresh && markdown && self.settings.markdown_view == "preview" {
+                            self.previews.insert(path.clone());
+                        }
                         if previews && fresh {
                             tabs.preview = Some(path);
                         }

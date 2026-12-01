@@ -12,9 +12,10 @@ path = "src/main.rs"
 [dependencies]
 ruca-update = { path = "../ruca-update" }
 tao = "0.37"
-wry = "0.57"
+wry = { version = "0.57", features = ["devtools"] }
 url = "2"
 ruca-sessions = { path = "../ruca-sessions" }
+ruca-artifacts = { path = "../ruca-artifacts" }
 ruca-remote = { path = "../ruca-remote" }
 serde.workspace = true
 serde_json.workspace = true
@@ -28,11 +29,14 @@ same-file = "1"
 eframe = { version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 rfd = "0.15"
 egui_extras = { version = "0.32", default-features = false, features = ["image", "svg", "syntect"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "tiff"] }
 trash = "5"
 ignore = "0.4"
 notify = "8.2.0"
-egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark"] }
+egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark", "better_syntax_highlighting"] }
+emojis = "0.9"
+regex = "1"
+base64 = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

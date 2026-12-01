@@ -50,6 +50,55 @@ pub fn text(
     size.x
 }
 
+/// Orca's settings switch row: the setting's name on the left, its switch on the right and a
+/// rule under it.
+pub fn switch_row(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let p = theme::palette(ui.ctx());
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let ink = |color: Color32| {
+        if ui.is_enabled() {
+            color
+        } else {
+            color.gamma_multiply(0.5)
+        }
+    };
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), p.hairline());
+    text(
+        ui,
+        egui::pos2(rect.left(), rect.center().y),
+        rect.width() - 52.0,
+        label,
+        theme::sans(14.0),
+        ink(p.foreground),
+    );
+    let track = Rect::from_center_size(
+        egui::pos2(rect.right() - 16.0, rect.center().y),
+        egui::vec2(32.0, 18.0),
+    );
+    let t = ui.ctx().animate_bool_responsive(response.id, *on);
+    let fill = if *on { p.primary } else { p.input };
+    ui.painter().rect_filled(track, 9.0, ink(fill));
+    let x = egui::lerp(track.left() + 9.0..=track.right() - 9.0, t);
+    let thumb = if *on {
+        p.primary_foreground
+    } else {
+        p.background
+    };
+    ui.painter()
+        .circle_filled(egui::pos2(x, track.center().y), 7.0, ink(thumb));
+    let on = *on;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, label)
+    });
+    response
+}
+
 /// A category label: 11px uppercase with wide tracking.
 pub fn category(ui: &mut Ui, label: &str) -> Response {
     let p = theme::palette(ui.ctx());
@@ -71,7 +120,14 @@ pub fn category(ui: &mut Ui, label: &str) -> Response {
     response
 }
 
-fn icon_button_sized(ui: &mut Ui, icon: Icon, label: &str, size: f32, glyph: f32) -> Response {
+fn icon_button_sized(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    size: f32,
+    glyph: f32,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
@@ -107,7 +163,7 @@ fn icon_button_sized(ui: &mut Ui, icon: Icon, label: &str, size: f32, glyph: f32
         );
     }
     // The tooltip names the control; an icon alone is not a label.
-    response.on_hover_text(label)
+    response.on_hover_text(tooltip)
 }
 
 /// Lets the empty part of a top bar move the window and maximize it on a double click, as a
@@ -130,12 +186,107 @@ pub fn window_drag(ui: &Ui) {
 
 /// A ghost icon button: muted until hovered, no frame.
 pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
-    icon_button_sized(ui, icon, label, 24.0, 16.0)
+    icon_button_sized(ui, icon, label, label, 24.0, 16.0)
+}
+
+/// An icon button whose tooltip says more than its name, such as its keys.
+pub fn icon_button_tip(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str) -> Response {
+    icon_button_sized(ui, icon, label, tooltip, 24.0, 16.0)
 }
 
 /// The denser variant for rows that already carry text.
+/// The text with each known `:shortcode:` turned into its emoji, as Orca's name fields do;
+/// `None` when there was none.
+pub fn shortcodes(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(start) = rest.find(':') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(':') else {
+            break;
+        };
+        let code = &after[..end];
+        let plausible = !code.is_empty()
+            && code
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c));
+        if let Some(emoji) = plausible.then(|| emojis::get_by_shortcode(code)).flatten() {
+            out.push_str(&rest[..start]);
+            out.push_str(emoji.as_str());
+            rest = &after[end + 1..];
+            changed = true;
+        } else {
+            // Not a code: keep the colon and look again from the next one.
+            out.push_str(&rest[..=start]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// Orca's Add emoji button: a searchable grid whose pick is added to `text`.
+pub fn emoji_picker(ui: &mut Ui, text: &mut String) {
+    let button = small_icon_button_tip(ui, Icon::Smile, "Add emoji", "Add emoji (or type :)");
+    egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let id = button.id.with("search");
+            let mut search: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            ui.add(
+                egui::TextEdit::singleline(&mut search)
+                    .hint_text("Search emoji")
+                    .desired_width(260.0),
+            )
+            .request_focus();
+            let needle = search.trim().to_lowercase();
+            let found: Vec<&'static emojis::Emoji> = emojis::iter()
+                .filter(|e| {
+                    needle.is_empty()
+                        || e.name().contains(&needle)
+                        || e.shortcodes().any(|code| code.contains(&needle))
+                })
+                .take(96)
+                .collect();
+            if found.is_empty() {
+                ui.label(egui::RichText::new("No emoji found").size(12.0).weak());
+            }
+            ui.set_max_width(270.0);
+            ui.horizontal_wrapped(|ui| {
+                for emoji in found {
+                    let pick = ui
+                        .add(
+                            egui::Button::new(egui::RichText::new(emoji.as_str()).size(18.0))
+                                .frame(false),
+                        )
+                        .on_hover_text(emoji.shortcode().unwrap_or(emoji.name()));
+                    if pick.clicked() {
+                        text.push_str(emoji.as_str());
+                        ui.close();
+                    }
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, search));
+        });
+}
+
+/// A menu entry led by Orca's icon for it.
+pub fn menu_item(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    let color = ui.visuals().widgets.inactive.fg_stroke.color;
+    ui.add(egui::Button::image_and_text(
+        icons::widget(icon, 14.0, color),
+        label,
+    ))
+}
+
 pub fn small_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {
-    icon_button_sized(ui, icon, label, 20.0, 14.0)
+    icon_button_sized(ui, icon, label, label, 20.0, 14.0)
+}
+
+/// The small icon button with a tooltip that says more than its name.
+pub fn small_icon_button_tip(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str) -> Response {
+    icon_button_sized(ui, icon, label, tooltip, 20.0, 14.0)
 }
 
 #[derive(Clone, Copy)]
@@ -220,6 +371,59 @@ pub fn destructive_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
         ui.add_enabled(enabled, egui::Button::new(label))
     })
     .inner
+}
+
+/// How a confirmation was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Go ahead; `remember` asks not to be asked again.
+    Confirm {
+        remember: bool,
+    },
+    Cancel,
+}
+
+/// Orca's confirmation over the window: a title, what will happen, Don't ask again, and the
+/// action beside Cancel. None while it waits for an answer.
+pub fn confirm(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    body: &str,
+    action: &str,
+) -> Option<Answer> {
+    let remember_id = egui::Id::new(("confirm-remember", id));
+    let mut remember = ctx
+        .data(|d| d.get_temp::<bool>(remember_id))
+        .unwrap_or(false);
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::new(("confirm", id)))
+        .frame(dialog_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(egui::RichText::new(title).size(16.0).strong());
+            ui.add(egui::Label::new(egui::RichText::new(body).size(13.0).weak()).wrap());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut remember, "Don't ask again");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if destructive_button(ui, true, action).clicked() {
+                        answer = Some(Answer::Confirm { remember });
+                    }
+                    if ghost_button(ui, true, "Cancel").clicked() {
+                        answer = Some(Answer::Cancel);
+                    }
+                });
+            });
+        });
+    if answer.is_none() && modal.should_close() {
+        answer = Some(Answer::Cancel);
+    }
+    ctx.data_mut(|d| match answer {
+        Some(_) => d.remove::<bool>(remember_id),
+        None => d.insert_temp(remember_id, remember),
+    });
+    answer
 }
 
 /// A quiet action: no fill or edge until hovered. Cancel, Close and Discard use this.
@@ -342,13 +546,33 @@ pub fn dialog_frame(ctx: &egui::Context) -> Frame {
 /// A modal with one text field over a short list. The arrow keys move through the rows and
 /// Enter takes the marked one. `rows` gives each row's title and detail for the text as
 /// typed. Returns the row chosen and whether the palette was dismissed.
+/// A row of Orca's palette: what it names, a quieter detail, the section it opens when it
+/// differs from the row above, and a tag such as Current.
+#[derive(Default)]
+pub struct PaletteRow {
+    pub title: String,
+    pub detail: String,
+    pub section: Option<&'static str>,
+    pub tag: Option<&'static str>,
+}
+
+impl PaletteRow {
+    pub fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            detail: detail.into(),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn palette(
     ctx: &egui::Context,
     id: &str,
     hint: &str,
     empty: &str,
     query: &mut String,
-    rows: impl FnOnce(&str) -> Vec<(String, String)>,
+    rows: impl FnOnce(&str) -> Vec<PaletteRow>,
 ) -> (Option<usize>, bool) {
     let p = theme::palette(ctx);
     let id = egui::Id::new(id);
@@ -388,32 +612,81 @@ pub fn palette(
             };
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 1.0;
-            for (index, (title, detail)) in rows.iter().enumerate() {
-                let (rect, response) = row(ui, 30.0, index == marked, true, fill, title);
-                let middle = rect.center().y;
-                let used = text(
-                    ui,
-                    egui::pos2(rect.left() + 10.0, middle),
-                    rect.width() * 0.6,
-                    title,
-                    theme::sans(13.5),
-                    p.foreground,
-                );
-                text(
-                    ui,
-                    egui::pos2(rect.left() + 22.0 + used, middle),
-                    rect.width() - used - 32.0,
-                    detail,
-                    theme::sans(12.0),
-                    p.muted_foreground,
-                );
-                if response.clicked() || (enter && index == marked) {
-                    chosen = Some(index);
-                }
-            }
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .show(ui, |ui| {
+                    let mut section = None;
+                    for (index, palette_row) in rows.iter().enumerate() {
+                        if palette_row.section.is_some() && palette_row.section != section {
+                            section = palette_row.section;
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(section.unwrap_or_default())
+                                    .size(11.0)
+                                    .color(p.muted_foreground),
+                            );
+                        }
+                        let PaletteRow {
+                            title, detail, tag, ..
+                        } = palette_row;
+                        let (rect, response) = row(ui, 30.0, index == marked, true, fill, title);
+                        if index == marked && step > 0 {
+                            response.scroll_to_me(None);
+                        }
+                        let middle = rect.center().y;
+                        let mut used = text(
+                            ui,
+                            egui::pos2(rect.left() + 10.0, middle),
+                            rect.width() * 0.6,
+                            title,
+                            theme::sans(13.5),
+                            p.foreground,
+                        );
+                        if let Some(tag) = tag {
+                            let chip =
+                                truncated(ui, tag, theme::sans(10.5), p.muted_foreground, 120.0);
+                            let size = chip.size() + vec2(10.0, 3.0);
+                            let frame = Rect::from_min_size(
+                                egui::pos2(rect.left() + 18.0 + used, middle - size.y / 2.0),
+                                size,
+                            );
+                            ui.painter().rect_filled(frame, 4, p.wash(0.09));
+                            ui.painter().galley(
+                                frame.center() - chip.size() / 2.0,
+                                chip,
+                                p.muted_foreground,
+                            );
+                            used += size.x + 8.0;
+                        }
+                        text(
+                            ui,
+                            egui::pos2(rect.left() + 22.0 + used, middle),
+                            rect.width() - used - 32.0,
+                            detail,
+                            theme::sans(12.0),
+                            p.muted_foreground,
+                        );
+                        // The whole line, path and all, follows the pointer when the row cuts it short.
+                        let response = if detail.is_empty() {
+                            response
+                        } else {
+                            response.on_hover_text(format!("{title}  {detail}"))
+                        };
+                        if response.clicked() || (enter && index == marked) {
+                            chosen = Some(index);
+                        }
+                    }
+                });
             if rows.is_empty() {
                 empty_state(ui, empty);
             }
+            // Orca's key hints under the list.
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("↑↓ Move    Enter Open    Esc Close")
+                    .size(11.0)
+                    .color(p.muted_foreground),
+            );
         });
     (chosen, modal.should_close())
 }
@@ -441,4 +714,20 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
         .inner
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortcodes;
+
+    #[test]
+    fn known_shortcodes_become_emoji_and_other_colons_stay() {
+        assert_eq!(
+            shortcodes("ship :rocket: now").as_deref(),
+            Some("ship 🚀 now")
+        );
+        assert_eq!(shortcodes(":nope: :tada:").as_deref(), Some(":nope: 🎉"));
+        assert_eq!(shortcodes("at 10:30:00"), None);
+        assert_eq!(shortcodes("half :rocket"), None);
+    }
 }
