@@ -197,8 +197,21 @@ impl ConflictReview {
         let path = self.selected.clone()?;
         let file = self.worktree.join(&path);
         let text = match std::fs::read(&file) {
+            // Only text read whole is offered for settling: it is written back whole.
             Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 && !bytes.contains(&0) => {
-                String::from_utf8_lossy(&bytes).into_owned()
+                match String::from_utf8(bytes) {
+                    Ok(text) => text,
+                    Err(_) => {
+                        controls::empty_state(
+                            ui,
+                            "This file is not UTF-8 text: settle it in an editor that keeps its encoding.",
+                        );
+                        if ui.button("Open file").clicked() {
+                            return Some(PathBuf::from(&path));
+                        }
+                        return None;
+                    }
+                }
             }
             Ok(_) => {
                 controls::empty_state(ui, "Binary file — cannot display");

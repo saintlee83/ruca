@@ -5002,6 +5002,58 @@ mod tests {
     }
 
     #[test]
+    fn a_conflicted_file_that_is_not_utf8_is_left_alone() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        // Windows-1252: é is the byte E9, which is not UTF-8.
+        std::fs::write(repo.join("file"), b"caf\xe9 base\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "base"])?;
+        git(&repo, &["checkout", "-q", "-b", "feature"])?;
+        std::fs::write(repo.join("file"), b"caf\xe9 feature\n")?;
+        git(&repo, &["commit", "-qam", "feature"])?;
+        git(&repo, &["checkout", "-q", "main"])?;
+        std::fs::write(repo.join("file"), b"caf\xe9 main\n")?;
+        git(&repo, &["commit", "-qam", "main"])?;
+        let merged = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "merge",
+                "feature",
+            ])
+            .output()?;
+        assert!(!merged.status.success());
+        let before = std::fs::read(repo.join("file"))?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let app = Desktop::new(store)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(3);
+        let workspace = harness.state().workspace.clone().unwrap();
+        harness
+            .state_mut()
+            .benches
+            .entry(workspace)
+            .or_default()
+            .reveal(Tab::Conflicts);
+        harness.run_steps(3);
+        // Nothing offers to rewrite it: its bytes would not survive.
+        assert!(harness.query_by_label("Accept Incoming").is_none());
+        harness.get_by_label_contains("not UTF-8");
+        assert_eq!(std::fs::read(repo.join("file"))?, before);
+        Ok(())
+    }
+
+    #[test]
     fn the_git_graph_tab_makes_a_branch_at_a_commit() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
