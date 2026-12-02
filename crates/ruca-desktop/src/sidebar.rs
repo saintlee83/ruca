@@ -3704,6 +3704,8 @@ impl Desktop {
         };
         let p = theme::palette(ctx);
         let mut confirmed = false;
+        // Orca's choice for a worktree with children: delete them too, or keep them detached.
+        let mut lineage = None::<bool>;
         let modal = egui::Modal::new("sidebar-prompt".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
@@ -3825,6 +3827,12 @@ impl Desktop {
                             if plan.locked {
                                 quiet(ui, "It is locked.".into());
                             }
+                            if plan.pinned {
+                                quiet(ui, "It is pinned.".into());
+                            }
+                            if plan.workspace.branch.is_none() {
+                                quiet(ui, "It is on no branch.".into());
+                            }
                             if !plan.children.is_empty() {
                                 quiet(
                                     ui,
@@ -3840,7 +3848,23 @@ impl Desktop {
                                     format!("It contains {} other checkouts.", plan.nested.len()),
                                 );
                             }
-                            quiet(ui, "Resolve this, then delete it.".into());
+                            // Only when the children are all that hold it, as the store judges:
+                            // otherwise it would refuse after they were deleted or detached.
+                            let only_children =
+                                !plan.children.is_empty() && plan.removable_without_children;
+                            if only_children {
+                                // Orca's two ways on: its children go with it, or stay as their own.
+                                ui.horizontal(|ui| {
+                                    if controls::destructive_button(ui, true, "Delete all").clicked() {
+                                        lineage = Some(true);
+                                    }
+                                    if controls::ghost_button(ui, true, "Detach and keep child workspaces").clicked() {
+                                        lineage = Some(false);
+                                    }
+                                });
+                            } else {
+                                quiet(ui, "Resolve this, then delete it.".into());
+                            }
                             (None, false)
                         }
                     }
@@ -3937,6 +3961,15 @@ impl Desktop {
         if modal.should_close() {
             self.prompt = None;
             self.error = None;
+            return;
+        }
+        if let Some(delete_all) = lineage
+            && let Some(Prompt::Delete(plan)) = self.prompt.take()
+        {
+            let path = plan.workspace.path.clone();
+            if let Err(e) = self.delete_with_children(plan, delete_all) {
+                self.card_notices.insert(path, e.to_string());
+            }
             return;
         }
         if !confirmed {
@@ -4084,6 +4117,96 @@ impl Desktop {
     }
 
     /// Stops the worktree's sessions and removes its checkout.
+    /// Deletes a worktree that has children: with `delete_all` they go first, each as it
+    /// would be deleted alone, else they are detached and stay as workspaces of their own.
+    fn delete_with_children(&mut self, plan: Removal, delete_all: bool) -> io::Result<()> {
+        let Some(project) = self.project.clone() else {
+            return Err(io::Error::other("No project is open."));
+        };
+        // The worktree chosen is still the one there before its children are touched.
+        let unchanged = |plan_now: &Removal| plan_now.workspace.head == plan.workspace.head;
+        let changed = || {
+            io::Error::other("It changed since it was chosen for deletion: open the dialog again.")
+        };
+        // Before any child is touched, the worktree is read again: still the one chosen, with
+        // the same children, and nothing but them holding it, unsaved edits included.
+        let now = self.store.preview_removal(&project, &plan.workspace.path)?;
+        let same_children = {
+            let (mut was, mut is) = (plan.children.clone(), now.children.clone());
+            was.sort();
+            is.sort();
+            was == is
+        };
+        if !unchanged(&now) || !same_children {
+            return Err(changed());
+        }
+        if !now.removable_without_children || self.unsaved_in(&plan.workspace.path) {
+            return Err(io::Error::other(
+                "It cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
+            ));
+        }
+        if delete_all {
+            // Every worktree below is checked before any is touched, then they go deepest first.
+            self.check_below(&project, &plan.children)?;
+            self.delete_below(&project, &plan.children)?;
+        } else {
+            for child in &plan.children {
+                self.store.set_parent(&project, child, None)?;
+            }
+        }
+        // Read again: with its children gone or detached, it can go as any other, as long as
+        // it is still the checkout that was chosen.
+        let again = self.store.preview_removal(&project, &plan.workspace.path)?;
+        if !unchanged(&again) {
+            return Err(changed());
+        }
+        if !again.removable {
+            return Err(io::Error::other(
+                "It still cannot be deleted: resolve what holds it.",
+            ));
+        }
+        self.delete_worktree(again)
+    }
+
+    /// Whether `workspace` is the open one and its editor holds unsaved edits, which the store
+    /// cannot see.
+    fn unsaved_in(&self, workspace: &Path) -> bool {
+        self.workspace.as_deref() == Some(workspace) && self.has_edits()
+    }
+
+    /// Refuses when a worktree below holds what deleting it would lose, or is otherwise held:
+    /// as the store judges, and with unsaved edits in the editor.
+    fn check_below(&self, project: &Project, children: &[PathBuf]) -> io::Result<()> {
+        for child in children {
+            let plan = self.store.preview_removal(project, child)?;
+            if !plan.removable_without_children || self.unsaved_in(child) {
+                return Err(io::Error::other(format!(
+                    "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
+                    child.display()
+                )));
+            }
+            self.check_below(project, &plan.children)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the worktrees below, each after its own children.
+    fn delete_below(&mut self, project: &Project, children: &[PathBuf]) -> io::Result<()> {
+        for child in children {
+            let plan = self.store.preview_removal(project, child)?;
+            self.delete_below(project, &plan.children)?;
+            let plan = self.store.preview_removal(project, child)?;
+            if !plan.removable {
+                return Err(io::Error::other(format!(
+                    "{} cannot be deleted: resolve what holds it, then delete again.",
+                    child.display()
+                )));
+            }
+            self.delete_worktree(plan)?;
+        }
+        Ok(())
+    }
+
     fn delete_worktree(&mut self, plan: Removal) -> io::Result<()> {
         let path = &plan.workspace.path;
         if self.workspace.as_ref() == Some(path) && self.has_edits() {

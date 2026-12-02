@@ -23,6 +23,8 @@ pub struct Removal {
     pub children: Vec<PathBuf>,
     pub dirty_or_ignored: bool,
     pub removable: bool,
+    /// Removable once its children are gone or detached: nothing else holds it.
+    pub removable_without_children: bool,
     pub locked: bool,
     pub pinned: bool,
 }
@@ -162,14 +164,14 @@ impl Store {
             .get(&p.path)
             .and_then(|rows| rows.get(path))
             .is_some_and(|m| m.pinned);
-        let removable = !ws.is_main
+        let removable_without_children = !ws.is_main
             && !locked
             && !pinned
             && ws.branch.is_some()
             && !dirty_or_ignored
             && nested.is_empty()
-            && children.is_empty()
             && !profile.starts_with(path);
+        let removable = removable_without_children && children.is_empty();
         Ok(Removal {
             workspace: ws,
             locked,
@@ -178,6 +180,7 @@ impl Store {
             children,
             dirty_or_ignored,
             removable,
+            removable_without_children,
         })
     }
     pub fn preview_removal(&self, p: &Project, path: &Path) -> io::Result<Removal> {

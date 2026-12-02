@@ -5666,6 +5666,208 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_with_children_is_deleted_with_them_or_leaves_them_detached() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("readme"), "hi")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        let store = Store::new(root.path().join("state"));
+        let project = store.add(&repo)?;
+        let made = |branch: &str, parent: Option<&Path>| -> io::Result<ruca_workspace::Workspace> {
+            let at = root.path().join(branch.replace('/', "-"));
+            let workspace = store.create_worktree(&project, branch, Some(&at))?;
+            if let Some(parent) = parent {
+                store.set_parent(&project, &workspace.path, Some(parent))?;
+            }
+            Ok(workspace)
+        };
+        // Worktrees made once the window is up, by the same store.
+        let made_after = |harness: &egui_kittest::Harness<'_, Desktop>,
+                          branch: &str,
+                          parent: Option<&Path>|
+         -> io::Result<ruca_workspace::Workspace> {
+            let store = &harness.state().store;
+            let at = root.path().join(branch.replace('/', "-"));
+            let workspace = store.create_worktree(&project, branch, Some(&at))?;
+            if let Some(parent) = parent {
+                store.set_parent(&project, &workspace.path, Some(parent))?;
+            }
+            Ok(workspace)
+        };
+        let kept_parent = made("keep/parent", None)?;
+        let kept_child = made("keep/child", Some(&kept_parent.path))?;
+        let gone_parent = made("gone/parent", None)?;
+        let gone_child = made("gone/child", Some(&gone_parent.path))?;
+        let mut harness = egui_kittest::Harness::builder()
+            // Tall enough for every card the test makes.
+            .with_size(egui::vec2(1280.0, 1800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let press = |harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str, button| {
+            let pos = harness.get_by_label(label).rect().center();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+                harness.run_steps(2);
+            }
+        };
+        let delete =
+            |harness: &mut egui_kittest::Harness<'_, Desktop>, card: &str, choice: &str| {
+                press(harness, card, egui::PointerButton::Secondary);
+                harness.get_by_label("Delete").click();
+                harness.run_steps(2);
+                press(harness, choice, egui::PointerButton::Primary);
+                harness.run_steps(4);
+            };
+        delete(
+            &mut harness,
+            "keep/parent",
+            "Detach and keep child workspaces",
+        );
+        assert!(!kept_parent.path.exists());
+        assert!(kept_child.path.exists());
+        let lineage = harness.state().store.lineage(&project)?;
+        assert!(!lineage.contains_key(&kept_child.path));
+        delete(&mut harness, "gone/parent", "Delete all");
+        assert!(!gone_parent.path.exists());
+        assert!(!gone_child.path.exists());
+        // A worktree that changed after it was chosen is not deleted.
+        let moved = made_after(&harness, "moved/parent", None)?;
+        made_after(&harness, "moved/child", Some(&moved.path))?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        press(&mut harness, "moved/parent", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        std::fs::write(moved.path.join("later"), "x")?;
+        git(&moved.path, &["add", "later"])?;
+        git(&moved.path, &["commit", "-q", "-m", "later"])?;
+        press(
+            &mut harness,
+            "Detach and keep child workspaces",
+            egui::PointerButton::Primary,
+        );
+        harness.run_steps(4);
+        assert!(moved.path.exists());
+        // Its child was not detached for a deletion that did not happen.
+        let lineage = harness.state().store.lineage(&project)?;
+        assert!(lineage.values().any(|parent| *parent == moved.path));
+        // Nor when, after the dialog opened, the parent got work or its children changed.
+        let busy = made_after(&harness, "busy/parent", None)?;
+        let busy_child = made_after(&harness, "busy/child", Some(&busy.path))?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        press(&mut harness, "busy/parent", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        std::fs::write(busy.path.join("unsaved work"), "x")?;
+        press(&mut harness, "Delete all", egui::PointerButton::Primary);
+        harness.run_steps(4);
+        assert!(busy.path.exists() && busy_child.path.exists());
+        std::fs::remove_file(busy.path.join("unsaved work"))?;
+        press(&mut harness, "busy/parent", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        harness
+            .state()
+            .store
+            .set_parent(&project, &busy_child.path, None)?;
+        press(&mut harness, "Delete all", egui::PointerButton::Primary);
+        harness.run_steps(4);
+        assert!(busy.path.exists() && busy_child.path.exists());
+        // A parent on no branch is not offered the choices: the store would refuse it.
+        let detached = made_after(&harness, "detached/parent", None)?;
+        let detached_child = made_after(&harness, "detached/child", Some(&detached.path))?;
+        git(&detached.path, &["checkout", "-q", "--detach"])?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        press(
+            &mut harness,
+            detached.path.file_name().unwrap().to_str().unwrap(),
+            egui::PointerButton::Secondary,
+        );
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        harness.get_by_label("It is on no branch.");
+        assert!(harness.query_by_label("Delete all").is_none());
+        harness.get_by_label("Close").click();
+        harness.run_steps(2);
+        assert!(detached_child.path.exists());
+        // Delete all touches nothing when a worktree below would lose work: here a pinned
+        // child, whose own child stays too.
+        let top = made_after(&harness, "deep/top", None)?;
+        let middle = made_after(&harness, "deep/middle", Some(&top.path))?;
+        let bottom = made_after(&harness, "deep/bottom", Some(&middle.path))?;
+        let pin = ruca_workspace::workspace_meta::Patch {
+            pinned: Some(true),
+            ..Default::default()
+        };
+        harness
+            .state()
+            .store
+            .workspace_metadata(&project, &middle, pin)?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        delete(&mut harness, "deep/top", "Delete all");
+        assert!(top.path.exists() && middle.path.exists() && bottom.path.exists());
+        // A pinned parent is not offered either: its children would go before it refused.
+        let pinned_parent = made_after(&harness, "pin/parent", None)?;
+        let pinned_child = made_after(&harness, "pin/child", Some(&pinned_parent.path))?;
+        let patch = ruca_workspace::workspace_meta::Patch {
+            pinned: Some(true),
+            ..Default::default()
+        };
+        harness
+            .state()
+            .store
+            .workspace_metadata(&project, &pinned_parent, patch)?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        press(&mut harness, "pin/parent", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        harness.get_by_label("It is pinned.");
+        assert!(harness.query_by_label("Delete all").is_none());
+        assert!(pinned_child.path.exists());
+        harness.get_by_label("Close").click();
+        harness.run_steps(2);
+        // Nor when a worktree below is open with unsaved edits, which the store cannot see:
+        // the one below it stays too.
+        let edit_top = made_after(&harness, "edit/top", None)?;
+        let edit_middle = made_after(&harness, "edit/middle", Some(&edit_top.path))?;
+        let edit_bottom = made_after(&harness, "edit/bottom", Some(&edit_middle.path))?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        harness.state_mut().next = Some(Navigation::Workspace(edit_middle.path.clone()));
+        harness.run_steps(4);
+        harness.state_mut().next = Some(Navigation::File("readme".into()));
+        harness.run_steps(4);
+        let explorer = harness.state_mut().explorer.as_mut().unwrap();
+        let open = explorer.active;
+        explorer.documents[open].text.push_str(" unsaved");
+        harness.run_steps(2);
+        press(&mut harness, "edit/top", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        press(&mut harness, "Delete all", egui::PointerButton::Primary);
+        harness.run_steps(4);
+        assert!(edit_top.path.exists() && edit_middle.path.exists() && edit_bottom.path.exists());
+        Ok(())
+    }
+
+    #[test]
     fn every_project_lists_its_workspaces_and_any_of_them_opens() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let store = Store::new(root.path().join("state"));
