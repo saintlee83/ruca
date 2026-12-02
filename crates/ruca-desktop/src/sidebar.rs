@@ -3830,6 +3830,9 @@ impl Desktop {
                             if plan.pinned {
                                 quiet(ui, "It is pinned.".into());
                             }
+                            if plan.workspace.branch.is_none() {
+                                quiet(ui, "It is on no branch.".into());
+                            }
                             if !plan.children.is_empty() {
                                 quiet(
                                     ui,
@@ -3845,13 +3848,10 @@ impl Desktop {
                                     format!("It contains {} other checkouts.", plan.nested.len()),
                                 );
                             }
-                            // Only when the children are all that hold it: a pinned or locked
-                            // worktree would refuse after they were deleted or detached.
-                            let only_children = !plan.children.is_empty()
-                                && !plan.dirty_or_ignored
-                                && !plan.locked
-                                && !plan.pinned
-                                && plan.nested.is_empty();
+                            // Only when the children are all that hold it, as the store judges:
+                            // otherwise it would refuse after they were deleted or detached.
+                            let only_children =
+                                !plan.children.is_empty() && plan.removable_without_children;
                             if only_children {
                                 // Orca's two ways on: its children go with it, or stay as their own.
                                 ui.horizontal(|ui| {
@@ -4140,10 +4140,9 @@ impl Desktop {
         if !unchanged(&now) || !same_children {
             return Err(changed());
         }
-        let edited = self.workspace.as_ref() == Some(&plan.workspace.path) && self.has_edits();
-        if now.dirty_or_ignored || now.locked || now.pinned || !now.nested.is_empty() || edited {
+        if !now.removable_without_children || self.unsaved_in(&plan.workspace.path) {
             return Err(io::Error::other(
-                "It holds uncommitted, ignored or unsaved work, is locked or pinned, or holds other checkouts: resolve it, then delete again.",
+                "It cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
             ));
         }
         if delete_all {
@@ -4169,14 +4168,20 @@ impl Desktop {
         self.delete_worktree(again)
     }
 
-    /// Refuses when a worktree below holds what deleting it would lose: uncommitted or
-    /// ignored files, a lock, a pin, or other checkouts.
+    /// Whether `workspace` is the open one and its editor holds unsaved edits, which the store
+    /// cannot see.
+    fn unsaved_in(&self, workspace: &Path) -> bool {
+        self.workspace.as_deref() == Some(workspace) && self.has_edits()
+    }
+
+    /// Refuses when a worktree below holds what deleting it would lose, or is otherwise held:
+    /// as the store judges, and with unsaved edits in the editor.
     fn check_below(&self, project: &Project, children: &[PathBuf]) -> io::Result<()> {
         for child in children {
             let plan = self.store.preview_removal(project, child)?;
-            if plan.dirty_or_ignored || plan.locked || plan.pinned || !plan.nested.is_empty() {
+            if !plan.removable_without_children || self.unsaved_in(child) {
                 return Err(io::Error::other(format!(
-                    "{} holds uncommitted or ignored files, is locked or pinned, or holds other checkouts: resolve it, then delete again.",
+                    "{} cannot go as it is: it holds uncommitted, ignored or unsaved work, is locked, pinned or on no branch, or holds other checkouts. Resolve it, then delete again.",
                     child.display()
                 )));
             }

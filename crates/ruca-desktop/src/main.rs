@@ -5646,7 +5646,8 @@ mod tests {
         let gone_parent = made("gone/parent", None)?;
         let gone_child = made("gone/child", Some(&gone_parent.path))?;
         let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
+            // Tall enough for every card the test makes.
+            .with_size(egui::vec2(1280.0, 1800.0))
             .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
         configure_style(&harness.ctx);
         harness.run_steps(2);
@@ -5730,6 +5731,24 @@ mod tests {
         press(&mut harness, "Delete all", egui::PointerButton::Primary);
         harness.run_steps(4);
         assert!(busy.path.exists() && busy_child.path.exists());
+        // A parent on no branch is not offered the choices: the store would refuse it.
+        let detached = made_after(&harness, "detached/parent", None)?;
+        let detached_child = made_after(&harness, "detached/child", Some(&detached.path))?;
+        git(&detached.path, &["checkout", "-q", "--detach"])?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        press(
+            &mut harness,
+            detached.path.file_name().unwrap().to_str().unwrap(),
+            egui::PointerButton::Secondary,
+        );
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        harness.get_by_label("It is on no branch.");
+        assert!(harness.query_by_label("Delete all").is_none());
+        harness.get_by_label("Close").click();
+        harness.run_steps(2);
+        assert!(detached_child.path.exists());
         // Delete all touches nothing when a worktree below would lose work: here a pinned
         // child, whose own child stays too.
         let top = made_after(&harness, "deep/top", None)?;
@@ -5766,6 +5785,29 @@ mod tests {
         harness.get_by_label("It is pinned.");
         assert!(harness.query_by_label("Delete all").is_none());
         assert!(pinned_child.path.exists());
+        harness.get_by_label("Close").click();
+        harness.run_steps(2);
+        // Nor when a worktree below is open with unsaved edits, which the store cannot see:
+        // the one below it stays too.
+        let edit_top = made_after(&harness, "edit/top", None)?;
+        let edit_middle = made_after(&harness, "edit/middle", Some(&edit_top.path))?;
+        let edit_bottom = made_after(&harness, "edit/bottom", Some(&edit_middle.path))?;
+        harness.state_mut().next = Some(Navigation::Refresh);
+        harness.run_steps(4);
+        harness.state_mut().next = Some(Navigation::Workspace(edit_middle.path.clone()));
+        harness.run_steps(4);
+        harness.state_mut().next = Some(Navigation::File("readme".into()));
+        harness.run_steps(4);
+        let explorer = harness.state_mut().explorer.as_mut().unwrap();
+        let open = explorer.active;
+        explorer.documents[open].text.push_str(" unsaved");
+        harness.run_steps(2);
+        press(&mut harness, "edit/top", egui::PointerButton::Secondary);
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        press(&mut harness, "Delete all", egui::PointerButton::Primary);
+        harness.run_steps(4);
+        assert!(edit_top.path.exists() && edit_middle.path.exists() && edit_bottom.path.exists());
         Ok(())
     }
 
