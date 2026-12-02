@@ -77,6 +77,7 @@ pub(crate) enum Pane {
     Shortcuts,
     Stats,
     Advanced,
+    Plugins,
 }
 
 /// Orca's groups, in its order, with the pages of each that Ruca has.
@@ -97,7 +98,7 @@ const GROUPS: &[(&str, &[Pane])] = &[
             Pane::Stats,
         ],
     ),
-    ("Advanced", &[Pane::Advanced]),
+    ("Advanced", &[Pane::Advanced, Pane::Plugins]),
 ];
 
 impl Pane {
@@ -119,6 +120,7 @@ impl Pane {
             Self::Shortcuts => "Shortcuts",
             Self::Stats => "Stats & Usage",
             Self::Advanced => "Advanced",
+            Self::Plugins => "Plugins",
         }
     }
 
@@ -138,6 +140,7 @@ impl Pane {
             Self::Shortcuts => "Keyboard shortcuts for common actions.",
             Self::Stats => "Ruca stats: agents started, time agents ran and pull requests opened.",
             Self::Advanced => "Low-level compatibility settings for troubleshooting.",
+            Self::Plugins => "Add, turn on and remove plugins: background code and app themes.",
         }
     }
 
@@ -234,6 +237,7 @@ impl Pane {
             Self::Shortcuts => &["Shortcuts in terminal", "Reset shortcuts"],
             Self::Stats => &["Agents spawned", "Time agents worked", "PRs created"],
             Self::Advanced => &["Terminal attention", "Diagnostics"],
+            Self::Plugins => &["Plugins", "Add plugin from a folder…", "Installed"],
         }
     }
 
@@ -264,6 +268,7 @@ impl Pane {
             Self::Shortcuts => "keyboard keys bindings",
             Self::Stats => "activity usage agents started time",
             Self::Advanced => "diagnostics doctor git token disk",
+            Self::Plugins => "plugin extension worker theme pack install",
         };
         self.title().to_lowercase().contains(wanted)
             || words.contains(wanted)
@@ -286,6 +291,7 @@ impl Pane {
             Self::Shortcuts => Icon::Keyboard,
             Self::Stats => Icon::BarChart,
             Self::Advanced => Icon::Wrench,
+            Self::Plugins => Icon::Plug,
         }
     }
 }
@@ -1874,6 +1880,7 @@ impl Desktop {
                         });
                 }
             }
+            Pane::Plugins => self.plugins_settings(ui),
             Pane::Advanced => {
                 // Orca's Experimental: Terminal attention.
                 section(ui, "Experimental");

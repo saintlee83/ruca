@@ -1,5 +1,4 @@
 use super::{Manifest, bundle, database, engine, invalid, package};
-use clap::ValueEnum;
 use ruca_workspace::{
     Store, ThemePack,
     plugin::{PluginFolder, plugin_key},
@@ -8,7 +7,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{Value, json};
 use std::{io, path::Path};
 
-#[derive(Copy, Clone, Eq, PartialEq, ValueEnum)]
+#[derive(Copy, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum Kind {
     Worker,
     Theme,
@@ -167,29 +167,19 @@ fn resolve(
     }
 }
 
+/// A plugin by its key, or a folder to inspect: what it is, and with `change` turned on or
+/// off; a worker is turned on with the `approval` fingerprint of what it asks for.
 pub fn manage(
     store: &Store,
     target: &str,
     kind: Option<Kind>,
     change: Option<bool>,
     approval: Option<&str>,
-    json_output: bool,
-) -> io::Result<()> {
-    let result = resolve(true, store, target, kind, change, approval)?;
-    super::super::print(
-        json_output,
-        "plugin",
-        &result,
-        [serde_json::to_string_pretty(&result)?],
-    )
+) -> io::Result<Value> {
+    resolve(true, store, target, kind, change, approval)
 }
 
-pub fn status(store: &Store, id: &str, kind: Option<Kind>, json_output: bool) -> io::Result<()> {
-    let result = resolve(false, store, id, kind, None, None)?;
-    super::super::print(
-        json_output,
-        "plugin",
-        &result,
-        [serde_json::to_string_pretty(&result)?],
-    )
+/// An installed plugin: what it is, and whether it is on.
+pub fn status(store: &Store, id: &str, kind: Option<Kind>) -> io::Result<Value> {
+    resolve(false, store, id, kind, None, None)
 }

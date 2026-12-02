@@ -18,7 +18,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-rquickjs = { version = "0.14", features = ["loader"] }
+ruca-plugins = { path = "../ruca-plugins", features = ["cli"] }
 sha2 = "0.10"
 rusqlite.workspace = true
 ruca-remote = { path = "../ruca-remote" }

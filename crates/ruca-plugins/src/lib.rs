@@ -1,3 +1,7 @@
+//! Orca's trusted-worker plugins: installed from a local folder into the profile's store,
+//! turned on and off, and run in an embedded JavaScript engine. The command line prints
+//! what these give; the desktop shows it.
+
 mod engine;
 mod lifecycle;
 mod logs;
@@ -6,7 +10,6 @@ pub use logs::owner_logs;
 mod package;
 mod settings;
 
-use clap::Subcommand;
 use ruca_workspace::{
     ProjectKind, Store, canonical_path,
     plugin::{PluginFolder, plugin_key},
@@ -21,11 +24,11 @@ use std::{
     time::Duration,
 };
 
-#[derive(Subcommand)]
+#[cfg_attr(feature = "cli", derive(clap::Subcommand))]
 pub enum Action {
     /// Snapshot a local v2 worker manifest and its package-local ECMAScript modules.
     Install {
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         path: PathBuf,
     },
     List,
@@ -33,30 +36,30 @@ pub enum Action {
     Show {
         plugin: String,
         /// Show the installed snapshot ID and module count.
-        #[arg(long)]
+        #[cfg_attr(feature = "cli", arg(long))]
         snapshot: bool,
     },
     /// Invoke one command declared by this plugin.
     Run {
         plugin: String,
         command: String,
-        #[arg(long, default_value = "null")]
+        #[cfg_attr(feature = "cli", arg(long, default_value = "null"))]
         args: String,
     },
     /// Deliver one declared event with a JSON payload.
     Emit {
         plugin: String,
         event: String,
-        #[arg(long, default_value = "null")]
+        #[cfg_attr(feature = "cli", arg(long, default_value = "null"))]
         payload: String,
     },
     /// Read declared settings, change a JSON value, or restore its default.
     Setting {
         plugin: String,
         key: Option<String>,
-        #[arg(long, requires = "key", conflicts_with = "reset")]
+        #[cfg_attr(feature = "cli", arg(long, requires = "key", conflicts_with = "reset"))]
         value: Option<String>,
-        #[arg(long, requires = "key")]
+        #[cfg_attr(feature = "cli", arg(long, requires = "key"))]
         reset: bool,
     },
     /// Uninstall a worker and erase its private state.
@@ -200,10 +203,13 @@ fn saved_manifest(db: &Connection, plugin: &str) -> io::Result<Value> {
     Ok(serde_json::from_str(&raw)?)
 }
 
+/// Saves the worker in `path`; with `off` it is saved turned off in the same transaction, so
+/// its code is never committed as on.
 fn install(
     db: &mut Connection,
     path: &Path,
     refresh: Option<(&str, Option<&str>)>,
+    off: bool,
 ) -> io::Result<Value> {
     let (path, folder) = PluginFolder::open_worker(path)?;
     let origin = path
@@ -267,18 +273,20 @@ fn install(
         params![id, snapshot, serde_json::to_string(&sources)?],
     )
     .map_err(io::Error::other)?;
+    if off {
+        tx.execute(
+            "INSERT OR IGNORE INTO disabled_workers(worker_id) VALUES(?1)",
+            [&id],
+        )
+        .map_err(io::Error::other)?;
+    }
     tx.commit().map_err(io::Error::other)?;
     Ok(
         json!({"id":id,"name":manifest.name,"version":manifest.version,"snapshotId":snapshot,"moduleCount":count}),
     )
 }
 
-pub fn refresh(
-    store: &Store,
-    plugin: &str,
-    approval: Option<&str>,
-    json_output: bool,
-) -> io::Result<()> {
+pub fn refresh(store: &Store, plugin: &str, approval: Option<&str>) -> io::Result<Value> {
     let mut db = database(store.profile_dir())?;
     let origin: String = db
         .query_row("SELECT origin FROM workers WHERE id=?1", [plugin], |r| {
@@ -287,13 +295,45 @@ pub fn refresh(
         .optional()
         .map_err(io::Error::other)?
         .ok_or_else(|| invalid("Unknown installed worker"))?;
-    let result = install(&mut db, Path::new(&origin), Some((plugin, approval)))?;
-    super::print(
-        json_output,
-        "plugin",
-        &result,
-        [serde_json::to_string_pretty(&result)?],
-    )
+    install(&mut db, Path::new(&origin), Some((plugin, approval)), false)
+}
+
+/// Installs the worker in `path`, or takes in its new version, turned off: it runs only once
+/// it is turned on with the consent fingerprint of what it can do.
+pub fn install_folder(store: &Store, path: &Path) -> io::Result<Value> {
+    install(&mut database(store.profile_dir())?, path, None, true)
+}
+
+/// The installed workers, by key.
+pub fn installed(store: &Store) -> io::Result<Vec<String>> {
+    if !store
+        .profile_dir()
+        .join("plugin-workers.sqlite3")
+        .try_exists()?
+    {
+        return Ok(vec![]);
+    }
+    let db = database(store.profile_dir())?;
+    let mut q = db
+        .prepare("SELECT id FROM workers ORDER BY id")
+        .map_err(io::Error::other)?;
+    q.query_map([], |r| r.get::<_, String>(0))
+        .map_err(io::Error::other)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(io::Error::other)
+}
+
+/// Uninstalls a worker and erases its private state.
+pub fn remove(store: &Store, plugin: &str) -> io::Result<Value> {
+    let db = database(store.profile_dir())?;
+    if db
+        .execute("DELETE FROM workers WHERE id=?1", [plugin])
+        .map_err(io::Error::other)?
+        == 0
+    {
+        return Err(invalid("Unknown worker"));
+    }
+    Ok(json!({"removed":plugin}))
 }
 
 fn catalog(store: &Store) -> io::Result<(Value, Value)> {
@@ -536,21 +576,11 @@ pub fn workspace_created(
     Ok(())
 }
 
-pub fn run(store: &Store, action: Action, json_output: bool) -> io::Result<()> {
+pub fn run(store: &Store, action: Action) -> io::Result<Value> {
     let mut db = database(store.profile_dir())?;
     let result = match action {
-        Action::Install { path } => install(&mut db, &path, None)?,
-        Action::List => {
-            let mut q = db
-                .prepare("SELECT id FROM workers ORDER BY id")
-                .map_err(io::Error::other)?;
-            let ids = q
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(io::Error::other)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(io::Error::other)?;
-            json!(ids)
-        }
+        Action::Install { path } => install(&mut db, &path, None, false)?,
+        Action::List => json!(installed(store)?),
         Action::Show {
             plugin,
             snapshot: true,
@@ -571,16 +601,7 @@ pub fn run(store: &Store, action: Action, json_output: bool) -> io::Result<()> {
             plugin,
             snapshot: false,
         } => saved_manifest(&db, &plugin)?,
-        Action::Remove { plugin } => {
-            if db
-                .execute("DELETE FROM workers WHERE id=?1", [&plugin])
-                .map_err(io::Error::other)?
-                == 0
-            {
-                return Err(invalid("Unknown worker"));
-            }
-            json!({"removed":plugin})
-        }
+        Action::Remove { plugin } => remove(store, &plugin)?,
         Action::Run {
             plugin,
             command,
@@ -598,10 +619,40 @@ pub fn run(store: &Store, action: Action, json_output: bool) -> io::Result<()> {
             payload,
         } => invoke(&mut db, store, &plugin, "event", &event, &payload)?,
     };
-    super::print(
-        json_output,
-        "worker",
-        &result,
-        [serde_json::to_string_pretty(&result)?],
-    )
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_added_from_a_folder_waits_off_for_its_consent() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("plugin");
+        fs::create_dir(&folder)?;
+        let manifest = json!({"manifestVersion":2,"execution":"trusted-worker","pluginApi":1,
+            "id":"counter","name":"Counter","version":"1.0","main":"main.mjs",
+            "capabilities":[{"kind":"storage:own"}],"contributes":{}});
+        fs::write(folder.join("orca-plugin.json"), manifest.to_string())?;
+        fs::write(
+            folder.join("main.mjs"),
+            "export default function activate(orca) {}\n",
+        )?;
+        let store = Store::new(temp.path().join("profile"));
+        let added = install_folder(&store, &folder)?;
+        let id = added["id"].as_str().unwrap().to_owned();
+        let shown = status(&store, &id, Some(Kind::Worker))?;
+        assert_eq!(shown["enabled"], false);
+        let fingerprint = shown["approvalFingerprint"].as_str().unwrap().to_owned();
+        let on = manage(
+            &store,
+            &id,
+            Some(Kind::Worker),
+            Some(true),
+            Some(&fingerprint),
+        )?;
+        assert_eq!(on["enabled"], true);
+        Ok(())
+    }
 }

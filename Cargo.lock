@@ -5030,8 +5030,8 @@ dependencies = [
  "hyper-util",
  "libc",
  "pulldown-cmark",
- "rquickjs",
  "ruca-artifacts",
+ "ruca-plugins",
  "ruca-remote",
  "ruca-sessions",
  "ruca-terminal",
@@ -5091,6 +5091,7 @@ dependencies = [
  "regex",
  "rfd",
  "ruca-artifacts",
+ "ruca-plugins",
  "ruca-remote",
  "ruca-sessions",
  "ruca-terminal",
@@ -5175,6 +5176,20 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "ruca-plugins"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "rquickjs",
+ "ruca-workspace",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

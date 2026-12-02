@@ -447,12 +447,12 @@ Rest of the local bot surfaces; some need small new backend — 작업 12개 (S 
 
 Settings > Plugins is visible to everyone; local install, enable and inspect exist in ruca-cli and need moving into a library — 작업 8개 (S 3 · M 4 · L 1)
 
-- [M] Move the worker plugin module into a library and add the Plugins pane with system switch — `settings.rs, main.rs Page`
-- [S] Add a plugin from a folder after a trust confirmation — `settings.rs`
-- [M] List installed plugins as cards with enable switch and status — `new plugins.rs`
-- [S] Add the plugin row menu and Remove dialog — `plugins.rs`
+- ✓ [M] Move the worker plugin module into a library and add the Plugins pane with system switch — `settings.rs, main.rs Page`
+- ✓ [S] Add a plugin from a folder after a trust confirmation — `settings.rs`
+- ◐ [M] List installed plugins as cards with enable switch and status — `new plugins.rs` — (실행 상태·오류 표시 없음)
+- ✓ [S] Add the plugin row menu and Remove dialog — `plugins.rs`
 - [M] Add the plugin page header and alerts — `plugins.rs`
-- [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs`
+- ◐ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs` — (켜기 동의와 접근 목록만; 설정·로그 구역 없음)
 - [L] Add the Adds to Orca section with Try it actions — `plugins.rs`
 - [S] Ship VS Code default and GitHub themes as bundled theme packs — `assets, theme.rs`
 
