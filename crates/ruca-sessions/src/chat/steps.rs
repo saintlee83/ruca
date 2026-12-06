@@ -19,6 +19,73 @@ pub struct Step {
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<Todo>,
+    /// The tool call's id, by which its result is found when it comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// What the tool gave back, its start only, and whether it failed and with what exit code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i64>,
+}
+
+/// The most of a tool's output that is kept.
+const OUTPUT_LIMIT: usize = 4 * 1024;
+
+/// A tool's output, its start only.
+fn output(text: &str) -> Option<String> {
+    let text = text.trim_end();
+    if text.is_empty() {
+        return None;
+    }
+    Some(match text.char_indices().nth(OUTPUT_LIMIT) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    })
+}
+
+/// The tool results an event reports, by the id of the call each answers: what came back,
+/// and whether it was an error. Claude reports them apart from the call.
+pub(super) fn results(provider: Provider, event: &Value) -> Vec<(String, Option<String>, bool)> {
+    if provider != Provider::Claude || event["type"] != "user" {
+        return vec![];
+    }
+    event["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "tool_result")
+        .filter_map(|block| {
+            let id = block["tool_use_id"].as_str()?.to_owned();
+            // The content is text, or a list of parts of which the text ones count.
+            let text = match &block["content"] {
+                Value::String(text) => text.clone(),
+                Value::Array(parts) => parts
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            };
+            Some((id, output(&text), block["is_error"] == true))
+        })
+        .collect()
+}
+
+/// Puts each result on the step of the call it answers.
+pub(super) fn answer(steps: &mut [Step], results: Vec<(String, Option<String>, bool)>) -> bool {
+    let mut changed = false;
+    for (id, text, failed) in results {
+        if let Some(step) = steps
+            .iter_mut()
+            .find(|s| s.id.as_deref() == Some(id.as_str()))
+        {
+            (step.output, step.failed, changed) = (text, failed, true);
+        }
+    }
+    changed
 }
 
 /// One task of an agent's list, as Orca's Tasks card shows it: `pending`, `in_progress` or
@@ -54,10 +121,11 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
             .into_iter()
             .flatten()
             .filter_map(|block| match block["type"].as_str() {
-                Some("tool_use") => Some(tool(
-                    block["name"].as_str().unwrap_or("Tool"),
-                    &block["input"],
-                )),
+                Some("tool_use") => {
+                    let mut call = tool(block["name"].as_str().unwrap_or("Tool"), &block["input"]);
+                    call.id = block["id"].as_str().map(str::to_owned);
+                    Some(call)
+                }
                 Some("thinking") => block["thinking"]
                     .as_str()
                     .filter(|t| !t.trim().is_empty())
@@ -76,7 +144,15 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
         (Provider::Codex, "item.completed") => {
             let item = &event["item"];
             match item["type"].as_str().unwrap_or("") {
-                "command_execution" => vec![step("Ran", item["command"].as_str().unwrap_or(""))],
+                "command_execution" => {
+                    let exit = item["exit_code"].as_i64();
+                    vec![Step {
+                        output: output(item["aggregated_output"].as_str().unwrap_or("")),
+                        exit,
+                        failed: exit.is_some_and(|code| code != 0) || item["status"] == "failed",
+                        ..step("Ran", item["command"].as_str().unwrap_or(""))
+                    }]
+                }
                 "file_change" => item["changes"]
                     .as_array()
                     .into_iter()
@@ -286,6 +362,25 @@ mod tests {
         assert_eq!(
             of(Provider::Codex, &codex_thought)[0].detail.as_deref(),
             Some("**Plan**")
+        );
+        // A tool's result comes apart from its call, and goes onto it.
+        let call = json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "false"}}]}});
+        let mut calls = of(Provider::Claude, &call);
+        let result = json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "is_error": true,
+             "content": [{"type": "text", "text": "exit 1"}]}]}});
+        assert!(answer(&mut calls, results(Provider::Claude, &result)));
+        assert_eq!(
+            (calls[0].output.as_deref(), calls[0].failed),
+            (Some("exit 1"), true)
+        );
+        let ran = json!({"type": "item.completed", "item": {"type": "command_execution",
+            "command": "cargo test", "aggregated_output": "ok\n", "exit_code": 0, "status": "completed"}});
+        let ran = &of(Provider::Codex, &ran)[0];
+        assert_eq!(
+            (ran.output.as_deref(), ran.exit, ran.failed),
+            (Some("ok"), Some(0), false)
         );
         // A step kept before these fields reads as it was.
         let old: Step =

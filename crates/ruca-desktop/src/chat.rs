@@ -1877,11 +1877,13 @@ fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
             icon,
             p.muted_foreground,
         );
-        ui.label(
-            RichText::new(&step.action)
-                .size(14.0)
-                .color(p.muted_foreground),
-        );
+        // A tool that failed reads in the error's color, with its exit code when it gave one.
+        let ink = if step.failed {
+            p.destructive
+        } else {
+            p.muted_foreground
+        };
+        ui.label(RichText::new(&step.action).size(14.0).color(ink));
         if !step.target.is_empty() {
             ui.add(
                 egui::Label::new(
@@ -1892,7 +1894,29 @@ fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
                 .truncate(),
             );
         }
+        if step.failed {
+            let said = step
+                .exit
+                .map_or_else(|| "Failed".to_owned(), |code| format!("exit {code}"));
+            ui.label(RichText::new(said).size(12.0).color(p.destructive));
+        }
     });
+    // What the tool gave back, folded under its line.
+    if let Some(output) = &step.output {
+        ui.indent("output", |ui| {
+            egui::CollapsingHeader::new(
+                RichText::new("Output").size(12.0).color(p.muted_foreground),
+            )
+            .id_salt("output")
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(output)
+                        .font(theme::mono(12.0))
+                        .color(p.muted_foreground),
+                );
+            });
+        });
+    }
 }
 
 /// Takes a link of a reply that names a file of the workspace, for the editor, as Orca opens
@@ -2162,6 +2186,14 @@ mod tests {
                 action: "Context compacted".into(),
                 ..Default::default()
             },
+            Step {
+                action: "Ran".into(),
+                target: "ls missing".into(),
+                output: Some("no such file".into()),
+                failed: true,
+                exit: Some(1),
+                ..Default::default()
+            },
         ];
         let mut harness = egui_kittest::Harness::new_ui(move |ui| {
             for (index, step) in steps.iter().enumerate() {
@@ -2173,6 +2205,10 @@ mod tests {
         harness.get_by_label("Tasks");
         harness.get_by_label("Fix the bug");
         harness.get_by_label("Context compacted");
+        // A tool that failed says so, with its output folded under it.
+        harness.get_by_label("exit 1");
+        harness.get_by_label("Output");
+        assert!(harness.query_by_label("no such file").is_none());
         // A thought stays folded until opened.
         assert!(harness.query_by_label("Check the tests").is_none());
     }

@@ -480,7 +480,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 Turn details need ruca_sessions to keep more of each provider's stream — 작업 12개 (S 1 · M 8 · L 3)
 
 - ◐ [M] Keep and show reasoning — `chat.rs` — (Thought를 접어서 보여 줌; 생각한 시간 없음)
-- [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line`
+- ◐ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line` — (출력·실패·종료 코드; 진행 중 시제와 걸린 시간 없음)
 - [M] Show per-edit diff cards and a changed-files rollup — `chat.rs, settings.rs`
 - ✓ [M] Show the agent todo list card — `chat.rs`
 - ◐ [S] Show Context compacted / cleared and truncation notices — `chat.rs` — (Context compacted와 생략된 단계 안내; Context cleared 없음)
