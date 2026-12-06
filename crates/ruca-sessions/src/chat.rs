@@ -1001,6 +1001,10 @@ impl Chats {
                     taken.truncate(steps::LIMIT);
                     store_steps(&taken)?;
                 }
+                // A tool's result goes onto the step of its call.
+                if steps::answer(&mut taken, steps::results(provider, &e)) {
+                    store_steps(&taken)?;
+                }
                 let ty = e["type"].as_str().unwrap_or("");
                 let (new_id, text) = match (provider, ty) {
                     (Provider::OpenCode, _) => {
