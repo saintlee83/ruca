@@ -498,12 +498,17 @@ pub enum SavedTab {
 }
 
 impl Saved {
-    /// The remembered state, or the defaults when there is none or it cannot be read.
-    pub fn load(profile: &Path) -> Self {
-        std::fs::read(profile.join(FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    /// The remembered state, or the defaults when there is none, and whether a file was there
+    /// that could not be read, which must then not be written over.
+    pub fn load(profile: &Path) -> (Self, bool) {
+        match std::fs::read(profile.join(FILE)) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(saved) => (saved, false),
+                Err(_) => (Self::default(), true),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (Self::default(), false),
+            Err(_) => (Self::default(), true),
+        }
     }
 
     pub fn store(&self, profile: &Path) -> io::Result<()> {
@@ -537,7 +542,7 @@ mod tests {
     #[test]
     fn saved_state_survives_a_round_trip_and_bad_files_fall_back() -> io::Result<()> {
         let profile = tempfile::tempdir()?;
-        assert!(Saved::load(profile.path()) == Saved::default());
+        assert!(Saved::load(profile.path()) == (Saved::default(), false));
         let pane = Uuid::new_v4();
         let saved = Saved {
             right_sidebar_hidden: true,
@@ -567,16 +572,17 @@ mod tests {
             ..Default::default()
         };
         saved.store(profile.path())?;
-        assert!(Saved::load(profile.path()) == saved);
+        assert!(Saved::load(profile.path()) == (saved, false));
 
         // A file from a newer or older build still loads what it can.
         std::fs::write(
             profile.path().join(FILE),
             r#"{"sidebar_hidden":true,"later":1}"#,
         )?;
-        assert!(Saved::load(profile.path()).sidebar_hidden);
+        assert!(Saved::load(profile.path()).0.sidebar_hidden);
+        // One that cannot be read is said to be so, so it is kept rather than written over.
         std::fs::write(profile.path().join(FILE), "not json")?;
-        assert!(Saved::load(profile.path()) == Saved::default());
+        assert!(Saved::load(profile.path()) == (Saved::default(), true));
         Ok(())
     }
 }
