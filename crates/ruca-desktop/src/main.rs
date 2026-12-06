@@ -2922,7 +2922,6 @@ impl Desktop {
                 cursor_shape: self.settings.cursor_shape.clone(),
                 copy_on_select: self.settings.copy_on_select,
                 inactive_opacity: self.settings.inactive_pane_opacity.clamp(0.0, 1.0),
-                divider: self.settings.divider_thickness.clamp(1.0, 32.0),
                 padding: (
                     self.settings.terminal_padding_x.clamp(0.0, 32.0),
                     self.settings.terminal_padding_y.clamp(0.0, 32.0),

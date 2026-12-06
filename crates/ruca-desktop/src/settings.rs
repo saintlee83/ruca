@@ -190,7 +190,6 @@ impl Pane {
                 "Terminal URL clicks",
                 "Terminal panes",
                 "Inactive pane opacity",
-                "Divider thickness",
                 "Terminal themes",
                 "Import themes",
             ],
@@ -1481,18 +1480,6 @@ impl Desktop {
                     );
                 });
                 ui.label(RichText::new("Dim unfocused panes.").size(12.5).weak());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Divider thickness").size(14.0));
-                    ui.add(
-                        egui::Slider::new(&mut self.settings.divider_thickness, 1.0..=32.0)
-                            .step_by(1.0),
-                    );
-                });
-                ui.label(
-                    RichText::new("Thickness of the pane divider line.")
-                        .size(12.5)
-                        .weak(),
-                );
             }
             Pane::QuickCommands => {
                 ui.label(

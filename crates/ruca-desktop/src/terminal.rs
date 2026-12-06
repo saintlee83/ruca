@@ -66,6 +66,14 @@ pub struct Terminal {
     find_at: Option<usize>,
 }
 
+/// What a terminal is drawn on: the terminal theme's background, or the app's.
+pub fn background(ctx: &egui::Context) -> egui::Color32 {
+    match theme::terminal_prefs(ctx).palette {
+        Some(palette) => rgb(palette.background),
+        None => theme::palette(ctx).background,
+    }
+}
+
 impl Terminal {
     pub fn open(
         sessions: &ruca_sessions::Store,

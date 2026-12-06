@@ -107,11 +107,20 @@ struct ActivityDrag(&'static str);
 
 fn activity_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
     let (rect, response) =
-        ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::click_and_drag());
+        ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, label));
     if ui.is_rect_visible(rect) {
         let p = theme::palette(ui.ctx());
         let hot = response.hovered() || response.has_focus();
+        // Orca's E′: the selected tab as a 28-point pill, like the strip's.
+        let pill = Rect::from_center_size(rect.center(), vec2(28.0, 28.0));
+        if active {
+            ui.painter()
+                .rect_filled(pill, theme::CARD_RADIUS, p.tab_active);
+        } else if hot {
+            ui.painter()
+                .rect_filled(pill, theme::CARD_RADIUS, p.pill_hover());
+        }
         icons::paint(
             ui.painter(),
             Rect::from_center_size(rect.center(), vec2(16.0, 16.0)),
@@ -122,23 +131,6 @@ fn activity_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Respon
                 p.muted_foreground
             },
         );
-        if active {
-            // The indicator spans the middle half of the button, flush with the bar's edge.
-            let line = Rect::from_min_max(
-                pos2(rect.left() + rect.width() * 0.25, rect.bottom() - 2.0),
-                pos2(rect.right() - rect.width() * 0.25, rect.bottom()),
-            );
-            ui.painter().rect_filled(
-                line,
-                egui::CornerRadius {
-                    nw: 2,
-                    ne: 2,
-                    sw: 0,
-                    se: 0,
-                },
-                p.foreground,
-            );
-        }
     }
     response.on_hover_text(label)
 }
@@ -153,13 +145,16 @@ impl Desktop {
         if !git && matches!(self.activity, Activity::SourceControl | Activity::Checks) {
             self.activity = Activity::Explorer;
         }
+        // Orca's E′: on the shell frame, with no line at its edge or under its tabs.
         egui::SidePanel::right("right-sidebar")
-            .frame(controls::surface(p.sidebar))
+            .frame(controls::surface(p.frame()))
+            .show_separator_line(false)
             .default_width(self.saved.right_sidebar_width.unwrap_or(300.0))
             .width_range(220.0..=520.0)
             .show(ctx, |ui| {
                 egui::TopBottomPanel::top("activity-bar")
                     .frame(Frame::NONE)
+                    .show_separator_line(false)
                     .exact_height(HEADER_HEIGHT)
                     .show_inside(ui, |ui| {
                         controls::window_drag(ui);
@@ -182,7 +177,7 @@ impl Desktop {
                                     .filter(|item| !hidden.iter().any(|h| h == item.4))
                                     .collect();
                                 // What does not fit goes in Orca's More sidebar tabs.
-                                let room = ((ui.available_width() - 40.0) / 32.0).floor().max(1.0)
+                                let room = ((ui.available_width() - 40.0) / 36.0).floor().max(1.0)
                                     as usize;
                                 let (fits, over) = if shown_items.len() > room {
                                     shown_items.split_at(room.saturating_sub(1))

@@ -203,10 +203,9 @@ pub struct Settings {
     pub plus_hidden: Vec<String>,
     /// Orca's Project order: by the latest workspace visited, or as dragged.
     pub project_order_recent: bool,
-    /// Orca's terminal panes: the opacity of those not in focus and the divider's thickness,
-    /// and the room around a terminal's text.
+    /// Orca's terminal panes: the opacity of those not in focus, and the room around a
+    /// terminal's text.
     pub inactive_pane_opacity: f32,
-    pub divider_thickness: f32,
     pub terminal_padding_x: f32,
     pub terminal_padding_y: f32,
     /// Orca's Link routing: http(s) links open in Ruca's browser, or the system's; none is
@@ -430,7 +429,6 @@ impl Default for Settings {
             plus_hidden: vec![],
             project_order_recent: false,
             inactive_pane_opacity: 0.9,
-            divider_thickness: 1.0,
             terminal_padding_x: 0.0,
             terminal_padding_y: 0.0,
             links_in_ruca: None,
