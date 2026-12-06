@@ -66,6 +66,91 @@ pub struct Terminal {
     find_at: Option<usize>,
 }
 
+/// Shells by the name their process goes by.
+const SHELLS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "tcsh",
+    "csh",
+    "nu",
+    "pwsh",
+    "powershell",
+    "elvish",
+    "xonsh",
+];
+
+/// The shell a title names and nothing more, such as `zsh` or `-bash` or `/bin/sh`.
+fn bare_shell(title: &str) -> Option<&str> {
+    let name = title.trim().trim_start_matches('-');
+    let name = name.rsplit('/').next().unwrap_or(name);
+    SHELLS.contains(&name).then_some(name)
+}
+
+/// Orca's stripLeadingShellSpinner: the glyph or `* ` a program puts before its title goes.
+fn strip_spinner(title: &str) -> &str {
+    let title = title.trim();
+    if let Some(rest) = title.strip_prefix("* ") {
+        return rest.trim();
+    }
+    title
+        .trim_start_matches(|c: char| {
+            matches!(
+                c,
+                '\u{2733}' | '\u{2726}' | '\u{23F2}' | '\u{25C7}' | '\u{270B}' | '\u{25B2}'
+            ) || ('\u{2800}'..='\u{28FF}').contains(&c)
+                || ('\u{25D0}'..='\u{25D3}').contains(&c)
+        })
+        .trim()
+}
+
+/// Orca's pane header title and the line beside it: the name the user gave, else a title the
+/// program set that says more than its shell or the agent's name, else the agent, else the
+/// folder. Beside it the agent, or for a shell its folder then the shell, unless that is the
+/// title already.
+pub(crate) fn header_title(
+    name: Option<&str>,
+    set: &str,
+    agent: Option<&str>,
+    folder: &str,
+    program: &str,
+) -> (String, String) {
+    let set = strip_spinner(set);
+    let agent_name = agent.map(crate::onboarding::named);
+    let says_more = |title: &str| {
+        let lower = title.to_lowercase();
+        let numbered = lower
+            .strip_prefix("terminal")
+            .is_some_and(|rest| rest.is_empty() || rest.trim_start().parse::<u32>().is_ok());
+        !title.is_empty()
+            && bare_shell(title).is_none()
+            && !numbered
+            && agent.is_none_or(|id| lower != id)
+    };
+    let title = name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .or_else(|| says_more(set).then(|| set.to_owned()))
+        .or_else(|| agent_name.clone())
+        .or_else(|| (!folder.is_empty()).then(|| folder.to_owned()))
+        .unwrap_or_else(|| "Terminal".to_owned());
+    let shell = bare_shell(program).or(bare_shell(set)).unwrap_or("");
+    let beside = match &agent_name {
+        Some(agent) => vec![agent.as_str()],
+        None => vec![folder, shell],
+    };
+    let beside = beside
+        .into_iter()
+        .find(|line| !line.is_empty() && !line.eq_ignore_ascii_case(&title))
+        .unwrap_or_default()
+        .to_owned();
+    (title, beside)
+}
+
 /// What a terminal is drawn on: the terminal theme's background, or the app's.
 pub fn background(ctx: &egui::Context) -> egui::Color32 {
     match theme::terminal_prefs(ctx).palette {
@@ -205,6 +290,22 @@ impl Terminal {
     pub fn label(&self) -> &str {
         let set = Some(self.session.window_title()).filter(|title| !title.is_empty());
         self.name.as_deref().or(set).unwrap_or(&self.title)
+    }
+
+    /// Orca's pane header: the pane's title and the line beside it.
+    pub fn header(&self) -> (String, String) {
+        let folder = self.reported_dir().unwrap_or_else(|| self.cwd.clone());
+        let folder = folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        header_title(
+            self.name.as_deref(),
+            self.session.window_title(),
+            self.agent(),
+            &folder,
+            &self.title,
+        )
     }
 
     /// The id of the agent the session runs, such as `claude`, when it runs one.
@@ -1335,6 +1436,43 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_header_reads_as_orca_names_the_pane() {
+        let title = |name, set, agent, program| header_title(name, set, agent, "ruca", program);
+        // A shell with nothing to say is named after its folder, its shell beside it.
+        assert_eq!(
+            title(None, "zsh", None, "/bin/zsh"),
+            ("ruca".into(), "zsh".into())
+        );
+        assert_eq!(
+            title(None, "Terminal 2", None, "zsh"),
+            ("ruca".into(), "zsh".into())
+        );
+        // A title the program set says more, the folder beside it.
+        assert_eq!(
+            title(None, "vim notes", None, "zsh"),
+            ("vim notes".into(), "ruca".into())
+        );
+        // An agent's conversation, without its spinner, the agent beside it; else the agent.
+        assert_eq!(
+            title(None, "\u{2733} Fix the bug", Some("claude"), "claude"),
+            ("Fix the bug".into(), "Claude".into())
+        );
+        assert_eq!(
+            title(None, "claude", Some("claude"), "claude"),
+            ("Claude".into(), String::new())
+        );
+        // The user's name wins, and nothing beside repeats the title.
+        assert_eq!(
+            title(Some("server"), "zsh", None, "zsh"),
+            ("server".into(), "ruca".into())
+        );
+        assert_eq!(
+            header_title(None, "", None, "", "zsh"),
+            ("Terminal".into(), "zsh".into())
+        );
+    }
 
     #[test]
     fn option_as_alt_sends_a_key_s_own_character() {

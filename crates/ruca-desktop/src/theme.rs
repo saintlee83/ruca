@@ -244,15 +244,25 @@ impl Palette {
 /// The edge of a pane card on `surface`: Orca picks it by how light the surface is, so it
 /// reads on a dark terminal and a light one alike, stronger for the pane with the keyboard.
 pub fn pane_border(surface: Color32, active: bool) -> Color32 {
+    if active {
+        on_pane(surface, 0.26, 0.45)
+    } else {
+        on_pane(surface, 0.08, 0.18)
+    }
+}
+
+/// Ink on a pane card: white at `on_dark` over a dark surface, near-black at `on_light`
+/// over a light one, as Orca's pane title tokens switch on the terminal's polarity.
+pub fn on_pane(surface: Color32, on_dark: f32, on_light: f32) -> Color32 {
     let light = 0.299 * f32::from(surface.r())
         + 0.587 * f32::from(surface.g())
         + 0.114 * f32::from(surface.b())
         > 128.0;
-    match (light, active) {
-        (false, false) => Color32::from_white_alpha(20),
-        (false, true) => Color32::from_white_alpha(66),
-        (true, false) => Color32::from_rgba_unmultiplied(24, 24, 27, 46),
-        (true, true) => Color32::from_rgba_unmultiplied(24, 24, 27, 115),
+    let alpha = |share: f32| (share * 255.0).round() as u8;
+    if light {
+        Color32::from_rgba_unmultiplied(24, 24, 27, alpha(on_light))
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, alpha(on_dark))
     }
 }
 

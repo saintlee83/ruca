@@ -367,56 +367,12 @@ fn pane_body(
     let mut action = None;
     // The terminal surface starts right under its bar.
     ui.spacing_mut().item_spacing.y = 0.0;
-    // Orca's header shows for a pane with a title, or one being named; the others are
-    // chromeless, their controls over the terminal's top while the pointer is there.
+    // Orca's E′ header heads every pane of a split, and a lone pane once it has a name; the
+    // others are chromeless, their controls over the terminal's top while the pointer is there.
     let titled = terminal.name.is_some() || terminal.naming.is_some();
-    if titled {
-        controls::bar(ui, 26.0, 8.0, p.card, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                pane_buttons(ui, terminal, commands, &mut action);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    if let Some(name) = &mut terminal.naming {
-                        let field = ui.add(
-                            egui::TextEdit::singleline(name)
-                                .font(theme::mono(12.0))
-                                .hint_text("Pane title")
-                                .desired_width(200.0),
-                        );
-                        if field.lost_focus() {
-                            // Escape leaves the name as it was; an empty one drops the title.
-                            let name = terminal.naming.take().unwrap_or_default();
-                            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                let name = name.trim();
-                                terminal.name = (!name.is_empty()).then(|| name.to_owned());
-                            }
-                            terminal.grab_focus();
-                        } else if !field.has_focus() {
-                            field.request_focus();
-                        }
-                        return;
-                    }
-                    let color = if terminal.focused {
-                        p.foreground
-                    } else {
-                        p.muted_foreground
-                    };
-                    let title = RichText::new(terminal.label())
-                        .font(theme::mono(12.0))
-                        .color(color);
-                    drag_handle(ui, terminal);
-                    let label = ui.add(Label::new(title).selectable(false).truncate());
-                    // The rest of the bar belongs to the title: its menu opens anywhere on it.
-                    let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
-                    let bar = (label | rest)
-                        .on_hover_text(format!("Edit pane title: {}", terminal.label()));
-                    if bar.double_clicked() {
-                        terminal.naming = Some(terminal.label().to_owned());
-                    }
-                    bar.context_menu(|ui| pane_menu(ui, terminal, split, &mut action));
-                });
-            });
-        });
+    let headed = (split && !terminal.expanded) || titled;
+    if headed {
+        header(ui, terminal, commands, split, &mut action);
     }
     if terminal.find.is_some() {
         find_bar(ui, terminal);
@@ -441,13 +397,11 @@ fn pane_body(
             egui::StrokeKind::Inside,
         );
     }
-    if !titled {
+    if !headed {
         let top =
             egui::Rect::from_min_size(surface.rect.min, egui::vec2(surface.rect.width(), 26.0));
         if ui.rect_contains_pointer(top) {
             ui.scope_builder(egui::UiBuilder::new().max_rect(top), |ui| {
-                ui.painter()
-                    .rect_filled(top, 0, p.card.gamma_multiply(0.92));
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
@@ -617,6 +571,130 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
 
 /// The grip a pane is dragged by: onto another pane to trade places, or onto the tab strip
 /// to have a tab of its own.
+/// Orca's E′ pane header: 24 quiet points on the pane's own card. What waits or works and
+/// the agent lead, then the title and the line beside it; the controls show on the pane with
+/// the keyboard or under the pointer. A narrow header lets the line beside go first, then the
+/// controls, then the title when something leads it. A lone pane's header is its name alone.
+fn header(
+    ui: &mut Ui,
+    terminal: &mut Terminal,
+    commands: &[QuickCommand],
+    split: bool,
+    action: &mut Option<Action>,
+) {
+    let surface = crate::terminal::background(ui.ctx());
+    let active = terminal.focused;
+    let ink = if active {
+        theme::on_pane(surface, 0.58, 0.60)
+    } else {
+        theme::on_pane(surface, 0.49, 0.59)
+    };
+    let width = ui.available_width();
+    let (title, beside) = terminal.header();
+    let size = egui::vec2(width, 24.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(size);
+        let hovered = ui.rect_contains_pointer(ui.max_rect());
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.add_space(4.0);
+        if let Some(name) = &mut terminal.naming {
+            let field = ui.add(
+                egui::TextEdit::singleline(name)
+                    .font(theme::sans(11.0))
+                    .hint_text("Pane title")
+                    .desired_width(200.0),
+            );
+            if field.lost_focus() {
+                // Escape leaves the name as it was; an empty one drops the title.
+                let name = terminal.naming.take().unwrap_or_default();
+                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    let name = name.trim();
+                    terminal.name = (!name.is_empty()).then(|| name.to_owned());
+                }
+                terminal.grab_focus();
+            } else if !field.has_focus() {
+                field.request_focus();
+            }
+            return;
+        }
+        // The controls, right to left, keep their room while hidden so the title stays put.
+        let shown = (active || hovered) && width > 120.0;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if width > 120.0 {
+                let mut place = egui::UiBuilder::new();
+                if !shown {
+                    place = place.invisible();
+                }
+                ui.scope_builder(place, |ui| pane_buttons(ui, terminal, commands, action));
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let lead_ink = ink.gamma_multiply(0.78);
+                let waiting = terminal.rung || terminal.unseen;
+                let lead = split && (waiting || terminal.working || terminal.agent().is_some());
+                if width > 64.0 {
+                    drag_handle(ui, terminal);
+                }
+                if lead {
+                    let glyph = |ui: &mut Ui| {
+                        ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover())
+                            .0
+                    };
+                    if waiting {
+                        let at = glyph(ui);
+                        crate::icons::paint(ui.painter(), at, Icon::Bell, crate::icons::AMBER);
+                    } else if terminal.working {
+                        let at = glyph(ui);
+                        let time = ui.input(|i| i.time);
+                        crate::icons::spinner(ui.painter(), at.center(), lead_ink, time);
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                    if let Some(agent) = terminal.agent() {
+                        let at = glyph(ui);
+                        crate::icons::paint_agent(ui.painter(), at, agent, lead_ink);
+                    }
+                }
+                let mut said = None;
+                if width > 64.0 || !lead {
+                    let text = RichText::new(&title).font(theme::sans(11.0)).color(ink);
+                    said = Some(ui.add(Label::new(text).selectable(false).truncate()));
+                }
+                // The line beside comes whole or not at all.
+                let room = ui.available_width() - 6.0;
+                if split && width > 120.0 && !beside.is_empty() {
+                    let line = controls::truncated(
+                        ui,
+                        &beside,
+                        theme::sans(11.0),
+                        theme::on_pane(surface, 0.28, 0.34),
+                        f32::INFINITY,
+                    );
+                    if line.size().x <= room && room >= 48.0 {
+                        ui.add_space(1.0);
+                        ui.label(
+                            RichText::new(&beside)
+                                .font(theme::sans(11.0))
+                                .color(theme::on_pane(surface, 0.28, 0.34)),
+                        );
+                    }
+                }
+                // The rest of the header belongs to the title: its menu opens anywhere on it.
+                let rest = ui.allocate_response(ui.available_size(), egui::Sense::click());
+                let bar = match said {
+                    Some(label) => label | rest,
+                    None => rest,
+                }
+                .on_hover_text(format!("Edit pane title: {title}"));
+                if bar.double_clicked() {
+                    terminal.naming = Some(title.clone());
+                }
+                bar.context_menu(|ui| pane_menu(ui, terminal, split, action));
+            });
+        });
+    });
+}
+
 fn drag_handle(ui: &mut Ui, terminal: &Terminal) {
     let (rect, handle) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::drag());
     let handle = handle.on_hover_text("Drag to move the pane");
