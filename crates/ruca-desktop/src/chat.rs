@@ -1398,8 +1398,16 @@ impl Chat {
                                         self.unfolded.insert(t.number);
                                     }
                                     if open {
-                                        for step in &t.steps {
-                                            step_line(ui, step);
+                                        for (index, step) in t.steps.iter().enumerate() {
+                                            ui.push_id((t.number, index), |ui| step_line(ui, step));
+                                        }
+                                        // The store keeps a turn's first steps only.
+                                        if t.steps.len() >= ruca_sessions::chat::steps::LIMIT {
+                                            ui.label(
+                                                RichText::new("Later steps are not shown.")
+                                                    .size(12.0)
+                                                    .color(p.muted_foreground),
+                                            );
                                         }
                                     }
                                 }
@@ -1802,6 +1810,58 @@ fn worked(ui: &mut egui::Ui, turn: &Turn, open: bool) -> egui::Response {
 /// One tool call: what was done, then to what, in code type.
 fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
     let p = theme::palette(ui.ctx());
+    // Orca's Context compacted: a notice across the transcript, not a step.
+    if step.action == "Context compacted" {
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("Context compacted")
+                    .size(12.0)
+                    .color(p.muted_foreground),
+            );
+        });
+        return;
+    }
+    // Orca's Thought: folded, opened to what was thought.
+    if let Some(detail) = &step.detail {
+        egui::CollapsingHeader::new(
+            RichText::new("Thought")
+                .size(14.0)
+                .color(p.muted_foreground),
+        )
+        .id_salt("thought")
+        .show(ui, |ui| {
+            ui.label(RichText::new(detail).size(13.0).color(p.muted_foreground));
+        });
+        return;
+    }
+    // Orca's Tasks card: the agent's list as this step left it.
+    if !step.todos.is_empty() {
+        egui::Frame::new()
+            .stroke((1.0, p.border))
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.label(RichText::new("Tasks").size(12.5).strong());
+                for todo in &step.todos {
+                    let (mark, word, ink) = match todo.status.as_str() {
+                        "completed" => ("✓", "Completed", p.muted_foreground),
+                        "in_progress" => ("›", "In progress", p.foreground),
+                        _ => ("○", "Pending", p.foreground),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(mark).color(ink)).on_hover_text(word);
+                        let text = RichText::new(&todo.text).size(13.0).color(ink);
+                        let text = if todo.status == "completed" {
+                            text.strikethrough()
+                        } else {
+                            text
+                        };
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                }
+            });
+        return;
+    }
     let icon = match step.action.as_str() {
         "Ran" => Icon::Terminal,
         "Searched" => Icon::Search,
@@ -1817,11 +1877,13 @@ fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
             icon,
             p.muted_foreground,
         );
-        ui.label(
-            RichText::new(&step.action)
-                .size(14.0)
-                .color(p.muted_foreground),
-        );
+        // A tool that failed reads in the error's color, with its exit code when it gave one.
+        let ink = if step.failed {
+            p.destructive
+        } else {
+            p.muted_foreground
+        };
+        ui.label(RichText::new(&step.action).size(14.0).color(ink));
         if !step.target.is_empty() {
             ui.add(
                 egui::Label::new(
@@ -1832,10 +1894,31 @@ fn step_line(ui: &mut egui::Ui, step: &ruca_sessions::chat::steps::Step) {
                 .truncate(),
             );
         }
+        if step.failed {
+            let said = step
+                .exit
+                .map_or_else(|| "Failed".to_owned(), |code| format!("exit {code}"));
+            ui.label(RichText::new(said).size(12.0).color(p.destructive));
+        }
     });
+    // What the tool gave back, folded under its line.
+    if let Some(output) = &step.output {
+        ui.indent("output", |ui| {
+            egui::CollapsingHeader::new(
+                RichText::new("Output").size(12.0).color(p.muted_foreground),
+            )
+            .id_salt("output")
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(output)
+                        .font(theme::mono(12.0))
+                        .color(p.muted_foreground),
+                );
+            });
+        });
+    }
 }
 
-/// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
 /// Takes a link of a reply that names a file of the workspace, for the editor, as Orca opens
 /// them; other links are left to the browser.
 pub(crate) fn take_file_link(ctx: &egui::Context, root: &Path) -> Option<PathBuf> {
@@ -1925,6 +2008,7 @@ fn clock(ms: u64) -> String {
     format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
 }
 
+/// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
 fn span(ms: u64) -> String {
     let seconds = ms / 1000;
     match seconds {
@@ -2072,6 +2156,61 @@ mod tests {
         assert_eq!(span(72_000), "1m 12s");
         assert_eq!(span(7_380_000), "2h 3m");
         assert_eq!(clock((13 * 60 + 5) * 60_000), "13:05");
+    }
+
+    #[test]
+    fn thoughts_task_lists_and_compaction_read_as_orca_shows_them() {
+        use egui_kittest::kittest::Queryable;
+        use ruca_sessions::chat::steps::{Step, Todo};
+        let steps = [
+            Step {
+                action: "Thought".into(),
+                detail: Some("Check the tests".into()),
+                ..Default::default()
+            },
+            Step {
+                action: "Updated todos".into(),
+                todos: vec![
+                    Todo {
+                        text: "Write the test".into(),
+                        status: "completed".into(),
+                    },
+                    Todo {
+                        text: "Fix the bug".into(),
+                        status: "in_progress".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+            Step {
+                action: "Context compacted".into(),
+                ..Default::default()
+            },
+            Step {
+                action: "Ran".into(),
+                target: "ls missing".into(),
+                output: Some("no such file".into()),
+                failed: true,
+                exit: Some(1),
+                ..Default::default()
+            },
+        ];
+        let mut harness = egui_kittest::Harness::new_ui(move |ui| {
+            for (index, step) in steps.iter().enumerate() {
+                ui.push_id(index, |ui| step_line(ui, step));
+            }
+        });
+        harness.run();
+        harness.get_by_label_contains("Thought");
+        harness.get_by_label("Tasks");
+        harness.get_by_label("Fix the bug");
+        harness.get_by_label("Context compacted");
+        // A tool that failed says so, with its output folded under it.
+        harness.get_by_label("exit 1");
+        harness.get_by_label("Output");
+        assert!(harness.query_by_label("no such file").is_none());
+        // A thought stays folded until opened.
+        assert!(harness.query_by_label("Check the tests").is_none());
     }
 
     #[test]
