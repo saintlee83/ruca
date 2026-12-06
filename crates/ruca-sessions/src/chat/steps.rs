@@ -6,13 +6,43 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// At most this many are kept per turn; later ones are dropped.
-pub(super) const LIMIT: usize = 200;
+pub const LIMIT: usize = 200;
 
-/// One tool call: what was done, such as `Read`, and to what, such as a file's name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One step: what was done, such as `Read`, and to what, such as a file's name. A step of
+/// Orca's reasoning keeps what was thought, and one that changed the agent's task list keeps
+/// the list as it then stood; turns kept before either read without them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub action: String,
     pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<Todo>,
+}
+
+/// One task of an agent's list, as Orca's Tasks card shows it: `pending`, `in_progress` or
+/// `completed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Todo {
+    pub text: String,
+    pub status: String,
+}
+
+/// The most of a reasoning step that is kept.
+const DETAIL_LIMIT: usize = 8 * 1024;
+
+/// A step of reasoning: Orca's Thought, with what was thought.
+fn thought(text: &str) -> Step {
+    let mut detail = text.trim().to_owned();
+    if let Some((end, _)) = detail.char_indices().nth(DETAIL_LIMIT) {
+        detail.truncate(end);
+        detail.push('…');
+    }
+    Step {
+        detail: Some(detail),
+        ..step("Thought", "")
+    }
 }
 
 /// The steps one provider event reports.
@@ -23,9 +53,22 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|block| block["type"] == "tool_use")
-            .map(|block| tool(block["name"].as_str().unwrap_or("Tool"), &block["input"]))
+            .filter_map(|block| match block["type"].as_str() {
+                Some("tool_use") => Some(tool(
+                    block["name"].as_str().unwrap_or("Tool"),
+                    &block["input"],
+                )),
+                Some("thinking") => block["thinking"]
+                    .as_str()
+                    .filter(|t| !t.trim().is_empty())
+                    .map(thought),
+                _ => None,
+            })
             .collect(),
+        // Orca's Context compacted: the agent folded what came before into a summary.
+        (Provider::Claude, "system") if event["subtype"] == "compact_boundary" => {
+            vec![step("Context compacted", "")]
+        }
         (Provider::Gemini, "tool_use") => vec![tool(
             event["tool_name"].as_str().unwrap_or("Tool"),
             &event["parameters"],
@@ -48,6 +91,32 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     })
                     .collect(),
                 "web_search" => vec![step("Searched", item["query"].as_str().unwrap_or(""))],
+                "reasoning" => item["text"]
+                    .as_str()
+                    .filter(|t| !t.trim().is_empty())
+                    .map(thought)
+                    .into_iter()
+                    .collect(),
+                "todo_list" => {
+                    let todos = item["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|task| Todo {
+                            text: task["text"].as_str().unwrap_or("").to_owned(),
+                            status: if task["completed"] == true {
+                                "completed"
+                            } else {
+                                "pending"
+                            }
+                            .to_owned(),
+                        })
+                        .collect();
+                    vec![Step {
+                        todos,
+                        ..step("Updated todos", "")
+                    }]
+                }
                 "mcp_tool_call" => vec![step("Called", item["tool"].as_str().unwrap_or(""))],
                 _ => vec![],
             }
@@ -68,7 +137,22 @@ fn tool(name: &str, input: &Value) -> Step {
         }
         "WebFetch" | "web_fetch" => "Fetched",
         "Task" => "Started agent",
-        "TodoWrite" => "Updated todos",
+        "TodoWrite" => {
+            // Claude's whole list, as Orca's Tasks card shows it.
+            let todos = input["todos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|task| Todo {
+                    text: task["content"].as_str().unwrap_or("").to_owned(),
+                    status: task["status"].as_str().unwrap_or("pending").to_owned(),
+                })
+                .collect();
+            return Step {
+                todos,
+                ..step("Updated todos", "")
+            };
+        }
         other => other,
     };
     let path = ["file_path", "absolute_path", "path", "notebook_path"]
@@ -94,6 +178,7 @@ fn step(action: &str, target: &str) -> Step {
     Step {
         action: action.to_owned(),
         target,
+        ..Step::default()
     }
 }
 
@@ -155,5 +240,56 @@ mod tests {
         assert!(of(Provider::Codex, &json!({"type": "assistant"})).is_empty());
         let long = "x".repeat(300);
         assert_eq!(step("Ran", &long).target.chars().count(), 201);
+    }
+
+    #[test]
+    fn reasoning_task_lists_and_compaction_are_kept_as_orca_shows_them() {
+        let claude = json!({"type": "assistant", "message": {"content": [
+            {"type": "thinking", "thinking": "Check the tests first.\nThen the build."},
+            {"type": "tool_use", "name": "TodoWrite", "input": {"todos": [
+                {"content": "Write the test", "status": "completed", "activeForm": "Writing"},
+                {"content": "Fix the bug", "status": "in_progress", "activeForm": "Fixing"}]}},
+        ]}});
+        let found = of(Provider::Claude, &claude);
+        assert_eq!(found[0].action, "Thought");
+        assert_eq!(
+            found[0].detail.as_deref(),
+            Some("Check the tests first.\nThen the build.")
+        );
+        assert_eq!(found[1].action, "Updated todos");
+        let statuses: Vec<_> = found[1]
+            .todos
+            .iter()
+            .map(|t| (t.text.as_str(), t.status.as_str()))
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                ("Write the test", "completed"),
+                ("Fix the bug", "in_progress")
+            ]
+        );
+        let compacted = of(
+            Provider::Claude,
+            &json!({"type": "system", "subtype": "compact_boundary"}),
+        );
+        assert_eq!(compacted[0].action, "Context compacted");
+        let codex_list = json!({"type": "item.completed", "item": {"type": "todo_list", "items": [
+            {"text": "Read", "completed": true}, {"text": "Edit", "completed": false}]}});
+        let todos = &of(Provider::Codex, &codex_list)[0].todos;
+        assert_eq!(
+            (todos[0].status.as_str(), todos[1].status.as_str()),
+            ("completed", "pending")
+        );
+        let codex_thought =
+            json!({"type": "item.completed", "item": {"type": "reasoning", "text": "**Plan**"}});
+        assert_eq!(
+            of(Provider::Codex, &codex_thought)[0].detail.as_deref(),
+            Some("**Plan**")
+        );
+        // A step kept before these fields reads as it was.
+        let old: Step =
+            serde_json::from_value(json!({"action": "Read", "target": "a.rs"})).unwrap();
+        assert_eq!((old.detail, old.todos.len()), (None, 0));
     }
 }

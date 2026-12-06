@@ -470,7 +470,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 - ✓ [M] Create a worktree on an existing branch — `main.rs`
 - ✓ [M] Delete a worktree with its descendants or detach them — `sidebar.rs prompt_dialog`
 - [M] Suggest and save a local setup script; add run policy to project settings — `sidebar.rs, settings.rs`
-- [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`
+- ✓ [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`
 - [M] Let project marks be letters, emoji, color or PNG, with a peek popover — `sidebar.rs monogram, settings.rs`
 - [M] Move shortcuts into a keybindings file with reload and diagnostics — `shortcuts.rs, state.rs, settings.rs`
 - [M] Add the sparse checkout root picker to the explorer — `explorer.rs`
@@ -479,11 +479,11 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 
 Turn details need ruca_sessions to keep more of each provider's stream — 작업 12개 (S 1 · M 8 · L 3)
 
-- [M] Keep and show reasoning — `chat.rs`
+- ◐ [M] Keep and show reasoning — `chat.rs` — (Thought를 접어서 보여 줌; 생각한 시간 없음)
 - [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line`
 - [M] Show per-edit diff cards and a changed-files rollup — `chat.rs, settings.rs`
-- [M] Show the agent todo list card — `chat.rs`
-- [S] Show Context compacted / cleared and truncation notices — `chat.rs`
+- ✓ [M] Show the agent todo list card — `chat.rs`
+- ◐ [S] Show Context compacted / cleared and truncation notices — `chat.rs` — (Context compacted와 생략된 단계 안내; Context cleared 없음)
 - [L] Show subagent rows and a subagent sheet — `chat.rs`
 - [M] Name chats and tabs with an agent, with Regenerate name — `chat.rs, workbench.rs`
 - [M] Show the context usage ring — `chat.rs`
