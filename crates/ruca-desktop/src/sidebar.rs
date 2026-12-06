@@ -1701,17 +1701,10 @@ impl Desktop {
         if updates::Updates::configured() && ui.button("Check for Updates").clicked() {
             self.updates.open(ui.ctx());
         }
-        if ui.button("Restart Ruca").clicked() {
-            // A new window first, then this one closes; sessions run on without either.
-            if let Ok(exe) = std::env::current_exe()
-                && !cfg!(test)
-            {
-                let started = std::process::Command::new(exe).spawn();
-                match started {
-                    Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                    Err(e) => self.error = Some(e.to_string()),
-                }
-            }
+        if ui.button("Restart Ruca").clicked()
+            && let Err(e) = crate::restart(ui.ctx())
+        {
+            self.error = Some(e.to_string());
         }
     }
 

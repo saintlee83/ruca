@@ -374,6 +374,17 @@ pub(crate) struct SetupChoice {
 
 /// The key the failed creation's Reopen draft is read back under.
 const REOPEN_DRAFT: &str = "reopen-workspace-draft";
+/// The key of Orca's Session restore failed toast's Restart now.
+const RESTORE_FAILED: &str = "session-restore-failed";
+
+/// Starts a new window and closes this one; sessions run on without either.
+fn restart(ctx: &egui::Context) -> io::Result<()> {
+    if !cfg!(test) {
+        std::process::Command::new(std::env::current_exe()?).spawn()?;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    Ok(())
+}
 
 /// Why a new project's name will not do, as Orca checks it: empty, a path rather than a
 /// folder name, or a folder already in the parent.
@@ -624,6 +635,10 @@ struct Desktop {
     revealed: Option<(PathBuf, usize)>,
     /// The window state as last read from or written to the profile.
     saved: state::Saved,
+    /// Orca's Session restore failed: the saved state could not be read, so nothing is written
+    /// over it until a restart; the notice is shown once.
+    save_locked: bool,
+    restore_notice: bool,
     saved_at: std::time::Instant,
     settings: state::Settings,
     /// The saved zoom still has to be applied: that takes a frame.
@@ -866,7 +881,7 @@ struct Desktop {
 
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
-        let saved = state::Saved::load(store.profile_dir());
+        let (saved, save_locked) = state::Saved::load(store.profile_dir());
         let browser_url = saved.browser_url.clone();
         // The review notes written before the window closed come back with it.
         let notes = saved
@@ -904,6 +919,8 @@ impl Desktop {
                 .then(onboarding::Onboarding::new),
             zoom_pending: true,
             saved,
+            save_locked,
+            restore_notice: save_locked,
             saved_at: std::time::Instant::now(),
             review: {
                 let mut review = review::Review::default();
@@ -1546,7 +1563,7 @@ impl Desktop {
     /// Writes the window state to the profile when it changed.
     fn save_state(&mut self, ctx: &egui::Context) {
         let now = self.snapshot(ctx);
-        if now != self.saved {
+        if now != self.saved && !self.save_locked {
             // Best effort: the window works the same without a remembered layout.
             let _ = now.store(self.store.profile_dir());
             self.saved = now;
@@ -2968,6 +2985,21 @@ impl Desktop {
         self.nested_import_dialog(ctx);
         self.agent_launch_dialog(ctx);
         self.open_failed_dialog(ctx);
+        if std::mem::take(&mut self.restore_notice) {
+            crate::toast::action(
+                ctx,
+                "Session restore failed",
+                "Changes won't be saved until restart. Your previous tabs are safe on disk.",
+                "Restart now",
+                RESTORE_FAILED,
+                f64::INFINITY,
+            );
+        }
+        if crate::toast::acted(ctx, RESTORE_FAILED)
+            && let Err(e) = restart(ctx)
+        {
+            self.error = Some(e.to_string());
+        }
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         toast::show(ctx, &mut self.error, quiet);
@@ -6720,6 +6752,27 @@ mod tests {
             matches!(reopened.front_tab(), Some(Tab::File(path)) if path.as_os_str() == "notes")
         );
         assert_eq!(reopened.explorer.as_ref().unwrap().documents.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unreadable_saved_state_is_kept_and_said_so() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = root.path().join("state");
+        std::fs::create_dir_all(&state)?;
+        std::fs::write(state.join("desktop.json"), "{ not json")?;
+        let mut harness = window(root.path())?;
+        harness.get_by_label("Session restore failed");
+        harness.get_by_label("Restart now");
+        // Nothing is written over it, however the window changes.
+        harness.get_by_label("Toggle right sidebar").click();
+        harness.run_steps(2);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().save_state(&ctx);
+        assert_eq!(
+            std::fs::read_to_string(state.join("desktop.json"))?,
+            "{ not json"
+        );
         Ok(())
     }
 
