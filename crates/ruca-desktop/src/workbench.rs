@@ -289,21 +289,6 @@ enum TabEvent {
     Close,
 }
 
-/// Orca's E′ amber, for a tab with something waiting to be seen.
-const AMBER: Color32 = Color32::from_rgb(0xf5, 0x9e, 0x0b);
-
-/// Orca's working glyph: an open ring that turns.
-fn spinner(painter: &egui::Painter, center: egui::Pos2, color: Color32, time: f64) {
-    let start = (time * std::f64::consts::TAU) as f32;
-    let points = (0..=18)
-        .map(|i| {
-            let angle = start + i as f32 / 18.0 * 1.5 * std::f32::consts::PI;
-            center + 3.0 * vec2(angle.cos(), angle.sin())
-        })
-        .collect();
-    painter.add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, color)));
-}
-
 /// One of Orca's E′ pill tabs: 26 points tall in the 36-point strip, as wide as its title
 /// between 88 and 220, filled only while selected or under the pointer.
 fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
@@ -373,7 +358,7 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
             painter.rect_filled(pill, radius, p.pill_hover());
         }
         if waiting {
-            painter.rect_filled(pill, radius, AMBER.gamma_multiply(0.1));
+            painter.rect_filled(pill, radius, icons::AMBER.gamma_multiply(0.1));
         }
         // Progress a program reports runs along the pill's foot: red while it fails, amber
         // while paused, a full faint bar when it gives no percent.
@@ -401,11 +386,11 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         let mut x = pill.left() + 8.0;
         let glyph = |x: f32| Rect::from_min_size(pos2(x, pill.center().y - 6.0), vec2(12.0, 12.0));
         if waiting {
-            icons::paint(painter, glyph(x), Icon::Bell, AMBER);
+            icons::paint(painter, glyph(x), Icon::Bell, icons::AMBER);
             x += 16.0;
         } else if tab.working {
             let time = ui.input(|i| i.time);
-            spinner(painter, glyph(x).center(), p.muted_foreground, time);
+            icons::spinner(painter, glyph(x).center(), p.muted_foreground, time);
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
             x += 16.0;
