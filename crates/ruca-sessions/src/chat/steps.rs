@@ -74,6 +74,19 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<(String, Option<
         .collect()
 }
 
+/// Adds the steps found, a step with the id of one already kept taking its place.
+pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) {
+    for step in found {
+        match steps
+            .iter_mut()
+            .find(|kept| kept.id.is_some() && kept.id == step.id)
+        {
+            Some(kept) => *kept = step,
+            None => steps.push(step),
+        }
+    }
+}
+
 /// Puts each result on the step of the call it answers.
 pub(super) fn answer(steps: &mut [Step], results: Vec<(String, Option<String>, bool)>) -> bool {
     let mut changed = false;
@@ -141,6 +154,32 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
             event["tool_name"].as_str().unwrap_or("Tool"),
             &event["parameters"],
         )],
+        // Codex's task list arrives when it starts and with each update, not only at the end:
+        // each comes as the same item, so its step is replaced, not repeated.
+        (Provider::Codex, "item.started" | "item.updated" | "item.completed")
+            if event["item"]["type"] == "todo_list" =>
+        {
+            let item = &event["item"];
+            let todos = item["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|task| Todo {
+                    text: task["text"].as_str().unwrap_or("").to_owned(),
+                    status: if task["completed"] == true {
+                        "completed"
+                    } else {
+                        "pending"
+                    }
+                    .to_owned(),
+                })
+                .collect();
+            vec![Step {
+                todos,
+                id: item["id"].as_str().map(str::to_owned),
+                ..step("Updated todos", "")
+            }]
+        }
         (Provider::Codex, "item.completed") => {
             let item = &event["item"];
             match item["type"].as_str().unwrap_or("") {
@@ -173,26 +212,6 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                     .map(thought)
                     .into_iter()
                     .collect(),
-                "todo_list" => {
-                    let todos = item["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|task| Todo {
-                            text: task["text"].as_str().unwrap_or("").to_owned(),
-                            status: if task["completed"] == true {
-                                "completed"
-                            } else {
-                                "pending"
-                            }
-                            .to_owned(),
-                        })
-                        .collect();
-                    vec![Step {
-                        todos,
-                        ..step("Updated todos", "")
-                    }]
-                }
                 "mcp_tool_call" => vec![step("Called", item["tool"].as_str().unwrap_or(""))],
                 _ => vec![],
             }
@@ -356,6 +375,19 @@ mod tests {
         assert_eq!(
             (todos[0].status.as_str(), todos[1].status.as_str()),
             ("completed", "pending")
+        );
+        // Codex's list as it starts and as it is updated: one card, the latest.
+        let list = |event: &str, done: bool| {
+            json!({"type": event, "item": {"id": "plan", "type": "todo_list",
+            "items": [{"text": "Read", "completed": done}]}})
+        };
+        let mut kept = vec![];
+        merge(&mut kept, of(Provider::Codex, &list("item.started", false)));
+        assert_eq!(kept[0].todos[0].status, "pending");
+        merge(&mut kept, of(Provider::Codex, &list("item.updated", true)));
+        assert_eq!(
+            (kept.len(), kept[0].todos[0].status.as_str()),
+            (1, "completed")
         );
         let codex_thought =
             json!({"type": "item.completed", "item": {"type": "reasoning", "text": "**Plan**"}});
