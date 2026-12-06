@@ -13,6 +13,15 @@ pub fn surface(fill: Color32) -> Frame {
     Frame::new().fill(fill)
 }
 
+/// Orca's E′ pane card: a rounded surface on the shell frame, with a hairline edge that is
+/// transparent where the card stands alone.
+pub fn card(fill: Color32, edge: Color32) -> Frame {
+    Frame::new()
+        .fill(fill)
+        .stroke((1.0, edge))
+        .corner_radius(theme::CARD_RADIUS)
+}
+
 pub fn hairline_below(ui: &Ui, rect: Rect) {
     let p = theme::palette(ui.ctx());
     ui.painter()

@@ -632,14 +632,14 @@ Last task sources; clients exist, connection by environment-variable accounts un
 계획을 만든 뒤 Orca에 들어온 기능 커밋 178개 중 Ruca가 다루는 영역의 것입니다. 모바일, 데몬·orcad, WSL, 계정·사용량, 페어링·릴레이, 오케스트레이션, MCP 쪽 커밋은 보류한 영역이라 넣지 않았습니다. E′ 재디자인은 이미 완료로 표시한 5–7단계의 모양을 바꾸므로 먼저 합니다.
 
 E′ 탭과 분할 창 재디자인 (Orca #57460)
-- [M] E′ tokens and a flat app canvas: group card, pill tab and pane card tokens, one layer of lines — `theme.rs`
-- [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs`
-- [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs`
-- [M] Every split pane as a rounded pane card with 4px gaps, a borderless single pane, and a focus outline on every side — `split.rs`
+- ✓ [M] E′ tokens and a flat app canvas: group card, pill tab and pane card tokens, one layer of lines — `theme.rs`
+- ◐ [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs` — (알약 탭·구분선·포커스 없는 그룹; 좁을 때 압축과 선택 탭 고정은 없음)
+- ◐ [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs` — (카드와 6px 간격; Ruca는 첫 그룹 탭 줄이 창 위쪽 전체에 걸침)
+- ◐ [M] Every split pane as a rounded pane card with 4px gaps, a borderless single pane, and a focus outline on every side — `split.rs` — (카드·6px 간격·활성 테두리; 포커스 반짝임 없음)
 - [M] A quiet 24px pane header with status, agent icon and a derived title in every split pane; plain shells named after their folder; a narrow pane drops its sub-label whole — `split.rs, terminal.rs`
-- [S] Status bar painted on the app canvas with no top line — `status_bar.rs`
-- [S] Right sidebar closed into a card that follows the pane cards, the selected activity tab as a pill, a faint light-only edge next to a lone pane — `right_sidebar.rs`
-- [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs`
+- ✓ [S] Status bar painted on the app canvas with no top line — `status_bar.rs`
+- ◐ [S] Right sidebar closed into a card that follows the pane cards, the selected activity tab as a pill, a faint light-only edge next to a lone pane — `right_sidebar.rs` — (Orca HEAD처럼 카드 없이 프레임 위, 선택 탭 알약; 밝은 테마 가장자리 없음)
+- ◐ [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs` — (에디터 여백만)
 - [S] Drag-handle design D on tab-group and right panel dividers — `workbench.rs, right_sidebar.rs`
 
 다른 화면 변경

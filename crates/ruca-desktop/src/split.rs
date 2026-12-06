@@ -221,8 +221,14 @@ impl Split<Terminal> {
         panes.swap_remove(index)
     }
 
-    /// Shows the panes. `commands` are the quick commands every pane offers.
-    pub fn show(&mut self, ui: &mut Ui, commands: &[QuickCommand]) -> Option<(Uuid, Action)> {
+    /// Shows the panes. `commands` are the quick commands every pane offers; `groups` says the
+    /// workbench holds more than one group, so even a lone pane shows its card's edge.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        commands: &[QuickCommand],
+        groups: bool,
+    ) -> Option<(Uuid, Action)> {
         let split = matches!(self, Self::Branch { .. });
         if !split {
             // The last pane left has nothing to stand in front of.
@@ -232,8 +238,9 @@ impl Split<Terminal> {
         }
         // `terminal.expandPane`: one pane takes the tab, the others wait behind it.
         let action = match self.leaves_mut().into_iter().find(|t| t.expanded) {
-            Some(terminal) => pane(ui, terminal, commands, split),
-            None => self.panes(ui, commands, split),
+            // A pane taking the whole tab fills it with no edge.
+            Some(terminal) => pane(ui, terminal, commands, split, false),
+            None => self.panes(ui, commands, split, split || groups),
         };
         match action {
             Some((_, Action::Equalize)) => {
@@ -272,43 +279,51 @@ impl Split<Terminal> {
         ui: &mut Ui,
         commands: &[QuickCommand],
         split: bool,
+        edged: bool,
     ) -> Option<(Uuid, Action)> {
         match self {
-            Self::Leaf(terminal) => pane(ui, terminal, commands, split),
+            Self::Leaf(terminal) => pane(ui, terminal, commands, split, edged),
             Self::Branch {
                 down,
                 first,
                 second,
             } => {
                 let id = Self::divider(second);
-                // Orca's Divider thickness, the line the panels draw between the panes.
-                let divider = theme::terminal_prefs(ui.ctx()).divider;
-                ui.visuals_mut().widgets.noninteractive.bg_stroke.width = divider;
                 // The first side's share of the row or the column, by the panes in it.
                 let (before, after) = (first.span(*down), second.span(*down));
                 let share = before as f32 / (before + after) as f32;
+                // Orca's E′: the frame shows through a gap between the cards, with no line.
+                let gap = theme::GUTTER as i8;
                 let a = if *down {
                     let space = ui.available_height();
                     egui::TopBottomPanel::top(id)
-                        .frame(Frame::NONE)
+                        .frame(Frame::NONE.inner_margin(egui::Margin {
+                            bottom: gap,
+                            ..Default::default()
+                        }))
+                        .show_separator_line(false)
                         .resizable(true)
                         .default_height(space * share)
                         .height_range(60.0..=(space - 60.0).max(60.0))
-                        .show_inside(ui, |ui| first.panes(ui, commands, split))
+                        .show_inside(ui, |ui| first.panes(ui, commands, split, edged))
                         .inner
                 } else {
                     let space = ui.available_width();
                     egui::SidePanel::left(id)
-                        .frame(Frame::NONE)
+                        .frame(Frame::NONE.inner_margin(egui::Margin {
+                            right: gap,
+                            ..Default::default()
+                        }))
+                        .show_separator_line(false)
                         .resizable(true)
                         .default_width(space * share)
                         .width_range(120.0..=(space - 120.0).max(120.0))
-                        .show_inside(ui, |ui| first.panes(ui, commands, split))
+                        .show_inside(ui, |ui| first.panes(ui, commands, split, edged))
                         .inner
                 };
                 let b = egui::CentralPanel::default()
                     .frame(Frame::NONE)
-                    .show_inside(ui, |ui| second.panes(ui, commands, split))
+                    .show_inside(ui, |ui| second.panes(ui, commands, split, edged))
                     .inner;
                 a.or(b)
             }
@@ -316,8 +331,33 @@ impl Split<Terminal> {
     }
 }
 
-/// One pane: its bar and its terminal. `split` tells whether the tab holds other panes.
+/// One pane as Orca's E′ card: rounded, on the terminal's own background, its edge
+/// stronger while it has the keyboard, and none at all when `edged` is false.
 fn pane(
+    ui: &mut Ui,
+    terminal: &mut Terminal,
+    commands: &[QuickCommand],
+    split: bool,
+    edged: bool,
+) -> Option<(Uuid, Action)> {
+    let surface = crate::terminal::background(ui.ctx());
+    let edge = if edged {
+        theme::pane_border(surface, terminal.focused)
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    // With the terminal's own 4 points, Orca's 10 by 6 around the text.
+    controls::card(surface, edge)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            pane_body(ui, terminal, commands, split)
+        })
+        .inner
+}
+
+/// One pane's bar and its terminal. `split` tells whether the tab holds other panes.
+fn pane_body(
     ui: &mut Ui,
     terminal: &mut Terminal,
     commands: &[QuickCommand],

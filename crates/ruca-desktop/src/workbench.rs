@@ -158,7 +158,7 @@ fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
             continue;
         }
         let at = Rect::from_center_size(pos2(x, view.center().y), vec2(22.0, 22.0));
-        ui.painter().rect_filled(at, 4, p.tab_inactive);
+        ui.painter().rect_filled(at, 4, p.frame());
         let button = ui.put(at, |ui: &mut Ui| {
             controls::small_icon_button(ui, icon, label)
         });
@@ -251,13 +251,9 @@ struct TabButton<'a> {
     icon: Icon,
     /// The agent a terminal tab runs, drawn by its mark in place of the icon.
     agent: Option<&'static str>,
-    /// Terminal tabs are as wide as Orca's; the others fit their title.
-    terminal: bool,
-    /// The active tab is underlined: the strip holds more than one.
-    indicator: bool,
     /// Pinned with Orca's Pin Tab: a pin stands where the close button shows on hover.
     pinned: bool,
-    /// Orca's Tab Color, a line along the tab's top.
+    /// Orca's Tab Color, a dot after the title.
     color: Option<Color32>,
     /// Orca's preview tab, in italics until it is kept.
     preview: bool,
@@ -271,6 +267,8 @@ struct TabButton<'a> {
     /// The hover card's program row: a terminal's command, or a file's path.
     program: Option<String>,
     active: bool,
+    /// The selected tab of a group that does not have the keyboard: a softer pill.
+    unfocused: bool,
     /// What the close button does, for its tooltip. The tools of a workspace have none and stay.
     close: Option<&'a str>,
     dirty: bool,
@@ -291,22 +289,39 @@ enum TabEvent {
     Close,
 }
 
+/// Orca's E′ amber, for a tab with something waiting to be seen.
+const AMBER: Color32 = Color32::from_rgb(0xf5, 0x9e, 0x0b);
+
+/// Orca's working glyph: an open ring that turns.
+fn spinner(painter: &egui::Painter, center: egui::Pos2, color: Color32, time: f64) {
+    let start = (time * std::f64::consts::TAU) as f32;
+    let points = (0..=18)
+        .map(|i| {
+            let angle = start + i as f32 / 18.0 * 1.5 * std::f32::consts::PI;
+            center + 3.0 * vec2(angle.cos(), angle.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, egui::Stroke::new(2.0_f32, color)));
+}
+
+/// One of Orca's E′ pill tabs: 26 points tall in the 36-point strip, as wide as its title
+/// between 88 and 220, filled only while selected or under the pointer.
 fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
     let p = theme::palette(ui.ctx());
-    // Orca's widths: terminal tabs 300 points, others their title, never under 144 or over 300.
-    let chrome = 33.0 + if tab.close.is_some() { 28.0 } else { 14.0 };
-    let width = if tab.terminal {
-        300.0
-    } else {
-        let wanted = controls::truncated(
-            ui,
-            tab.title,
-            theme::sans(12.0),
-            Color32::PLACEHOLDER,
-            f32::INFINITY,
-        );
-        (wanted.size().x + chrome).clamp(144.0, 300.0)
-    };
+    // Something to say before the tab's own icon: a bell for what waits, a ring for work.
+    let waiting = tab.rung || tab.unseen;
+    let lead = waiting || tab.working;
+    // 8 in, the icon and 4, the title, 4, then the color dot and the close button, 8 out.
+    let before = 24.0 + if lead { 16.0 } else { 0.0 };
+    let after = 4.0 + if tab.color.is_some() { 14.0 } else { 0.0 } + 24.0;
+    let wanted = controls::truncated(
+        ui,
+        tab.title,
+        theme::sans(12.0),
+        Color32::PLACEHOLDER,
+        f32::INFINITY,
+    );
+    let width = (wanted.size().x + before + after).clamp(88.0, 220.0);
     // Placeholder ink: the state color is chosen after the hit test.
     let mut job = egui::text::LayoutJob::single_section(
         tab.title.to_owned(),
@@ -323,7 +338,7 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         },
     );
     job.wrap = egui::text::TextWrapping {
-        max_width: (width - chrome).max(0.0),
+        max_width: (width - before - after).max(0.0),
         max_rows: 1,
         break_anywhere: true,
         overflow_character: Some('…'),
@@ -335,8 +350,9 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, tab.active, tab.title)
     });
+    let pill = Rect::from_center_size(rect.center(), vec2(width, theme::PILL_HEIGHT));
     let close_rect =
-        Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(18.0, 18.0));
+        Rect::from_center_size(pos2(pill.right() - 16.0, pill.center().y), vec2(16.0, 16.0));
     // Added after the tab so it sits on top and takes its own clicks.
     let close = tab.close.map(|hint| {
         ui.interact(close_rect, response.id.with("close"), Sense::click())
@@ -345,20 +361,21 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
     let over_tab = response.contains_pointer() || close.as_ref().is_some_and(|c| c.hovered());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        let fill = if tab.active {
-            p.tab_active
+        let radius = theme::CARD_RADIUS;
+        if tab.active {
+            let fill = if tab.unfocused {
+                p.pill_unfocused()
+            } else {
+                p.tab_active
+            };
+            painter.rect_filled(pill, radius, fill);
         } else if over_tab {
-            p.hover(p.tab_inactive)
-        } else {
-            p.tab_inactive
-        };
-        painter.rect_filled(rect, 0, fill);
-        painter.vline(rect.right() - 0.5, rect.y_range(), p.hairline());
-        if let Some(color) = tab.color {
-            let line = Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + 2.0));
-            painter.rect_filled(line, 0, color);
+            painter.rect_filled(pill, radius, p.pill_hover());
         }
-        // Progress a program reports runs along the tab's bottom: red while it fails, amber
+        if waiting {
+            painter.rect_filled(pill, radius, AMBER.gamma_multiply(0.1));
+        }
+        // Progress a program reports runs along the pill's foot: red while it fails, amber
         // while paused, a full faint bar when it gives no percent.
         if let Some((state, percent)) = tab.progress {
             let (color, share) = match state {
@@ -367,60 +384,51 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
                 4 => (p.status_warning, f32::from(percent) / 100.0),
                 _ => (p.primary, f32::from(percent) / 100.0),
             };
-            let width = rect.width() * share;
-            let bar = Rect::from_min_size(pos2(rect.left(), rect.bottom() - 2.0), vec2(width, 2.0));
-            painter.rect_filled(bar, 0, color);
+            let track = pill.shrink2(vec2(radius as f32, 0.0));
+            let bar = Rect::from_min_size(
+                pos2(track.left(), track.bottom() - 2.0),
+                vec2(track.width() * share, 2.0),
+            );
+            painter.rect_filled(bar, 1, color);
         }
-        // Orca hides the bar when the strip holds a single tab.
-        if tab.active && tab.indicator {
-            let bar =
-                Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom());
-            painter.rect_filled(bar, 0, p.foreground);
-        }
-        let ink = if tab.active || over_tab {
+        let ink = if tab.active && tab.unfocused {
+            p.foreground.gamma_multiply(0.82)
+        } else if tab.active || over_tab {
             p.foreground
         } else {
             p.muted_foreground
         };
-        let glyph =
-            Rect::from_center_size(pos2(rect.left() + 19.0, rect.center().y), vec2(14.0, 14.0));
-        let glyph_ink = if tab.active {
+        let mut x = pill.left() + 8.0;
+        let glyph = |x: f32| Rect::from_min_size(pos2(x, pill.center().y - 6.0), vec2(12.0, 12.0));
+        if waiting {
+            icons::paint(painter, glyph(x), Icon::Bell, AMBER);
+            x += 16.0;
+        } else if tab.working {
+            let time = ui.input(|i| i.time);
+            spinner(painter, glyph(x).center(), p.muted_foreground, time);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+            x += 16.0;
+        }
+        let icon_ink = if tab.active {
             p.foreground
         } else {
             p.muted_foreground
         };
         match tab.agent {
-            Some(agent) => icons::paint_agent(painter, glyph, agent, glyph_ink),
-            None => icons::paint(painter, glyph, tab.icon, glyph_ink),
+            Some(agent) => icons::paint_agent(painter, glyph(x), agent, icon_ink),
+            None => icons::paint(painter, glyph(x), tab.icon, icon_ink),
         }
-        // A mark on the icon's corner: a bell outranks unseen output, which outranks work
-        // still going on.
-        let mark = match (tab.unseen, tab.working) {
-            (true, _) => Some(p.unread),
-            (_, true) => Some(p.status_warning),
-            _ => None,
-        };
-        if tab.rung {
-            let corner = Rect::from_center_size(
-                pos2(rect.left() + 27.0, rect.center().y - 6.0),
-                vec2(10.0, 10.0),
-            );
-            painter.circle_filled(corner.center(), 6.0, fill);
-            icons::paint(painter, corner, Icon::Bell, p.status_warning);
-        } else if let Some(color) = mark {
-            let center = pos2(rect.left() + 26.0, rect.center().y - 6.0);
-            painter.circle_filled(center, 4.5, fill);
-            painter.circle_filled(center, 3.0, color);
-        }
+        x += 16.0;
         let size = title.size();
-        painter.galley(
-            pos2(rect.left() + 33.0, rect.center().y - size.y / 2.0),
-            title,
-            ink,
-        );
+        painter.galley(pos2(x, pill.center().y - size.y / 2.0), title, ink);
+        if let Some(color) = tab.color {
+            let dot = pos2(x + size.x + 8.0, pill.center().y);
+            painter.circle_filled(dot, 4.0, color);
+        }
         if let Some(close) = &close {
             if close.hovered() {
-                painter.rect_filled(close_rect, 4, p.wash(0.12));
+                painter.rect_filled(close_rect, theme::RADIUS, p.secondary);
             }
             // An unsaved tab shows its dot until the pointer reaches for the close button.
             if tab.dirty && !close.hovered() {
@@ -1272,16 +1280,14 @@ impl Desktop {
                 });
             return;
         }
+        // Orca's E′: the strip and the work area sit on the shell frame; the tabs are cards on it.
         egui::TopBottomPanel::top("tab-strip")
-            .frame(controls::surface(p.card))
+            .frame(controls::surface(p.frame()))
+            .show_separator_line(false)
             .exact_height(HEADER_HEIGHT)
             .show(ctx, |ui| self.tab_strip(ui));
-        let fill = match self.front_tab() {
-            Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
-            _ => p.background,
-        };
         egui::CentralPanel::default()
-            .frame(controls::surface(fill))
+            .frame(controls::surface(p.frame()))
             .show(ctx, |ui| {
                 self.guarded(ui, "workbench", |app, ui| app.contents(ui))
             });
@@ -1527,10 +1533,6 @@ impl Desktop {
                         self.sidebar_open = true;
                     }
                     ui.add_space(8.0);
-                    let p = theme::palette(ui.ctx());
-                    let edge = ui.cursor().min.x - 0.5;
-                    ui.painter()
-                        .vline(edge, ui.max_rect().y_range(), p.hairline());
                 }
                 if self.workspace.is_none() {
                     return;
@@ -1583,6 +1585,8 @@ impl Desktop {
         let mut spare: Option<Box<dyn Fn(usize) -> bool>> = None;
         let mut pin: Option<(usize, bool)> = None;
         let mut rects = Vec::with_capacity(count);
+        // Selected or under the pointer: no divider stands beside such a tab.
+        let mut lit = Vec::with_capacity(count);
         let mut dragged = None;
         let mut dropped = false;
         // A tab to show beside the front one, or `None` to stop showing one there.
@@ -1651,8 +1655,6 @@ impl Desktop {
                 &TabButton {
                     icon,
                     agent,
-                    terminal: matches!(tab, Tab::Terminal(_)),
-                    indicator: tabs.list.len() > 1,
                     pinned: i < tabs.pinned,
                     color: tabs.colors.get(&tab.key()).and_then(|hex| parse_hex(hex)),
                     preview: file.is_some() && tabs.preview.as_ref() == file,
@@ -1681,6 +1683,8 @@ impl Desktop {
                         Some((first, other)) => i == first || i == other,
                         None => i == tabs.front || tabs.beside() == Some(i),
                     },
+                    // The other group's selected tab, while the keyboard is in this one.
+                    unfocused: fronts.is_some() && tabs.in_group(tabs.front) != second,
                     close: Some(close_hint),
                     dirty: file.is_some_and(|path| {
                         self.explorer.as_ref().is_some_and(|e| {
@@ -1704,6 +1708,14 @@ impl Desktop {
                 }
             }
             rects.push(response.rect);
+            lit.push(
+                response.contains_pointer()
+                    || match fronts {
+                        Some((first, other)) => i == first || i == other,
+                        None => i == tabs.front || tabs.beside() == Some(i),
+                    },
+            );
+            ui.add_space(theme::PILL_GAP);
             if response.dragged() || response.drag_stopped() {
                 dragged = Some(i);
                 dropped = response.drag_stopped();
@@ -1905,6 +1917,18 @@ impl Desktop {
                 });
             });
         }
+        // Orca's E′ dividers: a short line in the gap between two tabs neither of which is lit.
+        for (at, pair) in rects.windows(2).enumerate() {
+            if !lit[at] && !lit[at + 1] {
+                let x = (pair[0].right() + pair[1].left()) / 2.0;
+                let y = pair[0].y_range();
+                ui.painter().vline(
+                    x,
+                    (y.min + 11.0)..=(y.max - 11.0),
+                    egui::Stroke::new(1.0_f32, p.border),
+                );
+            }
+        }
         // A dragged tab lands where the pointer is; a line shows the place while it moves.
         // Places in this strip, then the tabs at them.
         let target = dragged.and_then(|from| {
@@ -1924,13 +1948,18 @@ impl Desktop {
         if let Some((from_at, to_at)) = target
             && !dropped
         {
+            // In the middle of the gap, as Orca's blue marker.
             let x = if to_at < from_at {
-                rects[to_at].left()
+                rects[to_at].left() - theme::PILL_GAP / 2.0
             } else {
-                rects[to_at].right()
+                rects[to_at].right() + theme::PILL_GAP / 2.0
             };
-            ui.painter()
-                .vline(x, rects[to_at].y_range(), (2.0, p.foreground));
+            let y = rects[to_at].y_range();
+            ui.painter().vline(
+                x,
+                (y.min + 5.0)..=(y.max - 5.0),
+                (2.0, Color32::from_rgb(0x3b, 0x82, 0xf6)),
+            );
         }
         let target = target.map(|(from_at, to_at)| (visible[from_at], visible[to_at]));
 
@@ -2072,29 +2101,23 @@ impl Desktop {
         }
         let (front, beside) = shown.map_or((0, None), |tabs| (tabs.front, tabs.beside()));
         let Some(beside) = beside else {
-            self.tab_contents(ui, path, front);
+            self.tab_contents(ui, path, front, false, false);
             return;
         };
         // The front tab keeps the left; the tab shown beside it takes the right.
         let space = ui.available_width();
-        let p = theme::palette(ui.ctx());
-        let tab = self
-            .benches
-            .get(&path)
-            .and_then(|tabs| tabs.list.get(beside));
-        let fill = match tab {
-            Some(Tab::File(_) | Tab::Changes) => p.editor_surface,
-            _ => p.background,
-        };
         egui::SidePanel::right("tab-beside")
-            .frame(egui::Frame::NONE.fill(fill))
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
             .resizable(true)
             .default_width(space / 2.0)
             .width_range(200.0..=(space - 200.0).max(200.0))
-            .show_inside(ui, |ui| self.tab_contents(ui, path.clone(), beside));
+            .show_inside(ui, |ui| {
+                self.tab_contents(ui, path.clone(), beside, true, false)
+            });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show_inside(ui, |ui| self.tab_contents(ui, path, front));
+            .show_inside(ui, |ui| self.tab_contents(ui, path, front, true, false));
     }
 
     /// Orca's drop on the work area's edges: a tab dragged from the strip toward a side shows
@@ -2279,7 +2302,8 @@ impl Desktop {
         let mut second_half = |ui: &mut Ui| {
             let rect = ui.max_rect();
             egui::TopBottomPanel::top("tab-group-strip")
-                .frame(controls::surface(p.tab_inactive))
+                .frame(controls::surface(p.frame()))
+                .show_separator_line(false)
                 .exact_height(HEADER_HEIGHT)
                 .show_inside(ui, |ui| {
                     egui::ScrollArea::horizontal()
@@ -2296,7 +2320,9 @@ impl Desktop {
                 });
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show_inside(ui, |ui| self.tab_contents(ui, path.clone(), second));
+                .show_inside(ui, |ui| {
+                    self.tab_contents(ui, path.clone(), second, true, down && before)
+                });
             rect
         };
         let other = if down {
@@ -2308,6 +2334,7 @@ impl Desktop {
             };
             panel
                 .frame(egui::Frame::NONE)
+                .show_separator_line(false)
                 .resizable(true)
                 .default_height(space / 2.0)
                 .height_range(120.0..=(space - 120.0).max(120.0))
@@ -2322,6 +2349,7 @@ impl Desktop {
             };
             panel
                 .frame(egui::Frame::NONE)
+                .show_separator_line(false)
                 .resizable(true)
                 .default_width(space / 2.0)
                 .width_range(200.0..=(space - 200.0).max(200.0))
@@ -2332,7 +2360,7 @@ impl Desktop {
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
                 let rect = ui.max_rect();
-                self.tab_contents(ui, path.clone(), first);
+                self.tab_contents(ui, path.clone(), first, true, down && !before);
                 rect
             })
             .inner;
@@ -2354,8 +2382,63 @@ impl Desktop {
         }
     }
 
-    /// Draws the tab at `index` of the workspace's strip.
-    fn tab_contents(&mut self, ui: &mut Ui, path: PathBuf, index: usize) {
+    /// Draws the tab at `index` of the workspace's strip as Orca's E′ lays it on the frame: a
+    /// terminal tab's panes are cards of their own, any other tab is one card. `groups` says
+    /// the work area holds more than one, so the card shows its edge; `above` that another
+    /// lies below it, past a gap. The frame shows at the window's right edge too.
+    fn tab_contents(
+        &mut self,
+        ui: &mut Ui,
+        path: PathBuf,
+        index: usize,
+        groups: bool,
+        above: bool,
+    ) {
+        let p = theme::palette(ui.ctx());
+        let gap = egui::Margin {
+            right: theme::GUTTER as i8,
+            bottom: if above { theme::GUTTER as i8 } else { 0 },
+            ..Default::default()
+        };
+        let tab = self
+            .benches
+            .get(&path)
+            .and_then(|tabs| tabs.list.get(index));
+        let (fill, inset) = match tab {
+            Some(Tab::Terminal(_)) => {
+                egui::Frame::NONE
+                    .outer_margin(gap)
+                    .show(ui, |ui| self.tab_body(ui, path, index, groups));
+                return;
+            }
+            // Orca's editor card: room above the text, and below for the scrollbars to clear
+            // the rounded corners.
+            Some(Tab::File(_)) => (
+                p.editor_surface,
+                egui::Margin {
+                    top: 6,
+                    bottom: 8,
+                    ..Default::default()
+                },
+            ),
+            Some(Tab::Changes) => (p.editor_surface, egui::Margin::ZERO),
+            _ => (p.background, egui::Margin::ZERO),
+        };
+        let edge = if groups {
+            theme::pane_border(fill, false)
+        } else {
+            Color32::TRANSPARENT
+        };
+        controls::card(fill, edge)
+            .inner_margin(inset)
+            .outer_margin(gap)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                self.tab_body(ui, path, index, groups);
+            });
+    }
+
+    fn tab_body(&mut self, ui: &mut Ui, path: PathBuf, index: usize, groups: bool) {
         // The sessions review notes can go to, read before the tab is borrowed.
         let running: Vec<(Uuid, String)> = self
             .benches
@@ -2385,7 +2468,7 @@ impl Desktop {
             Some(Tab::File(file)) if Some(&*file) != active.as_ref() => {
                 controls::empty_state(ui, "The other file in view is the one being edited.");
             }
-            Some(Tab::Terminal(split)) => match split.show(ui, &quick) {
+            Some(Tab::Terminal(split)) => match split.show(ui, &quick, groups) {
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }

@@ -82,12 +82,14 @@ impl Desktop {
         };
         let at = line.as_ref().map(|(.., line)| *line);
         self.blame.follow(ctx, line.filter(|_| self.is_git()));
+        // Orca's E′: on the shell frame, with no line above.
         egui::TopBottomPanel::bottom("status-bar")
             .frame(
                 Frame::new()
-                    .fill(p.card)
-                    .inner_margin(Margin::symmetric(12, 0)),
+                    .fill(p.frame())
+                    .inner_margin(Margin::symmetric(14, 0)),
             )
+            .show_separator_line(false)
             .exact_height(STATUS_BAR_HEIGHT)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
