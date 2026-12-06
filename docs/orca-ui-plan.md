@@ -627,6 +627,63 @@ Last task sources; clients exist, connection by environment-variable accounts un
 - [M] Automatic updates show a 'Downloading Orca {version}…' toast, then 'Installing Orca {version}…' with 'Orca will restart automatically.' — There is no background download, no install and restart, and no toasts.
 - [S] A copied webhook key leaves the clipboard after a minute unless something else replaced it — There is no secret copy and no timed clear.
 
+### 37. Orca 업데이트 반영 (2026-11-29 `a86245c` → 2026-12-05 `1e63cf0`)
+
+계획을 만든 뒤 Orca에 들어온 기능 커밋 178개 중 Ruca가 다루는 영역의 것입니다. 모바일, 데몬·orcad, WSL, 계정·사용량, 페어링·릴레이, 오케스트레이션, MCP 쪽 커밋은 보류한 영역이라 넣지 않았습니다. E′ 재디자인은 이미 완료로 표시한 5–7단계의 모양을 바꾸므로 먼저 합니다.
+
+E′ 탭과 분할 창 재디자인 (Orca #57460)
+- [M] E′ tokens and a flat app canvas: group card, pill tab and pane card tokens, one layer of lines — `theme.rs`
+- [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs`
+- [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs`
+- [M] Every split pane as a rounded pane card with 4px gaps, a borderless single pane, and a focus outline on every side — `split.rs`
+- [M] A quiet 24px pane header with status, agent icon and a derived title in every split pane; plain shells named after their folder; a narrow pane drops its sub-label whole — `split.rs, terminal.rs`
+- [S] Status bar painted on the app canvas with no top line — `status_bar.rs`
+- [S] Right sidebar closed into a card that follows the pane cards, the selected activity tab as a pill, a faint light-only edge next to a lone pane — `right_sidebar.rs`
+- [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs`
+- [S] Drag-handle design D on tab-group and right panel dividers — `workbench.rs, right_sidebar.rs`
+
+다른 화면 변경
+- [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs`
+- [S] Local main behind toast redesign (no icons) — `main.rs`
+- [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs`
+- [S] Jump palette loading skeleton and a 150ms height glide — `sidebar.rs`
+- [S] Tab bar hides an empty Command button; a 24px play icon when one is set — `workbench.rs`
+- [S] New workspace Advanced section as a compact property list — `main.rs`
+- [S] Resource Manager PTYs tab as one folded list, one line per workspace — `status_bar.rs`
+- [S] Non-Orca worktrees dialog grouped by source in one bounded list; redesigned worktree scan failure card; hide a section's onboarding card from its right-click menu — `sidebar.rs`
+
+새 프로필 기본값
+- [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs`
+- [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs`
+- [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs`
+- [S] Composer details row (folder and branch) on for new profiles — `chat.rs, state.rs`
+- [S] Card styles named Minimal and PR focused, with the card onboarding polish — `sidebar.rs, settings.rs`
+
+새 기능
+- [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs`
+- [M] Explorer: one search field for file names and text — `explorer.rs, search.rs`
+- [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs`
+- [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs`
+- [M] Activity answers bot items inline in a side popover — `activity.rs, bots.rs`
+- [M] Chat: reply to a specific message — `chat.rs, ruca-sessions`
+- [M] Chat: find across a chat's whole stored history — `chat.rs, find.rs`
+- [L] Chat composer styles Markdown live; Enter stays in code blocks and continues lists — `chat.rs`
+- [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat.rs, diff.rs`
+- [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions`
+- [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs`
+- [S] Messages sent while the worktree is being created wait in the queue — `chat.rs, main.rs`
+- [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs`
+- [S] Chat line height setting; chat text size also covers bots and automations — `settings.rs, chat.rs`
+- [S] Open changed HTML and Markdown files from chat and diffs — `chat.rs, diff.rs`
+- [L] Multi-repo projects, plain-folder task folders, unified Source Control and project secrets — `ruca-workspace, sidebar.rs, review.rs`
+- [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots.rs, ruca-sessions`
+- [S] Bots: Skip instead of Templates on the sidebar onboarding card; a New bot card shows and keeps the agent it asks for — `bots.rs`
+- [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser.rs`
+- [M] Mermaid diagrams in Markdown — `markdown.rs`
+- [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
+- [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs`
+- [M] Continue a Copilot CLI terminal session in chat — `chat.rs, ruca-sessions`
+
 ## 결정 필요
 
 - **Force delete and bulk workspace cleanup** (21개 기능): Ruca refuses to delete a worktree with local files and has no force path. Should we add force delete, multi-select batch delete, the Review workspaces cleanup dialog, size scan and automatic cleanup rules (all of which can remove uncommitted work)?
