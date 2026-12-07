@@ -80,7 +80,7 @@ impl Onboarding {
 }
 
 /// An agent's id as a name: `claude` reads Claude.
-fn named(id: &str) -> String {
+pub(crate) fn named(id: &str) -> String {
     let mut chars = id.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()

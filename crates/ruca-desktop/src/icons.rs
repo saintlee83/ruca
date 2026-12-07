@@ -200,6 +200,24 @@ static AGENT_PICTURES: &[(&str, &[u8])] = &[
     ("zcode", include_bytes!("../assets/agents/zcode.png")),
 ];
 
+/// Orca's E′ amber, for a tab with something waiting to be seen.
+pub const AMBER: Color32 = Color32::from_rgb(0xf5, 0x9e, 0x0b);
+
+/// Orca's working glyph: an open ring that turns.
+pub fn spinner(painter: &Painter, center: eframe::egui::Pos2, color: Color32, time: f64) {
+    let start = (time * std::f64::consts::TAU) as f32;
+    let points = (0..=18)
+        .map(|i| {
+            let angle = start + i as f32 / 18.0 * 1.5 * std::f32::consts::PI;
+            center + 3.0 * eframe::egui::vec2(angle.cos(), angle.sin())
+        })
+        .collect();
+    painter.add(eframe::egui::Shape::line(
+        points,
+        eframe::egui::Stroke::new(2.0_f32, color),
+    ));
+}
+
 /// Paints the mark of the agent with Orca's id `agent`, such as `claude`, to fill `rect`.
 /// An agent without one gets its initial on a tile in `color`.
 pub fn paint_agent(painter: &Painter, rect: Rect, agent: &str, color: Color32) {

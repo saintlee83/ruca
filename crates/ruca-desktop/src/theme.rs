@@ -17,6 +17,12 @@ pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 pub const TOOLBAR_HEIGHT: f32 = 32.0;
 /// `rounded-md` at `--radius: 0.625rem`.
 pub const RADIUS: u8 = 6;
+/// Orca's E′ pane cards: their corners, and the frame showing between them.
+pub const CARD_RADIUS: u8 = 8;
+pub const GUTTER: f32 = 6.0;
+/// Orca's pill tabs: their height in the strip, and the gap between them.
+pub const PILL_HEIGHT: f32 = 26.0;
+pub const PILL_GAP: f32 = 6.0;
 
 pub fn sans(size: f32) -> FontId {
     FontId::proportional(size)
@@ -68,8 +74,8 @@ pub struct Palette {
     /// Right sidebar.
     pub sidebar: Color32,
     pub sidebar_accent: Color32,
+    /// Orca's selected pill tab.
     pub tab_active: Color32,
-    pub tab_inactive: Color32,
     pub unread: Color32,
     pub link: Color32,
     pub status_success: Color32,
@@ -105,11 +111,6 @@ impl Palette {
             lift(0.05, 0.0, background)
         } else {
             pick(0x171717, 0xffffff)
-        });
-        let sidebar = token("--sidebar").unwrap_or(if themed {
-            card
-        } else {
-            pick(0x171717, 0xfafafa)
         });
         let worktree_sidebar = if themed {
             token("--sidebar").unwrap_or(lift(0.14, 0.04, background))
@@ -172,23 +173,15 @@ impl Palette {
             } else {
                 pick(0x353535, 0xeaeaea)
             },
-            sidebar,
+            // Orca's E′ shell frame: the right sidebar sits on it as the left one does.
+            sidebar: worktree_sidebar,
             sidebar_accent: if themed {
-                lift(0.07, 0.04, sidebar)
+                lift(0.06, 0.05, worktree_sidebar)
             } else {
-                pick(0x262626, 0xf5f5f5)
+                pick(0x353535, 0xeaeaea)
             },
-            // Dark lifts the active tab; a white light card cannot lift, so it recesses the rest.
-            tab_active: if dark {
-                mix(foreground, 0.11, card)
-            } else {
-                card
-            },
-            tab_inactive: if dark {
-                card
-            } else {
-                mix(foreground, 0.08, card)
-            },
+            // Orca's --tab-contrast-mix: the foreground into the card, 14% dark and 10% light.
+            tab_active: mix(foreground, if dark { 0.14 } else { 0.10 }, card),
             unread: pick(0x51a2ff, 0x2b7fff),
             link: pick(0x4493f8, 0x0969da),
             status_success: pick(0x86efac, 0x147638),
@@ -218,6 +211,26 @@ impl Palette {
         self.foreground.gamma_multiply(amount)
     }
 
+    /// Orca's shell frame: the one surface the sidebars, the tab strips, the gaps between pane
+    /// cards and the status bar all sit on.
+    pub fn frame(&self) -> Color32 {
+        self.worktree_sidebar
+    }
+
+    /// A pill tab under the pointer.
+    pub fn pill_hover(&self) -> Color32 {
+        self.wash(if self.dark { 0.06 } else { 0.05 })
+    }
+
+    /// The selected pill of a strip whose group does not have the keyboard.
+    pub fn pill_unfocused(&self) -> Color32 {
+        mix(
+            self.tab_active,
+            if self.dark { 0.4 } else { 0.65 },
+            self.frame(),
+        )
+    }
+
     /// Hover fill for a row or ghost button on `surface`, softer than the current-row fill.
     pub fn hover(&self, surface: Color32) -> Color32 {
         mix(
@@ -225,6 +238,31 @@ impl Palette {
             if self.dark { 0.07 } else { 0.05 },
             surface,
         )
+    }
+}
+
+/// The edge of a pane card on `surface`: Orca picks it by how light the surface is, so it
+/// reads on a dark terminal and a light one alike, stronger for the pane with the keyboard.
+pub fn pane_border(surface: Color32, active: bool) -> Color32 {
+    if active {
+        on_pane(surface, 0.26, 0.45)
+    } else {
+        on_pane(surface, 0.08, 0.18)
+    }
+}
+
+/// Ink on a pane card: white at `on_dark` over a dark surface, near-black at `on_light`
+/// over a light one, as Orca's pane title tokens switch on the terminal's polarity.
+pub fn on_pane(surface: Color32, on_dark: f32, on_light: f32) -> Color32 {
+    let light = 0.299 * f32::from(surface.r())
+        + 0.587 * f32::from(surface.g())
+        + 0.114 * f32::from(surface.b())
+        > 128.0;
+    let alpha = |share: f32| (share * 255.0).round() as u8;
+    if light {
+        Color32::from_rgba_unmultiplied(24, 24, 27, alpha(on_light))
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, alpha(on_dark))
     }
 }
 
@@ -367,9 +405,8 @@ pub fn set_terminal_font_size(ctx: &egui::Context, size: f32) {
 pub struct TerminalPrefs {
     pub cursor_shape: String,
     pub copy_on_select: bool,
-    /// Orca's Inactive pane opacity, Divider thickness and the window's padding.
+    /// Orca's Inactive pane opacity and the window's padding.
     pub inactive_opacity: f32,
-    pub divider: f32,
     pub padding: (f32, f32),
     /// Orca's Terminal URL clicks: what a plain and a middle click on a link do, `actions`,
     /// `open` or `terminal`.
@@ -547,14 +584,23 @@ mod tests {
         assert_eq!(dark.background, hex(0x0a0a0a));
         assert_eq!(dark.card, hex(0x171717));
         assert_eq!(dark.worktree_sidebar, hex(0x2a2a2a));
-        assert_eq!(dark.tab_inactive, dark.card);
-        assert_ne!(dark.tab_active, dark.card);
+        // Orca's E′ selected pill: ≈#353535 dark, ≈#e6e6e6 light.
+        assert_eq!(dark.tab_active, hex(0x353535));
         let light = Palette::resolve(false, None);
         assert_eq!(light.worktree_sidebar, hex(0xf5f5f5));
-        assert_eq!(light.tab_active, light.card);
-        assert_ne!(light.tab_inactive, light.card);
+        assert!((230..=231).contains(&light.tab_active.r()));
         assert_eq!(light.primary_foreground, hex(0xfafafa));
         assert_eq!(dark.primary_foreground, hex(0x171717));
+    }
+
+    #[test]
+    fn a_pane_edge_follows_how_light_its_surface_is() {
+        // White on a dark terminal, near-black on a light one; stronger with the keyboard.
+        let dark = pane_border(hex(0x0a0a0a), false);
+        let light = pane_border(hex(0xffffff), false);
+        assert_eq!((dark.r(), light.r() < 128), (dark.g(), true));
+        assert!(dark.r() > 0 && dark.a() < pane_border(hex(0x0a0a0a), true).a());
+        assert!(light.a() < pane_border(hex(0xffffff), true).a());
     }
 
     #[test]
