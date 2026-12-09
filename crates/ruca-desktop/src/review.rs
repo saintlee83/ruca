@@ -1082,16 +1082,16 @@ impl Review {
                         compare = true;
                         ui.close();
                     }
-                    let view = if self.tree {
-                        "View as list"
-                    } else {
-                        "View as tree"
-                    };
-                    if ui.button(view).clicked() {
-                        self.tree = !self.tree;
-                        ui.close();
-                    }
                 });
+                // Orca's view mode toggle: a header button beside the menu, no longer in it.
+                let (icon, view) = if self.tree {
+                    (Icon::List, "View as list")
+                } else {
+                    (Icon::ListTree, "View as tree")
+                };
+                if controls::small_icon_button(ui, icon, view).clicked() {
+                    self.tree = !self.tree;
+                }
                 ui.add_enabled_ui(!busy, |ui| {
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh changes").clicked()
                 })
