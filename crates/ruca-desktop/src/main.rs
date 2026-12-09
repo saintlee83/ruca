@@ -7339,6 +7339,39 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn only_a_web_page_is_offered_to_the_default_browser() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("page.html");
+        std::fs::write(&file, "<p>hi</p>")?;
+        let mut harness = window(root.path())?;
+        let ctx = harness.ctx.clone();
+        let offered = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let item = harness.get_by_label("Open Page In Default Browser");
+            !egui_kittest::kittest::NodeT::accesskit_node(&item).is_disabled()
+        };
+
+        harness
+            .state_mut()
+            .browser
+            .open("http://localhost:3000/a", &ctx)?;
+        harness.run_steps(3);
+        harness.get_by_label("Browser menu").click();
+        harness.run_steps(3);
+        assert!(offered(&harness));
+
+        // A local page's address is this window's own: another browser can do nothing with
+        // it. The menu stays open over the change.
+        harness
+            .state_mut()
+            .browser
+            .open_file(root.path(), &file, &ctx)?;
+        harness.run_steps(3);
+        assert!(!offered(&harness));
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn an_address_waits_in_the_browser_tab_and_its_page_steps_aside_for_a_menu() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;

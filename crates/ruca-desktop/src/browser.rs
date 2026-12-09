@@ -733,9 +733,11 @@ impl Browser {
                             window = true;
                             ui.close();
                         }
+                        // A web address only: a local page's is this window's own, and
+                        // means nothing to another browser.
                         if ui
                             .add_enabled(
-                                !self.url.trim().is_empty(),
+                                address(&self.url).is_ok(),
                                 egui::Button::new("Open Page In Default Browser"),
                             )
                             .clicked()
