@@ -1,13 +1,14 @@
 //! Orca's toasts: short notices at the window's bottom right, and the error that waits there
 //! until it is read.
 
+use crate::icons::{self, Icon};
 use crate::theme::{self, STATUS_BAR_HEIGHT};
 use eframe::egui::{self, Align2, Frame, Margin, RichText, vec2};
 
 /// How long a notice stays, in seconds.
-const STAYS: f64 = 4.0;
+pub const STAYS: f64 = 4.0;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Notice {
     text: String,
     shown_at: f64,
@@ -16,6 +17,21 @@ struct Notice {
     /// The action's label and the key its click is read back under, with [`acted`].
     action: Option<(String, &'static str)>,
     stays: f64,
+    /// The key a newer notice replaces it under, and the rest of Orca's card.
+    key: Option<&'static str>,
+    card: Card,
+}
+
+/// The rest of Orca's notice card: the action's hover text and whether it is running, held
+/// in place and disabled, and what the title's chevron opens, lines and then a link whose
+/// click [`acted`] reads back under its key.
+#[derive(Clone, Default)]
+pub struct Card {
+    pub tip: String,
+    pub running: bool,
+    pub details: Vec<String>,
+    pub link: Option<(String, &'static str)>,
+    pub open: bool,
 }
 
 fn notices_id() -> egui::Id {
@@ -24,7 +40,14 @@ fn notices_id() -> egui::Id {
 
 /// Shows `text` for a few seconds at the window's bottom right.
 pub fn info(ctx: &egui::Context, text: impl Into<String>) {
-    push(ctx, text.into(), None, None, STAYS);
+    push(
+        ctx,
+        Notice {
+            text: text.into(),
+            stays: STAYS,
+            ..Default::default()
+        },
+    );
 }
 
 /// Orca's toast with a description and an action, staying `stays` seconds. It replaces one
@@ -37,17 +60,48 @@ pub fn action(
     key: &'static str,
     stays: f64,
 ) {
+    let action = Some((label.into(), key));
+    card(ctx, key, title, detail, action, Card::default(), stays);
+}
+
+/// Orca's card under `key`, as [`action`] shows one, with or without an action, whose click
+/// is read back under its own key, and with the rest of `card`. One that stays until closed
+/// has a close button.
+pub fn card(
+    ctx: &egui::Context,
+    key: &'static str,
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    action: Option<(String, &'static str)>,
+    card: Card,
+    stays: f64,
+) {
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<Vec<Notice>>(notices_id())
-            .retain(|n| n.action.as_ref().is_none_or(|(_, k)| *k != key))
+            .retain(|n| n.key != Some(key))
     });
+    let detail: String = detail.into();
     push(
         ctx,
-        title.into(),
-        Some(detail.into()),
-        Some((label.into(), key)),
-        stays,
+        Notice {
+            text: title.into(),
+            detail: Some(detail).filter(|d| !d.is_empty()),
+            action,
+            stays,
+            key: Some(key),
+            card,
+            ..Default::default()
+        },
     );
+}
+
+/// Whether the toast under `key` is still up.
+pub fn showing(ctx: &egui::Context, key: &'static str) -> bool {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<Notice>>(notices_id())
+            .iter()
+            .any(|n| n.key == Some(key))
+    })
 }
 
 /// Whether the action of the toast under `key` was clicked since last asked.
@@ -56,20 +110,8 @@ pub fn acted(ctx: &egui::Context, key: &'static str) -> bool {
         .is_some()
 }
 
-fn push(
-    ctx: &egui::Context,
-    text: String,
-    detail: Option<String>,
-    action: Option<(String, &'static str)>,
-    stays: f64,
-) {
-    let notice = Notice {
-        text,
-        shown_at: ctx.input(|i| i.time),
-        detail,
-        action,
-        stays,
-    };
+fn push(ctx: &egui::Context, mut notice: Notice) {
+    notice.shown_at = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<Vec<Notice>>(notices_id())
             .push(notice)
@@ -131,29 +173,84 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                     });
                 });
             }
-            let mut done = None;
+            let (mut done, mut folded) = (None, None);
+            let clicked = |key: &'static str| {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(key), true));
+            };
             for (at, notice) in notices.iter().enumerate() {
+                let more = &notice.card;
                 card(p.border).show(ui, |ui| {
                     ui.set_width(336.0);
-                    ui.label(RichText::new(&notice.text).size(13.0).color(p.foreground));
+                    let mut title = |ui: &mut egui::Ui| {
+                        let text = RichText::new(&notice.text).size(13.0).color(p.foreground);
+                        if more.details.is_empty() && more.link.is_none() {
+                            ui.label(text);
+                        } else {
+                            // Orca's chevron after the title opens what the card holds back.
+                            let chevron = if more.open {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            };
+                            let icon = icons::widget(chevron, 12.0, p.muted_foreground);
+                            if ui
+                                .add(egui::Button::new((text, icon)).frame(false))
+                                .clicked()
+                            {
+                                folded = Some(at);
+                            }
+                        }
+                    };
+                    if notice.stays.is_infinite() {
+                        egui::Sides::new()
+                            .shrink_left()
+                            .truncate()
+                            .show(ui, title, |ui| {
+                                if crate::controls::small_icon_button(ui, Icon::Close, "Close")
+                                    .clicked()
+                                {
+                                    done = Some(at);
+                                }
+                            });
+                    } else {
+                        title(ui);
+                    }
                     if let Some(detail) = &notice.detail {
                         ui.label(RichText::new(detail).size(12.0).color(p.muted_foreground));
                     }
-                    if let Some((label, key)) = &notice.action
-                        && ui.small_button(label).clicked()
-                    {
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::new(*key), true));
-                        done = Some(at);
+                    if let Some((label, key)) = &notice.action {
+                        let button = egui::Button::new(label.as_str()).small();
+                        let mut button = ui.add_enabled(!more.running, button);
+                        if !more.tip.is_empty() {
+                            button = button.on_hover_text(&more.tip);
+                        }
+                        if button.clicked() {
+                            clicked(key);
+                            done = Some(at);
+                        }
+                    }
+                    if more.open {
+                        for line in &more.details {
+                            ui.label(RichText::new(line).size(12.0).color(p.muted_foreground));
+                        }
+                        if let Some((label, key)) = &more.link
+                            && ui.link(label.as_str()).clicked()
+                        {
+                            clicked(key);
+                            done = Some(at);
+                        }
                     }
                 });
             }
-            if let Some(at) = done {
-                ctx.data_mut(|d| {
-                    d.get_temp_mut_or_default::<Vec<Notice>>(notices_id())
-                        .remove(at)
-                });
-            }
+            ctx.data_mut(|d| {
+                let list = d.get_temp_mut_or_default::<Vec<Notice>>(notices_id());
+                if let Some(notice) = folded.and_then(|at| list.get_mut(at)) {
+                    notice.card.open = !notice.card.open;
+                }
+                if let Some(at) = done {
+                    list.remove(at);
+                }
+            });
         });
 }
 
