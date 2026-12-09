@@ -4318,6 +4318,20 @@ mod tests {
         menu(&mut harness, "page.html");
         harness.get_by_label("Open in Ruca Browser");
         assert!(harness.query_by_label("Open Markdown Preview").is_none());
+        // Where the page shows inside the window, it is served from the workspace's own
+        // files; elsewhere the click would start a browser window.
+        #[cfg(target_os = "macos")]
+        {
+            harness.get_by_label("Open in Ruca Browser").click();
+            harness.run_steps(3);
+            let app = harness.state();
+            assert_eq!(app.error, None);
+            assert_eq!(
+                app.browser.address(),
+                Some("ruca-file://workspace/page.html")
+            );
+            assert!(matches!(app.front_tab(), Some(Tab::Browser)));
+        }
         menu(&mut harness, "gone.md");
         harness.get_by_label("Copy Relative Path");
         assert!(harness.query_by_label("Open Markdown Preview").is_none());
@@ -4341,9 +4355,30 @@ mod tests {
             .click();
         harness.run_steps(3);
         assert!(guide(harness.state()));
-        let tabs = &harness.state().benches[&workspace];
-        let beside = tabs.beside().map(|side| &tabs.list[side]);
-        assert!(matches!(beside, Some(Tab::Changes)));
+        let diff_beside = |app: &Desktop| {
+            let tabs = &app.benches[&workspace];
+            matches!(
+                tabs.beside().map(|side| &tabs.list[side]),
+                Some(Tab::Changes)
+            )
+        };
+        assert!(diff_beside(harness.state()));
+        // Asked again from the diff, now the tab beside, the diff still stays in view.
+        harness
+            .get_by_label("Open Markdown Preview to the Side")
+            .click();
+        harness.run_steps(3);
+        assert!(guide(harness.state()) && diff_beside(harness.state()));
+        #[cfg(target_os = "macos")]
+        {
+            harness
+                .get_by_label("Open in Ruca Browser to the Side")
+                .click();
+            harness.run_steps(3);
+            let app = harness.state();
+            assert_eq!(app.error, None);
+            assert!(matches!(app.front_tab(), Some(Tab::Browser)) && diff_beside(app));
+        }
         Ok(())
     }
 

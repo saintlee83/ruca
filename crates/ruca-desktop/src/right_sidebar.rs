@@ -308,10 +308,7 @@ impl Desktop {
                                             self.next = Some(Navigation::File(file));
                                         }
                                         Some(Activation::Browser(file)) => {
-                                            let url = format!("file://{}", file.display());
-                                            if let Err(e) = self.browser.open(&url, ui.ctx()) {
-                                                self.error = Some(e.to_string());
-                                            }
+                                            self.open_page(&file, ui.ctx());
                                         }
                                         Some(Activation::Preview(file)) => {
                                             self.previews.insert(file.clone());
@@ -1088,12 +1085,7 @@ impl Desktop {
                 .collect();
                 self.start_terminal(ui.ctx(), workspace.clone(), argv, None);
             }
-            Some(RowAsk::Browser(file)) => {
-                let url = format!("file://{}", file.display());
-                if let Err(e) = self.browser.open(&url, ui.ctx()) {
-                    self.error = Some(e.to_string());
-                }
-            }
+            Some(RowAsk::Browser(file)) => self.open_page(&file, ui.ctx()),
             Some(RowAsk::Preview(file)) => {
                 self.previews.insert(file.clone());
                 self.next = Some(Navigation::File(file));
