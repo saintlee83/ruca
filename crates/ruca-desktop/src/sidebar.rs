@@ -3465,8 +3465,8 @@ impl Desktop {
                 };
                 // The open workspace's tabs: the one in front, then the others.
                 if let Some(tabs) = self.workspace.as_ref().and_then(|w| self.benches.get(w)) {
-                    for (index, tab) in tabs.list.iter().enumerate() {
-                        let title = tab.title();
+                    for index in 0..tabs.list.len() {
+                        let title = tabs.title(index);
                         if rank(&wanted, &title, &[]).is_none() {
                             continue;
                         }

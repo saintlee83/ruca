@@ -123,6 +123,20 @@ impl Tabs {
         }
     }
 
+    /// What the strip calls the tab at `index`. Orca numbers plain shells named after the
+    /// same folder by the order they were started, `ruca`, `ruca · 2`, while more than one
+    /// is open.
+    pub fn title(&self, index: usize) -> String {
+        let named = |tab: &Tab| match tab {
+            Tab::Terminal(split) => Some(split.name()),
+            _ => None,
+        };
+        match self.list.get(index).and_then(named) {
+            Some(mine) => numbered(mine, self.list.iter().filter_map(named)),
+            None => self.list.get(index).map(Tab::title).unwrap_or_default(),
+        }
+    }
+
     pub fn front(&self) -> Option<&Tab> {
         self.list.get(self.front)
     }
@@ -404,8 +418,48 @@ impl Tabs {
     }
 }
 
+/// A tab's name with its number among the plain shells of the same folder: none for the
+/// first started, ` · 2` and on for the rest.
+// shortcut: numbers follow start order among the tabs still open, so closing the first
+// renumbers the rest; Orca keeps them from each terminal's default title.
+fn numbered(
+    (name, folder, mine): (String, bool, (u64, Uuid)),
+    all: impl Iterator<Item = (String, bool, (u64, Uuid))>,
+) -> String {
+    if !folder {
+        return name;
+    }
+    let key = name.to_lowercase();
+    let before = all
+        .filter(|(other, shared, started)| {
+            *shared && other.to_lowercase() == key && *started < mine
+        })
+        .count();
+    match before {
+        0 => name,
+        n => format!("{name} · {}", n + 1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_shells_of_one_folder_are_numbered_by_when_they_started() {
+        let id = |n: u128| Uuid::from_u128(n);
+        let tabs = [
+            ("ruca".to_owned(), true, (20, id(1))),
+            ("ruca".to_owned(), true, (10, id(2))),
+            ("Ruca".to_owned(), true, (30, id(3))),
+            ("vim notes".to_owned(), false, (5, id(4))),
+        ];
+        let named = |at: usize| numbered(tabs[at].clone(), tabs.iter().cloned());
+        assert_eq!(
+            [named(0), named(1), named(2), named(3)],
+            ["ruca · 2", "ruca", "Ruca · 3", "vim notes"]
+        );
+        // Alone, a folder's shell has no number.
+        assert_eq!(numbered(tabs[0].clone(), tabs[..1].iter().cloned()), "ruca");
+    }
     use super::*;
 
     #[test]

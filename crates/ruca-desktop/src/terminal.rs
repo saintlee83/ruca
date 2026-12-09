@@ -27,6 +27,8 @@ pub struct Terminal {
     pub expanded: bool,
     /// Where the session runs: relative paths it prints resolve against this.
     cwd: std::path::PathBuf,
+    /// When the session was started, which orders panes of the same name.
+    pub created_ms: u64,
     /// The find bar's text while the bar is open.
     pub find: Option<String>,
     /// The command the session was started with here; `None` for one found running.
@@ -175,10 +177,12 @@ impl Terminal {
         restart_argv(self.argv.as_deref(), &self.title, agents)
     }
     pub(super) fn attach(session: ruca_sessions::Session) -> io::Result<Self> {
+        let info = session.info()?;
         Ok(Self {
-            cwd: session.info()?.cwd,
+            cwd: info.cwd,
+            created_ms: info.created_ms,
             find: None,
-            title: session.info()?.title,
+            title: info.title,
             name: None,
             naming: None,
             expanded: false,
@@ -306,6 +310,20 @@ impl Terminal {
             &folder,
             &self.title,
         )
+    }
+
+    /// What Orca's strip calls the pane's tab: its header title, and whether that is only the
+    /// folder a plain shell runs in, which another tab may share.
+    pub fn tab_name(&self) -> (String, bool) {
+        let (title, _) = self.header();
+        let folder = self.name.is_none()
+            && self.agent().is_none()
+            && self
+                .reported_dir()
+                .unwrap_or_else(|| self.cwd.clone())
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy() == title);
+        (title, folder)
     }
 
     /// The id of the agent the session runs, such as `claude`, when it runs one.

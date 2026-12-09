@@ -192,12 +192,17 @@ pub enum Action {
 }
 
 impl Split<Terminal> {
-    pub fn title(&self) -> String {
+    /// The tab's name, Orca's way: the pane with the keyboard names it, or the first one;
+    /// whether it is only a plain shell's folder; and when that pane was started.
+    pub fn name(&self) -> (String, bool, (u64, Uuid)) {
         let leaves = self.leaves();
-        match leaves.len() {
-            1 => leaves[0].label().to_owned(),
-            panes => format!("{} +{}", leaves[0].label(), panes - 1),
-        }
+        let pane = leaves.iter().find(|t| t.focused).unwrap_or(&leaves[0]);
+        let (name, folder) = pane.tab_name();
+        (name, folder, (pane.created_ms, pane.id()))
+    }
+
+    pub fn title(&self) -> String {
+        self.name().0
     }
 
     /// The pane the keyboard is in, or the first one.
