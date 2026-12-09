@@ -124,6 +124,15 @@ impl<T> Split<T> {
         }
     }
 
+    /// The place among the leaves of the one `focused` picks, else the first's: Orca names a
+    /// terminal tab after the pane with the keyboard, so a title given to the tab goes there too.
+    fn focused_at(&self, focused: impl Fn(&T) -> bool) -> usize {
+        self.leaves()
+            .iter()
+            .position(|leaf| focused(leaf))
+            .unwrap_or(0)
+    }
+
     /// Trades the places of the leaves `a` and `b` match; nothing moves unless both are here.
     pub fn swap(&mut self, a: &impl Fn(&T) -> bool, b: &impl Fn(&T) -> bool) {
         let mut leaves = self.leaves_mut();
@@ -192,18 +201,21 @@ pub enum Action {
 }
 
 impl Split<Terminal> {
+    /// The tab's name, Orca's way: the pane with the keyboard names it, or the first one;
+    /// whether it is only a plain shell's folder; and when that pane was started.
+    pub fn name(&self) -> (String, bool, (u64, Uuid)) {
+        let pane = self.focused();
+        let (name, folder) = pane.tab_name();
+        (name, folder, (pane.created_ms, pane.id()))
+    }
+
     pub fn title(&self) -> String {
-        let leaves = self.leaves();
-        match leaves.len() {
-            1 => leaves[0].label().to_owned(),
-            panes => format!("{} +{}", leaves[0].label(), panes - 1),
-        }
+        self.name().0
     }
 
     /// The pane the keyboard is in, or the first one.
-    pub fn focused(&self) -> Uuid {
-        let leaves = self.leaves();
-        leaves.iter().find(|t| t.focused).unwrap_or(&leaves[0]).id()
+    pub fn focused(&self) -> &Terminal {
+        self.leaves()[self.focused_at(|t| t.focused)]
     }
 
     /// Moves the keyboard to the next or the previous pane, wrapping at the ends.
@@ -216,9 +228,8 @@ impl Split<Terminal> {
 
     /// The pane the keyboard is in, or the first one.
     pub fn focused_mut(&mut self) -> &mut Terminal {
-        let mut panes = self.leaves_mut();
-        let index = panes.iter().position(|t| t.focused).unwrap_or(0);
-        panes.swap_remove(index)
+        let index = self.focused_at(|t| t.focused);
+        self.leaves_mut().swap_remove(index)
     }
 
     /// Shows the panes. `commands` are the quick commands every pane offers; `groups` says the
@@ -543,7 +554,7 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
     ui.separator();
     let title = egui::Button::new("Set Title…").shortcut_text(keys(Command::RenameTab));
     if ui.add(title).clicked() {
-        terminal.naming = Some(terminal.label().to_owned());
+        terminal.naming = Some(terminal.header().0);
         ui.close();
     }
     if terminal.name.is_some() && ui.button("Clear Pane Title").clicked() {
@@ -832,6 +843,18 @@ mod tests {
         assert_eq!(shape(&tree), "(3|(2/1))");
         tree.swap(&is(1), &is(9));
         assert_eq!(shape(&tree), "(3|(2/1))");
+    }
+
+    #[test]
+    fn the_pane_with_the_keyboard_names_the_tab_and_takes_its_title_else_the_first() {
+        let is = |n: u8| move |leaf: &u8| *leaf == n;
+        let (tree, _) = Split::Leaf(1).insert(&is(1), false, 2);
+        let (tree, _) = tree.insert(&is(2), true, 3);
+        assert_eq!(shape(&tree), "(1|(2/3))");
+        // A later pane with the keyboard, not the first.
+        assert_eq!(tree.focused_at(is(3)), 2);
+        // No pane has it: the first.
+        assert_eq!(tree.focused_at(is(9)), 0);
     }
 
     #[test]

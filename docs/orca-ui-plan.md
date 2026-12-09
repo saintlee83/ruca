@@ -633,10 +633,10 @@ Last task sources; clients exist, connection by environment-variable accounts un
 
 E′ 탭과 분할 창 재디자인 (Orca #57460)
 - ✓ [M] E′ tokens and a flat app canvas: group card, pill tab and pane card tokens, one layer of lines — `theme.rs`
-- ◐ [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs` — (알약 탭·구분선·포커스 없는 그룹; 좁을 때 압축과 선택 탭 고정은 없음)
+- ◐ [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs` — (알약 탭·구분선·포커스 없는 그룹·좁을 때 고르게 줄어듦·260 미만 셰브런 숨김; 선택 탭 고정은 없음)
 - ◐ [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs` — (카드와 6px 간격; Ruca는 첫 그룹 탭 줄이 창 위쪽 전체에 걸침)
 - ◐ [M] Every split pane as a rounded pane card with 4px gaps, a borderless single pane, and a focus outline on every side — `split.rs` — (카드·6px 간격·활성 테두리; 포커스 반짝임 없음)
-- ◐ [M] A quiet 24px pane header with status, agent icon and a derived title in every split pane; plain shells named after their folder; a narrow pane drops its sub-label whole — `split.rs, terminal.rs` — (머리·제목 규칙·좁을 때 규칙; 세션 제목·프롬프트 제목과 탭 이름의 폴더화는 없음)
+- ◐ [M] A quiet 24px pane header with status, agent icon and a derived title in every split pane; plain shells named after their folder; a narrow pane drops its sub-label whole — `split.rs, terminal.rs` — (머리·제목 규칙·좁을 때 규칙·탭 이름의 폴더화와 · 2 번호; 세션 제목·프롬프트 제목 없음)
 - ✓ [S] Status bar painted on the app canvas with no top line — `status_bar.rs`
 - ◐ [S] Right sidebar closed into a card that follows the pane cards, the selected activity tab as a pill, a faint light-only edge next to a lone pane — `right_sidebar.rs` — (Orca HEAD처럼 카드 없이 프레임 위, 선택 탭 알약; 밝은 테마 가장자리 없음)
 - ◐ [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs` — (에디터 여백만)

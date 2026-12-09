@@ -153,8 +153,9 @@ fn strip_overflow(ui: &mut Ui, strip: egui::scroll_area::ScrollAreaOutput<()>) {
             step,
         ),
     ];
+    // Orca hides the chevrons on a strip narrower than 260.
     for (shown, x, icon, label, by) in ends {
-        if !shown {
+        if !shown || view.width() < 260.0 {
             continue;
         }
         let at = Rect::from_center_size(pos2(x, view.center().y), vec2(22.0, 22.0));
@@ -269,6 +270,8 @@ struct TabButton<'a> {
     active: bool,
     /// The selected tab of a group that does not have the keyboard: a softer pill.
     unfocused: bool,
+    /// The widest the strip lets a tab be while its tabs do not all fit.
+    cap: f32,
     /// What the close button does, for its tooltip. The tools of a workspace have none and stay.
     close: Option<&'a str>,
     dirty: bool,
@@ -291,7 +294,22 @@ enum TabEvent {
 
 /// One of Orca's E′ pill tabs: 26 points tall in the 36-point strip, as wide as its title
 /// between 88 and 220, filled only while selected or under the pointer.
-fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
+/// The widest a strip's tabs may be so that `wanted` widths fit in `room`: Orca's pills
+/// shrink evenly from the widest, down to 88, before the strip scrolls.
+fn tab_cap(mut wanted: Vec<f32>, room: f32) -> f32 {
+    wanted.sort_by(f32::total_cmp);
+    let mut left = room;
+    for (at, width) in wanted.iter().enumerate() {
+        let rest = (wanted.len() - at) as f32;
+        if width * rest > left {
+            return (left / rest).max(88.0);
+        }
+        left -= width;
+    }
+    220.0
+}
+
+fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response, f32) {
     let p = theme::palette(ui.ctx());
     // Something to say before the tab's own icon: a bell for what waits, a ring for work.
     let waiting = tab.rung || tab.unseen;
@@ -306,7 +324,8 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
         Color32::PLACEHOLDER,
         f32::INFINITY,
     );
-    let width = (wanted.size().x + before + after).clamp(88.0, 220.0);
+    let natural = (wanted.size().x + before + after).clamp(88.0, 220.0);
+    let width = natural.min(tab.cap.max(88.0));
     // Placeholder ink: the state color is chosen after the hit test.
     let mut job = egui::text::LayoutJob::single_section(
         tab.title.to_owned(),
@@ -476,7 +495,7 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response) {
     } else {
         TabEvent::None
     };
-    (event, response)
+    (event, response, natural)
 }
 
 /// Drops keyboard focus, so the next widget that asks for it gets it.
@@ -651,7 +670,7 @@ impl Desktop {
                             .color(p.muted_foreground),
                     );
                     for (row, index) in order.iter().enumerate() {
-                        let title = tabs.list[*index].title();
+                        let title = tabs.title(*index);
                         if ui.selectable_label(row == marked, title).clicked() {
                             picked = Some(*index);
                         }
@@ -1025,10 +1044,10 @@ impl Desktop {
             }
         }
         if let Some(tabs) = self.benches.get(workspace) {
-            let open = tabs.list.iter().enumerate();
-            let matching = open.filter(|(_, tab)| tab.title().to_lowercase().contains(&wanted));
-            for (index, tab) in matching.take(3) {
-                rows.push((tab.title(), "Switch to tab", PlusAction::Switch(index)));
+            let open = (0..tabs.list.len()).map(|index| (index, tabs.title(index)));
+            let matching = open.filter(|(_, title)| title.to_lowercase().contains(&wanted));
+            for (index, title) in matching.take(3) {
+                rows.push((title, "Switch to tab", PlusAction::Switch(index)));
             }
         }
         for path in crate::search::matches(&files.files, query, 5) {
@@ -1562,6 +1581,12 @@ impl Desktop {
         let mut rects = Vec::with_capacity(count);
         // Selected or under the pointer: no divider stands beside such a tab.
         let mut lit = Vec::with_capacity(count);
+        // The tabs' widths as they would like them, for next frame's cap, and the room they
+        // have beside the + and Command buttons of the first strip.
+        let mut naturals = Vec::with_capacity(count);
+        let cap_id = ui.id().with(("tab-cap", second));
+        let cap: f32 = ui.data(|d| d.get_temp(cap_id)).unwrap_or(220.0);
+        let room = ui.max_rect().width() - if second { 0.0 } else { 68.0 };
         let mut dragged = None;
         let mut dropped = false;
         // A tab to show beside the front one, or `None` to stop showing one there.
@@ -1585,7 +1610,7 @@ impl Desktop {
                 continue;
             }
             visible.push(i);
-            let title = tab.title();
+            let title = tabs.title(i);
             let (icon, close_hint) = match tab {
                 Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
                 Tab::NewSession => (Icon::Plus, "Close tab"),
@@ -1603,8 +1628,12 @@ impl Desktop {
                 Tab::File(path) | Tab::Image(path) => Some(path),
                 _ => None,
             };
+            // Orca's: the agent of the pane that names the tab, else one another pane runs.
             let agent = match tab {
-                Tab::Terminal(split) => split.leaves().iter().find_map(|terminal| terminal.agent()),
+                Tab::Terminal(split) => split
+                    .focused()
+                    .agent()
+                    .or_else(|| split.leaves().iter().find_map(|terminal| terminal.agent())),
                 _ => None,
             };
             let (working, unseen) = match tab {
@@ -1625,9 +1654,10 @@ impl Desktop {
                 (.., true) => Some("Working".to_owned()),
                 _ => None,
             };
-            let (event, response) = tab_button(
+            let (event, response, natural) = tab_button(
                 ui,
                 &TabButton {
+                    cap,
                     icon,
                     agent,
                     pinned: i < tabs.pinned,
@@ -1644,11 +1674,7 @@ impl Desktop {
                     title: &title,
                     tooltip: state,
                     program: match tab {
-                        Tab::Terminal(split) => {
-                            let panes = split.leaves();
-                            let pane = panes.iter().find(|t| t.focused).or(panes.first());
-                            pane.map(|t| t.title.clone())
-                        }
+                        Tab::Terminal(split) => Some(split.focused().title.clone()),
                         _ => file.map(|path| path.display().to_string()),
                     },
                     working,
@@ -1683,6 +1709,7 @@ impl Desktop {
                 }
             }
             rects.push(response.rect);
+            naturals.push(natural);
             lit.push(
                 response.contains_pointer()
                     || match fronts {
@@ -1799,7 +1826,7 @@ impl Desktop {
                     }
                 }
                 ui.separator();
-                // `tab.rename`: a terminal tab goes by its first pane.
+                // `tab.rename`: the title goes to the pane that names the tab.
                 if matches!(tab, Tab::Terminal(_))
                     && ui
                         .add(
@@ -1891,6 +1918,12 @@ impl Desktop {
                     }
                 });
             });
+        }
+        let gaps = theme::PILL_GAP * naturals.len() as f32;
+        let wanted = tab_cap(naturals, room - gaps);
+        if (wanted - cap).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(cap_id, wanted));
+            ui.ctx().request_repaint();
         }
         // Orca's E′ dividers: a short line in the gap between two tabs neither of which is lit.
         for (at, pair) in rects.windows(2).enumerate() {
@@ -1994,10 +2027,7 @@ impl Desktop {
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
             tabs.focus(index);
-            if let Some(Tab::Terminal(split)) = tabs.list.get_mut(index) {
-                let pane = split.leaves_mut().swap_remove(0);
-                pane.naming = Some(pane.label().to_owned());
-            }
+            self.run_command(ui.ctx(), Command::RenameTab);
         }
         if let Some(side) = beside
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -3886,7 +3916,7 @@ impl Desktop {
         let tabs = self.benches.entry(workspace.clone()).or_default();
         let front = tabs.front;
         let pane = match tabs.front() {
-            Some(Tab::Terminal(split)) => Some(split.focused()),
+            Some(Tab::Terminal(split)) => Some(split.focused().id()),
             _ => None,
         };
         match (command, pane) {
@@ -3955,7 +3985,8 @@ impl Desktop {
             (Command::RenameTab, Some(_)) => {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
                     let pane = split.focused_mut();
-                    pane.naming = Some(pane.label().to_owned());
+                    // As Orca's, the field starts from the title the tab shows.
+                    pane.naming = Some(pane.header().0);
                 }
             }
             (Command::ExpandPane, Some(_)) => {
@@ -4230,6 +4261,16 @@ fn web_url(remote: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_that_do_not_fit_shrink_evenly_from_the_widest_down_to_88() {
+        // Room for all: no cap below the widest a pill gets.
+        assert_eq!(tab_cap(vec![100.0, 120.0], 400.0), 220.0);
+        // The two widest give way evenly; the narrow one keeps its width.
+        assert_eq!(tab_cap(vec![100.0, 200.0, 220.0], 400.0), 150.0);
+        // Never under 88: past that the strip scrolls.
+        assert_eq!(tab_cap(vec![200.0, 200.0, 200.0], 150.0), 88.0);
+    }
 
     #[test]
     fn a_remote_s_address_becomes_its_web_page() {
