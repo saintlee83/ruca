@@ -182,25 +182,25 @@ fn is_local(url: &Url, rewritten: bool) -> bool {
     url.scheme() == LOCAL || rewritten && shown.is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Whether the page may go to `target`. A web page may go to any web address and to no local
-/// one. A local page may go to its workspace's other pages and not to the web: what it has
-/// read must not leave in an address. The user's own way to the web ends the serving first.
-fn may_visit(target: &str, root: &Mutex<Option<PathBuf>>) -> bool {
-    let local = root.lock().is_ok_and(|root| root.is_some());
+/// Whether a page may go to `target`, in a view made for a `local` page or for a web one. A
+/// web page may go to any web address and to no local one. A local page may go to its
+/// workspace's other pages and not to the web: what it has read must not leave in an address.
+/// The rule is the view's for as long as it lives, not what is served at the moment: a page
+/// runs on for a while after the user has left it.
+fn may_visit(target: &str, local: bool) -> bool {
     match Url::parse(target) {
         Ok(url) if is_local(&url, cfg!(windows)) => local,
         _ => !local && address(target).is_ok(),
     }
 }
 
-/// Ends the serving of local files as the user leaves a local page for `url`, a web address.
+/// Whether the page in view has to make way for a view of its own before `url` loads, which
+/// the user or the app asked for. A page of the workspace's files and a page of the web never
+/// share a view, since a view keeps the rules it was made with. Going to a web address also
+/// ends the serving of local files.
 #[cfg(target_os = "macos")]
-fn leave_local(url: &Url) {
-    if url.scheme() != LOCAL
-        && let Ok(mut root) = LOCAL_ROOT.lock()
-    {
-        *root = None;
-    }
+fn turns(url: &Url, root: &Mutex<Option<PathBuf>>) -> bool {
+    url.scheme() == LOCAL || root.lock().is_ok_and(|mut root| root.take().is_some())
 }
 
 /// What a user typed, read as Orca's address bar does: an address, with HTTP for a local
@@ -282,8 +282,10 @@ pub(crate) const ENGINES: [(&str, &str); 4] = [
     ("kagi", "Kagi"),
 ];
 
-/// A private page that stays on web addresses and saves nothing to disk.
+/// A private page that saves nothing to disk, in a view that keeps to the kind of page it is
+/// made for: web addresses for a web page, and its workspace's files for a local one.
 fn private<'a>(url: &Url) -> WebViewBuilder<'a> {
+    let local = url.scheme() == LOCAL;
     #[cfg(windows)]
     use wry::WebViewBuilderExtWindows;
     let builder = WebViewBuilder::new();
@@ -293,10 +295,14 @@ fn private<'a>(url: &Url) -> WebViewBuilder<'a> {
     builder
         .with_url(url.as_str())
         .with_incognito(true)
-        .with_navigation_handler(|s| may_visit(&s, &LOCAL_ROOT))
-        .with_custom_protocol(LOCAL.to_owned(), |_, request| {
+        .with_navigation_handler(move |s| may_visit(&s, local))
+        .with_custom_protocol(LOCAL.to_owned(), move |_, request| {
+            // A web page gets none of it, even one still running beside a local page.
             let root = LOCAL_ROOT.lock().ok().and_then(|root| root.clone());
-            serve(root.as_deref(), &request.uri().to_string())
+            serve(
+                root.filter(|_| local).as_deref(),
+                &request.uri().to_string(),
+            )
         })
         .with_download_started_handler(|_, _| false)
 }
@@ -366,7 +372,10 @@ impl Page {
         };
         if let Some(url) = self.wanted.take() {
             // Asked for by the user or the app, never by the page in view.
-            leave_local(&url);
+            if turns(&url, &LOCAL_ROOT) {
+                (self.view, self.told, self.shown) = (None, None, None);
+            }
+            let local = url.scheme() == LOCAL;
             match (&self.view, place) {
                 (Some(view), _) => view.load_url(url.as_str())?,
                 // The page is made where it first shows.
@@ -376,8 +385,12 @@ impl Page {
                     let view = private(&url)
                         .with_bounds(bounds(rect))
                         .with_new_window_req_handler(move |url, _| {
-                            let _ = at.send(Told::Window(url));
-                            wakes.request_repaint();
+                            // A local page may not send the window to the web, whatever is
+                            // in view by the time the request is read.
+                            if !local {
+                                let _ = at.send(Told::Window(url));
+                                wakes.request_repaint();
+                            }
                             NewWindowResponse::Deny
                         })
                         .with_on_page_load_handler(move |event, url| {
@@ -1012,14 +1025,12 @@ mod tests {
 
         // A local page may go on to its workspace's pages, never to the web or to `file:`:
         // what it has read must not leave in an address. A web page may not come for them.
-        let local = Mutex::new(Some(root.clone()));
-        assert!(may_visit(page.as_str(), &local));
-        assert!(!may_visit("https://example.org/?stolen", &local));
-        assert!(!may_visit(&format!("file://{}", outside.display()), &local));
-        assert!(local.lock().unwrap().is_some());
-        let web = Mutex::new(None);
-        assert!(may_visit("https://example.org/", &web));
-        assert!(!may_visit(page.as_str(), &web));
+        let (local, web) = (true, false);
+        assert!(may_visit(page.as_str(), local));
+        assert!(!may_visit("https://example.org/?stolen", local));
+        assert!(!may_visit(&format!("file://{}", outside.display()), local));
+        assert!(may_visit("https://example.org/", web));
+        assert!(!may_visit(page.as_str(), web));
 
         // The bar shows a local page's own address, which is read as it is while its
         // workspace is served and is nothing a user may type otherwise.
@@ -1037,8 +1048,8 @@ mod tests {
             .as_str()
             .replacen("ruca-file://", "https://ruca-file.", 1);
         assert_eq!(shown, "https://ruca-file.workspace/docs/my%20page.html");
-        assert_eq!(may_visit(&shown, &local), cfg!(windows));
-        assert_eq!(may_visit(&shown, &web), !cfg!(windows));
+        assert_eq!(may_visit(&shown, local), cfg!(windows));
+        assert_eq!(may_visit(&shown, web), !cfg!(windows));
         let shown = Url::parse(&shown).unwrap();
         assert!(is_local(&shown, true) && !is_local(&shown, false));
         for other in [
@@ -1052,6 +1063,23 @@ mod tests {
             assert!(!is_local(&Url::parse(other).unwrap(), true), "{other}");
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_page_of_one_kind_makes_way_for_a_page_of_the_other() {
+        let served = Mutex::new(Some(PathBuf::from("/workspace")));
+        let local = Url::parse("ruca-file://workspace/a.html").unwrap();
+        let web = Url::parse("https://example.org/").unwrap();
+        // A local page always gets a view of its own, and its workspace goes on being served.
+        assert!(turns(&local, &served));
+        assert!(served.lock().unwrap().is_some());
+        // So does the first web page after it, and that ends the serving.
+        assert!(turns(&web, &served));
+        assert!(served.lock().unwrap().is_none());
+        // From one web page to the next the view stays.
+        assert!(!turns(&web, &served));
+        assert!(turns(&local, &served));
     }
 
     #[test]
