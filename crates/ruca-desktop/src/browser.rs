@@ -52,13 +52,23 @@ const SHOWN: &str = "https://ruca-file.workspace";
 /// styles, pictures and fonts. It may not reach the network, read a file as data, frame
 /// another page or send a form, so a page from a repository that is not to be trusted has
 /// nothing to read the workspace with and nowhere to send it. Its own files are named by the
-/// scheme, or by the address they are shown under where the platform gives them one
-/// (`rewritten`), and by nothing else.
-fn local_policy(rewritten: bool) -> String {
-    let own = if rewritten { SHOWN } else { "ruca-file:" };
+/// scheme, or on Windows by the address they are shown under, and by nothing else.
+///
+/// No policy governs WebRTC, and a script that can open a peer connection has a way to the
+/// network past all of this. So scripts run only where the web view is kept from it: on macOS
+/// by `without_peers`, and on Linux by WebKitGTK, which leaves it off unless asked.
+// shortcut: a local page runs no scripts on Windows, whose web view has no such switch that
+// wry reaches; let them run once one is found and tried there.
+fn local_policy(windows: bool) -> String {
+    let own = if windows { SHOWN } else { "ruca-file:" };
+    let scripts = if windows {
+        "'none'".to_owned()
+    } else {
+        format!("{own} 'unsafe-inline' 'unsafe-eval'")
+    };
     format!(
         "default-src 'none'; \
-         script-src {own} 'unsafe-inline' 'unsafe-eval'; \
+         script-src {scripts}; \
          style-src {own} 'unsafe-inline'; \
          img-src {own} data: blob:; font-src {own} data:; \
          media-src {own} data: blob:; \
@@ -307,6 +317,33 @@ fn private<'a>(url: &Url) -> WebViewBuilder<'a> {
         .with_download_started_handler(|_, _| false)
 }
 
+/// Takes WebRTC from the page of `view`, which the policy of a local page cannot do. WebKit
+/// keeps the switch out of its public settings, so it is asked for by name, and left alone on
+/// a system that has none.
+#[cfg(target_os = "macos")]
+fn without_peers(view: &wry::WebView) {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject, sel};
+    use wry::WebViewExtMacOS;
+    let page = view.webview();
+    // SAFETY: two getters of a view this thread made, and a setter that is called only where
+    // the object answers to it, with the one BOOL it takes.
+    unsafe {
+        let configuration: Option<Retained<AnyObject>> = msg_send![&*page, configuration];
+        let Some(configuration) = configuration else {
+            return;
+        };
+        let preferences: Option<Retained<AnyObject>> = msg_send![&*configuration, preferences];
+        let Some(preferences) = preferences else {
+            return;
+        };
+        let off = sel!(_setPeerConnectionEnabled:);
+        let known: bool = msg_send![&*preferences, respondsToSelector: off];
+        if known {
+            let _: () = msg_send![&*preferences, _setPeerConnectionEnabled: false];
+        }
+    }
+}
+
 /// The page shown inside the window, over the space the browser tab draws for it.
 // shortcut: macOS only and one page for the whole window; do the same on Windows once it is
 // tried there, and give each workspace's tab a page of its own when two are wanted.
@@ -401,6 +438,9 @@ impl Page {
                             woken.request_repaint();
                         })
                         .build_as_child(window)?;
+                    if local {
+                        without_peers(&view);
+                    }
                     (self.view, self.told, self.shown) = (Some(view), Some(asked), place);
                 }
                 (None, None) => self.wanted = Some(url),
@@ -895,6 +935,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(not(target_os = "linux"))]
     let webview = builder.build(&window)?;
+    #[cfg(target_os = "macos")]
+    if url.scheme() == LOCAL {
+        without_peers(&webview);
+    }
     events.run(move |event, _, flow| {
         let _ = &webview;
         *flow = ControlFlow::Wait;
@@ -1009,15 +1053,15 @@ mod tests {
         }
         assert_eq!(policy, local_policy(cfg!(windows)));
         assert!(!local_policy(false).contains("http"));
+        assert!(local_policy(false).contains("script-src ruca-file: 'unsafe-inline'"));
         // Windows names a page's own files by the address it shows them under, and no other.
+        // Its web view cannot be kept from WebRTC, which no policy governs, so a page runs no
+        // scripts there.
         let windows = local_policy(true);
         assert!(!windows.contains("ruca-file:"));
-        assert_eq!(windows.matches("http").count(), 5);
-        assert_eq!(windows.matches(" https://ruca-file.workspace ").count(), 5);
-        assert_eq!(
-            windows.replace("https://ruca-file.workspace", "ruca-file:"),
-            local_policy(false)
-        );
+        assert!(windows.contains("script-src 'none';"));
+        assert_eq!(windows.matches("http").count(), 4);
+        assert_eq!(windows.matches(" https://ruca-file.workspace ").count(), 4);
         assert_eq!(served.headers()["X-Content-Type-Options"], "nosniff");
         assert_eq!(content_type(Path::new("a.SVG")), Some("image/svg+xml"));
         // With no workspace being served, nothing is.
