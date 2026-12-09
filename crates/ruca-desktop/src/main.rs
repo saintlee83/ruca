@@ -4964,6 +4964,9 @@ mod tests {
     fn the_board_moves_a_workspace_between_statuses() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
+        // A profile from before new ones lost the board.
+        harness.state_mut().settings.workspace_board = true;
+        harness.run_steps(1);
         harness.get_by_label("Workspace board").click();
         harness.run_steps(3);
         assert!(harness.state().board_open);
@@ -5046,6 +5049,53 @@ mod tests {
         harness.run_steps(3);
         assert_eq!(status(&harness), None);
         assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn new_profiles_have_no_board_and_the_rail_takes_reveal_current() -> io::Result<()> {
+        use egui::accesskit::Role;
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let shown = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str| {
+            harness
+                .query_by_role_and_label(Role::Button, label)
+                .is_some()
+        };
+        let on_rail = |harness: &egui_kittest::Harness<'_, Desktop>, label: &str| {
+            let button = harness.get_by_role_and_label(Role::Button, label);
+            button.rect().center().x < rail::WIDTH
+        };
+        // A new profile: Reveal current on the rail, at the sidebar's foot without it, and
+        // no board either way.
+        assert!(on_rail(&harness, "Reveal current"));
+        assert!(!shown(&harness, "Workspace board"));
+        harness.state_mut().settings.app_rail = false;
+        harness.run_steps(2);
+        assert!(!on_rail(&harness, "Reveal current"));
+        assert!(!shown(&harness, "Workspace board"));
+        // One saved before keeps the board, at the foot or on the rail.
+        harness.state_mut().settings.workspace_board = true;
+        harness.run_steps(2);
+        assert!(!on_rail(&harness, "Workspace board"));
+        harness.state_mut().settings.app_rail = true;
+        harness.run_steps(2);
+        assert!(on_rail(&harness, "Workspace board"));
+        harness
+            .get_by_role_and_label(Role::Button, "Reveal current")
+            .click();
+        harness.run_steps(2);
+        assert!(harness.state().revealed_at.is_some());
+        harness
+            .get_by_role_and_label(Role::Button, "Workspace board")
+            .click();
+        harness.run_steps(2);
+        assert!(harness.state().board_open);
+        // Only while the workspace list they act on shows.
+        harness.state_mut().sidebar_open = false;
+        harness.run_steps(2);
+        assert!(!shown(&harness, "Reveal current"));
+        assert!(!shown(&harness, "Close workspace board"));
         Ok(())
     }
 
