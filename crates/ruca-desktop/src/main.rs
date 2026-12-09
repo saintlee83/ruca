@@ -512,8 +512,8 @@ pub(crate) fn full_access_arguments(agent: &str) -> &'static str {
         "devin" => "--permission-mode bypass --respect-workspace-trust false",
         "droid" => "--auto high",
         "autohand" => "--unrestricted",
-        "crush" | "command-code" | "cursor" | "muse" | "rovo" | "hermes" | "copilot" | "ante"
-        | "trae" => "--yolo",
+        "gemini" | "crush" | "command-code" | "cursor" | "muse" | "rovo" | "hermes" | "copilot"
+        | "ante" | "trae" => "--yolo",
         _ => "",
     }
 }
