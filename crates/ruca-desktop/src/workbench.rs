@@ -2200,6 +2200,14 @@ impl Desktop {
     }
 
     /// Opens an address in Ruca's browser tab, or in the system's browser.
+    /// Orca's Open in Orca Browser for a page among the open workspace's own files.
+    pub(crate) fn open_page(&mut self, file: &Path, ctx: &egui::Context) {
+        let Some(root) = &self.workspace else { return };
+        if let Err(e) = self.browser.open_file(root, file, ctx) {
+            self.error = Some(e.to_string());
+        }
+    }
+
     fn open_url(&mut self, ctx: &egui::Context, url: &str, in_ruca: bool) {
         if in_ruca {
             if let Err(e) = self.browser.open(url, ctx) {
@@ -2633,14 +2641,12 @@ impl Desktop {
                     }
                     Some(crate::review::Ask::Preview(file)) => {
                         // Orca's preview to the side: the diff stays in view beside what opens.
+                        // It is this tab, which is not the front one once a preview has opened.
                         if let Some(tabs) = self.benches.get_mut(&path) {
-                            tabs.side = Some(tabs.front);
+                            tabs.side = Some(index);
                         }
                         if crate::diff::preview_of(&file) == Some(crate::diff::Preview::Page) {
-                            let url = format!("file://{}", path.join(&file).display());
-                            if let Err(e) = self.browser.open(&url, ui.ctx()) {
-                                self.error = Some(e.to_string());
-                            }
+                            self.open_page(&path.join(&file), ui.ctx());
                         } else {
                             self.previews.insert(file.clone());
                             self.next = Some(Navigation::File(file));

@@ -3,9 +3,11 @@
 
 use eframe::egui;
 use std::{
+    borrow::Cow,
     io::{self, Read, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{Mutex, mpsc},
 };
 use tao::{
     event::{Event, WindowEvent},
@@ -28,6 +30,99 @@ fn address(input: &str) -> io::Result<Url> {
         ));
     }
     Ok(parsed)
+}
+
+/// The scheme a page of the workspace's own files is served under. `file:` stays refused: a
+/// page gets the files of the folder it was opened from and no others.
+const LOCAL: &str = "ruca-file";
+
+/// The folder whose files the local scheme serves, while the page in view was opened from
+/// it; none while the page is a web one, so no site can ask for them.
+static LOCAL_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The local address of `file`, which must lie in `root`: `ruca-file://workspace/docs/a.html`.
+fn local_url(root: &Path, file: &Path) -> io::Result<Url> {
+    let outside = || io::Error::other("That page is not in the open workspace.");
+    let (root, file) = (root.canonicalize()?, file.canonicalize()?);
+    let inside = file.strip_prefix(&root).map_err(|_| outside())?;
+    let mut url = Url::parse(&format!("{LOCAL}://workspace/")).map_err(io::Error::other)?;
+    url.path_segments_mut()
+        .map_err(|()| outside())?
+        .pop_if_empty()
+        .extend(inside.iter().map(|part| part.to_string_lossy()));
+    Ok(url)
+}
+
+/// The file a local address names, when it is one of `root`'s: neither `..` nor a symlink
+/// leads out of the folder.
+fn local_file(root: &Path, url: &Url) -> Option<PathBuf> {
+    if url.scheme() != LOCAL || url.host_str() != Some("workspace") {
+        return None;
+    }
+    // A file address of the same path decodes it as the platform's paths are written.
+    let named = Url::parse(&format!("file://{}", url.path())).ok()?;
+    let named = named.to_file_path().ok()?;
+    let root = root.canonicalize().ok()?;
+    let file = root
+        .join(named.strip_prefix("/").ok()?)
+        .canonicalize()
+        .ok()?;
+    (file.starts_with(&root) && file.is_file()).then_some(file)
+}
+
+/// What kind of content a served file is, by its name, for the page to treat it as such.
+fn content_type(file: &Path) -> &'static str {
+    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+    match ext.to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Answers a request on the local scheme with the file it names in `root`, or with Not found
+/// when there is no such file there, or no folder is being served.
+// shortcut: the whole file is read into memory, upgrade to ranges if large media is opened.
+fn serve(root: Option<&Path>, address: &str) -> wry::http::Response<Cow<'static, [u8]>> {
+    let found = Url::parse(address)
+        .ok()
+        .and_then(|url| local_file(root?, &url))
+        .and_then(|file| Some((content_type(&file), std::fs::read(file).ok()?)));
+    let (status, kind, body) = match found {
+        Some((kind, body)) => (200, kind, body),
+        None => (404, "text/plain; charset=utf-8", b"Not found".to_vec()),
+    };
+    wry::http::Response::builder()
+        .status(status)
+        .header("Content-Type", kind)
+        .body(Cow::Owned(body))
+        .expect("a status and a header make a response")
+}
+
+/// Whether the page may go to `target`: any web address, which ends the serving of local
+/// files, or a local address while a folder is being served.
+fn may_visit(target: &str, root: &Mutex<Option<PathBuf>>) -> bool {
+    let Ok(mut root) = root.lock() else {
+        return false;
+    };
+    if address(target).is_ok() {
+        *root = None;
+        return true;
+    }
+    root.is_some() && Url::parse(target).is_ok_and(|url| url.scheme() == LOCAL)
 }
 
 /// What a user typed, read as Orca's address bar does: an address, with HTTP for a local
@@ -103,7 +198,11 @@ fn private<'a>(url: &Url) -> WebViewBuilder<'a> {
     WebViewBuilder::new()
         .with_url(url.as_str())
         .with_incognito(true)
-        .with_navigation_handler(|s| address(&s).is_ok())
+        .with_navigation_handler(|s| may_visit(&s, &LOCAL_ROOT))
+        .with_custom_protocol(LOCAL.to_owned(), |_, request| {
+            let root = LOCAL_ROOT.lock().ok().and_then(|root| root.clone());
+            serve(root.as_deref(), &request.uri().to_string())
+        })
         .with_download_started_handler(|_, _| false)
 }
 
@@ -246,7 +345,11 @@ impl Browser {
             .arg("--workspace-browser")
             .stdin(Stdio::piped())
             .spawn()?;
-        let result = writeln!(child.stdin.take().unwrap(), "{url}");
+        // A local page's folder goes with it, on a line of its own.
+        let root = LOCAL_ROOT.lock().ok().and_then(|root| root.clone());
+        let folder = root.filter(|_| url.scheme() == LOCAL);
+        let folder = folder.map_or_else(String::new, |root| root.display().to_string());
+        let result = writeln!(child.stdin.take().unwrap(), "{url}\n{folder}");
         if let Err(err) = result {
             let _ = child.kill();
             let _ = child.wait();
@@ -272,7 +375,20 @@ impl Browser {
     /// Opens an address that came from elsewhere, such as a terminal link: in the tab where
     /// pages show inside the window, and in a browser window elsewhere.
     pub fn open(&mut self, url: &str, ctx: &egui::Context) -> io::Result<()> {
-        let url = address(url)?;
+        self.go(address(url)?, ctx)
+    }
+
+    /// Orca's Open in Orca Browser for a page among the workspace's own files: `file`, which
+    /// must lie in the workspace at `root`, served with the files beside it and no others.
+    pub fn open_file(&mut self, root: &Path, file: &Path, ctx: &egui::Context) -> io::Result<()> {
+        let url = local_url(root, file)?;
+        if let Ok(mut served) = LOCAL_ROOT.lock() {
+            *served = Some(root.canonicalize()?);
+        }
+        self.go(url, ctx)
+    }
+
+    fn go(&mut self, url: Url, ctx: &egui::Context) -> io::Result<()> {
         #[cfg(target_os = "macos")]
         {
             let _ = ctx;
@@ -626,8 +742,21 @@ impl Browser {
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = String::new();
-    io::stdin().lock().take(8194).read_to_string(&mut input)?;
-    let url = address(input.trim_end())?;
+    io::stdin()
+        .lock()
+        .take(2 * 8194)
+        .read_to_string(&mut input)?;
+    let mut lines = input.lines();
+    let first = lines.next().unwrap_or_default();
+    // A local page comes with the folder it is served from.
+    let folder = lines.next().filter(|folder| !folder.is_empty());
+    let url = match (Url::parse(first), folder) {
+        (Ok(url), Some(folder)) if url.scheme() == LOCAL => {
+            *LOCAL_ROOT.lock().map_err(|e| e.to_string())? = Some(PathBuf::from(folder));
+            url
+        }
+        _ => address(first)?,
+    };
     let events = EventLoopBuilder::<String>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title(format!(
@@ -668,6 +797,66 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_page_gets_the_files_of_its_folder_and_no_others() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("work");
+        std::fs::create_dir_all(root.join("docs"))?;
+        std::fs::write(root.join("docs/my page.html"), "<p>hi</p>")?;
+        std::fs::write(root.join("docs/style.css"), "p {}")?;
+        std::fs::write(dir.path().join("secret.txt"), "no")?;
+        let page = local_url(&root, &root.join("docs/my page.html"))?;
+        assert_eq!(page.as_str(), "ruca-file://workspace/docs/my%20page.html");
+        let held = root.canonicalize()?;
+        assert_eq!(
+            local_file(&root, &page),
+            Some(held.join("docs/my page.html"))
+        );
+        // What the page links to beside it is served too.
+        let css = page.join("style.css").map_err(io::Error::other)?;
+        assert_eq!(local_file(&root, &css), Some(held.join("docs/style.css")));
+
+        // Nothing outside the folder: not a file there, a path that climbs, a symlink that
+        // leads out, another host or scheme, or a file that is not there.
+        assert!(local_url(&root, &dir.path().join("secret.txt")).is_err());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("secret.txt"), root.join("docs/leak"))?;
+        let outside = dir.path().join("secret.txt");
+        for address in [
+            "ruca-file://workspace/../secret.txt".to_owned(),
+            "ruca-file://workspace/docs/%2e%2e/%2e%2e/secret.txt".to_owned(),
+            "ruca-file://workspace/docs/leak".to_owned(),
+            "ruca-file://elsewhere/docs/style.css".to_owned(),
+            "ruca-file://workspace/docs/missing.html".to_owned(),
+            format!("file://{}", outside.display()),
+        ] {
+            let url = Url::parse(&address).map_err(io::Error::other)?;
+            assert_eq!(local_file(&root, &url), None, "{address}");
+            assert_eq!(serve(Some(&root), &address).status(), 404, "{address}");
+        }
+
+        let served = serve(Some(&root), page.as_str());
+        assert_eq!(served.status(), 200);
+        assert_eq!(served.headers()["Content-Type"], "text/html; charset=utf-8");
+        assert_eq!(&served.body()[..], b"<p>hi</p>");
+        assert_eq!(content_type(Path::new("a.SVG")), "image/svg+xml");
+        // With no folder being served, nothing is.
+        assert_eq!(serve(None, page.as_str()).status(), 404);
+
+        // The page may go on to its own files, never to `file:`; a web address ends the
+        // serving, so no site can come back for them.
+        let folder = Mutex::new(Some(root.clone()));
+        assert!(may_visit(page.as_str(), &folder));
+        assert!(!may_visit(
+            &format!("file://{}", outside.display()),
+            &folder
+        ));
+        assert!(may_visit("https://example.org/", &folder));
+        assert!(folder.lock().unwrap().is_none());
+        assert!(!may_visit(page.as_str(), &folder));
+        Ok(())
+    }
     #[test]
     fn external_navigation_stays_on_web_origins() {
         assert!(address("https://example.org/app").is_ok());
