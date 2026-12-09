@@ -1,6 +1,7 @@
 //! What the window remembers between runs, kept in the profile as `desktop.json`.
 
 use crate::split::Split;
+use eframe::egui;
 use ruca_sessions::Uuid;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -23,6 +24,12 @@ pub struct Saved {
     pub right_sidebar_width: Option<f32>,
     /// The whole window's scale, as set with the zoom shortcuts.
     pub zoom: Option<f32>,
+    /// Orca's window state: where the window was and how big, and whether it was maximized or
+    /// full screen.
+    pub window: WindowState,
+    /// Orca's active view: the page the window showed, opened again at launch.
+    #[serde(deserialize_with = "known_page")]
+    pub page: crate::Page,
     /// Projects folded in the sidebar.
     pub collapsed: Vec<String>,
     pub settings: Settings,
@@ -537,6 +544,85 @@ impl Saved {
     }
 }
 
+/// Orca's window state, in points at zoom 1 as the window is made: the corner and inner size
+/// it last had while neither maximized nor full screen, and the size of the display it was on
+/// then. Window managers keep those apart from the two states, so that leaving one returns to
+/// them, and so does this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowState {
+    pub position: Option<[f32; 2]>,
+    pub size: Option<[f32; 2]>,
+    pub display: Option<[f32; 2]>,
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+impl WindowState {
+    /// The window as egui sees it now, `zoom` being the scale its points are in. A maximized or
+    /// full-screen window keeps the bounds it had before, and a minimized one all it had.
+    pub fn seen(self, viewport: &egui::ViewportInfo, zoom: f32) -> Self {
+        if viewport.minimized == Some(true) {
+            return self;
+        }
+        let mut seen = Self {
+            maximized: viewport.maximized.unwrap_or(self.maximized),
+            fullscreen: viewport.fullscreen.unwrap_or(self.fullscreen),
+            ..self
+        };
+        // winit places a macOS window by its content's corner and others by their frame's.
+        let corner = if cfg!(target_os = "macos") {
+            viewport.inner_rect
+        } else {
+            viewport.outer_rect
+        };
+        // Bounds that are not numbers would make the whole file unreadable.
+        if !seen.maximized
+            && !seen.fullscreen
+            && let (Some(corner), Some(inner), Some(display)) =
+                (corner, viewport.inner_rect, viewport.monitor_size)
+            && corner.is_finite()
+            && inner.is_finite()
+            && display.is_finite()
+        {
+            seen.position = Some((corner.min.to_vec2() * zoom).into());
+            seen.size = Some((inner.size() * zoom).into());
+            seen.display = Some((display * zoom).into());
+        }
+        seen
+    }
+
+    /// The window's builder with the saved size, place and maximized state, checked as Orca
+    /// checks saved bounds: the size kept between the builder's minimum and the display it was
+    /// on, the place only where half that minimum stays on the display. Full screen waits for
+    /// the window to show, so that leaving it returns to this size.
+    pub fn restore(&self, window: egui::ViewportBuilder) -> egui::ViewportBuilder {
+        let min = window.min_inner_size.unwrap_or_default();
+        let window = window.with_maximized(self.maximized);
+        let (Some(size), Some(display)) = (self.size, self.display) else {
+            return window;
+        };
+        let size = egui::Vec2::from(size).min(display.into()).max(min);
+        let window = window.with_inner_size(size);
+        let display = egui::Rect::from_min_size(egui::Pos2::ZERO, display.into());
+        // shortcut: eframe lists no displays before the window exists, so the place is checked against the display it was saved on, taken to be at the origin, not the displays connected now; check those once eframe lists them.
+        let shown = |corner: &[f32; 2]| {
+            let on = egui::Rect::from_min_size((*corner).into(), size).intersect(display);
+            on.width() >= min.x / 2.0 && on.height() >= min.y / 2.0
+        };
+        match self.position.filter(shown) {
+            Some(corner) => window.with_position(corner),
+            None => window,
+        }
+    }
+}
+
+/// A page this build does not know, saved by another, opens the workspaces, as Orca opens the
+/// terminal for a view it does not know.
+fn known_page<'de, D: serde::Deserializer<'de>>(page: D) -> Result<crate::Page, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(page)?).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,21 +673,166 @@ mod tests {
                 },
             )]),
             pane_names: BTreeMap::from([(pane, "server".to_owned())]),
+            window: WindowState {
+                position: Some([-1200.0, 40.0]),
+                size: Some([1100.0, 700.0]),
+                display: Some([1512.0, 982.0]),
+                maximized: true,
+                fullscreen: false,
+            },
+            page: crate::Page::Skills,
             ..Default::default()
         };
         saved.store(profile.path())?;
         assert!(Saved::load(profile.path()) == (saved, false));
 
-        // A file from a newer or older build still loads what it can.
+        // A file from a newer or older build still loads what it can: one from before the
+        // window and the page were kept opens a default window on the workspaces.
         std::fs::write(
             profile.path().join(FILE),
             r#"{"sidebar_hidden":true,"later":1}"#,
         )?;
-        assert!(Saved::load(profile.path()).0.sidebar_hidden);
+        let old = Saved::load(profile.path()).0;
+        assert!(old.sidebar_hidden);
+        assert_eq!(old.window, WindowState::default());
+        assert_eq!(old.page, crate::Page::Workbench);
+        // A page of a later build opens the workspaces too, rather than nothing loading.
+        std::fs::write(
+            profile.path().join(FILE),
+            r#"{"sidebar_hidden":true,"page":{"Mobile":1}}"#,
+        )?;
+        let (later, unreadable) = Saved::load(profile.path());
+        assert!(later.sidebar_hidden && !unreadable);
+        assert_eq!(later.page, crate::Page::Workbench);
         // One that cannot be read is said to be so, so it is kept rather than written over.
         std::fs::write(profile.path().join(FILE), "not json")?;
         assert!(Saved::load(profile.path()) == (Saved::default(), true));
         Ok(())
+    }
+
+    #[test]
+    fn the_window_keeps_its_normal_bounds_while_maximized_full_screen_or_minimized() {
+        let rect = |x, y, w, h| {
+            Some(egui::Rect::from_min_size(
+                egui::pos2(x, y),
+                egui::vec2(w, h),
+            ))
+        };
+        // At zoom 2 a point is two of those the window is made with.
+        let mut viewport = egui::ViewportInfo {
+            inner_rect: rect(60.0, 34.0, 550.0, 350.0),
+            outer_rect: rect(60.0, 20.0, 550.0, 364.0),
+            monitor_size: Some(egui::vec2(756.0, 491.0)),
+            maximized: Some(false),
+            fullscreen: Some(false),
+            ..Default::default()
+        };
+        let normal = WindowState::default().seen(&viewport, 2.0);
+        // macOS places a window by its content's corner, the others by their frame's.
+        let corner = if cfg!(target_os = "macos") {
+            68.0
+        } else {
+            40.0
+        };
+        assert_eq!(
+            normal,
+            WindowState {
+                position: Some([120.0, corner]),
+                size: Some([1100.0, 700.0]),
+                display: Some([1512.0, 982.0]),
+                maximized: false,
+                fullscreen: false,
+            }
+        );
+        // Maximized, the window fills the display; what it was before is what it returns to.
+        viewport.inner_rect = rect(0.0, 0.0, 756.0, 491.0);
+        viewport.outer_rect = viewport.inner_rect;
+        viewport.maximized = Some(true);
+        let maximized = normal.seen(&viewport, 2.0);
+        assert_eq!(
+            maximized,
+            WindowState {
+                maximized: true,
+                ..normal
+            }
+        );
+        viewport.maximized = Some(false);
+        viewport.fullscreen = Some(true);
+        let full = maximized.seen(&viewport, 2.0);
+        assert_eq!(
+            full,
+            WindowState {
+                fullscreen: true,
+                ..normal
+            }
+        );
+        // Minimized, Windows reports it no longer maximized: nothing it says then is kept.
+        viewport.minimized = Some(true);
+        viewport.fullscreen = Some(false);
+        (viewport.inner_rect, viewport.outer_rect) = (None, None);
+        assert_eq!(maximized.seen(&viewport, 2.0), maximized);
+        // Without the window's rectangles, as on Wayland, the bounds known stay.
+        viewport.minimized = Some(false);
+        assert_eq!(maximized.seen(&viewport, 2.0), normal);
+    }
+
+    #[test]
+    fn a_saved_window_comes_back_within_sane_bounds_and_only_on_its_display() {
+        let builder = || {
+            egui::ViewportBuilder::default()
+                .with_inner_size([1280.0, 800.0])
+                .with_min_inner_size([760.0, 480.0])
+        };
+        // Nothing saved: the first launch's size, placed by the system.
+        let first = WindowState::default().restore(builder());
+        assert_eq!(first.inner_size, Some(egui::vec2(1280.0, 800.0)));
+        assert_eq!((first.position, first.maximized), (None, Some(false)));
+        let saved = WindowState {
+            position: Some([200.0, 100.0]),
+            size: Some([1100.0, 700.0]),
+            display: Some([1512.0, 982.0]),
+            ..Default::default()
+        };
+        let window = saved.restore(builder());
+        assert_eq!(window.inner_size, Some(egui::vec2(1100.0, 700.0)));
+        assert_eq!(window.position, Some(egui::pos2(200.0, 100.0)));
+        // A size beyond the display or below the minimum is brought between them.
+        let odd = WindowState {
+            size: Some([5000.0, 100.0]),
+            ..saved
+        };
+        assert_eq!(
+            odd.restore(builder()).inner_size,
+            Some(egui::vec2(1512.0, 480.0))
+        );
+        // A place keeping less than half the minimum size on the display is not trusted: the
+        // system places the window. One keeping that much is.
+        for (corner, trusted) in [
+            ([1100.0, 100.0], true),
+            ([1200.0, 100.0], false),
+            ([-750.0, 100.0], false),
+            ([200.0, 800.0], false),
+            ([200.0, -500.0], false),
+        ] {
+            let placed = WindowState {
+                position: Some(corner),
+                ..saved
+            }
+            .restore(builder());
+            assert_eq!(placed.position.is_some(), trusted, "{corner:?}");
+        }
+        // Maximized or full screen, the window is still made at its own size and place, which
+        // leaving those states returns to; full screen comes once the window shows.
+        let maximized = WindowState {
+            maximized: true,
+            fullscreen: true,
+            ..saved
+        }
+        .restore(builder());
+        assert_eq!(maximized.maximized, Some(true));
+        assert_eq!(maximized.inner_size, window.inner_size);
+        assert_eq!(maximized.position, window.position);
+        assert_eq!(maximized.fullscreen, None);
     }
 
     #[test]
