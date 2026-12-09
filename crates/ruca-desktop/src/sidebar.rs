@@ -1659,12 +1659,9 @@ impl Desktop {
                 );
                 self.nav_row_content(ui, rect, Icon::Search, "Search", dim);
                 if hot
-                    && let Some(keys) = shortcuts::listed(&self.settings.shortcuts)
-                        .into_iter()
-                        .find(|(command, _)| *command == Command::JumpPalette)
-                        .and_then(|(_, keys)| keys.first().copied())
+                    && let Some(keys) =
+                        shortcuts::keys(ui.ctx(), &self.settings.shortcuts, Command::JumpPalette)
                 {
-                    let keys = ui.ctx().format_shortcut(&keys);
                     ui.painter().text(
                         pos2(rect.right() - 8.0, rect.center().y),
                         Align2::RIGHT_CENTER,
@@ -3658,10 +3655,16 @@ impl Desktop {
                 if !wanted.is_empty() {
                     // Orca's Actions & Settings: commands with their keys, then settings pages.
                     for (command, keys) in shortcuts::listed(&self.settings.shortcuts) {
-                        if rank(&wanted, command.title(), &[]).is_some() {
+                        // Keys the system acts on, and a board this profile lacks, run nothing.
+                        let runs = match command {
+                            Command::SwitchInputSource => false,
+                            Command::ToggleBoard => self.settings.workspace_board,
+                            _ => true,
+                        };
+                        if runs && rank(&wanted, command.title(), &[]).is_some() {
                             let keys = keys
                                 .first()
-                                .map(|keys| ctx.format_shortcut(keys))
+                                .map(|keys| shortcuts::said(ctx, keys))
                                 .unwrap_or_default();
                             let title = command.title().to_owned();
                             add(

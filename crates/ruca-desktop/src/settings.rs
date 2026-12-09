@@ -1777,6 +1777,18 @@ impl Desktop {
                     }
                 });
                 self.rebind(ui);
+                // Orca's Mission Control check, read off the UI thread when the page opens
+                // and when the window comes back from System Settings.
+                if let Some(read) = self.mission_control_read.as_ref().and_then(|j| j.poll()) {
+                    self.mission_control = Some(read.unwrap_or_default());
+                    self.mission_control_read = None;
+                }
+                let back = ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true)));
+                if self.mission_control_read.is_none() && (self.mission_control.is_none() || back) {
+                    let read = crate::job::Job::start(ui.ctx(), shortcuts::read_mission_control);
+                    self.mission_control_read = Some(read);
+                }
+                let system = self.mission_control.as_deref().unwrap_or_default();
                 let chords = &self.settings.shortcuts;
                 let wanted = self.shortcut_search.trim().to_lowercase();
                 let rows: Vec<_> = shortcuts::listed(chords)
@@ -1784,15 +1796,22 @@ impl Desktop {
                     .filter(|(command, keys)| {
                         let said = keys
                             .iter()
-                            .map(|k| ui.ctx().format_shortcut(k).to_lowercase());
+                            .map(|k| shortcuts::said(ui.ctx(), k).to_lowercase());
                         let found = wanted.is_empty()
                             || command.title().to_lowercase().contains(&wanted)
                             || said.into_iter().any(|k| k.contains(&wanted));
+                        // Orca lists the board's toggle only where there is a board.
+                        let offered =
+                            *command != Command::ToggleBoard || self.settings.workspace_board;
                         found
+                            && offered
                             && match self.shortcut_filter {
                                 "modified" => shortcuts::modified(chords, *command),
                                 "unassigned" => keys.is_empty(),
-                                "conflicts" => shortcuts::conflicts(chords, *command),
+                                "conflicts" => {
+                                    shortcuts::conflicts(chords, *command)
+                                        || shortcuts::blocked(chords, *command, system)
+                                }
                                 _ => true,
                             }
                     })
@@ -1808,7 +1827,9 @@ impl Desktop {
                     }
                     section(ui, group);
                     for (command, keys) in mine {
-                        if let Some(asked) = self.shortcut_row(ui, *command, keys) {
+                        let blocked =
+                            shortcuts::blocked(&self.settings.shortcuts, *command, system);
+                        if let Some(asked) = self.shortcut_row(ui, *command, keys, blocked) {
                             change = Some(asked);
                         }
                     }
@@ -1941,7 +1962,8 @@ impl Desktop {
         &self,
         ui: &mut Ui,
         command: Command,
-        keys: &[egui::KeyboardShortcut],
+        keys: &[shortcuts::Chord],
+        blocked: bool,
     ) -> Option<ShortcutChange> {
         let chords = &self.settings.shortcuts;
         let title = command.title();
@@ -1961,7 +1983,9 @@ impl Desktop {
                     .weak(),
                 );
             }
-            let (status, about) = if command.in_terminal() {
+            let (status, about) = if command == Command::SwitchInputSource {
+                ("Terminal", "Runs from terminal panes.")
+            } else if command.in_terminal() {
                 (
                     "Terminal active",
                     "Still runs while a terminal has keyboard focus.",
@@ -1983,21 +2007,26 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             if matches!(command, Command::SelectTab(_) | Command::SelectWorkspace(_)) {
                 for keys in keys {
-                    let keys = ui.ctx().format_shortcut(keys) + " to 9";
+                    let keys = shortcuts::said(ui.ctx(), keys) + " to 9";
                     ui.label(RichText::new(keys).monospace().weak());
                 }
                 return;
             }
             for (index, keys) in keys.iter().enumerate() {
-                let said = ui.ctx().format_shortcut(keys);
+                let said = shortcuts::said(ui.ctx(), keys);
                 let waiting = self.rebinding == Some((command, Some(index)));
                 let shown = if waiting {
                     "Press keys…".to_owned()
                 } else {
                     said.clone()
                 };
-                if ui
-                    .button(RichText::new(shown).monospace())
+                let mut button = ui.button(RichText::new(shown).monospace());
+                // Orca names a double-tap in full.
+                if let Some((modifier, None)) = keys.keys() {
+                    let once = ui.ctx().format_modifiers(modifier);
+                    button = button.on_hover_text(format!("Double-tap {once}"));
+                }
+                if button
                     .on_hover_text(format!("Change shortcut for {title}"))
                     .clicked()
                 {
@@ -2027,6 +2056,20 @@ impl Desktop {
                 change = Some(ShortcutChange::Disable(command));
             }
         });
+        // Orca's line under the row: how to record while waiting, else its warning.
+        if self.rebinding.is_some_and(|(c, _)| c == command) {
+            let tap = if cfg!(target_os = "macos") {
+                "⇧⇧"
+            } else {
+                "⇧ ⇧"
+            };
+            let hint =
+                format!("Press a shortcut, or double-tap a modifier (e.g. {tap}). Esc cancels.");
+            ui.label(RichText::new(hint).size(12.0).weak());
+        } else if blocked {
+            let warning = RichText::new(shortcuts::MISSION_CONTROL).size(12.0);
+            ui.label(warning.color(theme::palette(ui.ctx()).destructive));
+        }
         change
     }
 
@@ -2062,21 +2105,27 @@ impl Desktop {
                     pressed: true,
                     modifiers,
                     ..
-                } => Some((*modifiers, *key)),
+                } => Some((*modifiers, Some(*key))),
                 _ => None,
             })
         });
-        let Some((modifiers, key)) = pressed else {
+        // Orca's recorder also takes a modifier double-tapped alone.
+        let Some((modifiers, key)) = pressed.or(self.taps.tapped.map(|tap| (tap, None))) else {
             return;
         };
         // Whatever is drawn after this does not take the keys for its own.
-        ui.input_mut(|input| input.consume_key(modifiers, key));
+        if let Some(key) = key {
+            ui.input_mut(|input| input.consume_key(modifiers, key));
+        }
         self.rebinding = None;
-        if key == egui::Key::Escape {
+        if key == Some(egui::Key::Escape) {
             return;
         }
         let chords = &mut self.settings.shortcuts;
-        let chord = shortcuts::Chord::of(modifiers, key).map_err(str::to_owned);
+        let chord = match key {
+            Some(key) => shortcuts::Chord::of(command, modifiers, key).map_err(str::to_owned),
+            None => Ok(shortcuts::Chord::of_binding(modifiers, None)),
+        };
         let chord =
             chord.and_then(
                 |chord| match shortcuts::taken(chords, modifiers, key, command) {

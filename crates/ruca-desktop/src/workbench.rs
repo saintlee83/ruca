@@ -3670,6 +3670,8 @@ impl Desktop {
         // way gives up the change, so the app's keys never stay off.
         if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
             self.rebinding = None;
+            // Read again when the page opens next.
+            (self.mission_control, self.mission_control_read) = (None, None);
         }
         if self.form.is_some()
             || self.prompt.is_some()
@@ -3681,10 +3683,16 @@ impl Desktop {
             return;
         }
         self.zoom_keys(ctx);
+        let terminal = self.terminal_has_keyboard();
+        // A terminal on another page is not drawn and does not have the keys.
+        if terminal && self.page == Page::Workbench {
+            shortcuts::leave_to_system(ctx, &self.settings.shortcuts);
+        }
         // Orca's Terminal first: a terminal in focus keeps the keys of commands that do not
         // run there.
-        let terminal_first = self.settings.terminal_first && self.terminal_has_keyboard();
-        let Some(command) = shortcuts::pressed(ctx, &self.settings.shortcuts, terminal_first)
+        let terminal_first = self.settings.terminal_first && terminal;
+        let chords = &self.settings.shortcuts;
+        let Some(command) = shortcuts::pressed(ctx, chords, terminal_first, self.taps.tapped)
         else {
             return;
         };
@@ -3897,6 +3905,24 @@ impl Desktop {
             }
             Command::CollapseProjects => self.collapse_projects(),
             Command::Ports => self.toggle_activity(Activity::Ports),
+            // Orca's Open Tasks: not from settings, and only with a Git project to ask.
+            Command::OpenTasks
+                if self.page != Page::Settings
+                    && self
+                        .projects
+                        .iter()
+                        .any(|p| p.kind == ruca_workspace::ProjectKind::Git) =>
+            {
+                self.page = Page::Tasks;
+            }
+            // Orca's Toggle Workspace Board: a profile without the board has none to toggle.
+            Command::ToggleBoard
+                if self.page != Page::Settings && self.settings.workspace_board =>
+            {
+                self.page = Page::Workbench;
+                self.sidebar_open = true;
+                self.board_open = !self.board_open;
+            }
             Command::Search => {
                 // Orca's Find: the Explorer's field takes the keyboard, and the text of what
                 // it holds is searched.
@@ -3965,6 +3991,13 @@ impl Desktop {
                 });
             }
             (Command::OpenMarkdown, _) => self.open_markdown(&workspace),
+            // Orca's Send Review Notes to Agent opens where they are sent from, the changes
+            // tab, when some are not sent yet; the choice of agent stays with the user.
+            (Command::SendReviewNotes, _)
+                if self.page == Page::Workbench && self.review.reveal_notes(&workspace) =>
+            {
+                tabs.reveal(Tab::Changes);
+            }
             (Command::NewAgent, _) => {
                 let agent = self.agents.first();
                 let argv =
