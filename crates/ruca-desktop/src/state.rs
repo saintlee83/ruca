@@ -193,6 +193,10 @@ pub struct Settings {
     pub show_app_name: bool,
     /// Projects, by path, that Orca's Hide from Sidebar keeps out of the list.
     pub hidden_projects: Vec<String>,
+    /// Orca's Workspace board, decided once per profile: one saved before keeps it, a new one
+    /// never sees it.
+    #[serde(default = "yes")]
+    pub workspace_board: bool,
     /// The projects, by path, Orca's Projects filter shows; empty shows all of them.
     pub project_filter: Vec<String>,
     /// Found editors left out of Orca's Open in menu, by name.
@@ -421,6 +425,7 @@ impl Default for Settings {
             skipped_confirmations: vec![],
             show_app_name: true,
             hidden_projects: vec![],
+            workspace_board: false,
             project_filter: vec![],
             open_in_hidden: vec![],
             open_in_apps: vec![],
@@ -614,6 +619,22 @@ mod tests {
         )?;
         let chosen = settings(profile.path());
         assert!(!chosen.composer_details && chosen.rail_auto_hide);
+        Ok(())
+    }
+
+    #[test]
+    fn only_profiles_saved_before_keep_the_workspace_board() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        // A new profile has none, and still none once saved.
+        assert!(!Saved::load(profile.path()).0.settings.workspace_board);
+        Saved::default().store(profile.path())?;
+        assert!(!Saved::load(profile.path()).0.settings.workspace_board);
+        // One saved before the board was retired for new profiles keeps it.
+        std::fs::write(
+            profile.path().join(FILE),
+            r#"{"settings":{"app_rail":false}}"#,
+        )?;
+        assert!(Saved::load(profile.path()).0.settings.workspace_board);
         Ok(())
     }
 }
