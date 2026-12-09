@@ -83,7 +83,7 @@ fn main() -> eframe::Result {
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ruca.png"))
         .expect("embedded ruca icon must be a PNG");
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("ruca")
             .with_icon(icon)
@@ -95,12 +95,18 @@ fn main() -> eframe::Result {
             .with_title_shown(!cfg!(target_os = "macos")),
         ..Default::default()
     };
+    // The window comes back as it was left, so the profile it opens is read before it is made.
+    let store = Store::open_default();
+    if let Ok(store) = &store {
+        let window = state::Saved::load(store.profile_dir()).0.window;
+        options.viewport = window.restore(options.viewport);
+    }
     eframe::run_native(
         "ruca",
         options,
         Box::new(|cc| {
             configure_style(&cc.egui_ctx);
-            Ok(Box::new(Desktop::new(Store::open_default()?)?))
+            Ok(Box::new(Desktop::new(store?)?))
         }),
     )
 }
@@ -202,7 +208,7 @@ fn configure_style(ctx: &egui::Context) {
 
 /// What fills the window beside the sidebars, as Orca's active view: the workbench with its
 /// tabs, or one of the pages the sidebar leads to. Settings covers the sidebars too.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Page {
     #[default]
     Workbench,
@@ -689,7 +695,7 @@ struct Desktop {
     restore_notice: bool,
     saved_at: std::time::Instant,
     settings: state::Settings,
-    /// The saved zoom still has to be applied: that takes a frame.
+    /// The saved zoom and full screen still have to be applied: that takes a frame.
     zoom_pending: bool,
     activity: right_sidebar::Activity,
     review: review::Review,
@@ -1122,6 +1128,13 @@ impl Desktop {
         } else {
             app.refresh(None);
         }
+        // Orca's active view comes back; the pages about a workspace need one to show.
+        app.page = match app.saved.page {
+            Page::Tasks | Page::Automations | Page::Artifacts if app.workspace.is_none() => {
+                Page::Workbench
+            }
+            page => page,
+        };
         Ok(app)
     }
 
@@ -1582,6 +1595,7 @@ impl Desktop {
                 None => drop(pane_names.remove(&terminal.id())),
             }
         }
+        let zoom = ctx.zoom_factor();
         state::Saved {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
@@ -1589,7 +1603,9 @@ impl Desktop {
             source_control: self.activity == right_sidebar::Activity::SourceControl,
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
-            zoom: Some(ctx.zoom_factor()),
+            zoom: Some(zoom),
+            window: ctx.input(|i| self.saved.window.seen(i.viewport(), zoom)),
+            page: self.page,
             collapsed: self
                 .collapsed
                 .iter()
@@ -2949,10 +2965,15 @@ impl Desktop {
         }
         self.finish_provision();
         self.load_appearance();
-        if std::mem::take(&mut self.zoom_pending)
-            && let Some(zoom) = self.saved.zoom
-        {
-            ctx.set_zoom_factor(zoom);
+        if std::mem::take(&mut self.zoom_pending) {
+            if let Some(zoom) = self.saved.zoom {
+                ctx.set_zoom_factor(zoom);
+            }
+            // Orca's full screen comes once the window shows at its own size, which leaving it
+            // returns to; the window shows before this frame's commands are carried out.
+            if self.saved.window.fullscreen {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            }
         }
         // Orca's Theme: light, dark, or the system's.
         let wanted = match self.settings.appearance.as_str() {
@@ -7545,6 +7566,76 @@ mod tests {
             std::fs::read_to_string(state.join("desktop.json"))?,
             "{ not json"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_page_left_open_comes_back_but_a_workspace_page_needs_a_workspace() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = root.path().join("state");
+        let mut harness = window(root.path())?;
+        let ctx = harness.ctx.clone();
+        harness.state_mut().page = Page::Automations;
+        harness.state_mut().save_state(&ctx);
+        // The next window opens on it, and its first frames leave it there.
+        let mut reopened = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(
+                |ctx, app: &mut Desktop| app.show(ctx),
+                Desktop::new(Store::new(state.clone()))?,
+            );
+        configure_style(&reopened.ctx);
+        reopened.run_steps(3);
+        assert_eq!(reopened.state().page, Page::Automations);
+        reopened.get_by_label("Close · Esc");
+        // With its project gone there is no workspace for Automations to be about: the window
+        // opens on the workspaces. Settings needs none and comes back.
+        Store::new(state.clone()).remove(&root.path().join("project"))?;
+        let empty = Desktop::new(Store::new(state.clone()))?;
+        assert!(empty.workspace.is_none());
+        assert_eq!(empty.page, Page::Workbench);
+        harness.state_mut().page = Page::Settings;
+        harness.state_mut().save_state(&ctx);
+        assert_eq!(Desktop::new(Store::new(state))?.page, Page::Settings);
+        Ok(())
+    }
+
+    #[test]
+    fn the_window_is_saved_and_goes_full_screen_again_once_shown() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = root.path().join("state");
+        let mut harness = window(root.path())?;
+        let root_viewport = egui::ViewportId::ROOT;
+        let viewport = harness.input_mut().viewports.get_mut(&root_viewport);
+        let viewport = viewport.unwrap();
+        let rect = egui::Rect::from_min_size(egui::pos2(80.0, 60.0), egui::vec2(1000.0, 700.0));
+        (viewport.inner_rect, viewport.outer_rect) = (Some(rect), Some(rect));
+        viewport.monitor_size = Some(egui::vec2(1512.0, 982.0));
+        harness.run_steps(1);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().save_state(&ctx);
+        let saved = state::Saved::load(&state).0.window;
+        assert_eq!(saved.position, Some([80.0, 60.0]));
+        assert_eq!(saved.size, Some([1000.0, 700.0]));
+        assert_eq!(saved.display, Some([1512.0, 982.0]));
+        // Full screen, it keeps the size it returns to; the next window asks for full screen on
+        // its first frame only.
+        let viewport = harness.input_mut().viewports.get_mut(&root_viewport);
+        viewport.unwrap().fullscreen = Some(true);
+        harness.run_steps(1);
+        harness.state_mut().save_state(&ctx);
+        let saved = state::Saved::load(&state).0.window;
+        assert!(saved.fullscreen && saved.size == Some([1000.0, 700.0]));
+        let mut app = Desktop::new(Store::new(state))?;
+        let ctx = egui::Context::default();
+        configure_style(&ctx);
+        let mut asks_full_screen = || {
+            let output = ctx.run(egui::RawInput::default(), |ctx| app.show(ctx));
+            let commands = &output.viewport_output[&root_viewport].commands;
+            commands.contains(&egui::ViewportCommand::Fullscreen(true))
+        };
+        assert!(asks_full_screen());
+        assert!(!asks_full_screen());
         Ok(())
     }
 
