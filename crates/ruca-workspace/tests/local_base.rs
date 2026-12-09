@@ -1,7 +1,7 @@
 use std::{fs, path::Path, process::Command};
 
 use ruca_workspace::local_base::{
-    Outcome, Reason, Report, Request, Status, reconcile, refresh, sync, undo,
+    Outcome, Reason, Report, Request, Status, behind, reconcile, refresh, sync, undo,
 };
 use tempfile::tempdir;
 
@@ -117,6 +117,47 @@ fn a_new_workspace_reports_local_only_commits_and_fast_forwards_a_branch_only_be
     assert_eq!(refresh(&repo, "origin/main", "topic"), None);
     git(&repo, &["branch", "-q", "-D", "main"]);
     assert_eq!(refresh(&repo, "origin/main", "topic"), None);
+}
+
+#[test]
+fn the_suggestion_counts_a_branch_only_behind_that_the_refresh_would_move_and_moves_nothing() {
+    let dir = tempdir().unwrap();
+    let (repo, request) = diverged(dir.path());
+    // Commits only local `main` has: not only behind, nothing to count.
+    assert_eq!(behind(&repo, "origin/main"), None);
+    // Behind only, by the one commit the remote has: counted, and nothing moves.
+    let back = format!("{}~2", request.local_oid);
+    git(&repo, &["update-ref", "refs/heads/main", &back]);
+    let (local, before) = (tip(&repo, "main"), checkout(&repo));
+    assert_eq!(
+        behind(&repo, "origin/main"),
+        Some(Report {
+            branch: "main".into(),
+            remote: "origin/main".into(),
+            status: Status::Behind { commits: 1 },
+        })
+    );
+    assert_eq!(
+        (tip(&repo, "main"), checkout(&repo)),
+        (local.clone(), before)
+    );
+    // A base that is no remote branch is not looked at.
+    assert_eq!(behind(&repo, "main"), None);
+    // Checked out, it is never moved, so it is not counted either.
+    let linked = dir.path().join("linked");
+    git(
+        &repo,
+        &["worktree", "add", "-q", linked.to_str().unwrap(), "main"],
+    );
+    assert_eq!(behind(&repo, "origin/main"), None);
+    git(&repo, &["worktree", "remove", linked.to_str().unwrap()]);
+    assert_eq!(tip(&repo, "main"), local);
+    // Up to date: nothing to tell.
+    git(
+        &repo,
+        &["update-ref", "refs/heads/main", &request.remote_oid],
+    );
+    assert_eq!(behind(&repo, "origin/main"), None);
 }
 
 #[test]

@@ -837,6 +837,94 @@ fn mark(ui: &Ui, rect: Rect, letters: &str, color: Color32) {
     );
 }
 
+/// Orca's mark of a failed worktree scan at `at`, after the project's name: a click scans
+/// again, and a hover shows its card, whose Details hold Git's words and their copy button.
+/// Whether a scan was asked for.
+fn scan_failure(ui: &mut Ui, at: Rect, project: &Project, failed: &str, scanning: bool) -> bool {
+    let p = theme::palette(ui.ctx());
+    let label = format!("Worktree scan failed for {}. Retry scan", project.name);
+    let id = egui::Id::new(("scan-failed", &project.path));
+    let mark = ui.interact(at, id, Sense::click());
+    mark.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+    // Faded while a scan runs.
+    let ink = if scanning {
+        p.destructive.gamma_multiply(0.6)
+    } else {
+        p.destructive
+    };
+    let icon = Rect::from_center_size(at.center(), vec2(14.0, 14.0));
+    icons::paint(ui.painter(), icon, Icon::AlertTriangle, ink);
+    let mut retry = mark.clicked();
+    // Each hover starts from the short card.
+    let open_id = id.with("details");
+    if !mark.hovered() && !mark.is_tooltip_open() {
+        ui.data_mut(|d| d.remove::<bool>(open_id));
+    }
+    mark.on_hover_ui(|ui| {
+        let mut open = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
+        ui.set_width(232.0);
+        ui.label(RichText::new("Couldn't scan worktrees").size(13.0).strong());
+        ui.horizontal(|ui| {
+            let chevron = if open {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            };
+            let icon = icons::widget(chevron, 12.0, p.muted_foreground);
+            let details = RichText::new("Details")
+                .size(12.0)
+                .color(p.muted_foreground);
+            if ui
+                .add(egui::Button::new((details, icon)).frame(false))
+                .clicked()
+            {
+                open = !open;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let button = egui::Button::new("Retry").small();
+                retry |= ui.add_enabled(!scanning, button).clicked();
+            });
+        });
+        if open {
+            // Git's words in a box, their copy button in its corner.
+            let words = RichText::new(failed)
+                .monospace()
+                .size(11.0)
+                .color(p.muted_foreground);
+            let boxed = Frame::new()
+                .stroke((1.0, p.border))
+                .corner_radius(6)
+                .inner_margin(Margin {
+                    left: 6,
+                    right: 24,
+                    top: 6,
+                    bottom: 6,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(words);
+                });
+            let corner = boxed.response.rect.right_top() + vec2(-21.0, 1.0);
+            let copy = ui.put(
+                Rect::from_min_size(corner, vec2(20.0, 20.0)),
+                |ui: &mut Ui| controls::small_icon_button(ui, Icon::Copy, "Copy details"),
+            );
+            if copy.clicked() {
+                let host = if cfg!(target_os = "macos") {
+                    format!("Path: {}\nClient platform: macOS", project.path.display())
+                } else {
+                    "Execution host: local".to_owned()
+                };
+                let diagnostics =
+                    format!("Repository: {}\n{host}\nFailure: {failed}", project.name);
+                crate::toast::copy(ui.ctx(), diagnostics, "details");
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(open_id, open));
+    });
+    retry && !scanning
+}
+
 /// What a workspace goes by: the name it was given, its branch, or its directory.
 pub(crate) fn card_title<'a>(w: &'a Workspace, meta: Option<&'a Metadata>) -> &'a str {
     let directory = w.path.file_name().and_then(|n| n.to_str());
@@ -2400,10 +2488,15 @@ impl Desktop {
                 letters,
                 *color,
             );
-            controls::text(
+            // A failed scan's mark follows the name, clear of the hover actions.
+            let failed = self
+                .listings
+                .get(&project.path)
+                .and_then(|l| l.failed.clone());
+            let used = controls::text(
                 ui,
                 pos2(rect.left() + 28.0, middle),
-                rect.width() - 56.0,
+                rect.width() - if failed.is_some() { 122.0 } else { 56.0 },
                 &project.name,
                 theme::sans(13.0),
                 if current {
@@ -2423,7 +2516,18 @@ impl Desktop {
                 },
                 p.muted_foreground,
             );
-            let response = response.on_hover_text(project.path.display().to_string());
+            // One tooltip at a time: on the scan's mark, its card rather than the path.
+            let scan_mark =
+                Rect::from_center_size(pos2(rect.left() + 42.0 + used, middle), vec2(16.0, 16.0));
+            let response = if failed.is_some() && ui.rect_contains_pointer(scan_mark) {
+                response
+            } else {
+                response.on_hover_text(project.path.display().to_string())
+            };
+            if let Some(failed) = &failed {
+                let scanning = self.listings_job.is_some();
+                retry_scan |= scan_failure(ui, scan_mark, project, failed, scanning);
+            }
             // Orca's hover actions: the project's menu and a new workspace in it, before the arrow.
             let hovering = ui
                 .ctx()
@@ -2466,39 +2570,13 @@ impl Desktop {
             if !expanded {
                 continue;
             }
-            // Orca's Loading workspaces… while another project's list is first read, and its
-            // Worktree scan failed with Retry scan when it could not be.
+            // Orca's Loading workspaces… while another project's list is first read.
             if !current && self.listings_job.is_some() && !self.listings.contains_key(&project.path)
             {
                 controls::strip(ui, 26.0, 0.0, |ui| {
                     ui.add_space(26.0);
                     ui.add(egui::Spinner::new().size(11.0));
                     ui.label(RichText::new("Loading workspaces…").size(12.0).weak());
-                });
-            }
-            if let Some(failed) = self
-                .listings
-                .get(&project.path)
-                .and_then(|l| l.failed.clone())
-            {
-                let title = format!("Worktree scan failed for {}", project.name);
-                ui.horizontal(|ui| {
-                    ui.add_space(26.0);
-                    let (mark, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    icons::paint(ui.painter(), mark, Icon::AlertTriangle, p.status_warning);
-                    ui.label(RichText::new(&title).size(12.0).weak())
-                        .on_hover_text(&failed);
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(26.0);
-                    if ui.small_button("Retry scan").clicked() {
-                        retry_scan = true;
-                    }
-                    if ui.small_button("Copy diagnostics").clicked() {
-                        let diagnostics =
-                            format!("{title}\n{failed}\nPath: {}", project.path.display());
-                        crate::toast::copy(ui.ctx(), diagnostics, "diagnostics");
-                    }
                 });
             }
 

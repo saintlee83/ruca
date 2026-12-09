@@ -32,6 +32,13 @@ pub struct Card {
     pub details: Vec<String>,
     pub link: Option<(String, &'static str)>,
     pub open: bool,
+    /// Orca's quiet button before the action, as Not now: the two then sit at the card's
+    /// right, the action filled.
+    pub quiet: Option<(String, &'static str)>,
+    /// A link right after the description, as Orca's Settings.
+    pub after: Option<(String, &'static str)>,
+    /// The key the close button's click is read back under, with [`acted`].
+    pub closed: Option<&'static str>,
 }
 
 fn notices_id() -> egui::Id {
@@ -209,6 +216,9 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                                 if crate::controls::small_icon_button(ui, Icon::Close, "Close")
                                     .clicked()
                                 {
+                                    if let Some(key) = more.closed {
+                                        clicked(key);
+                                    }
                                     done = Some(at);
                                 }
                             });
@@ -216,11 +226,49 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                         title(ui);
                     }
                     if let Some(detail) = &notice.detail {
-                        ui.label(RichText::new(detail).size(12.0).color(p.muted_foreground));
+                        let detail = RichText::new(detail).size(12.0).color(p.muted_foreground);
+                        match &more.after {
+                            // Rows of text height, so the link runs on from the last line.
+                            Some((label, key)) => {
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().interact_size.y = 0.0;
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(detail);
+                                        if ui.link(RichText::new(label).size(12.0)).clicked() {
+                                            clicked(key);
+                                            done = Some(at);
+                                        }
+                                    });
+                                });
+                            }
+                            None => {
+                                ui.label(detail);
+                            }
+                        }
                     }
                     if let Some((label, key)) = &notice.action {
-                        let button = egui::Button::new(label.as_str()).small();
-                        let mut button = ui.add_enabled(!more.running, button);
+                        let mut button = match &more.quiet {
+                            Some((quiet, quiet_key)) => {
+                                let row = egui::Layout::right_to_left(egui::Align::Center);
+                                ui.with_layout(row, |ui| {
+                                    let action =
+                                        crate::controls::primary_button(ui, !more.running, label);
+                                    if crate::controls::ghost_button(ui, !more.running, quiet)
+                                        .clicked()
+                                    {
+                                        clicked(quiet_key);
+                                        done = Some(at);
+                                    }
+                                    action
+                                })
+                                .inner
+                            }
+                            None => ui.add_enabled(
+                                !more.running,
+                                egui::Button::new(label.as_str()).small(),
+                            ),
+                        };
                         if !more.tip.is_empty() {
                             button = button.on_hover_text(&more.tip);
                         }

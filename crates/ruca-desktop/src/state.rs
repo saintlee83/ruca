@@ -136,6 +136,8 @@ pub struct Settings {
     /// Orca's Keep local main up to date, off as in Orca: a workspace made from a remote
     /// branch such as `origin/main` moves the local branch of that name up to it.
     pub refresh_local_base: bool,
+    /// Orca's suggestion to turn it on was closed for good: it is not asked again.
+    pub local_base_suggestion_dismissed: bool,
     /// Orca's right sidebar tabs: the order the user gave them and those hidden, by key.
     pub activity_order: Vec<String>,
     pub activity_hidden: Vec<String>,
@@ -402,6 +404,7 @@ impl Default for Settings {
             source_control_model: String::new(),
             staged_first: false,
             refresh_local_base: false,
+            local_base_suggestion_dismissed: false,
             show_git_ignored: true,
             show_dotfiles: true,
             follow_symlinks: false,
