@@ -41,20 +41,31 @@ const LOCAL: &str = "ruca-file";
 /// it; none while the page is a web one, so no site can ask for them.
 static LOCAL_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// Where Windows shows the local scheme's pages. It has no schemes of its own, so wry serves
+/// `ruca-file://workspace/a` there as `https://ruca-file.workspace/a`, which the webview hands
+/// to the local scheme and never to the network. Under wry's usual HTTP a policy that names
+/// this address would let its HTTPS twin through as well, and that one is a web address, so
+/// `private` asks for HTTPS.
+const SHOWN: &str = "https://ruca-file.workspace";
+
 /// What a local page may do, sent with all it is served: run its own scripts and show its own
 /// styles, pictures and fonts. It may not reach the network, read a file as data, frame
 /// another page or send a form, so a page from a repository that is not to be trusted has
-/// nothing to read the workspace with and nowhere to send it.
-// shortcut: on Windows the files beside a page come as `http://ruca-file.workspace/…`, which
-// these sources do not name, so a page shows there without them; name that origin, under
-// wry's HTTPS scheme so that nothing near it is a web address, once Windows is tried.
-const LOCAL_POLICY: &str = "default-src 'none'; \
-    script-src ruca-file: 'unsafe-inline' 'unsafe-eval'; \
-    style-src ruca-file: 'unsafe-inline'; \
-    img-src ruca-file: data: blob:; font-src ruca-file: data:; \
-    media-src ruca-file: data: blob:; \
-    connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; \
-    base-uri 'none'";
+/// nothing to read the workspace with and nowhere to send it. Its own files are named by the
+/// scheme, or by the address they are shown under where the platform gives them one
+/// (`rewritten`), and by nothing else.
+fn local_policy(rewritten: bool) -> String {
+    let own = if rewritten { SHOWN } else { "ruca-file:" };
+    format!(
+        "default-src 'none'; \
+         script-src {own} 'unsafe-inline' 'unsafe-eval'; \
+         style-src {own} 'unsafe-inline'; \
+         img-src {own} data: blob:; font-src {own} data:; \
+         media-src {own} data: blob:; \
+         connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; \
+         base-uri 'none'"
+    )
+}
 
 /// What kind of content a served file is, by its name: the kinds a page is made of, and none
 /// for any other file. A `.env`, a key, a source or a data file is not a page's to load.
@@ -157,18 +168,18 @@ fn serve(root: Option<&Path>, address: &str) -> wry::http::Response<Cow<'static,
     wry::http::Response::builder()
         .status(status)
         .header("Content-Type", kind)
-        .header("Content-Security-Policy", LOCAL_POLICY)
+        .header("Content-Security-Policy", local_policy(cfg!(windows)))
         .header("X-Content-Type-Options", "nosniff")
         .body(Cow::Owned(body))
         .expect("a status and headers make a response")
 }
 
-/// Whether `url` is a local address as the page reports it. Windows has no schemes of its own:
-/// wry shows `ruca-file://workspace/a` there as `http://ruca-file.workspace/a`, which the
-/// webview hands to the local scheme and never to the network. `rewritten` says this is such
-/// a platform; elsewhere that address is a web one like any other.
+/// Whether `url` is a local address as the page reports it: one of the scheme, or where the
+/// platform shows the scheme's pages under another address (`rewritten`), one at that address.
+/// Elsewhere that address is a web one like any other.
 fn is_local(url: &Url, rewritten: bool) -> bool {
-    url.scheme() == LOCAL || rewritten && url.as_str().starts_with("http://ruca-file.workspace/")
+    let shown = url.as_str().strip_prefix(SHOWN);
+    url.scheme() == LOCAL || rewritten && shown.is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Whether the page may go to `target`. A web page may go to any web address and to no local
@@ -262,7 +273,13 @@ pub(crate) const ENGINES: [(&str, &str); 4] = [
 
 /// A private page that stays on web addresses and saves nothing to disk.
 fn private<'a>(url: &Url) -> WebViewBuilder<'a> {
-    WebViewBuilder::new()
+    #[cfg(windows)]
+    use wry::WebViewBuilderExtWindows;
+    let builder = WebViewBuilder::new();
+    // What `SHOWN` and the policy count on.
+    #[cfg(windows)]
+    let builder = builder.with_https_scheme(true);
+    builder
         .with_url(url.as_str())
         .with_incognito(true)
         .with_navigation_handler(|s| may_visit(&s, &LOCAL_ROOT))
@@ -1002,7 +1019,17 @@ mod tests {
         ] {
             assert!(policy.contains(rule), "{rule}");
         }
-        assert!(!policy.contains("http"));
+        assert_eq!(policy, local_policy(cfg!(windows)));
+        assert!(!local_policy(false).contains("http"));
+        // Windows names a page's own files by the address it shows them under, and no other.
+        let windows = local_policy(true);
+        assert!(!windows.contains("ruca-file:"));
+        assert_eq!(windows.matches("http").count(), 5);
+        assert_eq!(windows.matches(" https://ruca-file.workspace ").count(), 5);
+        assert_eq!(
+            windows.replace("https://ruca-file.workspace", "ruca-file:"),
+            local_policy(false)
+        );
         assert_eq!(served.headers()["X-Content-Type-Options"], "nosniff");
         assert_eq!(content_type(Path::new("a.SVG")), Some("image/svg+xml"));
         // With no workspace being served, nothing is.
@@ -1019,23 +1046,23 @@ mod tests {
         assert!(may_visit("https://example.org/", &web));
         assert!(!may_visit(page.as_str(), &web));
 
-        // Windows shows a local page under an HTTP address of wry's making, which is local
+        // Windows shows a local page under an HTTPS address of wry's making, which is local
         // there and a web address like any other elsewhere. Nothing near it is local.
         let shown = page
             .as_str()
-            .replacen("ruca-file://", "http://ruca-file.", 1);
-        assert_eq!(shown, "http://ruca-file.workspace/docs/my%20page.html");
+            .replacen("ruca-file://", "https://ruca-file.", 1);
+        assert_eq!(shown, "https://ruca-file.workspace/docs/my%20page.html");
         assert_eq!(may_visit(&shown, &local), cfg!(windows));
         assert_eq!(may_visit(&shown, &web), !cfg!(windows));
         let shown = Url::parse(&shown).unwrap();
         assert!(is_local(&shown, true) && !is_local(&shown, false));
         for other in [
-            "http://ruca-file.workspace.example.org/",
-            "http://ruca-file.example.org/",
-            "http://user@ruca-file.workspace/",
-            "http://ruca-file.workspace:8080/",
-            "https://ruca-file.workspace/",
-            "http://workspace/",
+            "https://ruca-file.workspace.example.org/",
+            "https://ruca-file.example.org/",
+            "https://user@ruca-file.workspace/",
+            "https://ruca-file.workspace:8443/",
+            "http://ruca-file.workspace/",
+            "https://workspace/",
         ] {
             assert!(!is_local(&Url::parse(other).unwrap(), true), "{other}");
         }
