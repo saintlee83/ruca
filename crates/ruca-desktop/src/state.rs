@@ -181,6 +181,12 @@ pub struct Settings {
     pub rail_skills: bool,
     /// Orca's Artifacts entry, hidden by default.
     pub rail_artifacts: bool,
+    /// Orca's Auto-hide rail: the rail waits off the window's left edge, as the macOS Dock
+    /// can, and takes no width.
+    pub rail_auto_hide: bool,
+    /// Orca's Display folder and branch details under the chat composer: on for new profiles
+    /// and for those that never chose, as in Orca.
+    pub composer_details: bool,
     /// Confirmations the user asked not to see again, by name.
     pub skipped_confirmations: Vec<String>,
     /// The app's name beside the window buttons; Orca's Hide App Name turns it off.
@@ -410,6 +416,8 @@ impl Default for Settings {
             rail_automations: true,
             rail_skills: false,
             rail_artifacts: false,
+            rail_auto_hide: false,
+            composer_details: true,
             skipped_confirmations: vec![],
             show_app_name: true,
             hidden_projects: vec![],
@@ -581,6 +589,31 @@ mod tests {
         // One that cannot be read is said to be so, so it is kept rather than written over.
         std::fs::write(profile.path().join(FILE), "not json")?;
         assert!(Saved::load(profile.path()) == (Saved::default(), true));
+        Ok(())
+    }
+
+    #[test]
+    fn the_composer_details_start_on_and_the_rail_docked_until_a_profile_chooses() -> io::Result<()>
+    {
+        let profile = tempfile::tempdir()?;
+        let settings = |profile: &Path| Saved::load(profile).0.settings;
+        // A new profile, as Orca's.
+        let fresh = settings(profile.path());
+        assert!(fresh.composer_details && !fresh.rail_auto_hide);
+        // A profile saved before either setting shows the details too, as Orca's do.
+        std::fs::write(
+            profile.path().join(FILE),
+            r#"{"settings":{"app_rail":true}}"#,
+        )?;
+        let old = settings(profile.path());
+        assert!(old.composer_details && !old.rail_auto_hide);
+        // A saved choice is kept.
+        std::fs::write(
+            profile.path().join(FILE),
+            r#"{"settings":{"composer_details":false,"rail_auto_hide":true}}"#,
+        )?;
+        let chosen = settings(profile.path());
+        assert!(!chosen.composer_details && chosen.rail_auto_hide);
         Ok(())
     }
 }

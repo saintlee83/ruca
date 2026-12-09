@@ -1,14 +1,43 @@
 //! Orca's app rail: icon-only navigation at the window's left edge, beside the sidebar. It
 //! leads to the workspaces, Tasks and Automations, and holds settings and help at its foot.
+//! Auto-hidden, as the macOS Dock can be, it waits off the edge and floats back over the
+//! content when the edge is hovered or a key moves into it.
 
 use crate::controls;
 use crate::icons::{self, Icon};
 use crate::theme::{self, HEADER_HEIGHT};
 use crate::{Desktop, Page};
-use eframe::egui::{self, Align, Layout, Rect, Response, Sense, Ui, WidgetInfo, WidgetType, vec2};
+use eframe::egui::{
+    self, Align, Layout, Rect, Response, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
+};
 
 /// The rail's width, as Orca's `w-10`.
 pub const WIDTH: f32 = 40.0;
+/// The auto-hidden rail over the content: Orca's `w-12`, inset from the window's edges.
+const FLOATING_WIDTH: f32 = 48.0;
+const INSET: f32 = 6.0;
+/// Orca's hover intent on the window's edge before the rail comes out, so sweeping past the
+/// edge does nothing, and the grace after the pointer leaves, so overshooting the rail by a
+/// few points does not slam it shut.
+const OPEN_DELAY: f64 = 0.09;
+const HIDE_DELAY: f64 = 0.32;
+
+/// Where the auto-hidden rail stands, kept from one frame to the next.
+#[derive(Clone, Default)]
+struct Peek {
+    /// Out over the content.
+    out: bool,
+    /// Auto-hide as last drawn, to tell when the docked rail's own controls turned it on.
+    auto_hide: Option<bool>,
+    /// The pointer was on the window's edge, and when the rail comes out or goes.
+    on_edge: bool,
+    open_at: Option<f64>,
+    hide_at: Option<f64>,
+}
+
+fn peek_id() -> egui::Id {
+    egui::Id::new("app-rail-peek")
+}
 
 /// A 28-point rail button: its icon dimmed until hovered, a tile behind it while current.
 fn rail_button(ui: &mut Ui, icon: Icon, label: &str, current: bool) -> Response {
@@ -39,7 +68,26 @@ fn rail_button(ui: &mut Ui, icon: Icon, label: &str, current: bool) -> Response 
 }
 
 impl Desktop {
+    /// The width the rail takes from the layout: none while it auto-hides, as it floats over
+    /// the content then.
+    pub(crate) fn rail_width(&self) -> f32 {
+        if self.settings.app_rail && !self.settings.rail_auto_hide {
+            WIDTH
+        } else {
+            0.0
+        }
+    }
+
     pub(crate) fn app_rail(&mut self, ctx: &egui::Context) {
+        if self.settings.rail_auto_hide {
+            self.floating_rail(ctx);
+            return;
+        }
+        let docked = Peek {
+            auto_hide: Some(false),
+            ..Default::default()
+        };
+        ctx.data_mut(|d| d.insert_temp(peek_id(), docked));
         let p = theme::palette(ctx);
         egui::SidePanel::left("app-rail")
             .resizable(false)
@@ -57,76 +105,235 @@ impl Desktop {
                 if drag.drag_started_by(egui::PointerButton::Primary) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-                ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    ui.add_space(8.0);
-                    let workspaces = self.page == Page::Workbench;
-                    if rail_button(ui, Icon::Layers, "Workspaces", workspaces).clicked() {
-                        // Orca's Workspaces: from a page it returns to the list; on it, it
-                        // shows or hides the list.
-                        if workspaces {
-                            self.sidebar_open = !self.sidebar_open;
-                        } else {
-                            self.page = Page::Workbench;
-                            self.sidebar_open = true;
-                        }
-                    }
-                    if self.settings.rail_tasks
-                        && rail_button(ui, Icon::List, "Tasks", self.page == Page::Tasks).clicked()
-                    {
-                        self.page = Page::Tasks;
-                    }
-                    if self.settings.rail_automations
-                        && rail_button(
-                            ui,
-                            Icon::Automations,
-                            "Automations",
-                            self.page == Page::Automations,
-                        )
-                        .clicked()
-                    {
-                        self.page = Page::Automations;
-                    }
-                    // Orca's Skills, hidden until the rail's Customize shows it.
-                    if self.settings.rail_skills
-                        && rail_button(ui, Icon::Skills, "Skills", self.page == Page::Skills)
-                            .clicked()
-                    {
-                        self.page = Page::Skills;
-                    }
-                    if self.settings.rail_artifacts
-                        && rail_button(
-                            ui,
-                            Icon::FileText,
-                            "Artifacts",
-                            self.page == Page::Artifacts,
-                        )
-                        .clicked()
-                    {
-                        self.page = Page::Artifacts;
-                    }
-                    let customize = rail_button(ui, Icon::Ellipsis, "Customize", false);
-                    egui::Popup::menu(&customize).show(|ui| {
-                        ui.label(egui::RichText::new("Show in rail").size(11.0).weak());
-                        ui.checkbox(&mut self.settings.rail_tasks, "Tasks");
-                        ui.checkbox(&mut self.settings.rail_automations, "Automations");
-                        ui.checkbox(&mut self.settings.rail_skills, "Skills");
-                        ui.checkbox(&mut self.settings.rail_artifacts, "Artifacts");
-                    });
-                });
-                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                    ui.add_space(6.0);
-                    let settings = self.page == Page::Settings;
-                    let account = rail_button(ui, Icon::Settings, "Account", settings);
-                    egui::Popup::menu(&account).show(|ui| {
-                        ui.set_min_width(200.0);
-                        if ui.button("Settings").clicked() {
-                            self.page = Page::Settings;
-                        }
-                        ui.separator();
-                        self.help_items(ui);
-                    });
-                });
+                self.rail_items(ui);
+                self.grabber(ui, whole);
             });
+    }
+
+    /// Orca's auto-hidden rail: off the window's left edge until the edge is hovered or a key
+    /// moves into it, then over the content until the pointer has left, no menu of it is open
+    /// and the keys are elsewhere.
+    fn floating_rail(&mut self, ctx: &egui::Context) {
+        let p = theme::palette(ctx);
+        let mut peek: Peek = ctx.data(|d| d.get_temp(peek_id())).unwrap_or_default();
+        let was_out = peek.out;
+        if peek.auto_hide == Some(false) {
+            // Turned on from the docked rail: it stays out under the pointer, then hides as a
+            // peek does.
+            peek.out = true;
+        }
+        peek.auto_hide = Some(true);
+        let now = ctx.input(|i| i.time);
+        // The docked rail's column below the titlebar, as Orca's floats in.
+        let column = ctx.available_rect();
+        let top = column.top() + HEADER_HEIGHT;
+        let shown = ctx.animate_bool_with_time_and_easing(
+            peek_id().with("slide"),
+            peek.out,
+            0.42,
+            egui::emath::easing::cubic_out,
+        );
+        // Hidden, it waits past the edge, shadow and all, and keeps its tab stops.
+        let left = column.left() + INSET - (1.0 - shown) * (FLOATING_WIDTH + 16.0);
+        let rail = Rect::from_min_max(
+            pos2(left, top + INSET),
+            pos2(left + FLOATING_WIDTH, column.bottom() - INSET),
+        );
+        let area = egui::Area::new(egui::Id::new("app-rail-floating"))
+            .order(egui::Order::Middle)
+            .fixed_pos(rail.min)
+            .constrain(false)
+            // The docked rail turned floating stays as it was, with no blink.
+            .fade_in(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.worktree_sidebar)
+                    .stroke(p.hairline())
+                    .corner_radius(12)
+                    .shadow(ctx.style().visuals.popup_shadow)
+                    .show(ui, |ui| {
+                        // Inside the frame's edge.
+                        ui.set_width(rail.width() - 2.0);
+                        ui.set_height(rail.height() - 2.0);
+                        let menu = self.rail_items(ui);
+                        self.grabber(ui, rail);
+                        menu
+                    })
+                    .inner
+            });
+        // Tab moves the keys onto the rail's buttons: egui focuses a button from the keyboard
+        // only.
+        let keys = ctx
+            .memory(|m| m.focused())
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|r| r.layer_id == area.response.layer_id);
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        let edge = Rect::from_min_max(
+            pos2(column.left(), top),
+            pos2(column.left() + 8.0, column.bottom()),
+        );
+        let on_edge = pointer.is_some_and(|at| edge.contains(at));
+        if peek.out {
+            // The edge beside the rail counts as the rail.
+            let near = Rect::from_min_max(
+                pos2(column.left(), top),
+                pos2(rail.right(), column.bottom()),
+            );
+            if area.inner || keys || pointer.is_some_and(|at| near.contains(at)) {
+                peek.hide_at = None;
+            } else {
+                let at = *peek.hide_at.get_or_insert(now + HIDE_DELAY);
+                if now >= at {
+                    (peek.out, peek.hide_at) = (false, None);
+                } else {
+                    ctx.request_repaint_after_secs((at - now) as f32);
+                }
+            }
+        } else if keys {
+            peek.out = true;
+        } else {
+            // A drag that crosses the edge, such as a selection or a resize, is not a request
+            // for the rail.
+            if on_edge && !peek.on_edge && !ctx.input(|i| i.pointer.any_down()) {
+                peek.open_at = Some(now + OPEN_DELAY);
+            }
+            match peek.open_at {
+                _ if !on_edge => peek.open_at = None,
+                Some(at) if now >= at => (peek.out, peek.open_at) = (true, None),
+                Some(at) => ctx.request_repaint_after_secs((at - now) as f32),
+                None => {}
+            }
+        }
+        peek.on_edge = on_edge;
+        if peek.out != was_out {
+            ctx.request_repaint();
+        }
+        ctx.data_mut(|d| d.insert_temp(peek_id(), peek));
+    }
+
+    /// Orca's grabber: a slim pill on the rail's right edge while the rail is hovered, which
+    /// widens into a tab under the pointer. It hides the docked rail and docks a peeking one.
+    fn grabber(&mut self, ui: &mut Ui, rail: Rect) {
+        let p = theme::palette(ui.ctx());
+        let (label, icon) = if self.settings.rail_auto_hide {
+            ("Keep rail open", Icon::Pin)
+        } else {
+            ("Hide rail", Icon::ChevronLeft)
+        };
+        // A tall zone in the middle of the edge and inside the rail, so it never takes the
+        // list's clicks. Pointer only: the keys have the same switch in Customize.
+        let zone =
+            Rect::from_center_size(pos2(rail.right() - 7.0, rail.center().y), vec2(14.0, 96.0));
+        let response = ui.interact(zone, ui.id().with("rail-grabber"), Sense::CLICK);
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        let ctx = ui.ctx();
+        let shown = ctx.animate_bool_with_time(
+            response.id.with("shown"),
+            ui.rect_contains_pointer(rail),
+            0.2,
+        );
+        let open = ctx.animate_bool_with_time(response.id.with("open"), response.hovered(), 0.2);
+        if shown > 0.0 {
+            // Centred on the edge, so half of it lies over what is beside the rail.
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, response.id));
+            let pill = Rect::from_center_size(
+                pos2(rail.right(), rail.center().y),
+                vec2(egui::lerp(5.0..=18.0, open), 40.0),
+            );
+            let corner = pill.width() / 2.0;
+            if response.hovered() {
+                painter.rect_filled(pill, corner, p.worktree_sidebar);
+                painter.rect_stroke(pill, corner, p.hairline(), egui::StrokeKind::Inside);
+                let glyph = Rect::from_center_size(pill.center(), vec2(12.0, 12.0));
+                icons::paint(&painter, glyph, icon, p.foreground.gamma_multiply(open));
+            } else {
+                let fill = p.muted_foreground.gamma_multiply(0.25 * shown);
+                painter.rect_filled(pill, corner, fill);
+            }
+        }
+        if response.on_hover_text(label).clicked() {
+            self.settings.rail_auto_hide = !self.settings.rail_auto_hide;
+        }
+    }
+
+    /// The rail's buttons: the pages from the top and the account at the foot. Says whether a
+    /// menu opened from them is open.
+    fn rail_items(&mut self, ui: &mut Ui) -> bool {
+        let mut menu = false;
+        ui.with_layout(Layout::top_down(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.add_space(8.0);
+            let workspaces = self.page == Page::Workbench;
+            if rail_button(ui, Icon::Layers, "Workspaces", workspaces).clicked() {
+                // Orca's Workspaces: from a page it returns to the list; on it, it shows or
+                // hides the list.
+                if workspaces {
+                    self.sidebar_open = !self.sidebar_open;
+                } else {
+                    self.page = Page::Workbench;
+                    self.sidebar_open = true;
+                }
+            }
+            if self.settings.rail_tasks
+                && rail_button(ui, Icon::List, "Tasks", self.page == Page::Tasks).clicked()
+            {
+                self.page = Page::Tasks;
+            }
+            if self.settings.rail_automations
+                && rail_button(
+                    ui,
+                    Icon::Automations,
+                    "Automations",
+                    self.page == Page::Automations,
+                )
+                .clicked()
+            {
+                self.page = Page::Automations;
+            }
+            // Orca's Skills, hidden until the rail's Customize shows it.
+            if self.settings.rail_skills
+                && rail_button(ui, Icon::Skills, "Skills", self.page == Page::Skills).clicked()
+            {
+                self.page = Page::Skills;
+            }
+            if self.settings.rail_artifacts
+                && rail_button(
+                    ui,
+                    Icon::FileText,
+                    "Artifacts",
+                    self.page == Page::Artifacts,
+                )
+                .clicked()
+            {
+                self.page = Page::Artifacts;
+            }
+            let customize = rail_button(ui, Icon::Ellipsis, "Customize", false);
+            let shown = egui::Popup::menu(&customize).show(|ui| {
+                ui.label(egui::RichText::new("Show in rail").size(11.0).weak());
+                ui.checkbox(&mut self.settings.rail_tasks, "Tasks");
+                ui.checkbox(&mut self.settings.rail_automations, "Automations");
+                ui.checkbox(&mut self.settings.rail_skills, "Skills");
+                ui.checkbox(&mut self.settings.rail_artifacts, "Artifacts");
+                // Orca's take on the Dock's Turn Hiding On: a rail setting, below the pages.
+                ui.separator();
+                ui.checkbox(&mut self.settings.rail_auto_hide, "Auto-hide rail");
+            });
+            menu |= shown.is_some();
+        });
+        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+            ui.add_space(6.0);
+            let settings = self.page == Page::Settings;
+            let account = rail_button(ui, Icon::Settings, "Account", settings);
+            let shown = egui::Popup::menu(&account).show(|ui| {
+                ui.set_min_width(200.0);
+                if ui.button("Settings").clicked() {
+                    self.page = Page::Settings;
+                }
+                ui.separator();
+                self.help_items(ui);
+            });
+            menu |= shown.is_some();
+        });
+        menu
     }
 }
