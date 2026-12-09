@@ -3962,6 +3962,273 @@ mod tests {
         Ok(())
     }
 
+    /// The window of [`window`], `step` seconds a frame, to catch an animation part way.
+    fn window_stepping(
+        root: &Path,
+        step: f32,
+    ) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
+        let folder = root.join("project");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(folder.join("notes"), "local-only")?;
+        let store = Store::new(root.join("state"));
+        store.add(&folder)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_step_dt(step)
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        Ok(harness)
+    }
+
+    /// Every shape the last frame painted, those nested in others too.
+    fn painted(harness: &egui_kittest::Harness<'_, Desktop>) -> Vec<egui::Shape> {
+        fn flat(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flat(shape, out)),
+                shape => out.push(shape.clone()),
+            }
+        }
+        let mut out = vec![];
+        for clipped in &harness.output().shapes {
+            flat(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn the_gutter_between_tab_groups_has_orca_s_band_and_the_sidebars_edges_only_a_cursor()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window_stepping(root.path(), 0.05)?;
+        std::fs::write(root.path().join("project/todo"), "later")?;
+        harness.state_mut().settings.preview_tabs = false;
+        for file in ["notes", "todo"] {
+            harness.state_mut().next = Some(Navigation::File(file.into()));
+            harness.run_steps(3);
+        }
+        let workspace = harness.state().workspace.clone().unwrap();
+        let tabs = harness.state_mut().benches.get_mut(&workspace).unwrap();
+        let todo = tabs
+            .list
+            .iter()
+            .position(|tab| matches!(tab, Tab::File(path) if path.ends_with("todo")))
+            .unwrap();
+        tabs.move_to_group(todo, true, false, false);
+        harness.run_steps(3);
+        let panel = |harness: &egui_kittest::Harness<'_, Desktop>, id: &str| {
+            egui::containers::panel::PanelState::load(&harness.ctx, egui::Id::new(id))
+                .unwrap()
+                .rect
+        };
+        let point = |harness: &mut egui_kittest::Harness<'_, Desktop>, at: egui::Pos2| {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+        };
+        let press = |harness: &mut egui_kittest::Harness<'_, Desktop>, pos, pressed| {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        };
+        let (band_fill, _) = theme::palette(&harness.ctx).divider_band();
+        let band = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            painted(harness).iter().any(|shape| {
+                matches!(shape, egui::Shape::Rect(r)
+                    if r.fill == band_fill && (r.rect.width() - 10.0).abs() < 0.1)
+            })
+        };
+        // egui's own line on a panel's edge, which Orca's dividers do without.
+        let line_at = |harness: &egui_kittest::Harness<'_, Desktop>, x: f32| {
+            painted(harness).iter().any(|shape| {
+                matches!(shape, egui::Shape::LineSegment { points, stroke }
+                    if stroke.width > 0.0
+                        && stroke.color.a() > 0
+                        && points.iter().all(|at| (at.x - x).abs() <= 1.0)
+                        && (points[0].y - points[1].y).abs() > 100.0)
+            })
+        };
+        // The gutter is the 6pt left of the group on the right. A pointer crossing it does
+        // not light it: the band waits for a 200ms rest.
+        let group = panel(&harness, "tab-group");
+        let gutter = egui::pos2(group.left() - 3.0, group.center().y);
+        point(&mut harness, gutter);
+        harness.run_steps(3);
+        assert!(!band(&harness));
+        assert!(!line_at(&harness, group.left()));
+        harness.run_steps(6);
+        assert!(band(&harness));
+        let middle = painted(&harness).iter().find_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.fill == band_fill => Some(r.rect.center().x),
+            _ => None,
+        });
+        assert_eq!(middle, Some(gutter.x));
+        // It leaves with the pointer, and a drag shows it at once.
+        point(
+            &mut harness,
+            egui::pos2(group.left() - 200.0, group.center().y),
+        );
+        harness.run_steps(6);
+        assert!(!band(&harness));
+        point(&mut harness, gutter);
+        press(&mut harness, gutter, true);
+        harness.run_steps(1);
+        let dragged = gutter - egui::vec2(40.0, 0.0);
+        point(&mut harness, dragged);
+        harness.run_steps(1);
+        assert!(band(&harness));
+        assert!(!line_at(&harness, panel(&harness, "tab-group").left()));
+        press(&mut harness, dragged, false);
+        harness.run_steps(2);
+        assert!(panel(&harness, "tab-group").left() < group.left());
+
+        // The sidebars' edges resize with the cursor alone.
+        let resizing = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            matches!(
+                harness.output().platform_output.cursor_icon,
+                egui::CursorIcon::ResizeHorizontal
+                    | egui::CursorIcon::ResizeEast
+                    | egui::CursorIcon::ResizeWest
+            )
+        };
+        for (id, inside) in [("project-navigation", -2.0), ("right-sidebar", 2.0)] {
+            let rect = panel(&harness, id);
+            let edge = if inside < 0.0 {
+                rect.right()
+            } else {
+                rect.left()
+            };
+            point(&mut harness, egui::pos2(edge + inside, 400.0));
+            harness.run_steps(2);
+            assert!(resizing(&harness), "{id}");
+            assert!(!line_at(&harness, edge), "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_table_of_contents_folds_out_and_in_and_settles_whole() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window_stepping(root.path(), 0.05)?;
+        std::fs::write(
+            root.path().join("project/guide.md"),
+            "# Getting started\n\n## Install\n",
+        )?;
+        harness.state_mut().next = Some(Navigation::File("guide.md".into()));
+        harness.run_steps(3);
+        assert!(harness.query_by_label("Getting started").is_none());
+        let card = theme::palette(&harness.ctx).card;
+        // The width of the card-filled panel the list lies on.
+        let panel = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let inside = harness
+                .get_by_label("Getting started")
+                .rect()
+                .right_center();
+            painted(harness)
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Rect(r) if r.fill == card && r.rect.contains(inside) => {
+                        Some(r.rect.width())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        harness.get_by_label("Table of Contents").click();
+        // Part way, the panel is narrower and the list comes in with its inner edge.
+        harness.run_steps(1);
+        let (part, row) = (
+            panel(&harness),
+            harness.get_by_label("Getting started").rect(),
+        );
+        harness.run_steps(6);
+        let whole = panel(&harness);
+        assert!(part < whole, "{part} {whole}");
+        let settled = harness.get_by_label("Getting started").rect();
+        assert!(row.left() > settled.left() && row.width() == settled.width());
+        // Settled, its rows take a click: the cursor goes to the heading, and the status bar
+        // tells it a frame after the editor does.
+        harness.get_by_label("Install").click();
+        harness.run_steps(4);
+        assert!(harness.query_by_label("Ln 3").is_some());
+        // Folded away, nothing of it is left.
+        harness.state_mut().md_toc = false;
+        harness.run_steps(6);
+        assert!(harness.query_by_label("Getting started").is_none());
+        assert!(harness.query_by_label("Install").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_jump_palette_shows_a_skeleton_till_the_lists_come_then_glides_to_its_answer()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window_stepping(root.path(), 0.05)?;
+        // The projects' worktree lists are read again, and this read has not answered yet.
+        let (answer, asked) = std::sync::mpsc::channel::<()>();
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.listings.clear();
+        app.listings_job = Some(job::Job::start(&ctx, move || {
+            let _ = asked.recv();
+            Ok(HashMap::new())
+        }));
+        app.palette = Some("zzz".into());
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Loading search results").is_some());
+        assert!(harness.query_by_label("No matches").is_none());
+        // The list's height: from under the dialog's field to its key hints.
+        let list = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let hints = harness
+                .get_by_label("↑↓ Move    Enter Open    Esc Close")
+                .rect();
+            let field = harness
+                .get_all_by_role(egui::accesskit::Role::TextInput)
+                .map(|node| node.rect())
+                .filter(|r| (r.left() - hints.left()).abs() < 20.0 && r.bottom() < hints.top())
+                .max_by(|a, b| a.bottom().total_cmp(&b.bottom()))
+                .unwrap();
+            hints.top() - field.bottom()
+        };
+        answer.send(()).unwrap();
+        // The frame the lists come in says there are none, still at the skeleton's height.
+        for _ in 0..500 {
+            harness.run_steps(1);
+            if harness.query_by_label("No matches").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let before = list(&harness);
+        harness.run_steps(1);
+        let gliding = list(&harness);
+        harness.run_steps(6);
+        let after = list(&harness);
+        assert!(harness.query_by_label("Loading search results").is_none());
+        assert!(harness.query_by_label("No matches").is_some());
+        assert!(
+            before > gliding && gliding > after,
+            "{before} {gliding} {after}"
+        );
+        // Growing to a long list of actions, it glides too, and is there within the 150ms.
+        harness.state_mut().palette = Some("o".into());
+        harness.run_steps(2);
+        let growing = list(&harness);
+        harness.run_steps(2);
+        let grown = list(&harness);
+        harness.run_steps(6);
+        assert!(
+            after < growing && growing < grown,
+            "{after} {growing} {grown}"
+        );
+        assert_eq!(list(&harness), grown);
+        Ok(())
+    }
+
     #[test]
     fn the_composer_names_its_folder_and_branch_until_the_setting_hides_them() -> io::Result<()> {
         let root = tempfile::tempdir()?;

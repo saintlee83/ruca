@@ -654,6 +654,7 @@ impl Desktop {
             "quick-open",
             "Go to file",
             "No file matches.",
+            None,
             query,
             |query| {
                 // Ranking every file is too much to repeat each frame.

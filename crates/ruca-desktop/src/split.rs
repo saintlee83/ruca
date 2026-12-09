@@ -303,35 +303,45 @@ impl Split<Terminal> {
                 // The first side's share of the row or the column, by the panes in it.
                 let (before, after) = (first.span(*down), second.span(*down));
                 let share = before as f32 / (before + after) as f32;
-                // Orca's E′: the frame shows through a gap between the cards, with no line.
+                // Orca's E′: the frame shows through a gap between the cards, with no line,
+                // not even under the pointer.
                 let gap = theme::GUTTER as i8;
-                let a = if *down {
-                    let space = ui.available_height();
-                    egui::TopBottomPanel::top(id)
-                        .frame(Frame::NONE.inner_margin(egui::Margin {
-                            bottom: gap,
-                            ..Default::default()
-                        }))
-                        .show_separator_line(false)
-                        .resizable(true)
-                        .default_height(space * share)
-                        .height_range(60.0..=(space - 60.0).max(60.0))
-                        .show_inside(ui, |ui| first.panes(ui, commands, split, edged))
-                        .inner
-                } else {
-                    let space = ui.available_width();
-                    egui::SidePanel::left(id)
-                        .frame(Frame::NONE.inner_margin(egui::Margin {
-                            right: gap,
-                            ..Default::default()
-                        }))
-                        .show_separator_line(false)
-                        .resizable(true)
-                        .default_width(space * share)
-                        .width_range(120.0..=(space - 120.0).max(120.0))
-                        .show_inside(ui, |ui| first.panes(ui, commands, split, edged))
-                        .inner
-                };
+                let quiet = egui::Stroke::NONE;
+                let a = controls::panel_edge(ui, quiet, quiet, |ui, own| {
+                    if *down {
+                        let space = ui.available_height();
+                        egui::TopBottomPanel::top(id)
+                            .frame(Frame::NONE.inner_margin(egui::Margin {
+                                bottom: gap,
+                                ..Default::default()
+                            }))
+                            .show_separator_line(false)
+                            .resizable(true)
+                            .default_height(space * share)
+                            .height_range(60.0..=(space - 60.0).max(60.0))
+                            .show_inside(ui, |ui| {
+                                own(ui);
+                                first.panes(ui, commands, split, edged)
+                            })
+                            .inner
+                    } else {
+                        let space = ui.available_width();
+                        egui::SidePanel::left(id)
+                            .frame(Frame::NONE.inner_margin(egui::Margin {
+                                right: gap,
+                                ..Default::default()
+                            }))
+                            .show_separator_line(false)
+                            .resizable(true)
+                            .default_width(space * share)
+                            .width_range(120.0..=(space - 120.0).max(120.0))
+                            .show_inside(ui, |ui| {
+                                own(ui);
+                                first.panes(ui, commands, split, edged)
+                            })
+                            .inner
+                    }
+                });
                 let b = egui::CentralPanel::default()
                     .frame(Frame::NONE)
                     .show_inside(ui, |ui| second.panes(ui, commands, split, edged))

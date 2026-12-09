@@ -239,6 +239,33 @@ impl Palette {
             surface,
         )
     }
+
+    /// Orca's drag handle design D, from `--split-divider-hover` (#71717a light, #a1a1aa
+    /// dark): the band, that grey at 6% light and 14% dark, and the line down its middle,
+    /// the grey mixed 85% light and 100% dark into the card.
+    pub fn divider_band(&self) -> (Color32, Color32) {
+        let (grey, band, line) = if self.dark {
+            (hex(0xa1a1aa), 0.14, 1.0)
+        } else {
+            (hex(0x71717a), 0.06, 0.85)
+        };
+        (grey.gamma_multiply(band), mix(grey, line, self.card))
+    }
+
+    /// Orca's strip-tinted pane toolbar: `--app-canvas` under it (#fafafa light; dark the
+    /// card 46% into the background, #101010), its `--strip-border` line (the foreground at
+    /// 8% light, 6% dark) and the `--toolbar-field` of its address (black 6% over the canvas
+    /// light, #ebebeb; `--muted` dark, #262626). Only the macOS browser tab has one.
+    #[cfg(target_os = "macos")]
+    pub fn strip_toolbar(&self) -> (Color32, Color32, Color32) {
+        if self.dark {
+            let canvas = mix(self.card, 0.46, self.background);
+            (canvas, self.wash(0.06), self.secondary)
+        } else {
+            let canvas = mix(self.foreground, 0.02, self.background);
+            (canvas, self.wash(0.08), mix(Color32::BLACK, 0.06, canvas))
+        }
+    }
 }
 
 /// The edge of a pane card on `surface`: Orca picks it by how light the surface is, so it
@@ -591,6 +618,30 @@ mod tests {
         assert!((230..=231).contains(&light.tab_active.r()));
         assert_eq!(light.primary_foreground, hex(0xfafafa));
         assert_eq!(dark.primary_foreground, hex(0x171717));
+    }
+
+    #[test]
+    fn a_divider_band_is_orca_s_hover_grey() {
+        // The line mixed into the card: #86868e light, the grey itself dark.
+        let (band, line) = Palette::resolve(false, None).divider_band();
+        assert_eq!((line, band.a()), (hex(0x86868e), 15));
+        let (band, line) = Palette::resolve(true, None).divider_band();
+        assert_eq!((line, band.a()), (hex(0xa1a1aa), 36));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_browser_toolbar_takes_orca_s_strip_tint() {
+        let (canvas, line, field) = Palette::resolve(false, None).strip_toolbar();
+        assert_eq!(
+            (canvas, line.a(), field),
+            (hex(0xfafafa), 20, hex(0xebebeb))
+        );
+        let (canvas, line, field) = Palette::resolve(true, None).strip_toolbar();
+        assert_eq!(
+            (canvas, line.a(), field),
+            (hex(0x101010), 15, hex(0x262626))
+        );
     }
 
     #[test]
