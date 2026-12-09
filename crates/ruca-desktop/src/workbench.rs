@@ -1638,8 +1638,12 @@ impl Desktop {
                 Tab::File(path) | Tab::Image(path) => Some(path),
                 _ => None,
             };
+            // Orca's: the agent of the pane that names the tab, else one another pane runs.
             let agent = match tab {
-                Tab::Terminal(split) => split.leaves().iter().find_map(|terminal| terminal.agent()),
+                Tab::Terminal(split) => split
+                    .focused()
+                    .agent()
+                    .or_else(|| split.leaves().iter().find_map(|terminal| terminal.agent())),
                 _ => None,
             };
             let (working, unseen) = match tab {
@@ -1680,11 +1684,7 @@ impl Desktop {
                     title: &title,
                     tooltip: state,
                     program: match tab {
-                        Tab::Terminal(split) => {
-                            let panes = split.leaves();
-                            let pane = panes.iter().find(|t| t.focused).or(panes.first());
-                            pane.map(|t| t.title.clone())
-                        }
+                        Tab::Terminal(split) => Some(split.focused().title.clone()),
                         _ => file.map(|path| path.display().to_string()),
                     },
                     working,
@@ -1836,7 +1836,7 @@ impl Desktop {
                     }
                 }
                 ui.separator();
-                // `tab.rename`: a terminal tab goes by its first pane.
+                // `tab.rename`: the title goes to the pane that names the tab.
                 if matches!(tab, Tab::Terminal(_))
                     && ui
                         .add(
@@ -2037,10 +2037,7 @@ impl Desktop {
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
             tabs.focus(index);
-            if let Some(Tab::Terminal(split)) = tabs.list.get_mut(index) {
-                let pane = split.leaves_mut().swap_remove(0);
-                pane.naming = Some(pane.label().to_owned());
-            }
+            self.run_command(ui.ctx(), Command::RenameTab);
         }
         if let Some(side) = beside
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -3908,7 +3905,7 @@ impl Desktop {
         let tabs = self.benches.entry(workspace.clone()).or_default();
         let front = tabs.front;
         let pane = match tabs.front() {
-            Some(Tab::Terminal(split)) => Some(split.focused()),
+            Some(Tab::Terminal(split)) => Some(split.focused().id()),
             _ => None,
         };
         match (command, pane) {
@@ -3977,7 +3974,8 @@ impl Desktop {
             (Command::RenameTab, Some(_)) => {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
                     let pane = split.focused_mut();
-                    pane.naming = Some(pane.label().to_owned());
+                    // As Orca's, the field starts from the title the tab shows.
+                    pane.naming = Some(pane.header().0);
                 }
             }
             (Command::ExpandPane, Some(_)) => {
