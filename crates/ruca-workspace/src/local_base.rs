@@ -51,8 +51,8 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Sync: the branch matches the remote and `backup` has its commits. Undo: the branch is
-    /// back on them, and `backup` keeps them too. `checked_out_after` when a checkout claimed
-    /// the branch in the instant before the write; its files were not touched.
+    /// back on them, and `backup` keeps them too. `checked_out_after`, for either, when a
+    /// checkout claimed the branch in the instant before the write; its files were not touched.
     Done {
         backup: String,
         checked_out_after: bool,
@@ -303,11 +303,11 @@ pub fn sync(repo: &Path, request: &Request) -> Outcome {
         };
         let backup_ref = format!("refs/heads/{backup}");
         match move_with_backup(repo, request, &backup) {
-            Write::Done => return synced(repo, &full, backup),
+            Write::Done => return written(repo, &full, backup),
             Write::InUse => return Outcome::Failed(refused_in_use(repo, &full)),
             Write::Lost => return Outcome::Uncertain { backup },
             Write::Failed(output) => match settled(repo, request, &backup_ref) {
-                Settled::Committed => return synced(repo, &full, backup),
+                Settled::Committed => return written(repo, &full, backup),
                 Settled::Unknown => return Outcome::Uncertain { backup },
                 Settled::Moved => return Outcome::Failed(Reason::Changed.into()),
                 // Another writer took the name between the read and the write: pick again.
@@ -345,10 +345,9 @@ pub fn undo(repo: &Path, request: &Request, backup: &str) -> Outcome {
         "ruca: undo sync of {}, local commits stay on {backup}",
         request.branch
     );
-    let done = Outcome::Done {
-        backup: backup.to_owned(),
-        checked_out_after: false,
-    };
+    // Asked only once the write is known to have landed: as Sync, Undo says so when a checkout
+    // claimed the branch in the instant before it, whose files then stay on the remote's.
+    let done = || written(repo, &full, backup.to_owned());
     let uncertain = Outcome::Uncertain {
         backup: backup.to_owned(),
     };
@@ -362,11 +361,11 @@ pub fn undo(repo: &Path, request: &Request, backup: &str) -> Outcome {
         remote,
     ];
     match write_unless_in_use(repo, &full, &args, None) {
-        Write::Done => done,
+        Write::Done => done(),
         Write::InUse => Outcome::Failed(refused_in_use(repo, &full)),
         Write::Lost => uncertain,
         Write::Failed(output) => match tip(repo, &full) {
-            Some(tip) if tip == *local => done,
+            Some(tip) if tip == *local => done(),
             Some(tip) if tip == *remote => Outcome::Failed(Failure::error(&output)),
             Some(_) => Outcome::Failed(Reason::Changed.into()),
             None => uncertain,
@@ -379,7 +378,7 @@ pub fn undo(repo: &Path, request: &Request, backup: &str) -> Outcome {
 pub fn reconcile(repo: &Path, request: &Request, backup: &str) -> Outcome {
     let full = format!("refs/heads/{}", request.branch);
     match settled(repo, request, &format!("refs/heads/{backup}")) {
-        Settled::Committed => synced(repo, &full, backup.to_owned()),
+        Settled::Committed => written(repo, &full, backup.to_owned()),
         _ => Outcome::Uncertain {
             backup: backup.to_owned(),
         },
@@ -477,9 +476,9 @@ fn backup_name(repo: &Path, branch: &str) -> io::Result<String> {
     )))
 }
 
-/// Synced, saying so when a checkout claimed the branch in the instant before the write:
-/// Git has no lock against one.
-fn synced(repo: &Path, full_ref: &str, backup: String) -> Outcome {
+/// The write landed, saying so when a checkout claimed the branch in the instant before it:
+/// Git has no lock against one, and that checkout's files are left where they were.
+fn written(repo: &Path, full_ref: &str, backup: String) -> Outcome {
     Outcome::Done {
         backup,
         checked_out_after: matches!(in_use(repo, full_ref), Ok(true)),
@@ -536,6 +535,8 @@ fn write_unless_in_use(repo: &Path, full_ref: &str, args: &[&str], stdin: Option
         if !matches!(in_use(repo, full_ref), Ok(false)) {
             return Write::InUse;
         }
+        #[cfg(test)]
+        tests::BEFORE_WRITE.with_borrow(|race| race.iter().for_each(|race| race()));
         let mut command = git::git(repo);
         command
             .args(NO_HOOKS)
@@ -724,6 +725,13 @@ fn ancestor(repo: &Path, ancestor: &str, descendant: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// What a test has happen between a write's last in-use check and the write, where a
+        /// checkout by someone else can slip in.
+        pub(super) static BEFORE_WRITE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    }
 
     /// Runs Git in `repo` with an identity for commits and returns what it printed.
     fn run(repo: &Path, args: &[&str]) -> String {
@@ -788,7 +796,7 @@ mod tests {
             Write::InUse
         ));
         assert!(matches!(
-            synced(repo, "refs/heads/main", "main-backup".into()),
+            written(repo, "refs/heads/main", "main-backup".into()),
             Outcome::Done {
                 checked_out_after: true,
                 ..
@@ -800,5 +808,55 @@ mod tests {
             Write::Done
         ));
         assert_eq!(tips(), (Some(remote.clone()), Some(newer)));
+    }
+
+    #[test]
+    fn sync_and_undo_say_so_when_a_checkout_slips_in_before_their_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-q", "-b", "main"]);
+        run(&repo, &["commit", "-q", "--allow-empty", "-m", "remote"]);
+        let remote = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["commit", "-q", "--allow-empty", "-m", "local"]);
+        let local = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["switch", "-q", "--detach"]);
+        let request = Request {
+            branch: "main".into(),
+            local_oid: local.clone(),
+            remote_oid: remote.clone(),
+        };
+        let flagged = |outcome: Outcome| match outcome {
+            Outcome::Done {
+                checked_out_after, ..
+            } => checked_out_after,
+            other => panic!("{other:?}"),
+        };
+        // Nobody else: neither says a checkout was caught.
+        assert!(!flagged(sync(&repo, &request)));
+        assert!(!flagged(undo(&repo, &request, "main-backup")));
+
+        // Someone checks `main` out after the last check and before the write: Git moves the
+        // branch all the same, so each says the open checkout's files were not changed.
+        let racing = |name: &'static str| {
+            let (repo, other) = (repo.clone(), dir.path().join(name));
+            let race = move || {
+                run(
+                    &repo,
+                    &["worktree", "add", "-q", other.to_str().unwrap(), "main"],
+                );
+            };
+            BEFORE_WRITE.set(Some(Box::new(race)));
+        };
+        racing("during-sync");
+        assert!(flagged(sync(&repo, &request)));
+        BEFORE_WRITE.set(None);
+        assert_eq!(tip(&repo, "refs/heads/main"), Some(remote.clone()));
+        // The checkout goes, so Undo's own checks pass and only its write is raced.
+        run(&repo, &["worktree", "remove", "--force", "during-sync"]);
+        racing("during-undo");
+        assert!(flagged(undo(&repo, &request, "main-backup-2")));
+        BEFORE_WRITE.set(None);
+        assert_eq!(tip(&repo, "refs/heads/main"), Some(local));
     }
 }

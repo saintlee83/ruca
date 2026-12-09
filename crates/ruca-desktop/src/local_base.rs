@@ -18,7 +18,12 @@ const UNDO_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// The card on show, as Orca keeps one per repository and branch: one at a time here.
 #[derive(Default)]
-pub struct LocalBase(Option<Card>);
+pub struct LocalBase {
+    card: Option<Card>,
+    /// A new workspace's report, until the card on show has taken what its buttons asked:
+    /// every card answers to the same toast, so a click must reach the card it was made on.
+    waiting: Option<(PathBuf, Report)>,
+}
 
 struct Card {
     repo: PathBuf,
@@ -39,6 +44,7 @@ enum Phase {
     },
     Restored {
         backup: String,
+        checked_out_after: bool,
     },
     SyncFailed(Failure),
     SyncUncertain {
@@ -61,10 +67,20 @@ enum Running {
 }
 
 impl LocalBase {
-    /// A new workspace's report, unless a card that runs Git or names a new branch is up: a
-    /// newer report must not take its place.
+    /// A new workspace's report, shown by the next [`Self::poll`] once the card that is up
+    /// has had its say.
     pub fn report(&mut self, ctx: &egui::Context, repo: PathBuf, report: Report) {
-        if self.0.as_ref().is_some_and(|card| card.pinned(ctx)) {
+        self.waiting = Some((repo, report));
+        ctx.request_repaint();
+    }
+
+    /// The report that waited becomes the card, unless one that runs Git or names a new
+    /// branch is up: a newer report must not take its place.
+    fn admit(&mut self, ctx: &egui::Context) {
+        let Some((repo, report)) = self.waiting.take() else {
+            return;
+        };
+        if self.card.as_ref().is_some_and(|card| card.pinned(ctx)) {
             return;
         }
         let card = Card {
@@ -76,7 +92,7 @@ impl LocalBase {
             job: None,
         };
         card.show(ctx);
-        self.0 = Some(card);
+        self.card = Some(card);
     }
 
     /// Runs what the card's buttons asked for since the last frame and shows how it went.
@@ -84,7 +100,7 @@ impl LocalBase {
         let acted = toast::acted(ctx, CARD);
         if toast::acted(ctx, STOP) {
             *keep_up_to_date = false;
-            if let Some(card) = &self.0 {
+            if let Some(card) = &self.card {
                 let branch = &card.report.branch;
                 toast::card(
                     ctx,
@@ -97,19 +113,22 @@ impl LocalBase {
                 );
             }
         }
-        let Some(card) = &mut self.0 else { return };
-        if acted {
-            if card.job.is_none() {
-                card.act(ctx);
+        if let Some(card) = &mut self.card {
+            if acted {
+                if card.job.is_none() {
+                    card.act(ctx);
+                }
+                card.show(ctx);
             }
-            card.show(ctx);
+            if let Some(done) = card.job.as_ref().and_then(|(_, job)| job.poll())
+                && let Some((running, _)) = card.job.take()
+            {
+                card.settle(running, done.unwrap_or_else(|e| Outcome::Failed(e.into())));
+                card.show(ctx);
+            }
         }
-        if let Some(done) = card.job.as_ref().and_then(|(_, job)| job.poll())
-            && let Some((running, _)) = card.job.take()
-        {
-            card.settle(running, done.unwrap_or_else(|e| Outcome::Failed(e.into())));
-            card.show(ctx);
-        }
+        // Only now: a click made on the card that was up has started its Git, which pins it.
+        self.admit(ctx);
     }
 }
 
@@ -176,9 +195,18 @@ impl Card {
     /// Orca's outcome of each operation. Undo stays usable after a refusal Git proved.
     fn settle(&mut self, running: Running, outcome: Outcome) {
         self.phase = match (running, outcome) {
-            (Running::Undo(_), Outcome::Done { backup, .. }) => {
+            (
+                Running::Undo(_),
+                Outcome::Done {
+                    backup,
+                    checked_out_after,
+                },
+            ) => {
                 self.undo_used = true;
-                Phase::Restored { backup }
+                Phase::Restored {
+                    backup,
+                    checked_out_after,
+                }
             }
             (Running::Undo(_), Outcome::Uncertain { backup }) => {
                 self.undo_used = true;
@@ -265,7 +293,20 @@ impl Card {
                 let label = busy("Check again", "Checking…");
                 (format!("{branch} sync unconfirmed"), reason, Some(label))
             }
-            (None, Phase::Restored { backup }) => {
+            (
+                None,
+                Phase::Restored {
+                    backup,
+                    checked_out_after,
+                },
+            ) => {
+                // Beyond Orca, whose Undo says nothing of it: a checkout that claimed the
+                // branch as it went back is told as Sync tells one.
+                if *checked_out_after {
+                    let line = format!("Files in the open {branch} checkout weren’t changed.");
+                    more.details.push(line);
+                    more.open = true;
+                }
                 let reason = format!("Your commits stay on {backup}");
                 (format!("{branch} restored"), reason, None)
             }
@@ -301,9 +342,19 @@ impl Card {
                 )
             }
         };
-        // A restore only confirms what was asked and leaves on its own; every other card
-        // waits to be closed, as one says a branch was made.
-        let restored = matches!((running, &self.phase), (None, Phase::Restored { .. }));
+        // A restore only confirms what was asked and leaves on its own, unless it has a
+        // checkout to tell of; every other card waits to be closed, as one says a branch
+        // was made.
+        let restored = matches!(
+            (running, &self.phase),
+            (
+                None,
+                Phase::Restored {
+                    checked_out_after: false,
+                    ..
+                }
+            )
+        );
         let stays = if restored {
             toast::STAYS
         } else {
@@ -367,4 +418,105 @@ fn not_updated(ctx: &egui::Context, report: &Report) {
     };
     let action = Some((label.to_owned(), STOP));
     toast::card(ctx, CARD, title, reason, action, more, f64::INFINITY);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+    use ruca_workspace::local_base::Request;
+
+    fn report() -> Report {
+        Report {
+            branch: "main".into(),
+            remote: "origin/main".into(),
+            status: Status::LocalOnly {
+                commits: 2,
+                request: Request {
+                    branch: "main".into(),
+                    local_oid: "1".repeat(40),
+                    remote_oid: "2".repeat(40),
+                },
+            },
+        }
+    }
+
+    /// The card's button was clicked since the last frame.
+    fn click(ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(CARD), true));
+    }
+
+    #[test]
+    fn a_click_reaches_the_card_it_was_made_on_though_a_new_report_came_first() {
+        // Two folders that are no repositories: the Git a click starts fails at once.
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        let mut on = true;
+
+        // Sync is clicked on the first workspace's card, and in the next frame another
+        // workspace's report arrives before the click is taken.
+        let ctx = egui::Context::default();
+        let mut cards = LocalBase::default();
+        cards.report(&ctx, first.clone(), report());
+        cards.poll(&ctx, &mut on);
+        click(&ctx);
+        cards.report(&ctx, second.clone(), report());
+        cards.poll(&ctx, &mut on);
+        let card = cards.card.as_ref().unwrap();
+        assert_eq!(card.repo, first);
+        assert!(matches!(card.job, Some((Running::Sync, _))));
+        assert!(cards.waiting.is_none());
+
+        // The same for Undo, whose click takes the synced card's toast away with it.
+        let ctx = egui::Context::default();
+        let mut cards = LocalBase {
+            card: Some(Card {
+                repo: first.clone(),
+                report: report(),
+                phase: Phase::Synced {
+                    backup: "main-backup".into(),
+                    checked_out_after: false,
+                },
+                undo_used: false,
+                synced_at: Some(Instant::now()),
+                job: None,
+            }),
+            waiting: None,
+        };
+        click(&ctx);
+        cards.report(&ctx, second, report());
+        cards.poll(&ctx, &mut on);
+        let card = cards.card.as_ref().unwrap();
+        assert_eq!(card.repo, first);
+        assert!(matches!(card.job, Some((Running::Undo(_), _))));
+    }
+
+    #[test]
+    fn a_restore_tells_of_a_checkout_that_claimed_the_branch_as_it_went_back() {
+        let told = "Files in the open main checkout weren’t changed.";
+        for caught in [false, true] {
+            let mut card = Card {
+                repo: PathBuf::new(),
+                report: report(),
+                phase: Phase::Rest,
+                undo_used: false,
+                synced_at: None,
+                job: None,
+            };
+            let done = Outcome::Done {
+                backup: "main-backup".into(),
+                checked_out_after: caught,
+            };
+            card.settle(Running::Undo("main-backup".into()), done);
+            let mut harness = egui_kittest::Harness::new(|ctx| {
+                egui::CentralPanel::default().show(ctx, |_| {});
+                toast::show(ctx, &mut None, false);
+            });
+            card.show(&harness.ctx);
+            // A toast that leaves on its own keeps the frames coming.
+            harness.run_steps(3);
+            harness.get_by_label("main restored");
+            assert_eq!(harness.query_by_label(told).is_some(), caught);
+        }
+    }
 }
