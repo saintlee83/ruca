@@ -9,8 +9,9 @@ use serde_json::Value;
 pub const LIMIT: usize = 200;
 
 /// One step: what was done, such as `Read`, and to what, such as a file's name. A step of
-/// Orca's reasoning keeps what was thought, and one that changed the agent's task list keeps
-/// the list as it then stood; turns kept before either read without them.
+/// Orca's reasoning keeps what was thought, a compaction that failed the provider's words, and
+/// one that changed the agent's task list keeps the list as it then stood; turns kept before
+/// either read without them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub action: String,
@@ -74,17 +75,95 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<(String, Option<
         .collect()
 }
 
-/// Adds the steps found, a step with the id of one already kept taking its place.
-pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) {
+/// Adds the steps found while there is room, a step with the id of one already kept taking its
+/// place, and a compaction's outcome the place of the step that said it was running, past the
+/// limit too. Reports whether anything changed.
+pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
+    let mut changed = false;
     for step in found {
-        match steps
-            .iter_mut()
-            .find(|kept| kept.id.is_some() && kept.id == step.id)
-        {
+        let outcome = [COMPACTED, COMPACTION_FAILED].contains(&step.action.as_str());
+        let room = steps.len() < LIMIT;
+        match steps.iter_mut().rev().find(|kept| {
+            (kept.id.is_some() && kept.id == step.id) || (outcome && kept.action == COMPACTING)
+        }) {
             Some(kept) => *kept = step,
-            None => steps.push(step),
+            None if room => steps.push(step),
+            None => continue,
         }
+        changed = true;
     }
+    changed
+}
+
+/// Orca's compaction row, by its words: Claude compacting the conversation, the compaction
+/// done, and the one that failed.
+pub const COMPACTING: &str = "Compacting context…";
+pub const COMPACTED: &str = "Context compacted";
+pub const COMPACTION_FAILED: &str = "Compaction failed";
+
+/// A compaction Claude reports: running, done with the context sizes it gave, or failed with
+/// its words, the first 512 characters as a sentence quotes them and the rest kept.
+fn compaction(event: &Value) -> Vec<Step> {
+    if event["subtype"] == "compact_boundary" {
+        let sizes = &event["compact_metadata"];
+        return vec![step(
+            COMPACTED,
+            &sizes_said(&sizes["pre_tokens"], &sizes["post_tokens"]),
+        )];
+    }
+    if event["compact_result"] == "failed" {
+        let words = event["compact_error"].as_str().unwrap_or("").trim();
+        let quoted: String = words.chars().take(512).collect();
+        return vec![Step {
+            action: COMPACTION_FAILED.to_owned(),
+            target: quoted
+                .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+                .to_owned(),
+            detail: output(words),
+            failed: true,
+            ..Step::default()
+        }];
+    }
+    if event["subtype"] == "status" && event["status"] == "compacting" {
+        return vec![step(COMPACTING, "")];
+    }
+    vec![]
+}
+
+/// Orca's sizes line: `152k → 9.8k tokens`, `from 152k tokens` or `now 9.8k tokens`, or
+/// nothing when Claude gave neither.
+fn sizes_said(before: &Value, after: &Value) -> String {
+    let count = |value: &Value| {
+        let count = value.as_f64().filter(|n| n.is_finite() && *n >= 1.0)?;
+        Some(tokens(count.round() as u64))
+    };
+    match (count(before), count(after)) {
+        (Some(before), Some(after)) => format!("{before} → {after} tokens"),
+        (Some(before), None) => format!("from {before} tokens"),
+        (None, Some(after)) => format!("now {after} tokens"),
+        (None, None) => String::new(),
+    }
+}
+
+/// A token count as Orca writes it: `18.6k`, `981.4k`, `1M`, with a capital M, since a
+/// lowercase one reads as minutes.
+fn tokens(count: u64) -> String {
+    let (unit, mark) = match count {
+        // Compared after rounding, so 999,960 reads `1M` rather than `1000k`.
+        _ if (count + 50) / 100 >= 10_000 => (1_000_000.0, "M"),
+        1000.. => (1000.0, "k"),
+        _ => return count.to_string(),
+    };
+    let value = count as f64 / unit;
+    // Orca's toFixed takes the higher tenth when a quarter lies exactly between two, where
+    // Rust takes the even one; elsewhere both round the same.
+    let value = if (value * 4.0).fract() == 0.0 {
+        value + 0.01
+    } else {
+        value
+    };
+    let shown = format!("{value:.1}");
+    format!("{}{mark}", shown.strip_suffix(".0").unwrap_or(&shown))
 }
 
 /// Puts each result on the step of the call it answers.
@@ -146,9 +225,10 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                 _ => None,
             })
             .collect(),
-        // Orca's Context compacted: the agent folded what came before into a summary.
-        (Provider::Claude, "system") if event["subtype"] == "compact_boundary" => {
-            vec![step("Context compacted", "")]
+        // Orca's Context compacted: the agent folded what came before into a summary. A
+        // subagent's compaction leaves the conversation's history as it was.
+        (Provider::Claude, "system") if !event["parent_tool_use_id"].is_string() => {
+            compaction(event)
         }
         (Provider::Gemini, "tool_use") => vec![tool(
             event["tool_name"].as_str().unwrap_or("Tool"),
@@ -418,5 +498,89 @@ mod tests {
         let old: Step =
             serde_json::from_value(json!({"action": "Read", "target": "a.rs"})).unwrap();
         assert_eq!((old.detail, old.todos.len()), (None, 0));
+    }
+
+    #[test]
+    fn a_compaction_runs_then_gives_its_sizes_or_why_it_failed() {
+        // Claude's frames around a compaction, in the order Orca captured them.
+        let compacting = json!({"type": "system", "subtype": "status", "status": "compacting"});
+        let succeeded = json!({"type": "system", "subtype": "status", "status": null,
+            "compact_result": "success"});
+        let boundary = json!({"type": "system", "subtype": "compact_boundary",
+            "compact_metadata": {"trigger": "manual", "pre_tokens": 13576, "post_tokens": 1011}});
+        let mut kept = vec![];
+        merge(&mut kept, of(Provider::Claude, &compacting));
+        assert_eq!(kept[0].action, COMPACTING);
+        merge(&mut kept, of(Provider::Claude, &succeeded));
+        merge(&mut kept, of(Provider::Claude, &boundary));
+        let said = |step: &Step| (step.action.clone(), step.target.clone());
+        assert_eq!(
+            kept.iter().map(said).collect::<Vec<_>>(),
+            [(COMPACTED.into(), "13.6k → 1k tokens".into())]
+        );
+        // A later compaction is a step of its own, and one that failed keeps Claude's words.
+        merge(&mut kept, of(Provider::Claude, &compacting));
+        let failed = json!({"type": "system", "subtype": "status", "status": null,
+            "compact_result": "failed", "compact_error": "API Error: Request was aborted."});
+        merge(&mut kept, of(Provider::Claude, &failed));
+        assert_eq!(kept.len(), 2);
+        assert_eq!(
+            (said(&kept[1]), kept[1].detail.as_deref(), kept[1].failed),
+            (
+                (
+                    COMPACTION_FAILED.into(),
+                    "API Error: Request was aborted".into()
+                ),
+                Some("API Error: Request was aborted."),
+                true
+            )
+        );
+        // A turn at the limit keeps no new step, but the outcome still takes the running one's
+        // place.
+        let mut full = vec![step("Read", "a.rs"); LIMIT - 1];
+        assert!(merge(&mut full, of(Provider::Claude, &compacting)));
+        assert!(merge(&mut full, of(Provider::Claude, &boundary)));
+        assert_eq!(
+            (full.len(), full[LIMIT - 1].action.as_str()),
+            (LIMIT, COMPACTED)
+        );
+        assert!(!merge(&mut full, of(Provider::Claude, &compacting)));
+        // Claude may give one size, or none.
+        assert_eq!(sizes_said(&json!(152000), &Value::Null), "from 152k tokens");
+        assert_eq!(sizes_said(&Value::Null, &json!(9800)), "now 9.8k tokens");
+        assert_eq!(sizes_said(&json!(0), &json!("9800")), "");
+        // A subagent's compaction is not the conversation's.
+        let child = json!({"type": "system", "subtype": "compact_boundary",
+            "parent_tool_use_id": "toolu_1"});
+        assert!(of(Provider::Claude, &child).is_empty());
+    }
+
+    #[test]
+    fn token_counts_read_as_orca_writes_them() {
+        // What Orca's formatContextTokenCount gives for each.
+        let said = [
+            (999, "999"),
+            (1000, "1k"),
+            (1049, "1k"),
+            (1050, "1.1k"),
+            (1150, "1.1k"),
+            (1250, "1.3k"),
+            (1350, "1.4k"),
+            (1750, "1.8k"),
+            (2250, "2.3k"),
+            (9999, "10k"),
+            (13576, "13.6k"),
+            (99950, "100k"),
+            (981400, "981.4k"),
+            (999949, "999.9k"),
+            (999950, "1M"),
+            (1150000, "1.1M"),
+            (1250000, "1.3M"),
+            (2050000, "2M"),
+            (12345678, "12.3M"),
+        ];
+        for (count, written) in said {
+            assert_eq!(tokens(count), written, "{count}");
+        }
     }
 }

@@ -255,6 +255,23 @@ fn tint(kind: Option<&Line>, p: &Palette) -> Option<Color32> {
     }
 }
 
+/// How Orca opens a changed file to read it: a page in the browser, or Markdown rendered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Preview {
+    Page,
+    Markdown,
+}
+
+/// The preview a changed file has: an HTML page, or Markdown as far as the editor renders it.
+pub(crate) fn preview_of(path: &std::path::Path) -> Option<Preview> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => Some(Preview::Page),
+        "md" | "markdown" => Some(Preview::Markdown),
+        _ => None,
+    }
+}
+
 pub struct DiffView {
     text: String,
     lines: Vec<Line>,
@@ -281,6 +298,11 @@ pub struct DiffView {
     /// What is shown with the folded files left out: the patch line of each line shown, the
     /// text and its kinds.
     shown: Option<(Vec<usize>, String, Vec<Line>)>,
+    /// Orca's preview beside the diff, for a diff of the working tree in this folder: offered
+    /// for the changed pages and Markdown it still has. The file asked for, as the patch names
+    /// it.
+    pub previews: Option<std::path::PathBuf>,
+    pub previewed: Option<String>,
 }
 
 /// The files of a patch: each header's line, its path, and its lines added and deleted.
@@ -340,6 +362,8 @@ impl DiffView {
             folded: Default::default(),
             viewed: Default::default(),
             shown: None,
+            previews: None,
+            previewed: None,
         }
         .indexed()
     }
@@ -586,6 +610,46 @@ impl DiffView {
                                     "Collapse file"
                                 })
                                 .clicked();
+                            // Orca's preview of a changed page or Markdown file, to the side.
+                            let file = self.previews.as_ref().map(|root| root.join(path));
+                            let preview = file
+                                .filter(|file| file.is_file())
+                                .and_then(|file| preview_of(&file));
+                            if let Some(preview) = preview {
+                                let (icon, label) = match preview {
+                                    Preview::Page => (
+                                        crate::icons::Icon::Globe,
+                                        "Open in Ruca Browser to the Side",
+                                    ),
+                                    Preview::Markdown => (
+                                        crate::icons::Icon::named("Eye"),
+                                        "Open Markdown Preview to the Side",
+                                    ),
+                                };
+                                let spot = Rect::from_min_size(
+                                    egui::pos2(clip.right() - 126.0, top),
+                                    egui::vec2(22.0, bottom - top),
+                                );
+                                let hit = ui.interact(
+                                    spot,
+                                    ui.id().with(("preview", header)),
+                                    egui::Sense::click(),
+                                );
+                                hit.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+                                });
+                                let ink = if hit.hovered() {
+                                    p.foreground
+                                } else {
+                                    p.muted_foreground
+                                };
+                                let mark =
+                                    Rect::from_center_size(spot.center(), egui::vec2(13.0, 13.0));
+                                crate::icons::paint(ui.painter(), mark, icon, ink);
+                                if hit.on_hover_text(label).clicked() {
+                                    self.previewed = Some(path.clone());
+                                }
+                            }
                             let view_now = check_hit.on_hover_text("Viewed").clicked();
                             if fold_now || view_now {
                                 toggles.push((

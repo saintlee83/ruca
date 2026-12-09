@@ -643,14 +643,14 @@ E′ 탭과 분할 창 재디자인 (Orca #57460)
 - [S] Drag-handle design D on tab-group and right panel dividers — `workbench.rs, right_sidebar.rs`
 
 다른 화면 변경
-- [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs`
-- [S] Local main behind toast redesign (no icons) — `main.rs`
+- [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs` — (Ruca에 일괄 삭제가 없음; '결정 필요'의 대량 정리에 속함)
+- ◐ [S] Local main behind toast redesign (no icons) — `main.rs` — (Keep main up to date? 제안 토스트; 체크아웃된 base에는 제안하지 않음)
 - [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs`
 - [S] Jump palette loading skeleton and a 150ms height glide — `sidebar.rs`
-- [S] Tab bar hides an empty Command button; a 24px play icon when one is set — `workbench.rs`
-- [S] New workspace Advanced section as a compact property list — `main.rs`
-- [S] Resource Manager PTYs tab as one folded list, one line per workspace — `status_bar.rs`
-- [S] Non-Orca worktrees dialog grouped by source in one bounded list; redesigned worktree scan failure card; hide a section's onboarding card from its right-click menu — `sidebar.rs`
+- ◐ [S] Tab bar hides an empty Command button; a 24px play icon when one is set — `workbench.rs` — (빈 버튼 숨김과 Pane Actions의 Add command…; Orca가 이후 바꾼 분할 버튼은 없음)
+- ◐ [S] New workspace Advanced section as a compact property list — `main.rs` — (속성 목록·More options; Setup은 밖에 그대로, 프리셋 편집 상태 없음)
+- [S] Resource Manager PTYs tab as one folded list, one line per workspace — `status_bar.rs` — (Ruca에 PTYs 탭 없음; 전체 워크스페이스 세션 목록과 일괄 종료가 먼저)
+- ◐ [S] Non-Orca worktrees dialog grouped by source in one bounded list; redesigned worktree scan failure card; hide a section's onboarding card from its right-click menu — `sidebar.rs` — (스캔 실패 카드만; 대화상자와 섹션 온보딩 카드는 Ruca에 없음)
 
 새 프로필 기본값
 - ◐ [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs` — (레일은 이미 기본 켜짐, 자동 숨김 완료; Activity Center는 Activity 인박스가 생긴 뒤)
@@ -669,18 +669,18 @@ E′ 탭과 분할 창 재디자인 (Orca #57460)
 - [M] Chat: find across a chat's whole stored history — `chat.rs, find.rs`
 - [L] Chat composer styles Markdown live; Enter stays in code blocks and continues lists — `chat.rs`
 - [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat.rs, diff.rs`
-- [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions`
+- ◐ [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions` — (Claude: 진행·크기·실패; Codex와 idle compaction 없음)
 - [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs`
-- [S] Messages sent while the worktree is being created wait in the queue — `chat.rs, main.rs`
-- [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs`
-- [S] Chat line height setting; chat text size also covers bots and automations — `settings.rs, chat.rs`
-- [S] Open changed HTML and Markdown files from chat and diffs — `chat.rs, diff.rs`
+- [S] Messages sent while the worktree is being created wait in the queue — `chat.rs, main.rs` — (28단계의 생성 진행 창이 먼저)
+- ◐ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs` — (붙여넣기·Add to chat·터미널 인용과 경고; 드롭과 긴 붙여넣기 파일화 없음)
+- [S] Chat line height setting; chat text size also covers bots and automations — `settings.rs, chat.rs` — (Markdown 렌더러가 줄 간격을 받지 못함; 채팅 글자 크기 설정도 아직 없음)
+- ◐ [S] Open changed HTML and Markdown files from chat and diffs — `chat.rs, diff.rs` — (소스 컨트롤 메뉴와 diff 머리 버튼; 채팅 파일 카드는 29단계 diff 카드가 먼저)
 - [L] Multi-repo projects, plain-folder task folders, unified Source Control and project secrets — `ruca-workspace, sidebar.rs, review.rs`
 - [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots.rs, ruca-sessions`
 - [S] Bots: Skip instead of Templates on the sidebar onboarding card; a New bot card shows and keeps the agent it asks for — `bots.rs`
 - [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser.rs`
 - [M] Mermaid diagrams in Markdown — `markdown.rs`
-- [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
+- ✓ [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
 - [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs`
 - [M] Continue a Copilot CLI terminal session in chat — `chat.rs, ruca-sessions`
 

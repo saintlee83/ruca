@@ -2546,12 +2546,10 @@ impl Desktop {
                 }
                 Some((_, Action::Open(link, click))) => self.open_link(ui.ctx(), link, click),
                 Some((_, Action::AddToChat(text))) => {
-                    // Quoted, as Orca adds a selection: the agent reads it as context.
-                    let quoted: String = text.lines().map(|line| format!("> {line}\n")).collect();
                     self.chat_panes
                         .entry(path.clone())
                         .or_default()
-                        .add_to_composer(&quoted);
+                        .add_to_composer(&crate::chat::quote(&text));
                     self.benches
                         .entry(path.clone())
                         .or_default()
@@ -2665,6 +2663,21 @@ impl Desktop {
                             .entry(path.clone())
                             .or_default()
                             .reveal(Tab::Chat);
+                    }
+                    Some(crate::review::Ask::Preview(file)) => {
+                        // Orca's preview to the side: the diff stays in view beside what opens.
+                        if let Some(tabs) = self.benches.get_mut(&path) {
+                            tabs.side = Some(tabs.front);
+                        }
+                        if crate::diff::preview_of(&file) == Some(crate::diff::Preview::Page) {
+                            let url = format!("file://{}", path.join(&file).display());
+                            if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                                self.error = Some(e.to_string());
+                            }
+                        } else {
+                            self.previews.insert(file.clone());
+                            self.next = Some(Navigation::File(file));
+                        }
                     }
                     None => {}
                 }
