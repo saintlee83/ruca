@@ -5784,6 +5784,50 @@ mod tests {
     }
 
     #[test]
+    fn the_source_control_header_switches_between_list_and_tree() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join("src"))?;
+        std::fs::write(repo.join("src/lib.rs"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("src/lib.rs"), "two\n")?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        // Clicks the header button, then takes the pointer away so its tooltip is gone.
+        let switch = |harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str| {
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+            harness.input_mut().events.push(egui::Event::PointerGone);
+            harness.run_steps(2);
+        };
+
+        // A list has no folder rows; the button offers the tree, and then the list again.
+        wait_for(&mut harness, "src/lib.rs");
+        assert!(harness.query_by_label("src").is_none());
+        switch(&mut harness, "View as tree");
+        harness.get_by_label("src");
+        assert!(harness.query_by_label("View as tree").is_none());
+        switch(&mut harness, "View as list");
+        assert!(harness.query_by_label("src").is_none());
+        assert!(harness.query_by_label("View as list").is_none());
+
+        // The menu no longer has the entry: the header button is the only one.
+        harness.get_by_label("More source control actions").click();
+        harness.run_steps(2);
+        harness.get_by_label("Refresh branch compare");
+        assert_eq!(harness.query_all_by_label("View as tree").count(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn a_clean_worktree_is_deleted_and_one_with_changes_is_refused() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");

@@ -63,6 +63,7 @@ icons! {
     Pin = "Pin",
     Sort = "ArrowUpDown",
     List = "List",
+    ListTree = "ListTree",
     Kanban = "Kanban",
     Crosshair = "Crosshair",
     Help = "CircleHelp",
