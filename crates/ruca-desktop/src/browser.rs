@@ -32,75 +32,121 @@ fn address(input: &str) -> io::Result<Url> {
     Ok(parsed)
 }
 
-/// The scheme a page of the workspace's own files is served under. `file:` stays refused: a
-/// page gets the files of the folder it was opened from and no others.
+/// The scheme a page of the workspace's own files is served under. `file:` stays refused, and
+/// a page gets less than a browser gives one opened from a file: only the kinds of file a page
+/// is made of, from the workspace it was opened in, and no way to the network.
 const LOCAL: &str = "ruca-file";
 
-/// The folder whose files the local scheme serves, while the page in view was opened from
+/// The workspace whose pages the local scheme serves, while the page in view was opened from
 /// it; none while the page is a web one, so no site can ask for them.
 static LOCAL_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// The local address of `file`, which must lie in `root`: `ruca-file://workspace/docs/a.html`.
-fn local_url(root: &Path, file: &Path) -> io::Result<Url> {
-    let outside = || io::Error::other("That page is not in the open workspace.");
-    let (root, file) = (root.canonicalize()?, file.canonicalize()?);
-    let inside = file.strip_prefix(&root).map_err(|_| outside())?;
-    let mut url = Url::parse(&format!("{LOCAL}://workspace/")).map_err(io::Error::other)?;
-    url.path_segments_mut()
-        .map_err(|()| outside())?
-        .pop_if_empty()
-        .extend(inside.iter().map(|part| part.to_string_lossy()));
-    Ok(url)
-}
+/// What a local page may do, sent with all it is served: run its own scripts and show its own
+/// styles, pictures and fonts. It may not reach the network, read a file as data, frame
+/// another page or send a form, so a page from a repository that is not to be trusted has
+/// nothing to read the workspace with and nowhere to send it.
+const LOCAL_POLICY: &str = "default-src 'none'; \
+    script-src ruca-file: 'unsafe-inline' 'unsafe-eval'; \
+    style-src ruca-file: 'unsafe-inline'; \
+    img-src ruca-file: data: blob:; font-src ruca-file: data:; \
+    media-src ruca-file: data: blob:; \
+    connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; \
+    base-uri 'none'";
 
-/// The file a local address names, when it is one of `root`'s: neither `..` nor a symlink
-/// leads out of the folder.
-fn local_file(root: &Path, url: &Url) -> Option<PathBuf> {
-    if url.scheme() != LOCAL || url.host_str() != Some("workspace") {
-        return None;
-    }
-    // A file address of the same path decodes it as the platform's paths are written.
-    let named = Url::parse(&format!("file://{}", url.path())).ok()?;
-    let named = named.to_file_path().ok()?;
-    let root = root.canonicalize().ok()?;
-    let file = root
-        .join(named.strip_prefix("/").ok()?)
-        .canonicalize()
-        .ok()?;
-    (file.starts_with(&root) && file.is_file()).then_some(file)
-}
-
-/// What kind of content a served file is, by its name, for the page to treat it as such.
-fn content_type(file: &Path) -> &'static str {
-    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
-    match ext.to_ascii_lowercase().as_str() {
+/// What kind of content a served file is, by its name: the kinds a page is made of, and none
+/// for any other file. A `.env`, a key, a source or a data file is not a page's to load.
+fn content_type(file: &Path) -> Option<&'static str> {
+    let ext = file.extension().and_then(|e| e.to_str())?;
+    Some(match ext.to_ascii_lowercase().as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
-        "json" | "map" => "application/json",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "avif" => "image/avif",
         "ico" => "image/x-icon",
         "pdf" => "application/pdf",
         "woff2" => "font/woff2",
         "woff" => "font/woff",
         "ttf" => "font/ttf",
-        "txt" | "md" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
-    }
+        "otf" => "font/otf",
+        _ => return None,
+    })
 }
 
-/// Answers a request on the local scheme with the file it names in `root`, or with Not found
-/// when there is no such file there, or no folder is being served.
+/// Whether the file at `inside`, a path within the workspace, may be served: of a kind a page
+/// is made of, and neither hidden nor in a hidden folder such as `.git`.
+fn servable(inside: &Path) -> bool {
+    let hidden = |part: std::path::Component| part.as_os_str().to_string_lossy().starts_with('.');
+    content_type(inside).is_some() && !inside.components().any(hidden)
+}
+
+/// A part of an address with its `%XX` escapes read back, or none when they are not text.
+fn unescaped(part: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(part.len());
+    let mut rest = part.bytes();
+    while let Some(byte) = rest.next() {
+        if byte == b'%' {
+            let pair = [rest.next()?, rest.next()?];
+            let pair = std::str::from_utf8(&pair).ok()?;
+            bytes.push(u8::from_str_radix(pair, 16).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The local address of `file`, which must be a page or a part of one in the workspace at
+/// `root`: `ruca-file://workspace/docs/a.html`.
+fn local_url(root: &Path, file: &Path) -> io::Result<Url> {
+    let refused = || io::Error::other("That file is not a page in the open workspace.");
+    let (root, file) = (root.canonicalize()?, file.canonicalize()?);
+    let inside = file.strip_prefix(&root).map_err(|_| refused())?;
+    if !servable(inside) {
+        return Err(refused());
+    }
+    let mut url = Url::parse(&format!("{LOCAL}://workspace/")).map_err(io::Error::other)?;
+    url.path_segments_mut()
+        .map_err(|()| refused())?
+        .pop_if_empty()
+        .extend(inside.iter().map(|part| part.to_string_lossy()));
+    Ok(url)
+}
+
+/// The file a local address names, when the workspace at `root` may serve it. Each part of the
+/// address is one name, read the same on every platform: none that climbs, is hidden, or is
+/// itself a path. A symlink is followed and judged by where it leads, so none leads out of
+/// the workspace or to a file that is not served.
+fn local_file(root: &Path, url: &Url) -> Option<PathBuf> {
+    if url.scheme() != LOCAL || url.host_str() != Some("workspace") {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let mut named = root.clone();
+    for part in url.path_segments()? {
+        let part = unescaped(part)?;
+        if part.is_empty() || part.starts_with('.') || part.contains(['/', '\\', ':']) {
+            return None;
+        }
+        named.push(part);
+    }
+    let file = named.canonicalize().ok()?;
+    let inside = file.strip_prefix(&root).ok()?;
+    (servable(inside) && file.is_file()).then_some(file)
+}
+
+/// Answers a request on the local scheme with the file it names in `root`, under the local
+/// policy, or with Not found when the workspace does not serve such a file, or none is served.
 // shortcut: the whole file is read into memory, upgrade to ranges if large media is opened.
 fn serve(root: Option<&Path>, address: &str) -> wry::http::Response<Cow<'static, [u8]>> {
     let found = Url::parse(address)
         .ok()
         .and_then(|url| local_file(root?, &url))
-        .and_then(|file| Some((content_type(&file), std::fs::read(file).ok()?)));
+        .and_then(|file| Some((content_type(&file)?, std::fs::read(file).ok()?)));
     let (status, kind, body) = match found {
         Some((kind, body)) => (200, kind, body),
         None => (404, "text/plain; charset=utf-8", b"Not found".to_vec()),
@@ -108,21 +154,31 @@ fn serve(root: Option<&Path>, address: &str) -> wry::http::Response<Cow<'static,
     wry::http::Response::builder()
         .status(status)
         .header("Content-Type", kind)
+        .header("Content-Security-Policy", LOCAL_POLICY)
+        .header("X-Content-Type-Options", "nosniff")
         .body(Cow::Owned(body))
-        .expect("a status and a header make a response")
+        .expect("a status and headers make a response")
 }
 
-/// Whether the page may go to `target`: any web address, which ends the serving of local
-/// files, or a local address while a folder is being served.
+/// Whether the page may go to `target`. A web page may go to any web address and to no local
+/// one. A local page may go to its workspace's other pages and not to the web: what it has
+/// read must not leave in an address. The user's own way to the web ends the serving first.
 fn may_visit(target: &str, root: &Mutex<Option<PathBuf>>) -> bool {
-    let Ok(mut root) = root.lock() else {
-        return false;
-    };
+    let local = root.lock().is_ok_and(|root| root.is_some());
     if address(target).is_ok() {
-        *root = None;
-        return true;
+        return !local;
     }
-    root.is_some() && Url::parse(target).is_ok_and(|url| url.scheme() == LOCAL)
+    local && Url::parse(target).is_ok_and(|url| url.scheme() == LOCAL)
+}
+
+/// Ends the serving of local files as the user leaves a local page for `url`, a web address.
+#[cfg(target_os = "macos")]
+fn leave_local(url: &Url) {
+    if url.scheme() != LOCAL
+        && let Ok(mut root) = LOCAL_ROOT.lock()
+    {
+        *root = None;
+    }
 }
 
 /// What a user typed, read as Orca's address bar does: an address, with HTTP for a local
@@ -270,6 +326,8 @@ impl Page {
             .into(),
         };
         if let Some(url) = self.wanted.take() {
+            // Asked for by the user or the app, never by the page in view.
+            leave_local(&url);
             match (&self.view, place) {
                 (Some(view), _) => view.load_url(url.as_str())?,
                 // The page is made where it first shows.
@@ -612,8 +670,12 @@ impl Browser {
         for told in told {
             match told {
                 // A link that asks for a window of its own opens here instead.
+                // Not for a local page, which may not send the window to the web.
                 Told::Window(url) => {
-                    self.page.wanted = address(&url).ok().or(self.page.wanted.take());
+                    let local = LOCAL_ROOT.lock().is_ok_and(|root| root.is_some());
+                    if !local {
+                        self.page.wanted = address(&url).ok().or(self.page.wanted.take());
+                    }
                 }
                 Told::Started(url) => {
                     self.loading = true;
@@ -799,13 +861,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_local_page_gets_the_files_of_its_folder_and_no_others() -> io::Result<()> {
+    fn a_local_page_gets_the_parts_of_a_page_from_its_workspace_and_nothing_else() -> io::Result<()>
+    {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("work");
-        std::fs::create_dir_all(root.join("docs"))?;
+        std::fs::create_dir_all(root.join("docs/.cache"))?;
+        std::fs::create_dir_all(root.join(".git"))?;
         std::fs::write(root.join("docs/my page.html"), "<p>hi</p>")?;
         std::fs::write(root.join("docs/style.css"), "p {}")?;
+        std::fs::write(root.join("docs/한글.js"), "1")?;
+        // What a page must not get, though it lies in the workspace.
+        for kept in [
+            ".env",
+            "notes.txt",
+            "data.json",
+            "main.rs",
+            ".git/config",
+            "docs/.cache/page.html",
+        ] {
+            std::fs::write(root.join(kept), "secret")?;
+        }
         std::fs::write(dir.path().join("secret.txt"), "no")?;
+        std::fs::write(dir.path().join("outside.html"), "no")?;
         let page = local_url(&root, &root.join("docs/my page.html"))?;
         assert_eq!(page.as_str(), "ruca-file://workspace/docs/my%20page.html");
         let held = root.canonicalize()?;
@@ -813,50 +890,89 @@ mod tests {
             local_file(&root, &page),
             Some(held.join("docs/my page.html"))
         );
-        // What the page links to beside it is served too.
-        let css = page.join("style.css").map_err(io::Error::other)?;
-        assert_eq!(local_file(&root, &css), Some(held.join("docs/style.css")));
+        // What the page links to beside it is served too, by names read the same everywhere.
+        for (link, file) in [
+            ("style.css", "docs/style.css"),
+            ("%ED%95%9C%EA%B8%80.js", "docs/한글.js"),
+        ] {
+            let url = page.join(link).map_err(io::Error::other)?;
+            assert_eq!(local_file(&root, &url), Some(held.join(file)), "{link}");
+        }
 
-        // Nothing outside the folder: not a file there, a path that climbs, a symlink that
-        // leads out, another host or scheme, or a file that is not there.
-        assert!(local_url(&root, &dir.path().join("secret.txt")).is_err());
+        // Symlinks are judged by where they lead: out of the workspace, or to what is kept.
         #[cfg(unix)]
-        std::os::unix::fs::symlink(dir.path().join("secret.txt"), root.join("docs/leak"))?;
+        {
+            use std::os::unix::fs::symlink;
+            symlink(dir.path().join("outside.html"), root.join("docs/out.html"))?;
+            symlink(root.join(".env"), root.join("docs/env.js"))?;
+            symlink(root.join(".git/config"), root.join("docs/git.css"))?;
+        }
         let outside = dir.path().join("secret.txt");
         for address in [
-            "ruca-file://workspace/../secret.txt".to_owned(),
-            "ruca-file://workspace/docs/%2e%2e/%2e%2e/secret.txt".to_owned(),
-            "ruca-file://workspace/docs/leak".to_owned(),
+            "ruca-file://workspace/.env".to_owned(),
+            "ruca-file://workspace/notes.txt".to_owned(),
+            "ruca-file://workspace/data.json".to_owned(),
+            "ruca-file://workspace/main.rs".to_owned(),
+            "ruca-file://workspace/.git/config".to_owned(),
+            "ruca-file://workspace/docs/.cache/page.html".to_owned(),
+            "ruca-file://workspace/docs/out.html".to_owned(),
+            "ruca-file://workspace/docs/env.js".to_owned(),
+            "ruca-file://workspace/docs/git.css".to_owned(),
+            "ruca-file://workspace/../outside.html".to_owned(),
+            "ruca-file://workspace/docs/%2e%2e/%2e%2e/outside.html".to_owned(),
+            "ruca-file://workspace/docs%2Fstyle.css".to_owned(),
+            "ruca-file://workspace/docs%5Cstyle.css".to_owned(),
+            "ruca-file://workspace/docs/%ff.css".to_owned(),
             "ruca-file://elsewhere/docs/style.css".to_owned(),
             "ruca-file://workspace/docs/missing.html".to_owned(),
+            "ruca-file://workspace/docs/".to_owned(),
             format!("file://{}", outside.display()),
         ] {
             let url = Url::parse(&address).map_err(io::Error::other)?;
             assert_eq!(local_file(&root, &url), None, "{address}");
             assert_eq!(serve(Some(&root), &address).status(), 404, "{address}");
         }
+        // Nor is such a file opened as a page in the first place.
+        for kept in [".env", "notes.txt", ".git/config", "docs/.cache/page.html"] {
+            assert!(local_url(&root, &root.join(kept)).is_err(), "{kept}");
+        }
+        assert!(local_url(&root, &dir.path().join("outside.html")).is_err());
 
+        // What is served goes under the policy: no network, no file read as data, no frames.
         let served = serve(Some(&root), page.as_str());
         assert_eq!(served.status(), 200);
         assert_eq!(served.headers()["Content-Type"], "text/html; charset=utf-8");
         assert_eq!(&served.body()[..], b"<p>hi</p>");
-        assert_eq!(content_type(Path::new("a.SVG")), "image/svg+xml");
-        // With no folder being served, nothing is.
+        let policy = served.headers()["Content-Security-Policy"]
+            .to_str()
+            .unwrap();
+        for rule in [
+            "default-src 'none'",
+            "connect-src 'none'",
+            "frame-src 'none'",
+            "form-action 'none'",
+        ] {
+            assert!(policy.contains(rule), "{rule}");
+        }
+        assert!(!policy.contains("http"));
+        assert_eq!(served.headers()["X-Content-Type-Options"], "nosniff");
+        assert_eq!(content_type(Path::new("a.SVG")), Some("image/svg+xml"));
+        // With no workspace being served, nothing is.
         assert_eq!(serve(None, page.as_str()).status(), 404);
 
-        // The page may go on to its own files, never to `file:`; a web address ends the
-        // serving, so no site can come back for them.
-        let folder = Mutex::new(Some(root.clone()));
-        assert!(may_visit(page.as_str(), &folder));
-        assert!(!may_visit(
-            &format!("file://{}", outside.display()),
-            &folder
-        ));
-        assert!(may_visit("https://example.org/", &folder));
-        assert!(folder.lock().unwrap().is_none());
-        assert!(!may_visit(page.as_str(), &folder));
+        // A local page may go on to its workspace's pages, never to the web or to `file:`:
+        // what it has read must not leave in an address. A web page may not come for them.
+        let local = Mutex::new(Some(root.clone()));
+        assert!(may_visit(page.as_str(), &local));
+        assert!(!may_visit("https://example.org/?stolen", &local));
+        assert!(!may_visit(&format!("file://{}", outside.display()), &local));
+        assert!(local.lock().unwrap().is_some());
+        let web = Mutex::new(None);
+        assert!(may_visit("https://example.org/", &web));
+        assert!(!may_visit(page.as_str(), &web));
         Ok(())
     }
+
     #[test]
     fn external_navigation_stays_on_web_origins() {
         assert!(address("https://example.org/app").is_ok());
