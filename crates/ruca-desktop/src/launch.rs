@@ -336,6 +336,7 @@ mod tests {
             permission_arguments("claude", "accept-edits"),
             "--permission-mode acceptEdits"
         );
+        assert_eq!(permission_arguments("gemini", "full-access"), "--yolo");
         assert_eq!(permission_arguments("claude", "ask"), "");
         assert_eq!(permission_arguments("aider", "accept-edits"), "");
     }

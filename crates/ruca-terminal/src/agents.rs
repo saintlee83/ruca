@@ -47,6 +47,7 @@ const CATALOG: &[Spec] = &[
     agent("opencode", &[], &[], Flag("--prompt")),
     agent("opencode2", &[], &["--standalone"], Flag("--prompt")),
     agent("mimo-code", &["mimo"], &[], Flag("--prompt")),
+    agent("minimax-code", &["mcode"], &[], Flag("--")),
     agent("pi", &[], &[], Positional),
     agent("omp", &[], &[], Positional),
     agent("prime-agent", &[], &[], Flag("--")),
@@ -92,6 +93,25 @@ const CATALOG: &[Spec] = &[
     agent("zcode", &[], &[], InTerminal),
     agent("devin", &[], &[], Flag("--")),
     agent("jcode", &[], &[], InTerminal),
+    // Bare `reasonix` opens its TUI; `-p` and `run` are one-shots.
+    agent("reasonix", &[], &[], InTerminal),
+];
+
+/// Orca's MINIMAX_CODE_SUBCOMMANDS: whole prompts mcode runs as its subcommands even after `--`.
+const MCODE_SUBCOMMANDS: &[&str] = &[
+    "exec",
+    "acp",
+    "app-server",
+    "app",
+    "ppt",
+    "login",
+    "logout",
+    "update",
+    "help",
+    "provider",
+    "plugin",
+    "mcp",
+    "init",
 ];
 
 #[derive(Clone, Serialize)]
@@ -133,6 +153,10 @@ impl Agent {
                     format!("--query={text}").into(),
                     "--tui".into(),
                 ]);
+            }
+            // Orca's argvReservedPrompts: a trailing space keeps such a prompt a prompt.
+            Flag(flag) if self.id == "minimax-code" && MCODE_SUBCOMMANDS.contains(&text) => {
+                argv.extend([OsString::from(flag), format!("{text} ").into()]);
             }
             Flag(flag) => argv.extend([OsString::from(flag), text.into()]),
             Positional => {
@@ -199,18 +223,20 @@ const PICK_ORDER: &[&str] = &[
     "opencode2",
     "opencode",
     "mimo-code",
+    "minimax-code",
     "ante",
     "trae",
     "muse",
     "dsh",
+    "reasonix",
     "qoder",
     "qoder-cn",
     "zcode",
     "pi",
     "omp",
     "prime-agent",
-    "gemini",
     "antigravity",
+    "gemini",
     "aider",
     "goose",
     "amp",
@@ -348,6 +374,10 @@ mod tests {
             "hermes",
             "grok",
             "omp",
+            "mcode",
+            "reasonix",
+            "gemini",
+            "agy",
         ] {
             symlink("/usr/bin/printf", path.join(cmd)).unwrap();
         }
@@ -383,8 +413,36 @@ mod tests {
             ("grok", vec!["--", prompt]),
             ("opencode2", vec!["--standalone", "--prompt", prompt]),
             ("qoder", vec!["--prompt-interactive", prompt]),
+            ("minimax-code", vec!["--", prompt]),
+            ("gemini", vec!["--prompt-interactive", prompt]),
         ] {
             assert_eq!(&get(id).argv(Some(prompt)).unwrap()[1..], args.as_slice());
+        }
+        // A prompt that names an mcode subcommand stays a prompt.
+        assert_eq!(
+            &get("minimax-code").argv(Some("logout")).unwrap()[1..],
+            ["--", "logout "]
+        );
+        assert_eq!(get("minimax-code").executable, path.join("mcode"));
+        assert_eq!(agent_id(OsStr::new("mcode")), Some("minimax-code"));
+        assert!(get("reasonix").command()[1..].is_empty());
+        assert!(!get("reasonix").accepts_prompt_argument);
+        assert!(get("reasonix").argv(Some(prompt)).is_err());
+        // Orca's pick order: of each pair, the first is picked.
+        let none = Default::default();
+        for pair in [
+            ["opencode2", "minimax-code"],
+            ["minimax-code", "dsh"],
+            ["dsh", "reasonix"],
+            ["reasonix", "qoder"],
+            ["antigravity", "gemini"],
+        ] {
+            let both: Vec<Agent> = agents
+                .iter()
+                .filter(|a| pair.contains(&a.id))
+                .cloned()
+                .collect();
+            assert_eq!(pick(&both, None, &none).map(|a| a.id), Some(pair[0]));
         }
         assert_eq!(&get("kiro").command()[1..], ["chat", "--tui"]);
         assert_eq!(&get("rovo").command()[1..], ["rovodev", "run"]);
