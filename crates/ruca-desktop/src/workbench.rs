@@ -1432,15 +1432,10 @@ impl Desktop {
         ui.horizontal_centered(|ui| {
             // The window buttons reach over the start of the bar when the list is hidden.
             let list = self.sidebar_open && !self.settings.app_rail;
-            let rail = if self.settings.app_rail {
-                crate::rail::WIDTH
-            } else {
-                0.0
-            };
             let room = if list {
                 0.0
             } else {
-                (theme::TRAFFIC_LIGHTS - rail).max(0.0)
+                (theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0)
             };
             ui.add_space(room + 12.0);
             ui.label(RichText::new(title).size(13.0).color(p.foreground).strong());
@@ -1500,12 +1495,7 @@ impl Desktop {
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if !self.sidebar_open {
-                    let rail = if self.settings.app_rail {
-                        crate::rail::WIDTH
-                    } else {
-                        0.0
-                    };
-                    ui.add_space((theme::TRAFFIC_LIGHTS - rail).max(0.0) + 8.0);
+                    ui.add_space((theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0) + 8.0);
                     let tip = shortcuts::tip(
                         ui.ctx(),
                         &self.settings.shortcuts,
@@ -2423,6 +2413,24 @@ impl Desktop {
             });
     }
 
+    /// What Orca's row under a chat's composer says of the workspace at `path`, unless its
+    /// setting hides the row: the name its card gives it and where its checkout stands.
+    fn composer_details(&self, path: &Path) -> Option<crate::chat::Details> {
+        let w = self.workspaces.iter().find(|w| w.path == path)?;
+        self.settings
+            .composer_details
+            .then(|| crate::chat::Details {
+                name: crate::sidebar::card_title(w, self.metadata.get(path)).to_owned(),
+                kind: self.is_git().then_some(if w.is_main {
+                    "Main checkout"
+                } else {
+                    "Worktree"
+                }),
+                branch: w.branch.clone(),
+                head: w.head.clone(),
+            })
+    }
+
     fn tab_body(&mut self, ui: &mut Ui, path: PathBuf, index: usize, groups: bool) {
         // The sessions review notes can go to, read before the tab is borrowed.
         let running: Vec<(Uuid, String)> = self
@@ -2441,6 +2449,7 @@ impl Desktop {
             .and_then(|e| e.documents.get(e.active));
         let active = active.map(|document| document.path.clone());
         let quick = self.quick_commands_here();
+        let details = self.composer_details(&path);
         let front = self
             .benches
             .get_mut(&path)
@@ -2490,7 +2499,8 @@ impl Desktop {
             },
             Some(Tab::Chat) => {
                 let chat = self.chat_panes.entry(path.clone()).or_default();
-                chat.show(ui, &self.sessions, &path, &mut self.settings.chat_width);
+                let width = &mut self.settings.chat_width;
+                chat.show(ui, &self.sessions, &path, width, details.as_ref());
                 // Orca's Open in new tab: the conversation in a tab of its own.
                 let opened = chat.open_tab.take();
                 // Orca opens a reply's file links in the editor.
@@ -2513,7 +2523,8 @@ impl Desktop {
                     .conversations
                     .entry(*id)
                     .or_insert_with(|| crate::chat::Chat::of(*id));
-                chat.show(ui, &self.sessions, &path, &mut self.settings.chat_width);
+                let width = &mut self.settings.chat_width;
+                chat.show(ui, &self.sessions, &path, width, details.as_ref());
                 resume = chat.continue_cli.take();
                 // The tab keeps the chat's name as it changes.
                 if let Some(now) = chat.title()

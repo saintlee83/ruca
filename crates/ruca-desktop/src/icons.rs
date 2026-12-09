@@ -50,6 +50,7 @@ icons! {
     FileText = "FileText",
     Files = "Files",
     GitBranch = "GitBranch",
+    GitCommit = "GitCommitHorizontal",
     GitPullRequest = "GitPullRequest",
     Terminal = "SquareTerminal",
     Chat = "MessageSquare",

@@ -3885,6 +3885,126 @@ mod tests {
     }
 
     #[test]
+    fn the_rail_hides_off_the_edge_and_floats_back_over_the_content() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let point = |harness: &mut egui_kittest::Harness<'_, Desktop>, x: f32| {
+            let at = egui::pos2(x, 400.0);
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+            harness.run_steps(6);
+        };
+        // The rail's first button, and the list's bell, which moves with the list.
+        let rail = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.get_by_label("Workspaces").rect()
+        };
+        let bell = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.get_by_label("Activity").rect().left()
+        };
+        let toggle = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness.get_by_label("Toggle sidebar").rect().left()
+        };
+        let (beside, toggled) = (bell(&harness), toggle(&harness));
+        // The grabber on the rail's edge hides it: the list takes its column, and the rail
+        // stays out under the pointer until it leaves.
+        harness.get_by_label("Hide rail").click();
+        harness.run_steps(2);
+        assert!(harness.state().settings.rail_auto_hide);
+        assert_eq!(bell(&harness), beside - rail::WIDTH);
+        assert!(rail(&harness).left() > 0.0);
+        // The list's header still leaves the window buttons their room.
+        let freed = (rail::WIDTH - theme::TRAFFIC_LIGHTS).max(0.0);
+        assert_eq!(toggle(&harness), toggled - freed);
+        point(&mut harness, 640.0);
+        assert!(rail(&harness).right() <= 0.0);
+        assert_eq!(bell(&harness), beside - rail::WIDTH);
+        // Hovering the window's edge floats it back over the list.
+        point(&mut harness, 2.0);
+        assert!(rail(&harness).left() > 0.0);
+        assert_eq!(bell(&harness), beside - rail::WIDTH);
+        point(&mut harness, 640.0);
+        assert!(rail(&harness).right() <= 0.0);
+        // So do the keys, until they move on.
+        harness.get_by_label("Tasks").focus();
+        harness.run_steps(6);
+        assert!(rail(&harness).left() > 0.0);
+        harness.get_by_label("Activity").focus();
+        harness.run_steps(6);
+        assert!(rail(&harness).right() <= 0.0);
+        // The pin docks it again.
+        point(&mut harness, 2.0);
+        harness.get_by_label("Keep rail open").click();
+        harness.run_steps(2);
+        assert!(!harness.state().settings.rail_auto_hide);
+        assert_eq!(bell(&harness), beside);
+        // The rail's Customize has the same switch.
+        harness.get_by_label("Customize").click();
+        harness.run_steps(1);
+        harness.get_by_label("Auto-hide rail").click();
+        harness.run_steps(1);
+        assert!(harness.state().settings.rail_auto_hide);
+        Ok(())
+    }
+
+    #[test]
+    fn the_composer_names_its_folder_and_branch_until_the_setting_hides_them() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        git(&repo, &["worktree", "add", "-q", "--detach", "../loose"])?;
+        let head = git(&repo, &["rev-parse", "HEAD"])?.trim().to_owned();
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let open_chat = |harness: &mut egui_kittest::Harness<'_, Desktop>| {
+            let workspace = harness.state().workspace.clone().unwrap();
+            let app = harness.state_mut();
+            app.benches.entry(workspace).or_default().reveal(Tab::Chat);
+            harness.run_steps(3);
+        };
+        // Under the composer: the main checkout, named by its branch as its card is, and the
+        // branch.
+        open_chat(&mut harness);
+        assert_eq!(harness.get_all_by_label("Copy main").count(), 2);
+        // A worktree on no branch: its folder and the commit, copied whole.
+        let workspaces = &harness.state().workspaces;
+        let loose = workspaces.iter().find(|w| !w.is_main).unwrap().path.clone();
+        harness.state_mut().next = Some(Navigation::Workspace(loose));
+        harness.run_steps(3);
+        open_chat(&mut harness);
+        harness.get_by_label("Copy loose");
+        let commit = format!("Copy Commit {} (not a branch)", &head[..7]);
+        harness.get_by_label(&commit).click();
+        harness.run_steps(1);
+        let copied = &harness.output().platform_output.commands;
+        assert!(copied.contains(&egui::OutputCommand::CopyText(head)));
+        // Appearance's Display folder and branch details hides the row.
+        harness.state_mut().page = Page::Settings;
+        harness.state_mut().settings_pane = settings::Pane::Appearance;
+        harness.run_steps(3);
+        let switch = "Display folder and branch details";
+        harness.get_by_label(switch).scroll_to_me();
+        harness.run_steps(3);
+        harness.get_by_label(switch).click();
+        harness.run_steps(2);
+        harness.state_mut().page = Page::Workbench;
+        harness.run_steps(3);
+        assert!(!harness.state().settings.composer_details);
+        assert!(harness.query_by_label("Copy loose").is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_closing_window_saves_what_changed_in_its_last_second() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;

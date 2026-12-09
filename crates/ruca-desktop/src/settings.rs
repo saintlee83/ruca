@@ -210,6 +210,7 @@ impl Pane {
                 "App rail",
                 "UI zoom",
                 "Tab order",
+                "Display folder and branch details",
             ],
             Self::Input => &[
                 "Preview tabs",
@@ -258,7 +259,7 @@ impl Pane {
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
                 "theme pack dark light color app rail tab order switch recent tasks automations \
-                 ui zoom scale"
+                 ui zoom scale composer bottom row branch folder"
             }
             Self::Input => {
                 "editor autosave save wrap lines preview tabs delay format newline end of line eol"
@@ -2689,6 +2690,12 @@ impl Desktop {
                 self.settings.chat_width = width.to_owned();
             }
         });
+        // Orca's Chat UI › Behavior: the row under the composer.
+        controls::switch_row(
+            ui,
+            &mut self.settings.composer_details,
+            "Display folder and branch details",
+        );
         // Orca's Sidebar: the cards in detail or compact, and the left sidebar's tint.
         section(ui, "Sidebar");
         ui.horizontal(|ui| {

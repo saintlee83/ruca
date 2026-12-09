@@ -1479,12 +1479,7 @@ impl Desktop {
         let p = theme::palette(ui.ctx());
         controls::window_drag(ui);
         ui.horizontal_centered(|ui| {
-            let rail = if self.settings.app_rail {
-                crate::rail::WIDTH
-            } else {
-                0.0
-            };
-            ui.add_space((theme::TRAFFIC_LIGHTS - rail).max(0.0) + 14.0);
+            ui.add_space((theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0) + 14.0);
             // Orca's app name, which its menu can hide.
             if self.settings.show_app_name {
                 let name = ui.add(
