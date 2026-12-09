@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 pub enum Activity {
     #[default]
     Explorer,
-    Search,
     SourceControl,
     /// `sidebar.checks.toggle`
     Checks,
@@ -78,12 +77,6 @@ enum Arrange {
     Hide(&'static str),
     Show(&'static str),
     Reset,
-}
-
-/// Orca's Explorer search mode: Names filters the tree, Contents searches inside files. Gives
-/// the mode picked, true for Contents.
-pub(crate) fn explorer_mode(ui: &mut Ui, contents: bool) -> Option<bool> {
-    controls::segmented(ui, contents, &[(false, "Names"), (true, "Contents")])
 }
 
 /// The payload of a tree row being dragged: its path in the workspace.
@@ -185,14 +178,12 @@ impl Desktop {
                                     (&shown_items[..], &[][..])
                                 };
                                 let ctx = ui.ctx().clone();
-                                let mut arrange = None;
+                                let (mut arrange, mut picked) = (None, None);
                                 let mut rects = vec![];
                                 for (at, (activity, icon, label, command, key)) in
                                     fits.iter().copied().enumerate()
                                 {
-                                    let shown = self.activity == activity
-                                        || (activity == Activity::Explorer
-                                            && self.activity == Activity::Search);
+                                    let shown = self.activity == activity;
                                     let tip = match command {
                                         Some(command) => shortcuts::tip(
                                             &ctx,
@@ -243,7 +234,7 @@ impl Desktop {
                                         }
                                     });
                                     if response.on_hover_text(tip).clicked() {
-                                        self.activity = activity;
+                                        picked = Some(activity);
                                     }
                                 }
                                 if !over.is_empty() {
@@ -255,7 +246,7 @@ impl Desktop {
                                     egui::Popup::menu(&more).show(|ui| {
                                         for (activity, _, label, ..) in over.iter().copied() {
                                             if ui.button(label).clicked() {
-                                                self.activity = activity;
+                                                picked = Some(activity);
                                                 ui.close();
                                             }
                                         }
@@ -276,6 +267,9 @@ impl Desktop {
                                         arrange = Some(Arrange::Drop(dragged.0, place));
                                     }
                                 }
+                                if let Some(activity) = picked {
+                                    self.show_activity(activity);
+                                }
                                 if let Some(arrange) = arrange {
                                     self.arrange_activities(&all, arrange);
                                 }
@@ -288,7 +282,6 @@ impl Desktop {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         match self.activity {
                             Activity::Explorer => self.explorer_panel(ui),
-                            Activity::Search => self.search_panel(ui),
                             Activity::Ports => self.ports_panel(ui),
                             Activity::Checks => self.checks_panel(ui),
                             Activity::Agents => self.agents_panel(ui, &path),
@@ -583,23 +576,21 @@ impl Desktop {
         self.settings.activity_order = order;
     }
 
+    /// Shows `activity`. Orca's Explorer tab goes back to the tree: its search is cleared.
+    pub(crate) fn show_activity(&mut self, activity: Activity) {
+        if activity == Activity::Explorer {
+            self.search.clear();
+        }
+        self.activity = activity;
+    }
+
     fn explorer_panel(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
         // Where the explorer is: only a drop there is its import.
         let panel = ui.max_rect();
-        let (Some(explorer), Some(workspace)) = (&mut self.explorer, self.workspace.clone()) else {
+        let (Some(_), Some(workspace)) = (&self.explorer, self.workspace.clone()) else {
             return;
         };
-        let mut directory = None;
-        let mut file = None;
-        let mut request = None;
-        let mut duplicate = None;
-        let mut search = false;
-        let (mut more, mut retry) = (None::<PathBuf>, None::<PathBuf>);
-        let mut row_ask = None::<RowAsk>;
-        // Orca's rename in the row: what is typed, and whether Enter or a click away ended it.
-        let renaming = &mut self.renaming_entry;
-        let mut renamed = None::<bool>;
         let location = self
             .workspace
             .as_ref()
@@ -626,111 +617,22 @@ impl Desktop {
             })
             .inner
         });
-        // Orca's Names and Contents: a filter of the tree by name, or a search inside files.
-        let filter = &mut self.explorer_filter;
-        Frame::new()
-            .inner_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 6,
-                bottom: 2,
-            })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if explorer_mode(ui, false) == Some(true) {
-                        search = true;
-                    }
-                    let clear = !filter.is_empty();
-                    ui.add(
-                        egui::TextEdit::singleline(filter)
-                            .hint_text("Find files")
-                            .desired_width(ui.available_width() - if clear { 28.0 } else { 0.0 }),
-                    );
-                    if clear
-                        && controls::small_icon_button(ui, Icon::Close, "Clear file filter")
-                            .clicked()
-                    {
-                        filter.clear();
-                    }
-                });
-            });
-        if search {
-            self.activity = Activity::Search;
-            self.search.focus = true;
+        // Orca's one search field: while it holds a query, file names and text cover the tree.
+        if self.explorer_search(ui, &workspace) {
             return;
         }
-        let wanted = self.explorer_filter.trim().to_owned();
-        if !wanted.is_empty() {
-            if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(workspace.as_path()) {
-                self.plus_files = Some(crate::search::FileList::start(ui.ctx(), workspace.clone()));
-            }
-            let files = self.plus_files.as_mut().expect("started above");
-            files.poll();
-            let found = crate::search::matches(&files.files, &wanted, 200);
-            let fill = RowFill {
-                hover: p.hover(p.sidebar),
-                current: p.sidebar_accent,
-            };
-            let mut open = None;
-            egui::ScrollArea::vertical()
-                .id_salt("named")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(8, 6))
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            if found.is_empty() {
-                                controls::empty_state(ui, "No files match this filter");
-                            }
-                            for path in &found {
-                                let name = path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy())
-                                    .unwrap_or_default();
-                                let (rect, response) =
-                                    controls::row(ui, 24.0, false, true, fill, &name);
-                                let middle = rect.center().y;
-                                icons::paint(
-                                    ui.painter(),
-                                    Rect::from_center_size(
-                                        pos2(rect.left() + 14.0, middle),
-                                        vec2(14.0, 14.0),
-                                    ),
-                                    crate::file_icons::for_path(&name),
-                                    p.muted_foreground,
-                                );
-                                let used = controls::text(
-                                    ui,
-                                    pos2(rect.left() + 28.0, middle),
-                                    rect.width() - 36.0,
-                                    &name,
-                                    theme::sans(13.0),
-                                    p.foreground,
-                                );
-                                if let Some(parent) =
-                                    path.parent().filter(|p| !p.as_os_str().is_empty())
-                                {
-                                    controls::text(
-                                        ui,
-                                        pos2(rect.left() + 36.0 + used, middle),
-                                        rect.right() - rect.left() - 44.0 - used,
-                                        &parent.display().to_string(),
-                                        theme::sans(12.0),
-                                        p.muted_foreground,
-                                    );
-                                }
-                                if response.clicked() {
-                                    open = Some(path.clone());
-                                }
-                            }
-                        });
-                });
-            if let Some(path) = open {
-                self.next = Some(Navigation::File(path));
-            }
+        let Some(explorer) = &mut self.explorer else {
             return;
-        }
+        };
+        let mut directory = None;
+        let mut file = None;
+        let mut request = None;
+        let mut duplicate = None;
+        let (mut more, mut retry) = (None::<PathBuf>, None::<PathBuf>);
+        let mut row_ask = None::<RowAsk>;
+        // Orca's rename in the row: what is typed, and whether Enter or a click away ended it.
+        let renaming = &mut self.renaming_entry;
+        let mut renamed = None::<bool>;
         if collapse {
             explorer.collapse_all();
         }
@@ -1178,10 +1080,7 @@ impl Desktop {
                     let _ = explorer.toggle(folder);
                 }
             }
-            Some(RowAsk::FindIn(folder)) => {
-                self.search.find_in(&folder);
-                self.activity = Activity::Search;
-            }
+            Some(RowAsk::FindIn(folder)) => self.search.find_in(&workspace, &folder),
             Some(RowAsk::Rename(path, name)) => self.renaming_entry = Some((path, name)),
             None => {}
         }
