@@ -1116,14 +1116,11 @@ impl Desktop {
             .collect()
     }
 
-    /// Orca's Command button beside the + menu: the quick commands, each to run, copy, edit
-    /// or delete, and Add command.
+    /// Orca's Command button beside the + menu, shown once there is a quick command: each to
+    /// run, copy, edit or delete, and a way to add another.
     fn quick_commands_menu(&mut self, ui: &mut Ui, workspace: &Path) {
         ui.set_min_width(260.0);
         let commands = self.quick_commands_here();
-        if commands.is_empty() {
-            ui.label(RichText::new("No quick commands").size(12.5).weak());
-        }
         let terminal = self.benches.get(workspace).is_some_and(|tabs| {
             matches!(tabs.front(), Some(Tab::Terminal(split)) if split.leaves().iter().any(|t| !t.ended))
         });
@@ -1156,7 +1153,7 @@ impl Desktop {
             });
         }
         ui.separator();
-        if controls::menu_item(ui, Icon::Plus, "Add command").clicked() {
+        if controls::menu_item(ui, Icon::Plus, "Add command…").clicked() {
             self.quick_edit = Some((None, crate::state::QuickCommand::default()));
             ui.close();
         }
@@ -1987,17 +1984,32 @@ impl Desktop {
             if menu.is_none() {
                 self.plus_query.clear();
             }
-            // Orca's Command button: the quick commands, run in the front terminal.
+            // Orca's Command button: the quick commands, run in the front terminal. With none
+            // saved it is hidden, and the slot holds Orca's Pane Actions to add one.
+            let empty = self.quick_commands_here().is_empty();
             let (rect, _) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::hover());
             let mut button = ui.new_child(
                 egui::UiBuilder::new()
+                    .id_salt(("command-slot", empty))
                     .max_rect(rect)
                     .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
             );
-            let commands = controls::icon_button(&mut button, Icon::Play, "Command");
-            egui::Popup::menu(&commands)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| self.quick_commands_menu(ui, &workspace));
+            if empty {
+                let actions = controls::icon_button(&mut button, Icon::Ellipsis, "Pane Actions");
+                egui::Popup::menu(&actions)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        if controls::menu_item(ui, Icon::Plus, "Add command…").clicked() {
+                            self.quick_edit = Some((None, crate::state::QuickCommand::default()));
+                            ui.close();
+                        }
+                    });
+            } else {
+                let commands = controls::icon_button(&mut button, Icon::Play, "Command");
+                egui::Popup::menu(&commands)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.quick_commands_menu(ui, &workspace));
+            }
         }
         self.revealed = Some(shown);
 

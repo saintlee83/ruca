@@ -456,12 +456,20 @@ impl Desktop {
                                             self.settings_pane.description().to_owned(),
                                         ),
                                     };
-                                    ui.label(
-                                        RichText::new(title)
-                                            .size(24.0)
-                                            .strong()
-                                            .color(p.foreground),
-                                    );
+                                    let heading = RichText::new(title)
+                                        .size(24.0)
+                                        .strong()
+                                        .color(p.foreground);
+                                    if self.settings_project.is_none()
+                                        && self.settings_pane == Pane::Plugins
+                                    {
+                                        ui.horizontal(|ui| {
+                                            ui.label(heading);
+                                            crate::plugins::alpha_tag(ui);
+                                        });
+                                    } else {
+                                        ui.label(heading);
+                                    }
                                     ui.add_space(6.0);
                                     ui.label(
                                         RichText::new(description)

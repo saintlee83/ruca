@@ -258,6 +258,9 @@ enum Form {
         from_issue: bool,
         /// Orca's Existing branch: the worktree checks out a branch the repository has.
         existing_branch: bool,
+        /// Orca's More options under Advanced is open, and whether it held a value last frame:
+        /// a value that arrives opens it, so none is created unseen.
+        more: (bool, bool),
     },
 }
 
@@ -361,6 +364,49 @@ fn preset_editor(
         *editing = None;
     }
     saved
+}
+
+/// Orca's compact property row under the Create workspace dialog's Advanced: the key in a
+/// column of its own, the control beside it and labelled by it, and a rule under both.
+fn property_row<R>(
+    ui: &mut egui::Ui,
+    key: &str,
+    control: impl FnOnce(&mut egui::Ui, egui::Id) -> R,
+) -> R {
+    let p = theme::palette(ui.ctx());
+    let row = ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 38.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(38.0);
+            ui.spacing_mut().item_spacing.x = 10.0;
+            // A picker's value starts where a field's text does, as Orca's line up.
+            ui.spacing_mut().button_padding.x = 4.0;
+            // Orca's values show no edge or fill until hovered or focused.
+            let v = ui.visuals_mut();
+            v.text_edit_bg_color = Some(egui::Color32::TRANSPARENT);
+            v.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+            v.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+            v.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+            v.widgets.hovered.weak_bg_fill = p.wash(0.04);
+            let key = ui.allocate_ui_with_layout(
+                egui::vec2(96.0, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(96.0);
+                    let text = egui::RichText::new(key)
+                        .size(12.0)
+                        .color(p.muted_foreground);
+                    ui.add(egui::Label::new(text).selectable(false).truncate())
+                },
+            );
+            control(ui, key.inner.id)
+        },
+    );
+    let rule = row.response.rect.bottom();
+    ui.painter()
+        .hline(ui.max_rect().x_range(), rule, p.hairline());
+    row.inner
 }
 
 /// The project's setup script as the dialog shows it: where it comes from, whether it runs
@@ -2089,6 +2135,7 @@ impl Desktop {
                         full_access,
                         from_issue,
                         existing_branch,
+                        more,
                     } => {
                         ui.label(egui::RichText::new("Create workspace").size(16.0).strong());
                         ui.add_space(8.0);
@@ -2322,15 +2369,6 @@ impl Desktop {
                             }
                         }
                         ui.add_space(8.0);
-                        let label = field_label(ui, "Note");
-                        ui.add(
-                            egui::TextEdit::multiline(note)
-                                .hint_text("Write a note")
-                                .desired_rows(2)
-                                .desired_width(f32::INFINITY),
-                        )
-                        .labelled_by(label.id);
-                        ui.add_space(8.0);
                         let mut destination = None;
                         egui::CollapsingHeader::new("Advanced")
                             .id_salt("new-worktree-advanced")
@@ -2343,147 +2381,196 @@ impl Desktop {
                                 }
                                 if *existing_branch {
                                     ui.label(
-                                        egui::RichText::new("A local branch the repository has, checked out as it is.")
+                                        egui::RichText::new("A local branch the repository has, checked out as it is. New commits go on this branch.")
                                             .size(12.0)
                                             .weak(),
                                     );
                                 }
-                                let label = field_label(ui, "Branch name");
-                                let made = branch_for(name, "", &prefix, 0);
-                                ui.add(
-                                    egui::TextEdit::singleline(branch)
-                                        .hint_text(made)
-                                        .desired_width(f32::INFINITY),
-                                )
-                                .labelled_by(label.id);
-                                ui.label(
-                                    egui::RichText::new("New commits go on this branch.")
-                                        .size(12.0)
-                                        .weak(),
-                                );
-                                let label = field_label(ui, "Parent worktree");
-                                // The project's worktrees, field by field: the form is borrowed.
-                                let (listed, listed_metadata) = match self
-                                    .listings
-                                    .get(&form_project.path)
-                                {
-                                    _ if self.project.as_ref() == Some(&*form_project) => {
-                                        (&self.workspaces[..], &self.metadata)
-                                    }
-                                    Some(listing) => (&listing.workspaces[..], &listing.metadata),
-                                    None => (&[][..], &sidebar::NO_METADATA),
-                                };
-                                let named = |path: &Path| {
-                                    listed
-                                        .iter()
-                                        .find(|w| w.path == path)
-                                        .map(|w| {
-                                            sidebar::card_title(w, listed_metadata.get(&w.path))
-                                                .to_owned()
-                                        })
-                                        .unwrap_or_else(|| path.display().to_string())
-                                };
-                                egui::ComboBox::from_id_salt("new-worktree-parent")
-                                    .width(ui.available_width())
-                                    .selected_text(
-                                        parent.as_deref().map_or("No parent".to_owned(), named),
+                                // Orca's compact property list: Branch, then More options.
+                                let p = theme::palette(ui.ctx());
+                                let filled = parent.is_some()
+                                    || !note.trim().is_empty()
+                                    || sparse.is_some()
+                                    || !path.is_empty();
+                                if filled && !more.1 {
+                                    more.0 = true;
+                                }
+                                more.1 = filled;
+                                let gap = ui.spacing().item_spacing.y;
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let top = ui.cursor().top();
+                                ui.painter().hline(ui.max_rect().x_range(), top, p.hairline());
+                                property_row(ui, "Branch", |ui, key| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(branch)
+                                            .hint_text("Auto")
+                                            .font(theme::sans(12.5))
+                                            .desired_width(f32::INFINITY),
                                     )
-                                    .show_ui(ui, |ui| {
-                                        // A new worktree has no children, so any workspace can
-                                        // be its parent; Orca's search narrows them.
-                                        let id = ui.id().with("parent-search");
-                                        let mut search: String =
-                                            ui.data(|d| d.get_temp(id)).unwrap_or_default();
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut search)
-                                                .hint_text("Search worktrees..."),
-                                        );
-                                        let needle = search.to_lowercase();
-                                        ui.selectable_value(parent, None, "No parent");
-                                        for w in listed {
-                                            let name = named(&w.path);
-                                            if name.to_lowercase().contains(&needle) {
-                                                ui.selectable_value(
-                                                    parent,
-                                                    Some(w.path.clone()),
-                                                    name,
-                                                );
-                                            }
-                                        }
-                                        ui.data_mut(|d| d.insert_temp(id, search));
-                                    })
-                                    .response
-                                    .labelled_by(label.id);
+                                    .labelled_by(key)
+                                });
                                 let presets: BTreeMap<String, Vec<String>> = Some(&*form_project)
                                     .and_then(|p| self.store.repo_settings(&p.path).ok())
                                     .map(|s| s.sparse_presets)
                                     .unwrap_or_default();
-                                // Orca's Sparse checkout: a searchable list of the project's presets,
-                                // with a new one or a change to one made right here.
-                                let label = field_label(ui, "Sparse checkout");
-                                ui.horizontal(|ui| {
-                                    egui::ComboBox::from_id_salt("new-worktree-sparse")
-                                        .width(ui.available_width() - 30.0)
-                                        .selected_text(
-                                            sparse
-                                                .clone()
-                                                .unwrap_or_else(|| "Full checkout".to_owned()),
-                                        )
-                                        .show_ui(ui, |ui| {
-                                            let id = ui.id().with("preset-search");
-                                            let mut search: String =
-                                                ui.data(|d| d.get_temp(id)).unwrap_or_default();
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut search)
-                                                    .hint_text("Find a preset…"),
-                                            );
-                                            let needle = search.to_lowercase();
-                                            ui.selectable_value(sparse, None, "Full checkout");
-                                            let matching: Vec<&String> = presets
-                                                .keys()
-                                                .filter(|n| n.to_lowercase().contains(&needle))
-                                                .collect();
-                                            if matching.is_empty() {
-                                                ui.label(
-                                                    egui::RichText::new("No matching presets.")
-                                                        .size(12.0)
-                                                        .weak(),
-                                                );
-                                            }
-                                            for name in matching {
-                                                ui.selectable_value(
-                                                    sparse,
-                                                    Some(name.clone()),
-                                                    name,
-                                                );
-                                            }
-                                            ui.separator();
-                                            if ui.button("New preset").clicked() {
-                                                self.preset_edit =
-                                                    Some((None, String::new(), String::new()));
-                                            }
-                                            ui.data_mut(|d| d.insert_temp(id, search));
-                                        })
-                                        .response
-                                        .labelled_by(label.id);
-                                    let chosen = sparse.as_ref().and_then(|n| presets.get(n));
-                                    if let (Some(name), Some(dirs)) = (sparse.as_ref(), chosen)
-                                        && controls::small_icon_button(
-                                            ui,
-                                            icons::Icon::Pencil,
-                                            "Edit sparse preset",
-                                        )
-                                        .clicked()
+                                if more.0 {
+                                    // The project's worktrees, field by field: the form is borrowed.
+                                    let (listed, listed_metadata) = match self
+                                        .listings
+                                        .get(&form_project.path)
                                     {
-                                        self.preset_edit = Some((
-                                            Some(name.clone()),
-                                            name.clone(),
-                                            dirs.join("\n"),
-                                        ));
-                                    }
-                                });
-                                if let Some((original, name, dirs)) =
-                                    preset_editor(ui, &mut self.preset_edit, &presets, form_project)
+                                        _ if self.project.as_ref() == Some(&*form_project) => {
+                                            (&self.workspaces[..], &self.metadata)
+                                        }
+                                        Some(listing) => (&listing.workspaces[..], &listing.metadata),
+                                        None => (&[][..], &sidebar::NO_METADATA),
+                                    };
+                                    let named = |path: &Path| {
+                                        listed
+                                            .iter()
+                                            .find(|w| w.path == path)
+                                            .map(|w| {
+                                                sidebar::card_title(w, listed_metadata.get(&w.path))
+                                                    .to_owned()
+                                            })
+                                            .unwrap_or_else(|| path.display().to_string())
+                                    };
+                                    // A value reads in the foreground and none is muted, and a
+                                    // picker ends in a faint up-down chevron, as Orca's.
+                                    let ink = |set: bool| if set { p.foreground } else { p.muted_foreground };
+                                    let updown = |color: egui::Color32| {
+                                        move |ui: &egui::Ui, rect: egui::Rect, _: &egui::style::WidgetVisuals, _: bool| {
+                                            let faint = color.gamma_multiply(0.5);
+                                            icons::paint(ui.painter(), rect, icons::Icon::ChevronsUpDown, faint);
+                                        }
+                                    };
+                                    property_row(ui, "Nest under", |ui, key| {
+                                        let shown = parent.as_deref().map_or("None".to_owned(), named);
+                                        egui::ComboBox::from_id_salt("new-worktree-parent")
+                                            .width(ui.available_width())
+                                            .icon(updown(ink(parent.is_some())))
+                                            .selected_text(
+                                                egui::RichText::new(shown)
+                                                    .size(12.5)
+                                                    .color(ink(parent.is_some())),
+                                            )
+                                            .show_ui(ui, |ui| {
+                                                // A new worktree has no children, so any workspace can
+                                                // be its parent; Orca's search narrows them.
+                                                let id = ui.id().with("parent-search");
+                                                let mut search: String =
+                                                    ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut search)
+                                                        .hint_text("Search worktrees..."),
+                                                );
+                                                let needle = search.to_lowercase();
+                                                ui.selectable_value(parent, None, "None");
+                                                for w in listed {
+                                                    let name = named(&w.path);
+                                                    if name.to_lowercase().contains(&needle) {
+                                                        ui.selectable_value(
+                                                            parent,
+                                                            Some(w.path.clone()),
+                                                            name,
+                                                        );
+                                                    }
+                                                }
+                                                ui.data_mut(|d| d.insert_temp(id, search));
+                                            })
+                                            .response
+                                            .labelled_by(key)
+                                    });
+                                    property_row(ui, "Note", |ui, key| {
+                                        ui.add(
+                                            egui::TextEdit::multiline(note)
+                                                .hint_text("Add note")
+                                                .font(theme::sans(12.5))
+                                                .desired_rows(1)
+                                                .desired_width(f32::INFINITY),
+                                        )
+                                        .labelled_by(key)
+                                    });
+                                    destination = Some(property_row(ui, "Destination", |ui, key| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(path)
+                                                .hint_text("Ruca's data directory")
+                                                .font(theme::sans(12.5))
+                                                .desired_width(f32::INFINITY),
+                                        )
+                                        .labelled_by(key)
+                                    }));
+                                    // Orca's Checkout: a searchable list of the project's sparse
+                                    // presets, with a new one or a change to one made right here.
+                                    property_row(ui, "Checkout", |ui, key| {
+                                        let shown = sparse.clone().unwrap_or_else(|| "Full".to_owned());
+                                        egui::ComboBox::from_id_salt("new-worktree-sparse")
+                                            .width(ui.available_width() - 30.0)
+                                            .icon(updown(ink(sparse.is_some())))
+                                            .selected_text(
+                                                egui::RichText::new(shown)
+                                                    .size(12.5)
+                                                    .color(ink(sparse.is_some())),
+                                            )
+                                            .show_ui(ui, |ui| {
+                                                let id = ui.id().with("preset-search");
+                                                let mut search: String =
+                                                    ui.data(|d| d.get_temp(id)).unwrap_or_default();
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut search)
+                                                        .hint_text("Find a preset…"),
+                                                );
+                                                let needle = search.to_lowercase();
+                                                ui.selectable_value(sparse, None, "Full");
+                                                let matching: Vec<&String> = presets
+                                                    .keys()
+                                                    .filter(|n| n.to_lowercase().contains(&needle))
+                                                    .collect();
+                                                if matching.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new("No matching presets.")
+                                                            .size(12.0)
+                                                            .weak(),
+                                                    );
+                                                }
+                                                for name in matching {
+                                                    ui.selectable_value(
+                                                        sparse,
+                                                        Some(name.clone()),
+                                                        name,
+                                                    );
+                                                }
+                                                ui.separator();
+                                                if ui.button("New preset").clicked() {
+                                                    self.preset_edit =
+                                                        Some((None, String::new(), String::new()));
+                                                }
+                                                ui.data_mut(|d| d.insert_temp(id, search));
+                                            })
+                                            .response
+                                            .labelled_by(key);
+                                        let chosen = sparse.as_ref().and_then(|n| presets.get(n));
+                                        if let (Some(name), Some(dirs)) = (sparse.as_ref(), chosen)
+                                            && controls::small_icon_button(
+                                                ui,
+                                                icons::Icon::Pencil,
+                                                "Edit sparse preset",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.preset_edit = Some((
+                                                Some(name.clone()),
+                                                name.clone(),
+                                                dirs.join("\n"),
+                                            ));
+                                        }
+                                    });
+                                }
+                                ui.spacing_mut().item_spacing.y = gap;
+                                // The preset editor opens under Checkout.
+                                if more.0
+                                    && let Some((original, name, dirs)) =
+                                        preset_editor(ui, &mut self.preset_edit, &presets, form_project)
                                 {
                                     let path = &form_project.path;
                                     // A renamed preset leaves its old name behind.
@@ -2501,15 +2588,18 @@ impl Desktop {
                                         Err(e) => self.error = Some(e.to_string()),
                                     }
                                 }
-                                let label = field_label(ui, "Destination directory");
-                                destination = Some(
-                                    ui.add(
-                                        egui::TextEdit::singleline(path)
-                                            .hint_text("Ruca's data directory")
-                                            .desired_width(f32::INFINITY),
-                                    )
-                                    .labelled_by(label.id),
-                                );
+                                // Orca's More options and Fewer options, its chevron turned up.
+                                let chevron =
+                                    icons::widget(icons::Icon::ChevronDown, 12.0, p.muted_foreground);
+                                let (label, chevron) = if more.0 {
+                                    ("Fewer options", chevron.rotate(std::f32::consts::PI, egui::Vec2::splat(0.5)))
+                                } else {
+                                    ("More options", chevron)
+                                };
+                                let label = egui::RichText::new(label).size(11.5).color(p.muted_foreground);
+                                if ui.add(egui::Button::new((label, chevron)).frame(false)).clicked() {
+                                    more.0 = !more.0;
+                                }
                             });
                         let destination = destination.is_some_and(|d| d.lost_focus());
                         if let Some(SetupChoice {
@@ -3242,6 +3332,9 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("Advanced").click();
         harness.run_steps(2);
+        // Checkout is under Orca's More options; the dialog grows and is centred again.
+        harness.get_by_label("More options").click();
+        harness.run_steps(4);
         harness.state_mut().preset_edit = Some((None, "docs".into(), "src\n".into()));
         harness.run_steps(2);
         harness.get_by_label("New sparse preset");
@@ -5951,6 +6044,114 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("Refresh branch compare");
         assert_eq!(harness.query_all_by_label("View as tree").count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn the_command_button_shows_only_once_a_quick_command_is_saved_here() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let command = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::Button, "Command")
+                .is_some()
+        };
+        // None saved: Orca's Pane Actions holds the slot and offers to add one.
+        assert!(!command(&harness));
+        harness.get_by_label("Pane Actions").click();
+        harness.run_steps(2);
+        harness.get_by_label("Add command…").click();
+        harness.run_steps(2);
+        harness.get_by_label("Add Quick Command");
+        harness.state_mut().quick_edit = None;
+        harness.input_mut().events.push(egui::Event::PointerGone);
+        harness.run_steps(2);
+        // One saved for another project leaves the slot as it was; one for every project
+        // brings the Command button.
+        harness
+            .state_mut()
+            .settings
+            .quick_commands
+            .push(state::QuickCommand {
+                text: "echo hi".into(),
+                project: Some("/elsewhere".into()),
+                ..Default::default()
+            });
+        harness.run_steps(2);
+        assert!(!command(&harness));
+        harness.state_mut().settings.quick_commands[0].project = None;
+        harness.run_steps(2);
+        assert!(command(&harness));
+        assert!(harness.query_by_label("Pane Actions").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_create_dialog_advanced_section_is_a_property_list() -> io::Result<()> {
+        use egui::accesskit::Role;
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        branched(&repo)?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        harness.state_mut().open_worktree_form();
+        harness.run_steps(2);
+        harness.get_by_label("Advanced").click();
+        harness.run_steps(2);
+        // A row by its key: the field it labels, or the key of a picker, which has none.
+        let rows = [
+            (Role::MultilineTextInput, "Note"),
+            (Role::TextInput, "Destination"),
+            (Role::Label, "Nest under"),
+            (Role::Label, "Checkout"),
+        ];
+        let shown = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            rows.map(|(role, key)| harness.query_by_role_and_label(role, key).is_some())
+        };
+
+        // Branch is always a row; the others wait under More options.
+        harness.get_by_role_and_label(Role::TextInput, "Branch");
+        assert_eq!(shown(&harness), [false; 4]);
+        // The dialog grows and is centred again a frame later: clicks wait for it.
+        harness.get_by_label("More options").click();
+        harness.run_steps(4);
+        assert_eq!(shown(&harness), [true; 4]);
+        harness.get_by_label("Fewer options").click();
+        harness.run_steps(2);
+        assert_eq!(shown(&harness), [false; 4]);
+        // A value that arrives opens them, so nothing is created unseen.
+        if let Some(Form::Worktree { note, .. }) = &mut harness.state_mut().form {
+            *note = "Look at the login".into();
+        }
+        harness.run_steps(2);
+        let note = harness.get_by_role_and_label(Role::MultilineTextInput, "Note");
+        assert_eq!(note.value().as_deref(), Some("Look at the login"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_plugins_heading_carries_the_alpha_tag() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let tagged = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let notice = "The plugin interface may change. Expect nuances.";
+            harness
+                .query_by_role_and_label(egui::accesskit::Role::Note, notice)
+                .is_some()
+        };
+        harness.state_mut().page = Page::Settings;
+        harness.state_mut().settings_pane = settings::Pane::Plugins;
+        harness.run_steps(3);
+        assert!(tagged(&harness));
+        // Only the Plugins page is in Alpha.
+        harness.state_mut().settings_pane = settings::Pane::Advanced;
+        harness.run_steps(3);
+        assert!(!tagged(&harness));
         Ok(())
     }
 
