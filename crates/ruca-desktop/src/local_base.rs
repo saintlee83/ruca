@@ -1,6 +1,7 @@
 //! Orca's card for the local base branch a new workspace could not update: one-click Sync for
 //! commits only the local branch has, its Undo, and Stop checking, which turns Keep local main
-//! up to date off. The Git runs off the UI thread, one operation at a time.
+//! up to date off. The Git runs off the UI thread, one operation at a time. While the setting
+//! is off, Orca's suggestion to turn it on, for a branch only behind.
 
 use crate::{job::Job, toast};
 use eframe::egui;
@@ -15,6 +16,14 @@ const STOP: &str = "local-base-ref-stop-checking";
 const OFF: &str = "local-base-ref-off";
 /// How long Orca keeps what Undo needs after a Sync starts.
 const UNDO_FOR: Duration = Duration::from_secs(60 * 60);
+/// The suggestion's key, which its Keep up to date answers under too, and the keys of its
+/// Not now, its close button and its confirmation's Settings link.
+const SUGGESTION: &str = "local-base-ref-update-suggestion";
+const NOT_NOW: &str = "local-base-ref-update-suggestion-not-now";
+const CLOSED: &str = "local-base-ref-update-suggestion-closed";
+pub const SETTINGS: &str = "local-base-ref-update-suggestion-settings";
+/// How long Orca's confirmation stays, in seconds.
+const CONFIRMED_FOR: f64 = 6.0;
 
 /// The card on show, as Orca keeps one per repository and branch: one at a time here.
 #[derive(Default)]
@@ -23,6 +32,8 @@ pub struct LocalBase {
     /// A new workspace's report, until the card on show has taken what its buttons asked:
     /// every card answers to the same toast, so a click must reach the card it was made on.
     waiting: Option<(PathBuf, Report)>,
+    /// The branch the suggestion on show names, until it is answered.
+    asking: Option<String>,
 }
 
 struct Card {
@@ -75,11 +86,18 @@ impl LocalBase {
     }
 
     /// The report that waited becomes the card, unless one that runs Git or names a new
-    /// branch is up: a newer report must not take its place.
-    fn admit(&mut self, ctx: &egui::Context) {
+    /// branch is up: a newer report must not take its place. One of a branch only behind
+    /// asks the suggestion instead, unless it was `answered` in the meantime.
+    fn admit(&mut self, ctx: &egui::Context, answered: bool) {
         let Some((repo, report)) = self.waiting.take() else {
             return;
         };
+        if let Status::Behind { commits } = report.status {
+            if !answered {
+                self.ask(ctx, report.branch, commits);
+            }
+            return;
+        }
         if self.card.as_ref().is_some_and(|card| card.pinned(ctx)) {
             return;
         }
@@ -95,8 +113,64 @@ impl LocalBase {
         self.card = Some(card);
     }
 
-    /// Runs what the card's buttons asked for since the last frame and shows how it went.
-    pub fn poll(&mut self, ctx: &egui::Context, keep_up_to_date: &mut bool) {
+    /// Orca's one-time prompt, which stays until it is answered.
+    fn ask(&mut self, ctx: &egui::Context, branch: String, commits: u64) {
+        let s = if commits == 1 { "" } else { "s" };
+        let more = toast::Card {
+            quiet: Some(("Not now".to_owned(), NOT_NOW)),
+            closed: Some(CLOSED),
+            ..Default::default()
+        };
+        toast::card(
+            ctx,
+            SUGGESTION,
+            format!("Keep {branch} up to date?"),
+            format!(
+                "Local {branch} is {commits} commit{s} behind. Ruca can sync it so AI diffs stay accurate."
+            ),
+            Some(("Keep up to date".to_owned(), SUGGESTION)),
+            more,
+            f64::INFINITY,
+        );
+        self.asking = Some(branch);
+    }
+
+    /// Orca's answers to the suggestion: Keep up to date turns the setting on and says so in
+    /// its place; the close button keeps it from being asked again, unless the setting is on
+    /// by then; Not now only puts it away, so the next workspace asks again.
+    fn answer(&mut self, ctx: &egui::Context, keep_up_to_date: &mut bool, closed: &mut bool) {
+        if toast::acted(ctx, SUGGESTION)
+            && let Some(branch) = self.asking.take()
+        {
+            *keep_up_to_date = true;
+            let more = toast::Card {
+                after: Some(("Settings".to_owned(), SETTINGS)),
+                ..Default::default()
+            };
+            let body = format!("Ruca updates {branch} when you create a workspace.");
+            toast::card(
+                ctx,
+                SUGGESTION,
+                "Auto-sync is on",
+                body,
+                None,
+                more,
+                CONFIRMED_FOR,
+            );
+        }
+        if toast::acted(ctx, CLOSED) {
+            *closed |= !*keep_up_to_date;
+            self.asking = None;
+        }
+        if toast::acted(ctx, NOT_NOW) {
+            self.asking = None;
+        }
+    }
+
+    /// Runs what the card's buttons asked for since the last frame and shows how it went, and
+    /// takes the suggestion's answer, which `closed` keeps when it was closed for good.
+    pub fn poll(&mut self, ctx: &egui::Context, keep_up_to_date: &mut bool, closed: &mut bool) {
+        self.answer(ctx, keep_up_to_date, closed);
         let acted = toast::acted(ctx, CARD);
         if toast::acted(ctx, STOP) {
             *keep_up_to_date = false;
@@ -128,7 +202,7 @@ impl LocalBase {
             }
         }
         // Only now: a click made on the card that was up has started its Git, which pins it.
-        self.admit(ctx);
+        self.admit(ctx, *keep_up_to_date || *closed);
     }
 }
 
@@ -407,7 +481,7 @@ fn not_updated(ctx: &egui::Context, report: &Report) {
             let reason = format!("Local-only commits on {branch}.");
             (format!("{branch} not updated"), reason, "Disable")
         }
-        Status::Error | Status::LocalOnly { .. } => {
+        Status::Error | Status::LocalOnly { .. } | Status::Behind { .. } => {
             more.details.push(format!("Git returned an error while updating local {branch}. Check the repo for locked refs or unusual worktree state, then update local {branch} manually."));
             (
                 format!("{branch} not updated"),
@@ -458,10 +532,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut cards = LocalBase::default();
         cards.report(&ctx, first.clone(), report());
-        cards.poll(&ctx, &mut on);
+        cards.poll(&ctx, &mut on, &mut false);
         click(&ctx);
         cards.report(&ctx, second.clone(), report());
-        cards.poll(&ctx, &mut on);
+        cards.poll(&ctx, &mut on, &mut false);
         let card = cards.card.as_ref().unwrap();
         assert_eq!(card.repo, first);
         assert!(matches!(card.job, Some((Running::Sync, _))));
@@ -482,10 +556,11 @@ mod tests {
                 job: None,
             }),
             waiting: None,
+            asking: None,
         };
         click(&ctx);
         cards.report(&ctx, second, report());
-        cards.poll(&ctx, &mut on);
+        cards.poll(&ctx, &mut on, &mut false);
         let card = cards.card.as_ref().unwrap();
         assert_eq!(card.repo, first);
         assert!(matches!(card.job, Some((Running::Undo(_), _))));
@@ -517,6 +592,45 @@ mod tests {
             harness.run_steps(3);
             harness.get_by_label("main restored");
             assert_eq!(harness.query_by_label(told).is_some(), caught);
+        }
+    }
+
+    #[test]
+    fn the_suggestion_is_asked_only_while_the_setting_is_off_and_never_closed() {
+        let behind = Report {
+            branch: "main".into(),
+            remote: "origin/main".into(),
+            status: Status::Behind { commits: 3 },
+        };
+        let press = |ctx: &egui::Context, key: &'static str| {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(key), true));
+        };
+        // Asked, then put away with Not now: nothing is kept.
+        let (ctx, mut cards) = (egui::Context::default(), LocalBase::default());
+        let (mut on, mut closed) = (false, false);
+        cards.report(&ctx, PathBuf::new(), behind.clone());
+        cards.poll(&ctx, &mut on, &mut closed);
+        assert!(toast::showing(&ctx, SUGGESTION));
+        assert_eq!(cards.asking.as_deref(), Some("main"));
+        press(&ctx, NOT_NOW);
+        cards.poll(&ctx, &mut on, &mut closed);
+        assert_eq!((on, closed, cards.asking.as_deref()), (false, false, None));
+        // Closed after the setting was turned on elsewhere: Orca keeps nothing for good.
+        cards.report(&ctx, PathBuf::new(), behind.clone());
+        cards.poll(&ctx, &mut on, &mut closed);
+        on = true;
+        press(&ctx, CLOSED);
+        cards.poll(&ctx, &mut on, &mut closed);
+        assert_eq!((on, closed, cards.asking.as_deref()), (true, false, None));
+
+        // With the setting on, or the suggestion closed for good, a report is not asked.
+        for (on, closed) in [(true, false), (false, true)] {
+            let (ctx, mut cards) = (egui::Context::default(), LocalBase::default());
+            let (mut on, mut closed) = (on, closed);
+            cards.report(&ctx, PathBuf::new(), behind.clone());
+            cards.poll(&ctx, &mut on, &mut closed);
+            assert!(!toast::showing(&ctx, SUGGESTION));
+            assert!(cards.asking.is_none() && cards.card.is_none());
         }
     }
 }

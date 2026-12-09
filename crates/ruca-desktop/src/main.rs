@@ -1630,8 +1630,12 @@ impl Desktop {
         } = asked;
         // A board lane's New workspace gives the worktree that lane's status.
         let status = self.create_status.take();
-        // Orca's Keep local main up to date looks at the base of a new branch only.
+        // Orca's Keep local main up to date looks at the base of a new branch only; while it is
+        // off, its suggestion to turn it on counts how far behind that branch is, until closed.
         let refresh = self.settings.refresh_local_base && !existing;
+        let suggest = !self.settings.refresh_local_base
+            && !self.settings.local_base_suggestion_dismissed
+            && !existing;
         let store = self.store.clone();
         let target = project.clone();
         self.creation = Some(Creation {
@@ -1671,9 +1675,13 @@ impl Desktop {
                     store.workspace_metadata(&target, &workspace, patch)?;
                 }
                 // It never fails the workspace just made.
-                let report = refresh
-                    .then(|| store.refresh_local_base(&target, base.as_deref(), &branch))
-                    .flatten();
+                let report = if refresh {
+                    store.refresh_local_base(&target, base.as_deref(), &branch)
+                } else if suggest {
+                    store.local_base_behind(&target, base.as_deref())
+                } else {
+                    None
+                };
                 Ok((workspace, report))
             }),
         });
@@ -2836,8 +2844,19 @@ impl Desktop {
         self.follow_disk(ctx);
         self.poll_sessions(ctx);
         self.finish_creation(ctx);
-        self.local_base
-            .poll(ctx, &mut self.settings.refresh_local_base);
+        self.local_base.poll(
+            ctx,
+            &mut self.settings.refresh_local_base,
+            &mut self.settings.local_base_suggestion_dismissed,
+        );
+        // Orca's Settings link of the suggestion's confirmation: the switch, in Settings › Git.
+        if toast::acted(ctx, local_base::SETTINGS) {
+            self.settings_pane = settings::Pane::Git;
+            self.settings_project = None;
+            self.settings_sub = None;
+            self.settings_target = Some(("Keep local main up to date".to_owned(), None));
+            self.page = Page::Settings;
+        }
         self.finish_provision();
         self.load_appearance();
         if std::mem::take(&mut self.zoom_pending)
@@ -5205,6 +5224,164 @@ mod tests {
         harness.get_by_label("Turn it back on in Settings › Keep local main up to date.");
         assert!(harness.query_by_label("main not updated").is_none());
         Ok(())
+    }
+
+    #[test]
+    fn a_new_workspace_suggests_keeping_a_local_base_only_behind_up_to_date() -> io::Result<()> {
+        let defaults = state::Settings::default();
+        assert!(!defaults.refresh_local_base && !defaults.local_base_suggestion_dismissed);
+        // `main` lacks two commits its remote, a bare repository beside it, has, and no
+        // checkout has it: what the setting, were it on, would move.
+        let root = tempfile::tempdir()?;
+        let (repo, other) = (root.path().join("repo"), root.path().join("other"));
+        let remote = root.path().join("remote.git").to_str().unwrap().to_owned();
+        git(
+            root.path(),
+            &["init", "-q", "--bare", "-b", "main", &remote],
+        )?;
+        std::fs::create_dir(&repo)?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"])?;
+        git(&repo, &["branch", "develop"])?;
+        git(&repo, &["remote", "add", "origin", &remote])?;
+        git(&repo, &["push", "-q", "origin", "main"])?;
+        git(root.path(), &["clone", "-q", &remote, "other"])?;
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "up a"])?;
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "up b"])?;
+        git(&other, &["push", "-q", "origin", "main"])?;
+        git(&repo, &["fetch", "-q", "origin"])?;
+        git(&repo, &["switch", "-q", "develop"])?;
+        let local = git(&repo, &["rev-parse", "main"])?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+
+        // One frame after the click the creation is taken, before its worktree can open a
+        // terminal; its work goes on and is waited for here.
+        let create = |harness: &mut egui_kittest::Harness<'_, Desktop>, name: &str| {
+            harness.state_mut().open_worktree_form();
+            if let Some(Form::Worktree { branch, base, .. }) = &mut harness.state_mut().form {
+                (*branch, *base) = (name.into(), "origin/main".into());
+            }
+            harness.run_steps(2);
+            harness.get_by_label("Create").click();
+            harness.step();
+            let creation = harness.state_mut().creation.take().expect("a creation");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                if let Some(made) = creation.result.poll() {
+                    return made.map(|(_, report)| (creation.project.path.clone(), report));
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no workspace was made"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let (project, report) = create(&mut harness, "topic")?;
+        let report = report.expect("local main only behind");
+        let counted = ruca_workspace::local_base::Status::Behind { commits: 2 };
+        assert_eq!(report.status, counted);
+        // It only counted: the setting is off, so `main` stays where it was.
+        assert_eq!(git(&repo, &["rev-parse", "main"])?, local);
+        // What the window does with it once the workspace is made. The toasts stand on the
+        // window's bottom edge, so a card that grows moves for a few frames: clicks wait.
+        let ctx = harness.ctx.clone();
+        let suggest = |harness: &mut egui_kittest::Harness<'_, Desktop>| {
+            let (project, report) = (project.clone(), report.clone());
+            harness.state_mut().local_base.report(&ctx, project, report);
+            harness.run_steps(4);
+        };
+        let title = "Keep main up to date?";
+        suggest(&mut harness);
+        harness.get_by_label(title);
+        harness.get_by_label(
+            "Local main is 2 commits behind. Ruca can sync it so AI diffs stay accurate.",
+        );
+        // Not now only puts it away: nothing is kept, so the next workspace asks again.
+        harness.get_by_label("Not now").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label(title).is_none());
+        let settings = &harness.state().settings;
+        assert!(!settings.refresh_local_base && !settings.local_base_suggestion_dismissed);
+
+        // Its close button keeps it from being asked again, and the setting stays off.
+        suggest(&mut harness);
+        let row = harness.get_by_label(title).rect().center().y;
+        harness
+            .get_all_by_label("Close")
+            .find(|close| (close.rect().center().y - row).abs() < 12.0)
+            .expect("the suggestion's close button")
+            .click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label(title).is_none());
+        let settings = &harness.state().settings;
+        assert!(!settings.refresh_local_base && settings.local_base_suggestion_dismissed);
+        let (_, unasked) = create(&mut harness, "later")?;
+        assert_eq!(unasked, None);
+
+        // Keep up to date turns the setting on and says so; its Settings link lands on the
+        // switch in Settings › Git.
+        harness.state_mut().settings.local_base_suggestion_dismissed = false;
+        suggest(&mut harness);
+        harness.get_by_label("Keep up to date").click();
+        harness.run_steps(4);
+        assert!(harness.state().settings.refresh_local_base);
+        harness.get_by_label("Auto-sync is on");
+        harness.get_by_label("Ruca updates main when you create a workspace.");
+        harness
+            .get_all_by_label("Settings")
+            .max_by(|a, b| a.rect().right().total_cmp(&b.rect().right()))
+            .expect("the confirmation's Settings link")
+            .click();
+        harness.run_steps(2);
+        let app = harness.state();
+        assert_eq!(
+            (app.page, app.settings_pane),
+            (Page::Settings, settings::Pane::Git)
+        );
+        let landed = &app.settings_target;
+        assert!(matches!(landed, Some((name, _)) if name == "Keep local main up to date"));
+        assert!(harness.query_by_label("Auto-sync is on").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_worktree_scan_marks_its_project_and_its_card_scans_again() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = pair(root.path())?;
+        // Beta's folder goes away, so its next scan fails.
+        let (beta, away) = (root.path().join("beta"), root.path().join("beta-away"));
+        std::fs::rename(&beta, &away)?;
+        harness.state_mut().listings_stale = true;
+        let mark = "Worktree scan failed for beta. Retry scan";
+        wait_for(&mut harness, mark);
+        // A hover shows Orca's card; its Details hold Git's words and their copy button.
+        harness.get_by_label(mark).hover();
+        harness.run_steps(4);
+        harness.get_by_label("Couldn't scan worktrees");
+        assert!(harness.query_by_label("Copy details").is_none());
+        harness.get_by_label("Details").click();
+        harness.run_steps(2);
+        harness.get_by_label("Copy details").click();
+        harness.run_steps(2);
+        harness.get_by_label("Copied details");
+        // With the folder back, Retry scans again and the mark goes.
+        std::fs::rename(&away, &beta)?;
+        harness.get_by_label("Retry").click();
+        for _ in 0..200 {
+            harness.run_steps(2);
+            if harness.query_by_label(mark).is_none() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the mark stayed after a scan that could read the project");
     }
 
     #[test]

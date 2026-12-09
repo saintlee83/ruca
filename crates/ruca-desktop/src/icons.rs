@@ -39,6 +39,7 @@ icons! {
     ChevronRight = "ChevronRight",
     ChevronLeft = "ChevronLeft",
     ChevronDown = "ChevronDown",
+    ChevronUp = "ChevronUp",
     ChevronsUpDown = "ChevronsUpDown",
     ChevronsDownUp = "ChevronsDownUp",
     ArrowUp = "ArrowUp",

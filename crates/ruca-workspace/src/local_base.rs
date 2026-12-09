@@ -32,6 +32,11 @@ pub enum Status {
         commits: u64,
         request: Request,
     },
+    /// Only behind, by `commits`, and free for [`refresh`] to move: Orca's suggestion to turn
+    /// Keep local main up to date on, while it is off.
+    Behind {
+        commits: u64,
+    },
     /// A shallow clone hides the shared history, so Git cannot prove local is only behind.
     Shallow,
     /// Not a fast-forward, with no count.
@@ -134,6 +139,32 @@ impl Store {
             created,
         )
     }
+
+    /// Orca's suggestion while Keep local main up to date is off: [`behind`] for the base a
+    /// new workspace was made from, or else the project's base. It only reads.
+    pub fn local_base_behind(&self, project: &Project, base: Option<&str>) -> Option<Report> {
+        let saved = self.repo_settings(&project.path).ok()?;
+        behind(
+            &project.path,
+            base.or(saved.base_ref.as_deref()).unwrap_or("HEAD"),
+        )
+    }
+}
+
+/// How many commits the local branch named like the remote branch `base` names is behind
+/// it, when [`refresh`] would move it: only behind, and checked out nowhere. Moves nothing.
+pub fn behind(repo: &Path, base: &str) -> Option<Report> {
+    let (branch, remote) = tracking(repo, base)?;
+    let Inspection::Behind { commits, .. } =
+        inspect(repo, &branch, &format!("refs/remotes/{remote}"))
+    else {
+        return None;
+    };
+    Some(Report {
+        branch,
+        remote,
+        status: Status::Behind { commits },
+    })
 }
 
 /// Moves the local branch named like the remote branch `base` names up to it when it is only
@@ -183,7 +214,11 @@ fn tracking(repo: &Path, base: &str) -> Option<(String, String)> {
 
 enum Inspection {
     Nothing,
-    Behind { local: String, remote: String },
+    Behind {
+        local: String,
+        remote: String,
+        commits: u64,
+    },
     Tell(Status),
 }
 
@@ -232,7 +267,11 @@ fn inspect(repo: &Path, branch: &str, remote_ref: &str) -> Inspection {
     if let Some((0, behind)) = counts
         && behind > 0
     {
-        return Inspection::Behind { local, remote };
+        return Inspection::Behind {
+            local,
+            remote,
+            commits: behind,
+        };
     }
     let shallow = shallow(repo);
     if shallow == Some(true) && merge_base_missing(repo, &local, &remote) {
@@ -261,7 +300,7 @@ fn fast_forward(repo: &Path, branch: &str, remote_ref: &str) -> Option<Status> {
     let (local, remote) = match inspect(repo, branch, remote_ref) {
         Inspection::Nothing => return None,
         Inspection::Tell(status) => return Some(status),
-        Inspection::Behind { local, remote } => (local, remote),
+        Inspection::Behind { local, remote, .. } => (local, remote),
     };
     let full = format!("refs/heads/{branch}");
     let message = format!("ruca: fast-forward to {remote_ref}");
