@@ -654,10 +654,10 @@ E′ 탭과 분할 창 재디자인 (Orca #57460)
 
 새 프로필 기본값
 - [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs`
-- [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs`
-- [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs`
+- ✓ [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs` — (Orca가 #54580에서 되돌려 HEAD에는 없음; Ruca는 이미 같음, 할 일 없음)
+- ◐ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — (새 프로필은 보드 없음, 레일에 Reveal current와 보드; Jump to top은 사이드바 아래에 남음, 보드 단축키·옮김 안내 없음)
 - [S] Composer details row (folder and branch) on for new profiles — `chat.rs, state.rs`
-- [S] Card styles named Minimal and PR focused, with the card onboarding polish — `sidebar.rs, settings.rs`
+- [S] Card styles named Minimal and PR focused, with the card onboarding polish — `sidebar.rs, settings.rs` — (28단계의 Card style 옵션이 먼저 필요)
 
 새 기능
 - [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs`

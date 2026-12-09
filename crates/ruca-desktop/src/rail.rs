@@ -1,5 +1,6 @@
 //! Orca's app rail: icon-only navigation at the window's left edge, beside the sidebar. It
-//! leads to the workspaces, Tasks and Automations, and holds settings and help at its foot.
+//! leads to the workspaces, Tasks and Automations, and holds settings and help at its foot, under
+//! the workspace list's Reveal current and board.
 
 use crate::controls;
 use crate::icons::{self, Icon};
@@ -14,8 +15,10 @@ pub const WIDTH: f32 = 40.0;
 fn rail_button(ui: &mut Ui, icon: Icon, label: &str, current: bool) -> Response {
     let p = theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, current, label));
-    let hot = response.hovered() || response.has_focus();
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, current, label));
+    // Off reads as off, as Orca's: no tile on hover.
+    let hot = enabled && (response.hovered() || response.has_focus());
     let base = p.worktree_sidebar;
     if current {
         ui.painter()
@@ -115,6 +118,7 @@ impl Desktop {
                     });
                 });
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.y = 10.0;
                     ui.add_space(6.0);
                     let settings = self.page == Page::Settings;
                     let account = rail_button(ui, Icon::Settings, "Account", settings);
@@ -126,6 +130,31 @@ impl Desktop {
                         ui.separator();
                         self.help_items(ui);
                     });
+                    // Orca's Reveal current and Workspace board, above the account button
+                    // while the workspace list they act on is in front.
+                    if self.page != Page::Workbench || !self.sidebar_open {
+                        return;
+                    }
+                    if self.settings.workspace_board {
+                        let label = if self.board_open {
+                            "Close workspace board"
+                        } else {
+                            "Workspace board"
+                        };
+                        if rail_button(ui, Icon::Kanban, label, self.board_open).clicked() {
+                            self.board_open = !self.board_open;
+                        }
+                    }
+                    let current = self.workspace.is_some();
+                    let reveal = ui
+                        .add_enabled_ui(current, |ui| {
+                            rail_button(ui, Icon::Crosshair, "Reveal current", false)
+                        })
+                        .inner
+                        .on_disabled_hover_text("Nothing is open");
+                    if reveal.clicked() {
+                        self.scroll_to_current = true;
+                    }
                 });
             });
     }

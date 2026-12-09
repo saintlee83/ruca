@@ -1716,11 +1716,13 @@ impl Desktop {
         let top = ui.max_rect().top();
         ui.painter()
             .hline(ui.max_rect().x_range(), top, p.hairline());
+        // With Orca's app rail, settings and help live in the rail's account menu, and Reveal
+        // current and the board on the rail itself.
+        let rail = self.settings.app_rail;
         ui.horizontal_centered(|ui| {
             ui.add_space(8.0);
             ui.spacing_mut().item_spacing.x = 4.0;
-            // With Orca's app rail, settings and help live in the rail's account menu.
-            if !self.settings.app_rail {
+            if !rail {
                 if controls::small_icon_button(ui, Icon::Settings, "Settings").clicked() {
                     self.page = crate::Page::Settings;
                 }
@@ -1729,29 +1731,29 @@ impl Desktop {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
-                let board_label = if self.board_open {
-                    "Close workspace board"
-                } else {
-                    "Workspace board"
-                };
-                if controls::small_icon_button(ui, Icon::Kanban, board_label).clicked() {
-                    self.board_open = !self.board_open;
-                    self.page = crate::Page::Workbench;
-                }
-                let current = self.workspace.is_some();
-                // Orca's Reveal current, which says why it cannot when nothing is open.
-                let tip = if current {
-                    "Reveal current"
-                } else {
-                    "Nothing is open"
-                };
-                let scroll = ui
-                    .add_enabled_ui(current, |ui| {
-                        controls::small_icon_button_tip(ui, Icon::Crosshair, "Reveal current", tip)
-                    })
-                    .inner;
-                if scroll.clicked() {
-                    self.scroll_to_current = true;
+                if !rail {
+                    if self.settings.workspace_board {
+                        let board_label = if self.board_open {
+                            "Close workspace board"
+                        } else {
+                            "Workspace board"
+                        };
+                        if controls::small_icon_button(ui, Icon::Kanban, board_label).clicked() {
+                            self.board_open = !self.board_open;
+                            self.page = crate::Page::Workbench;
+                        }
+                    }
+                    let current = self.workspace.is_some();
+                    // Orca's Reveal current, which says why it cannot when nothing is open.
+                    let scroll = ui
+                        .add_enabled_ui(current, |ui| {
+                            controls::small_icon_button(ui, Icon::Crosshair, "Reveal current")
+                        })
+                        .inner
+                        .on_disabled_hover_text("Nothing is open");
+                    if scroll.clicked() {
+                        self.scroll_to_current = true;
+                    }
                 }
                 if controls::small_icon_button(ui, Icon::ChevronsUp, "Jump to top").clicked() {
                     self.jump_to_top = true;
