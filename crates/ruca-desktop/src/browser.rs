@@ -45,6 +45,9 @@ static LOCAL_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// styles, pictures and fonts. It may not reach the network, read a file as data, frame
 /// another page or send a form, so a page from a repository that is not to be trusted has
 /// nothing to read the workspace with and nowhere to send it.
+// shortcut: on Windows the files beside a page come as `http://ruca-file.workspace/…`, which
+// these sources do not name, so a page shows there without them; name that origin, under
+// wry's HTTPS scheme so that nothing near it is a web address, once Windows is tried.
 const LOCAL_POLICY: &str = "default-src 'none'; \
     script-src ruca-file: 'unsafe-inline' 'unsafe-eval'; \
     style-src ruca-file: 'unsafe-inline'; \
@@ -160,15 +163,23 @@ fn serve(root: Option<&Path>, address: &str) -> wry::http::Response<Cow<'static,
         .expect("a status and headers make a response")
 }
 
+/// Whether `url` is a local address as the page reports it. Windows has no schemes of its own:
+/// wry shows `ruca-file://workspace/a` there as `http://ruca-file.workspace/a`, which the
+/// webview hands to the local scheme and never to the network. `rewritten` says this is such
+/// a platform; elsewhere that address is a web one like any other.
+fn is_local(url: &Url, rewritten: bool) -> bool {
+    url.scheme() == LOCAL || rewritten && url.as_str().starts_with("http://ruca-file.workspace/")
+}
+
 /// Whether the page may go to `target`. A web page may go to any web address and to no local
 /// one. A local page may go to its workspace's other pages and not to the web: what it has
 /// read must not leave in an address. The user's own way to the web ends the serving first.
 fn may_visit(target: &str, root: &Mutex<Option<PathBuf>>) -> bool {
     let local = root.lock().is_ok_and(|root| root.is_some());
-    if address(target).is_ok() {
-        return !local;
+    match Url::parse(target) {
+        Ok(url) if is_local(&url, cfg!(windows)) => local,
+        _ => !local && address(target).is_ok(),
     }
-    local && Url::parse(target).is_ok_and(|url| url.scheme() == LOCAL)
 }
 
 /// Ends the serving of local files as the user leaves a local page for `url`, a web address.
@@ -1007,6 +1018,27 @@ mod tests {
         let web = Mutex::new(None);
         assert!(may_visit("https://example.org/", &web));
         assert!(!may_visit(page.as_str(), &web));
+
+        // Windows shows a local page under an HTTP address of wry's making, which is local
+        // there and a web address like any other elsewhere. Nothing near it is local.
+        let shown = page
+            .as_str()
+            .replacen("ruca-file://", "http://ruca-file.", 1);
+        assert_eq!(shown, "http://ruca-file.workspace/docs/my%20page.html");
+        assert_eq!(may_visit(&shown, &local), cfg!(windows));
+        assert_eq!(may_visit(&shown, &web), !cfg!(windows));
+        let shown = Url::parse(&shown).unwrap();
+        assert!(is_local(&shown, true) && !is_local(&shown, false));
+        for other in [
+            "http://ruca-file.workspace.example.org/",
+            "http://ruca-file.example.org/",
+            "http://user@ruca-file.workspace/",
+            "http://ruca-file.workspace:8080/",
+            "https://ruca-file.workspace/",
+            "http://workspace/",
+        ] {
+            assert!(!is_local(&Url::parse(other).unwrap(), true), "{other}");
+        }
         Ok(())
     }
 
