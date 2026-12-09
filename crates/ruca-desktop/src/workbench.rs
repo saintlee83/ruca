@@ -3886,10 +3886,11 @@ impl Desktop {
             Command::CollapseProjects => self.collapse_projects(),
             Command::Ports => self.toggle_activity(Activity::Ports),
             Command::Search => {
-                // The panel opens with the keyboard in its field.
+                // Orca's Find: the Explorer's field takes the keyboard, and the text of what
+                // it holds is searched.
                 self.right_sidebar_open = true;
-                self.activity = Activity::Search;
-                self.search.focus = true;
+                self.activity = Activity::Explorer;
+                self.search.find(self.workspace.clone());
             }
             _ => {}
         }
@@ -4011,7 +4012,7 @@ impl Desktop {
             self.right_sidebar_open = false;
         } else {
             self.right_sidebar_open = true;
-            self.activity = activity;
+            self.show_activity(activity);
         }
     }
 

@@ -108,6 +108,10 @@ icons! {
     ChevronsUp = "ChevronsUp",
     Ellipsis = "Ellipsis",
     Skills = "Sparkles",
+    CaseSensitive = "CaseSensitive",
+    WholeWord = "WholeWord",
+    Regex = "Regex",
+    ListFilter = "ListFilter",
 }
 
 /// Paints `icon` to fill `rect`, which should be square.

@@ -786,8 +786,6 @@ struct Desktop {
     header_rename: Option<String>,
     /// The Explorer row whose name is being edited in place, and what is typed.
     renaming_entry: Option<(PathBuf, String)>,
-    /// Orca's Names filter of the Explorer.
-    explorer_filter: String,
     /// Orca's agent launch picker while it is open.
     agent_launch: Option<launch::AgentLaunch>,
     /// Git's user.name, once read: Orca's Git username prefix.
@@ -1005,7 +1003,6 @@ impl Desktop {
             settings_sub: None,
             git_username: None,
             agent_launch: None,
-            explorer_filter: String::new(),
             renaming_entry: None,
             header_rename: None,
             selection_note: String::new(),
@@ -6696,20 +6693,74 @@ mod tests {
         // beside its tab.
         assert_eq!(harness.query_all_by_label("log.txt").count(), 2);
 
-        // A search result opens its file with the cursor on the line found.
+        // No name holds the text, so once the names are in, Enter asks for the text, and a
+        // line found opens its file with the cursor on it.
         harness.key_press_modifiers(
             egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
             egui::Key::F,
         );
         harness.run_steps(2);
         type_text(&mut harness, "NEEDLE");
+        wait_for(&mut harness, "No files");
         harness.key_press(egui::Key::Enter);
-        wait_for(&mut harness, "deep/log.txt:3 needle here");
-        harness.get_by_label("deep/log.txt:3 needle here").click();
+        wait_for(&mut harness, "Line 3: needle here");
+        harness.get_by_label("Line 3: needle here").click();
         harness.run_steps(4);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
         harness.run_steps(3);
         assert_eq!(harness.state().find.as_ref().unwrap().cursor, 8);
+        assert_eq!(harness.state().error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn one_field_lists_names_as_typed_and_finds_text_once_asked() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project");
+        std::fs::create_dir(folder.join("deep"))?;
+        std::fs::write(folder.join("needle.md"), "nothing to see\n")?;
+        std::fs::write(folder.join("deep/log.txt"), "one\ntwo\nneedle here\n")?;
+        let type_text = |harness: &mut egui_kittest::Harness<'_, Desktop>, text: &str| {
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text(text.into()));
+            harness.run_steps(2);
+        };
+        let ask = |harness: &mut egui_kittest::Harness<'_, Desktop>| {
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        };
+
+        // Find gives the Explorer's one field the keyboard; what is typed lists names alone.
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::F,
+        );
+        harness.run_steps(2);
+        type_text(&mut harness, "needle");
+        wait_for(&mut harness, "needle.md");
+        harness.get_by_label("Search text for \"needle\"");
+        assert!(harness.query_by_label("Line 3: needle here").is_none());
+        assert!(harness.query_by_label("notes").is_none());
+
+        // Command-Enter asks for the text: the names stay, the lines found follow.
+        ask(&mut harness);
+        wait_for(&mut harness, "Line 3: needle here");
+        harness.get_by_label("needle.md");
+        harness.get_by_label("log.txt, deep, 1 match, expanded");
+
+        // Clearing the field gives the tree back.
+        harness.get_by_label("Clear search").click();
+        wait_for(&mut harness, "notes");
+        assert!(harness.query_by_label("Line 3: needle here").is_none());
+
+        // Text over the limit is not searched for, and says so; Escape clears it.
+        type_text(&mut harness, &"x".repeat(9000));
+        ask(&mut harness);
+        wait_for(&mut harness, "Search text is too long");
+        harness.key_press(egui::Key::Escape);
+        wait_for(&mut harness, "notes");
         assert_eq!(harness.state().error, None);
         Ok(())
     }
@@ -7705,15 +7756,15 @@ mod tests {
         let mut harness = window(root.path())?;
         std::fs::create_dir_all(folder.join("docs/deep"))?;
         std::fs::write(folder.join("docs/deep/plan.md"), "# plan")?;
-        harness.state_mut().explorer_filter = "plan".into();
+        harness.state_mut().search.query = "plan".into();
         wait_for(&mut harness, "plan.md");
         assert!(harness.query_by_label("notes").is_none());
         harness.get_by_label("plan.md").click();
         harness.run_steps(3);
         let front = harness.state().front_tab();
         assert!(matches!(front, Some(Tab::File(path)) if path == Path::new("docs/deep/plan.md")));
-        harness.state_mut().explorer_filter = "nothing like it".into();
-        wait_for(&mut harness, "No files match this filter");
+        harness.state_mut().search.query = "nothing like it".into();
+        wait_for(&mut harness, "No files");
         Ok(())
     }
 
@@ -7945,12 +7996,13 @@ mod tests {
             .input_mut()
             .events
             .push(egui::Event::Text("alpha".into()));
-        harness.run_steps(2);
+        // No name holds it: once the names are in, Enter asks for the text.
+        wait_for(&mut harness, "No files");
         // The search starts in the frame that ends in the other workspace, where it is read.
         harness.key_press(egui::Key::Enter);
         let beta = harness.state().projects[1].clone();
         harness.state_mut().next = Some(Navigation::Open(beta.clone(), beta.path));
-        wait_for(&mut harness, "Press Enter to search");
+        wait_for(&mut harness, "Search text for \"alpha\"");
         assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
         assert!(harness.query_by_label_contains("needle in alpha").is_none());
         Ok(())
