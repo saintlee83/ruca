@@ -295,6 +295,16 @@ impl Desktop {
                                     Some(Activation::File(file)) => {
                                         self.next = Some(Navigation::File(file));
                                     }
+                                    Some(Activation::Browser(file)) => {
+                                        let url = format!("file://{}", file.display());
+                                        if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                                            self.error = Some(e.to_string());
+                                        }
+                                    }
+                                    Some(Activation::Preview(file)) => {
+                                        self.previews.insert(file.clone());
+                                        self.next = Some(Navigation::File(file));
+                                    }
                                     Some(Activation::Conflicts) => {
                                         // Read afresh each time it is asked for.
                                         self.conflict_reviews.remove(&path);

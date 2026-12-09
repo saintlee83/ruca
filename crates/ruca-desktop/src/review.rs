@@ -1,5 +1,5 @@
 use crate::controls::{self, RowFill};
-use crate::diff::{DiffView, Note};
+use crate::diff::{DiffView, Note, Preview, preview_of};
 use crate::history::History;
 use crate::icons::{self, Icon};
 use crate::job::Job;
@@ -670,6 +670,10 @@ fn code_color(p: &Palette, code: char) -> Color32 {
 pub enum Activation {
     Changes,
     File(PathBuf),
+    /// Orca's Open in Orca Browser, for a changed page, by its full path.
+    Browser(PathBuf),
+    /// Orca's Open Markdown Preview, for a changed Markdown file.
+    Preview(PathBuf),
     /// The checkout moved to this branch.
     Branch(String),
     /// Orca's Source Control AI action, by its recipe's key, with Orca's prompt for it.
@@ -774,6 +778,8 @@ pub enum Ask {
     Agent(&'static str, String),
     /// Text for the workspace's chat composer.
     Chat(String),
+    /// Orca's preview of a changed page or Markdown file beside the diff.
+    Preview(PathBuf),
 }
 
 /// The notes an agent is sent: those not yet sent, or all of them once every one was.
@@ -2129,6 +2135,21 @@ impl Review {
                                         row_view = Some((view, entry.target()));
                                         ui.close();
                                     }
+                                    // Orca's opens of a changed page or Markdown file, while the
+                                    // working tree has it.
+                                    if let Some(target) = entry.target().filter(|_| entry.openable) {
+                                        let open = match preview_of(&target) {
+                                            Some(Preview::Page) => Some(("Open in Ruca Browser", Activation::Browser(worktree.join(&target)))),
+                                            Some(Preview::Markdown) => Some(("Open Markdown Preview", Activation::Preview(target))),
+                                            None => None,
+                                        };
+                                        if let Some((label, open)) = open
+                                            && ui.button(label).clicked()
+                                        {
+                                            activation = Some(open);
+                                            ui.close();
+                                        }
+                                    }
                                     let full = worktree.join(&entry.path);
                                     if ui.button("Copy Path").clicked() {
                                         crate::toast::copy(ui.ctx(), full.display().to_string(), "path");
@@ -2395,7 +2416,7 @@ impl Review {
                 .take_explain()
                 .map(|prompt| Ask::Agent("explainChanges", prompt));
         }
-        let sent = self
+        let mut sent = self
             .notes
             .get_mut(worktree)
             .and_then(|notes| Self::notes_strip(ui, notes, terminals));
@@ -2408,6 +2429,8 @@ impl Review {
                 if self.patch.as_ref().map(|(at, _)| *at) != Some(self.diff.generation) {
                     let mut view = DiffView::new(data.text.clone());
                     view.notes = true;
+                    // Each of these diffs ends in the working tree, which a preview reads.
+                    view.previews = Some(worktree.to_owned());
                     self.patch = Some((self.diff.generation, view));
                 }
                 // A file chosen in the panel waits for the diff of its section to arrive.
@@ -2436,6 +2459,9 @@ impl Review {
                             .entry(worktree.to_owned())
                             .or_default()
                             .push(note);
+                    }
+                    if let Some(file) = patch.previewed.take() {
+                        sent = sent.or(Some(Ask::Preview(PathBuf::from(file))));
                     }
                 }
             }
