@@ -653,10 +653,10 @@ E′ 탭과 분할 창 재디자인 (Orca #57460)
 - [S] Non-Orca worktrees dialog grouped by source in one bounded list; redesigned worktree scan failure card; hide a section's onboarding card from its right-click menu — `sidebar.rs`
 
 새 프로필 기본값
-- [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs`
+- ◐ [S] App rail and Activity Center on for new profiles; the app rail auto-hides like the Dock (grabber, hover the left edge, pin) — `state.rs, rail.rs` — (레일은 이미 기본 켜짐, 자동 숨김 완료; Activity Center는 Activity 인박스가 생긴 뒤)
 - ✓ [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs` — (Orca가 #54580에서 되돌려 HEAD에는 없음; Ruca는 이미 같음, 할 일 없음)
 - ◐ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — (새 프로필은 보드 없음, 레일에 Reveal current와 보드; Jump to top은 사이드바 아래에 남음, 보드 단축키·옮김 안내 없음)
-- [S] Composer details row (folder and branch) on for new profiles — `chat.rs, state.rs`
+- ◐ [S] Composer details row (folder and branch) on for new profiles — `chat.rs, state.rs` — (입력창 아래 줄과 설정, 설정은 Appearance › Chat; 기기 이름·브랜치 선택기 없음)
 - [S] Card styles named Minimal and PR focused, with the card onboarding polish — `sidebar.rs, settings.rs` — (28단계의 Card style 옵션이 먼저 필요)
 
 새 기능
