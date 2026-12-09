@@ -37,6 +37,28 @@ pub(crate) struct Plugins {
     asking: Option<Asking>,
 }
 
+/// Orca's Alpha tag on the Plugins heading: what it means is its tooltip and its accessible
+/// name.
+pub(crate) fn alpha_tag(ui: &mut Ui) {
+    const NOTICE: &str = "The plugin interface may change. Expect nuances.";
+    let ink = crate::theme::palette(ui.ctx()).status_warning;
+    let text = ui
+        .painter()
+        .layout_no_wrap("Alpha".into(), crate::theme::sans(11.0), ink);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(text.size().x + 16.0, 20.0), egui::Sense::hover());
+    let edge = (1.0, ink.gamma_multiply(0.25));
+    ui.painter()
+        .rect_stroke(rect, 10, edge, egui::StrokeKind::Inside);
+    ui.painter()
+        .galley(rect.center() - text.size() / 2.0, text, ink);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, NOTICE));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Note);
+    });
+    response.on_hover_text(NOTICE);
+}
+
 fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
