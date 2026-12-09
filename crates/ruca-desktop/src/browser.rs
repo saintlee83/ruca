@@ -251,6 +251,17 @@ fn typed(input: &str, engine: &str) -> io::Result<Url> {
     Ok(url)
 }
 
+/// The address in the bar, read for a load. A local page shows its own there, which nobody
+/// types and `typed` refuses: it is taken as it is while a workspace is `served`, so the page
+/// can be loaded again or opened in a window, and anything else is read as typed.
+#[cfg(target_os = "macos")]
+fn entered(input: &str, engine: &str, served: bool) -> io::Result<Url> {
+    match Url::parse(input.trim()) {
+        Ok(url) if served && url.scheme() == LOCAL => Ok(url),
+        _ => typed(input, engine),
+    }
+}
+
 /// Orca's Viewport Size presets, with their sizes in points.
 #[cfg(target_os = "macos")]
 const VIEWPORTS: [(&str, (f32, f32)); 7] = [
@@ -733,7 +744,8 @@ impl Browser {
             self.error = Some(e.to_string());
         }
         if go || window {
-            self.error = match typed(&self.url, &self.engine) {
+            let served = LOCAL_ROOT.lock().is_ok_and(|root| root.is_some());
+            self.error = match entered(&self.url, &self.engine, served) {
                 Ok(url) if window => self.launch(url, ui.ctx().clone()).err(),
                 Ok(url) => {
                     self.page.wanted = Some(url);
@@ -1008,6 +1020,16 @@ mod tests {
         let web = Mutex::new(None);
         assert!(may_visit("https://example.org/", &web));
         assert!(!may_visit(page.as_str(), &web));
+
+        // The bar shows a local page's own address, which is read as it is while its
+        // workspace is served and is nothing a user may type otherwise.
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(entered(page.as_str(), "google", true)?, page);
+            assert!(entered(page.as_str(), "google", false).is_err());
+            let web = entered("example.org", "google", true)?;
+            assert_eq!(web.as_str(), "https://example.org/");
+        }
 
         // Windows shows a local page under an HTTPS address of wry's making, which is local
         // there and a web address like any other elsewhere. Nothing near it is local.
