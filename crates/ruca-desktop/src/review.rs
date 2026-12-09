@@ -869,6 +869,17 @@ impl Review {
         };
     }
 
+    /// Whether `worktree` has notes not sent yet, which the changes tab then shows with where
+    /// to send them, in place of its pull requests or history.
+    pub fn reveal_notes(&mut self, worktree: &Path) -> bool {
+        let notes = self.notes.get(worktree);
+        let unsent = notes.is_some_and(|notes| notes.iter().any(|note| !note.sent));
+        if unsent {
+            (self.github, self.history) = (None, None);
+        }
+        unsent
+    }
+
     /// Marks both reads out of date, for a change this app made to the worktree.
     pub fn invalidate(&mut self) {
         self.status.stale = true;

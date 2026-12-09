@@ -1,6 +1,6 @@
 //! Keyboard commands, named and bound as upstream does in `src/shared/keybindings`.
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
+use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -14,6 +14,8 @@ pub struct Chord {
     pub command: bool,
     /// The key by the name egui gives it.
     pub key: String,
+    /// Orca's double-tap: the one modifier above pressed twice, with no key.
+    pub double_tap: bool,
 }
 
 /// A command's keys as the settings keep them: a list, since Orca allows several, and empty
@@ -44,35 +46,32 @@ impl From<Chord> for Bound {
 pub type Chords = BTreeMap<String, Bound>;
 
 impl Chord {
-    /// The chord of a key press, or why a command cannot have it.
-    pub fn of(modifiers: Modifiers, key: Key) -> Result<Self, &'static str> {
+    /// The chord of a key press for `command`, or why it cannot have it.
+    pub fn of(command: Command, modifiers: Modifiers, key: Key) -> Result<Self, &'static str> {
         let function = key.name().len() > 1 && key.name().starts_with('F');
+        // Orca's Switch input source alone may have Shift with a key, as macOS's Shift+Space.
+        let shift_only = command == Command::SwitchInputSource && modifiers.shift;
         // A bare key or Shift with one is what typing is made of.
-        if !(modifiers.command || modifiers.ctrl || modifiers.alt || function) {
+        if !(modifiers.command || modifiers.ctrl || modifiers.alt || function || shift_only) {
             return Err("Hold Ctrl, Alt or Command with the key, or use a function key.");
         }
-        Ok(Self {
-            alt: modifiers.alt,
-            ctrl: modifiers.ctrl,
-            shift: modifiers.shift,
-            command: modifiers.command,
-            key: key.name().to_owned(),
-        })
+        Ok(Self::of_binding(modifiers, Some(key)))
     }
 
-    /// The chord of a binding as it is, a usual one included.
-    pub fn of_binding(keys: &KeyboardShortcut) -> Self {
-        let m = keys.modifiers;
+    /// The chord of a binding as it is, a usual one included; no key is a double-tap.
+    pub fn of_binding(m: Modifiers, key: Option<Key>) -> Self {
         Self {
             alt: m.alt,
             ctrl: m.ctrl,
             shift: m.shift,
             command: m.command || m.mac_cmd,
-            key: keys.logical_key.name().to_owned(),
+            key: key.map(|key| key.name().to_owned()).unwrap_or_default(),
+            double_tap: key.is_none(),
         }
     }
 
-    fn keys(&self) -> Option<(Modifiers, Key)> {
+    /// Its modifiers and key, no key for a double-tap; nothing for one this build cannot read.
+    pub fn keys(&self) -> Option<(Modifiers, Option<Key>)> {
         let modifiers = Modifiers {
             alt: self.alt,
             ctrl: self.ctrl,
@@ -80,7 +79,11 @@ impl Chord {
             mac_cmd: false,
             command: self.command,
         };
-        Some((modifiers, Key::from_name(&self.key)?))
+        if self.double_tap {
+            let one = held(modifiers).iter().filter(|on| **on).count() == 1;
+            return one.then_some((modifiers, None));
+        }
+        Some((modifiers, Some(Key::from_name(&self.key)?)))
     }
 }
 
@@ -106,8 +109,13 @@ fn held(modifiers: Modifiers) -> [bool; 4] {
     }
 }
 
-/// The other command these keys already belong to.
-pub fn taken(chords: &Chords, modifiers: Modifiers, key: Key, by: Command) -> Option<Command> {
+/// The other command these keys, or this double-tap with no key, already belong to.
+pub fn taken(
+    chords: &Chords,
+    modifiers: Modifiers,
+    key: Option<Key>,
+    by: Command,
+) -> Option<Command> {
     bindings(chords)
         .into_iter()
         .find(|(command, bound, at)| {
@@ -197,7 +205,24 @@ pub enum Command {
     CollapseProjects,
     /// `sidebar.ports.toggle`
     Ports,
+    /// `workspace.openBoard`
+    ToggleBoard,
+    /// `view.tasks`
+    OpenTasks,
+    /// `sourceControl.sendReviewNotes`
+    SendReviewNotes,
+    /// `terminal.switchInputSource`: keys macOS switches the input source on, kept from a
+    /// terminal
+    SwitchInputSource,
 }
+
+/// Orca's commands with no keys until the user gives them some.
+const UNBOUND: [Command; 4] = [
+    Command::ToggleBoard,
+    Command::OpenTasks,
+    Command::SendReviewNotes,
+    Command::SwitchInputSource,
+];
 
 impl Command {
     /// What the command does, as the settings page lists it.
@@ -226,14 +251,15 @@ impl Command {
             | Self::NextPane
             | Self::PreviousPane
             | Self::ExpandPane
-            | Self::Find => "Terminal Panes",
+            | Self::Find
+            | Self::SwitchInputSource => "Terminal Panes",
             _ => "Global",
         }
     }
 
     /// Whether the command still runs while a terminal has the keyboard, as Orca keeps pane
-    /// and terminal-tab navigation there; the others yield to the terminal under Terminal
-    /// first.
+    /// and terminal-tab navigation and the board's toggle there; the others yield to the
+    /// terminal under Terminal first.
     pub fn in_terminal(self) -> bool {
         matches!(
             self,
@@ -243,6 +269,7 @@ impl Command {
                 | Self::NextPane
                 | Self::PreviousPane
                 | Self::ExpandPane
+                | Self::ToggleBoard
         )
     }
 
@@ -289,16 +316,32 @@ impl Command {
             Self::RenameWorkspace => "Rename workspace",
             Self::CollapseProjects => "Collapse or expand all projects",
             Self::Ports => "Show ports",
+            Self::ToggleBoard => "Toggle workspace board",
+            Self::OpenTasks => "Open tasks",
+            Self::SendReviewNotes => "Send review notes to agent",
+            Self::SwitchInputSource => "Switch input source / language (native)",
         }
     }
 }
 
 /// The keys of `command` as the platform writes them, such as `⌘B`, for tooltips and menus.
 pub fn keys(ctx: &egui::Context, chords: &Chords, command: Command) -> Option<String> {
-    bindings(chords)
-        .into_iter()
-        .find(|(bound, ..)| *bound == command)
-        .map(|(_, modifiers, key)| ctx.format_shortcut(&KeyboardShortcut::new(modifiers, key)))
+    current(chords, command)
+        .first()
+        .map(|chord| said(ctx, chord))
+}
+
+/// How a chord reads on this platform, such as `⌘B`; Orca writes a double-tap as the
+/// modifier twice, `⇧ ⇧`.
+pub fn said(ctx: &egui::Context, chord: &Chord) -> String {
+    match chord.keys() {
+        Some((modifiers, Some(key))) => ctx.format_shortcut(&KeyboardShortcut::new(modifiers, key)),
+        Some((modifiers, None)) => {
+            let once = ctx.format_modifiers(modifiers);
+            format!("{once} {once}")
+        }
+        None => String::new(),
+    }
 }
 
 /// Where the bindings are handed to code drawn without the settings, such as a pane's menu.
@@ -327,10 +370,10 @@ pub fn tip(ctx: &egui::Context, chords: &Chords, label: &str, command: Command) 
 
 /// Each command once with all its keys, none for one turned off, for the settings page. The
 /// nine tab numbers share a row.
-pub fn listed(chords: &Chords) -> Vec<(Command, Vec<KeyboardShortcut>)> {
+pub fn listed(chords: &Chords) -> Vec<(Command, Vec<Chord>)> {
     let all = bindings(chords);
-    let mut listed: Vec<(Command, Vec<KeyboardShortcut>)> = vec![];
-    for (command, ..) in defaults() {
+    let mut listed: Vec<(Command, Vec<Chord>)> = vec![];
+    for command in defaults().into_iter().map(|(c, ..)| c).chain(UNBOUND) {
         let shared = matches!(
             command,
             Command::SelectTab(number) | Command::SelectWorkspace(number) if number > 1
@@ -341,7 +384,7 @@ pub fn listed(chords: &Chords) -> Vec<(Command, Vec<KeyboardShortcut>)> {
         let keys = all
             .iter()
             .filter(|(c, ..)| *c == command)
-            .map(|(_, modifiers, key)| KeyboardShortcut::new(*modifiers, *key))
+            .map(|(_, modifiers, key)| Chord::of_binding(*modifiers, *key))
             .collect();
         listed.push((command, keys));
     }
@@ -353,7 +396,7 @@ pub fn current(chords: &Chords, command: Command) -> Vec<Chord> {
     listed(chords)
         .into_iter()
         .find(|(c, _)| *c == command)
-        .map(|(_, keys)| keys.iter().map(Chord::of_binding).collect())
+        .map(|(_, keys)| keys)
         .unwrap_or_default()
 }
 
@@ -370,20 +413,89 @@ pub fn conflicts(chords: &Chords, command: Command) -> bool {
         .any(|(_, modifiers, key)| taken(chords, modifiers, key, command).is_some())
 }
 
+/// Orca's warning on a row whose keys macOS takes first.
+pub const MISSION_CONTROL: &str =
+    "Blocked by Mission Control. Remap here or change it in System Settings.";
+
+/// Whether Mission Control has any of the keys of `command`'s row, as [`mission_control`]
+/// reads them: the nine tab or workspace numbers count for their one row.
+pub fn blocked(chords: &Chords, command: Command, system: &[(Modifiers, Key)]) -> bool {
+    bindings(chords).into_iter().any(|(c, modifiers, key)| {
+        std::mem::discriminant(&c) == std::mem::discriminant(&command)
+            && system
+                .iter()
+                .any(|(m, k)| Some(*k) == key && held(*m) == held(modifiers))
+    })
+}
+
+/// Orca's Mission Control check: the chords macOS keeps for Switch to Desktop 1–9 (symbolic
+/// hotkeys 118 to 126) in `com.apple.symbolichotkeys` as JSON. Only an enabled, standard
+/// entry with Shift, Control, Option or Command counts.
+// shortcut: the digit row is taken to type digits, where Orca asks the keyboard layout; read
+// the layout once a layout without digits there needs it.
+pub fn mission_control(json: &serde_json::Value) -> Vec<(Modifiers, Key)> {
+    // The digit row's key codes for 1 to 9: places on the keyboard, not characters.
+    const ROW: [u64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
+    let (shift, ctrl, alt, cmd) = (0x2_0000, 0x4_0000, 0x8_0000, 0x10_0000);
+    let small = |value: &serde_json::Value| value.as_u64().filter(|n| *n <= 0xffff_ffff);
+    (118..=126)
+        .filter_map(|id: u32| {
+            let entry = &json["AppleSymbolicHotKeys"][id.to_string().as_str()];
+            let value = &entry["value"];
+            let [character, code, mask] = value["parameters"].as_array()?.as_slice() else {
+                return None;
+            };
+            let [_, code, mask] = [small(character)?, small(code)?, small(mask)?];
+            let standard = entry["enabled"] == true && value["type"] == "standard";
+            if !standard || mask & !(shift | ctrl | alt | cmd) != 0 {
+                return None;
+            }
+            let digit = ROW.iter().position(|c| *c == code)? + 1;
+            let modifiers = Modifiers {
+                alt: mask & alt != 0,
+                ctrl: mask & ctrl != 0,
+                shift: mask & shift != 0,
+                mac_cmd: false,
+                command: mask & cmd != 0,
+            };
+            Some((modifiers, Key::from_name(&digit.to_string())?))
+        })
+        .collect()
+}
+
+/// Reads [`mission_control`] from the system's live preferences, to run off the UI thread.
+/// Nothing elsewhere than macOS, and never in a test.
+pub fn read_mission_control() -> std::io::Result<Vec<(Modifiers, Key)>> {
+    if cfg!(test) || !cfg!(target_os = "macos") {
+        return Ok(vec![]);
+    }
+    // Exported live, as Orca reads it: the file on disk may be behind.
+    let out = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "/usr/bin/defaults export com.apple.symbolichotkeys - \
+             | /usr/bin/plutil -convert json -o - -",
+        ])
+        .output()?;
+    Ok(mission_control(&serde_json::from_slice(&out.stdout)?))
+}
+
 /// The binding of each command on this platform, with the user's keys in place of the usual
-/// ones. A pattern also matches when more modifiers are held, so the ones that ask for the
-/// most come first.
-fn bindings(chords: &Chords) -> Vec<(Command, Modifiers, Key)> {
+/// ones; no key is a double-tap of the modifier. A pattern also matches when more modifiers
+/// are held, so the ones that ask for the most come first.
+fn bindings(chords: &Chords) -> Vec<(Command, Modifiers, Option<Key>)> {
     let mut bindings = vec![];
+    let usual = defaults().into_iter().map(|(c, m, k)| (c, Some((m, k))));
     // A name this build does not know, or a key it cannot read, changes nothing.
-    for (command, modifiers, key) in defaults() {
+    for (command, usual) in usual.chain(UNBOUND.map(|c| (c, None))) {
+        let usual = usual.map(|(modifiers, key)| (command, modifiers, Some(key)));
         let Some(bound) = chords.get(&name(command)) else {
-            bindings.push((command, modifiers, key));
+            bindings.extend(usual);
             continue;
         };
         let chosen: Vec<_> = bound.chords().iter().filter_map(Chord::keys).collect();
         if chosen.is_empty() && matches!(bound, Bound::One(_)) {
-            bindings.push((command, modifiers, key));
+            bindings.extend(usual);
         }
         bindings.extend(chosen.into_iter().map(|(m, k)| (command, m, k)));
     }
@@ -477,46 +589,168 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
     bindings
 }
 
-/// The command whose keys were pressed this frame. The key press is consumed, so the widget
-/// in focus, a terminal included, does not see it.
+/// The command whose keys were pressed this frame, or whose modifier was `tapped` twice. The
+/// key press is consumed, so the widget in focus, a terminal included, does not see it.
 /// With Orca's Terminal first and a terminal in focus, only the commands that still run
 /// there are taken; the terminal gets the other keys.
-pub fn pressed(ctx: &egui::Context, chords: &Chords, terminal_first: bool) -> Option<Command> {
+pub fn pressed(
+    ctx: &egui::Context,
+    chords: &Chords,
+    terminal_first: bool,
+    tapped: Option<Modifiers>,
+) -> Option<Command> {
+    // Orca's Switch input source runs nothing: its keys are the system's.
+    let mut bindings = bindings(chords)
+        .into_iter()
+        .filter(|(command, ..)| *command != Command::SwitchInputSource);
+    // A modifier alone types nothing, so a double-tap runs whatever has the keyboard.
+    if let Some(tapped) = tapped {
+        return bindings
+            .find(|(_, modifiers, key)| key.is_none() && held(*modifiers) == held(tapped))
+            .map(|(command, ..)| command);
+    }
     ctx.input_mut(|input| {
-        bindings(chords)
-            .into_iter()
+        bindings
             .filter(|(command, ..)| !terminal_first || command.in_terminal())
             .find_map(|(command, modifiers, key)| {
                 input
-                    .consume_shortcut(&KeyboardShortcut::new(modifiers, key))
+                    .consume_shortcut(&KeyboardShortcut::new(modifiers, key?))
                     .then_some(command)
             })
     })
+}
+
+/// Orca's Switch input source (native) while a terminal has the keyboard: its key presses,
+/// repeats and releases, and the text they type, reach nothing in Ruca. Ruca cannot hand a
+/// key back to macOS; it has had it first, so this leaves only what macOS did with it.
+pub fn leave_to_system(ctx: &egui::Context, chords: &Chords) {
+    let ours: Vec<_> = bindings(chords)
+        .into_iter()
+        .filter(|(command, _, key)| *command == Command::SwitchInputSource && key.is_some())
+        .collect();
+    if ours.is_empty() {
+        return;
+    }
+    ctx.input_mut(|input| {
+        // The text a key types comes right after its press.
+        let mut typed_by_ours = false;
+        input.events.retain(|event| {
+            let drop = match event {
+                Event::Key { key, modifiers, .. } => ours
+                    .iter()
+                    .any(|(_, m, k)| *k == Some(*key) && held(*m) == held(*modifiers)),
+                Event::Text(_) => typed_by_ours,
+                _ => false,
+            };
+            typed_by_ours = drop && matches!(event, Event::Key { pressed: true, .. });
+            !drop
+        });
+    });
+}
+
+/// Orca's double-tap of a modifier: pressed alone, let go, and pressed alone again within
+/// 300 ms of letting go. egui has no key event for a modifier, so this follows the modifiers
+/// held from one frame to the next.
+#[derive(Default)]
+pub struct Taps {
+    held: [bool; 4],
+    /// The modifier pressed alone, and when it was let go.
+    alone: Option<([bool; 4], Option<f64>)>,
+    /// The modifier double-tapped this frame.
+    pub tapped: Option<Modifiers>,
+}
+
+impl Taps {
+    /// Follows this frame's input. Another key, text, a second modifier or the window losing
+    /// focus starts over, so typing with a modifier held never makes a double-tap; nothing is
+    /// held back meanwhile, so a single press is not slowed.
+    pub fn step(&mut self, input: &egui::InputState) {
+        let now = held(input.modifiers);
+        let before = std::mem::replace(&mut self.held, now);
+        self.tapped = None;
+        let typed = input.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Key { .. }
+                    | Event::Text(_)
+                    | Event::Ime(_)
+                    | Event::Copy
+                    | Event::Cut
+                    | Event::Paste(_)
+            )
+        });
+        if typed || !input.focused {
+            self.alone = None;
+            return;
+        }
+        if now == before {
+            return;
+        }
+        let alone = before == [false; 4] && now.iter().filter(|on| **on).count() == 1;
+        self.alone = match self.alone {
+            Some((one, None)) if before == one && now == [false; 4] => {
+                Some((one, Some(input.time)))
+            }
+            Some((one, Some(up))) if alone && now == one && input.time - up <= 0.3 => {
+                let [alt, shift, ctrl, command] = one;
+                self.tapped = Some(Modifiers {
+                    alt,
+                    ctrl,
+                    shift,
+                    mac_cmd: false,
+                    command,
+                });
+                None
+            }
+            _ => alone.then_some((now, None)),
+        };
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A frame's input: `modifiers` held, and `key` pressed with them when there is one.
+    fn frame(modifiers: Modifiers, key: Option<Key>) -> egui::RawInput {
+        let press = key.map(|key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+        egui::RawInput {
+            modifiers,
+            events: press.into_iter().collect(),
+            ..Default::default()
+        }
+    }
+
+    /// The command run by one frame of keys, or by a double-tap of `tapped`.
+    fn press(
+        chords: &Chords,
+        input: egui::RawInput,
+        terminal_first: bool,
+        tapped: Option<Modifiers>,
+    ) -> Option<Command> {
+        let mut found = None;
+        let _ = egui::Context::default().run(input, |ctx| {
+            found = pressed(ctx, chords, terminal_first, tapped)
+        });
+        found
+    }
+
     /// Each binding pressed in turn: none may land on another's command.
     fn each_reaches_its_own(chords: &Chords) {
         for (command, modifiers, key) in bindings(chords) {
-            let ctx = egui::Context::default();
-            let input = egui::RawInput {
-                modifiers,
-                events: vec![egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                }],
-                ..Default::default()
-            };
-            let mut found = None;
-            let _ = ctx.run(input, |ctx| found = pressed(ctx, chords, false));
+            // Its keys are the system's: nothing runs on them.
+            if command == Command::SwitchInputSource {
+                continue;
+            }
+            let tapped = key.is_none().then_some(modifiers);
             assert_eq!(
-                found,
+                press(chords, frame(modifiers, key), false, tapped),
                 Some(command),
                 "a broader binding shadows {command:?}"
             );
@@ -531,42 +765,35 @@ mod tests {
     #[test]
     fn chosen_keys_replace_a_command_s_own_and_are_not_given_twice() {
         let (command, shift, alt) = (Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT);
+        let right = Command::ToggleRightSidebar;
         // Typing is not a command.
-        assert!(Chord::of(Modifiers::NONE, Key::A).is_err());
-        assert!(Chord::of(shift, Key::A).is_err());
-        assert!(Chord::of(Modifiers::NONE, Key::F5).is_ok());
+        assert!(Chord::of(right, Modifiers::NONE, Key::A).is_err());
+        assert!(Chord::of(right, shift, Key::A).is_err());
+        assert!(Chord::of(right, Modifiers::NONE, Key::F5).is_ok());
 
         // The right sidebar moves to the left sidebar's key with Alt added: a narrower
         // binding than the one it now shares a key with, and still its own.
-        let chord = Chord::of(command | alt, Key::B).unwrap();
-        let chords = Chords::from([(name(Command::ToggleRightSidebar), chord.into())]);
+        let chord = Chord::of(right, command | alt, Key::B).unwrap();
+        let chords = Chords::from([(name(right), chord.into())]);
         each_reaches_its_own(&chords);
         let keys = |wanted| {
             let found = listed(&chords).into_iter().find(|(c, _)| *c == wanted);
-            found.map(|(_, keys)| (keys[0].modifiers, keys[0].logical_key))
+            found.and_then(|(_, keys)| keys[0].keys())
         };
-        assert_eq!(
-            keys(Command::ToggleRightSidebar),
-            Some((command | alt, Key::B))
-        );
+        assert_eq!(keys(right), Some((command | alt, Some(Key::B))));
 
         let other = Command::Find;
-        assert_eq!(
-            taken(&chords, command | alt, Key::B, other),
-            Some(Command::ToggleRightSidebar)
-        );
+        let b = Some(Key::B);
+        assert_eq!(taken(&chords, command | alt, b, other), Some(right));
         // Its own keys are not taken from it, and the keys it left are free.
+        assert_eq!(taken(&chords, command | alt, b, right), None);
+        assert_eq!(taken(&chords, command, Some(Key::L), other), None);
         assert_eq!(
-            taken(&chords, command | alt, Key::B, Command::ToggleRightSidebar),
-            None
-        );
-        assert_eq!(taken(&chords, command, Key::L, other), None);
-        assert_eq!(
-            taken(&chords, command, Key::B, other),
+            taken(&chords, command, b, other),
             Some(Command::ToggleSidebar)
         );
         // One more modifier makes other keys.
-        assert_eq!(taken(&chords, command | alt | shift, Key::B, other), None);
+        assert_eq!(taken(&chords, command | alt | shift, b, other), None);
 
         // What cannot be read leaves the usual keys.
         let odd = Chord {
@@ -583,9 +810,10 @@ mod tests {
     #[test]
     fn a_command_has_several_keys_none_or_yields_to_a_terminal() {
         let (command, alt) = (Modifiers::COMMAND, Modifiers::ALT);
+        let sidebar = Command::ToggleSidebar;
         let two = Bound::Many(vec![
-            Chord::of(command, Key::B).unwrap(),
-            Chord::of(command | alt, Key::Y).unwrap(),
+            Chord::of(sidebar, command, Key::B).unwrap(),
+            Chord::of(sidebar, command | alt, Key::Y).unwrap(),
         ]);
         let chords = Chords::from([
             (name(Command::ToggleSidebar), two),
@@ -610,23 +838,12 @@ mod tests {
         assert!(none.chords().is_empty());
         // Terminal first: pane navigation still runs, the rest goes to the terminal.
         let press = |modifiers, key, terminal_first| {
-            let ctx = egui::Context::default();
-            let input = egui::RawInput {
-                modifiers,
-                events: vec![egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                }],
-                ..Default::default()
-            };
-            let mut found = None;
-            let _ = ctx.run(input, |ctx| {
-                found = pressed(ctx, &Chords::new(), terminal_first)
-            });
-            found
+            press(
+                &Chords::new(),
+                frame(modifiers, Some(key)),
+                terminal_first,
+                None,
+            )
         };
         assert_eq!(press(command, Key::B, false), Some(Command::ToggleSidebar));
         assert_eq!(press(command, Key::B, true), None);
@@ -634,5 +851,246 @@ mod tests {
             press(command, Key::CloseBracket, true),
             Some(Command::NextPane)
         );
+    }
+
+    #[test]
+    fn the_commands_orca_leaves_unbound_are_listed_with_no_keys_and_run_on_given_ones() {
+        let unbound: Vec<_> = listed(&Chords::new())
+            .into_iter()
+            .filter(|(_, keys)| keys.is_empty())
+            .map(|(command, _)| command)
+            .collect();
+        assert_eq!(unbound, UNBOUND);
+        let titles = UNBOUND.map(Command::title);
+        assert_eq!(
+            titles,
+            [
+                "Toggle workspace board",
+                "Open tasks",
+                "Send review notes to agent",
+                "Switch input source / language (native)",
+            ]
+        );
+        assert_eq!(Command::SwitchInputSource.group(), "Terminal Panes");
+        assert_eq!(Command::OpenTasks.group(), "Global");
+
+        // Given keys, each runs; the board's still run with a terminal first, as Orca's do.
+        let keys = |command| {
+            let chord = Chord::of(command, Modifiers::COMMAND | Modifiers::ALT, Key::Y);
+            (name(command), Bound::Many(vec![chord.unwrap()]))
+        };
+        for command in [Command::ToggleBoard, Command::OpenTasks] {
+            let chords = Chords::from([keys(command)]);
+            each_reaches_its_own(&chords);
+            let input = frame(Modifiers::COMMAND | Modifiers::ALT, Some(Key::Y));
+            let ran = press(&chords, input, true, None);
+            assert_eq!(ran.is_some(), command == Command::ToggleBoard);
+        }
+        let chords = Chords::from([keys(Command::SendReviewNotes)]);
+        each_reaches_its_own(&chords);
+
+        // Earlier builds' settings read as they were, a single chord and a list alike.
+        let saved = r#"{
+            "ToggleSidebar": {"alt": false, "ctrl": false, "shift": false, "command": true, "key": "Y"},
+            "Find": [{"alt": true, "ctrl": false, "shift": false, "command": true, "key": "G"}]
+        }"#;
+        let old: Chords = serde_json::from_str(saved).unwrap();
+        let sidebar = current(&old, Command::ToggleSidebar);
+        let y = Chord::of(Command::ToggleSidebar, Modifiers::COMMAND, Key::Y);
+        assert_eq!(sidebar, [y.unwrap()]);
+        let find = current(&old, Command::Find);
+        assert_eq!(
+            find[0].keys(),
+            Some((Modifiers::COMMAND | Modifiers::ALT, Some(Key::G)))
+        );
+        each_reaches_its_own(&old);
+    }
+
+    #[test]
+    fn only_switch_input_source_takes_shift_alone_and_its_keys_are_left_to_the_system() {
+        let switch = Command::SwitchInputSource;
+        let (shift, ctrl) = (Modifiers::SHIFT, Modifiers::CTRL);
+        assert!(Chord::of(switch, shift, Key::Space).is_ok());
+        assert!(Chord::of(switch, ctrl, Key::Space).is_ok());
+        // Shift is still needed, and every other command still refuses it alone.
+        assert!(Chord::of(switch, Modifiers::NONE, Key::Space).is_err());
+        assert!(Chord::of(Command::OpenTasks, shift, Key::Space).is_err());
+        assert!(Chord::of(Command::Find, shift, Key::Space).is_err());
+
+        let chord = Chord::of(switch, shift, Key::Space).unwrap();
+        let chords = Chords::from([(name(switch), Bound::Many(vec![chord]))]);
+        assert_eq!(
+            taken(&chords, shift, Some(Key::Space), Command::Find),
+            Some(switch)
+        );
+        let key = |key, pressed, repeat| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers: shift,
+        };
+        let events = vec![
+            key(Key::Space, true, false),
+            Event::Text(" ".into()),
+            key(Key::Space, true, true),
+            Event::Text(" ".into()),
+            key(Key::Space, false, false),
+            key(Key::A, true, false),
+            Event::Text("A".into()),
+        ];
+        let input = |events| egui::RawInput {
+            modifiers: shift,
+            events,
+            ..Default::default()
+        };
+        // Ruca runs nothing on them, and nothing after sees the press, its repeat or its space.
+        let mut left = vec![];
+        let _ = egui::Context::default().run(input(events.clone()), |ctx| {
+            assert_eq!(pressed(ctx, &chords, false, None), None);
+            leave_to_system(ctx, &chords);
+            left = ctx.input(|i| i.events.clone());
+        });
+        assert_eq!(left, events[5..]);
+        // Unbound, Shift+Space types its space.
+        let _ = egui::Context::default().run(input(events.clone()), |ctx| {
+            leave_to_system(ctx, &Chords::new());
+            left = ctx.input(|i| i.events.clone());
+        });
+        assert_eq!(left, events);
+    }
+
+    #[test]
+    fn a_double_tap_is_recorded_shown_and_run_and_holding_or_typing_never_makes_one() {
+        let (none, shift, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::CTRL);
+        // Each frame's time, modifiers held and key pressed: what the detector made of it.
+        let taps = |frames: &[(f64, Modifiers, Option<Key>)]| -> Vec<Option<Modifiers>> {
+            let ctx = egui::Context::default();
+            let mut taps = Taps::default();
+            frames
+                .iter()
+                .map(|&(time, modifiers, key)| {
+                    let input = egui::RawInput {
+                        time: Some(time),
+                        ..frame(modifiers, key)
+                    };
+                    let _ = ctx.run(input, |ctx| ctx.input(|i| taps.step(i)));
+                    taps.tapped
+                })
+                .collect()
+        };
+        // Down, up and down again within 300 ms of letting go: at once, on the second press.
+        let twice = [(0.0, shift, None), (0.1, none, None), (0.3, shift, None)];
+        assert_eq!(taps(&twice), [None, None, Some(shift)]);
+        let twice = [(0.0, ctrl, None), (0.1, none, None), (0.2, ctrl, None)];
+        assert_eq!(taps(&twice), [None, None, Some(ctrl)]);
+        // Too slow, held however long, or typed with: never.
+        let slow = [(0.0, shift, None), (0.1, none, None), (0.5, shift, None)];
+        assert_eq!(taps(&slow), [None; 3]);
+        let held = [(0.0, shift, None), (0.2, shift, None), (5.0, shift, None)];
+        assert_eq!(taps(&[&held[..], &[(5.1, none, None)]].concat()), [None; 4]);
+        let typing = [
+            (0.0, shift, None),
+            (0.05, shift, Some(Key::A)),
+            (0.1, none, None),
+            (0.2, shift, None),
+            (0.25, shift, Some(Key::B)),
+            (0.3, none, None),
+        ];
+        assert_eq!(taps(&typing), [None; 6]);
+        // With another modifier it is a chord; two different modifiers are no double-tap.
+        let chord = [
+            (0.0, shift, None),
+            (0.05, shift | ctrl, None),
+            (0.08, shift, None),
+        ];
+        let chord = [&chord[..], &[(0.1, none, None), (0.2, shift, None)]].concat();
+        assert_eq!(taps(&chord), [None; 5]);
+        let mixed = [(0.0, shift, None), (0.1, none, None), (0.2, ctrl, None)];
+        assert_eq!(taps(&mixed), [None; 3]);
+
+        // Recorded as the modifier with no key, kept as such, and shown as Orca writes it.
+        let tap = Chord::of_binding(shift, None);
+        assert!(tap.double_tap && tap.key.is_empty() && tap.shift);
+        let saved: Chord = serde_json::from_str(&serde_json::to_string(&tap).unwrap()).unwrap();
+        assert_eq!(saved, tap);
+        let _ = egui::Context::default().run(egui::RawInput::default(), |ctx| {
+            let once = ctx.format_modifiers(shift);
+            assert_eq!(said(ctx, &tap), format!("{once} {once}"));
+        });
+        // One of two modifiers, as only a hand could write it, is not read.
+        let two = Chord {
+            ctrl: true,
+            ..tap.clone()
+        };
+        assert_eq!(two.keys(), None);
+
+        // Bound, it runs its command whatever has the keyboard, and only on its modifier.
+        let tasks = Command::OpenTasks;
+        let chords = Chords::from([(name(tasks), Bound::Many(vec![tap.clone()]))]);
+        each_reaches_its_own(&chords);
+        assert_eq!(current(&chords, tasks), [tap]);
+        assert_eq!(
+            press(&chords, frame(none, None), true, Some(shift)),
+            Some(tasks)
+        );
+        assert_eq!(press(&chords, frame(none, None), false, Some(ctrl)), None);
+        assert_eq!(
+            press(&chords, frame(shift, Some(Key::A)), false, None),
+            None
+        );
+        assert_eq!(taken(&chords, shift, None, Command::Find), Some(tasks));
+        assert_eq!(taken(&chords, ctrl, None, Command::Find), None);
+        // A single press is not held back for it: Command+B still runs at once with a
+        // Command double-tap bound.
+        let command = Modifiers::COMMAND;
+        let tap = Chord::of_binding(command, None);
+        let chords = Chords::from([(name(tasks), Bound::Many(vec![tap]))]);
+        let sidebar = press(&chords, frame(command, Some(Key::B)), false, None);
+        assert_eq!(sidebar, Some(Command::ToggleSidebar));
+    }
+
+    #[test]
+    fn mission_control_s_desktop_keys_are_read_from_the_symbolic_hotkeys() {
+        let entry = |enabled, parameters: [u64; 3], kind| serde_json::json!({"enabled": enabled, "value": {"parameters": parameters, "type": kind}});
+        // As `plutil -convert json` writes `com.apple.symbolichotkeys`.
+        let json = serde_json::json!({"AppleSymbolicHotKeys": {
+            // Switch to Desktop 1 on Control+1, as macOS sets it.
+            "118": entry(true, [65535, 18, 0x4_0000], "standard"),
+            // Turned off.
+            "119": entry(false, [65535, 19, 0x4_0000], "standard"),
+            // Moved to Option+Command+3.
+            "120": entry(true, [65535, 20, 0x18_0000], "standard"),
+            // With Fn, which Orca does not read.
+            "121": entry(true, [65535, 21, 0x84_0000], "standard"),
+            // A key off the digit row.
+            "122": entry(true, [97, 0, 0x4_0000], "standard"),
+            // Not a standard entry.
+            "123": entry(true, [65535, 23, 0x4_0000], "modifier"),
+            // Desktop 9, the row's last key, which is not the code after 8's.
+            "126": entry(true, [65535, 25, 0x4_0000], "standard"),
+            // Select the previous input source: not a desktop.
+            "60": entry(true, [32, 49, 0x4_0000], "standard"),
+        }});
+        let ctrl = Modifiers::CTRL;
+        let system = mission_control(&json);
+        let three = (Modifiers::ALT | Modifiers::COMMAND, Key::Num3);
+        assert_eq!(system, [(ctrl, Key::Num1), three, (ctrl, Key::Num9)]);
+        assert!(mission_control(&serde_json::json!({})).is_empty());
+        assert!(mission_control(&serde_json::json!([118])).is_empty());
+
+        // Go to tab by number is Control with a digit on macOS: its row is the one blocked.
+        let usual = Chords::new();
+        if cfg!(target_os = "macos") {
+            assert!(blocked(&usual, Command::SelectTab(1), &system));
+            assert!(!blocked(&usual, Command::SelectWorkspace(1), &system));
+        }
+        assert!(!blocked(&usual, Command::ToggleSidebar, &system));
+        // Keys moved onto a desktop's are blocked too.
+        let tasks = Command::OpenTasks;
+        let nine = Chord::of(tasks, ctrl, Key::Num9).unwrap();
+        let chords = Chords::from([(name(tasks), Bound::Many(vec![nine]))]);
+        assert!(blocked(&chords, tasks, &system));
+        assert!(!blocked(&chords, tasks, &[]));
     }
 }

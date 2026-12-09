@@ -718,6 +718,12 @@ struct Desktop {
     /// Orca's shortcut search and status filter on the shortcuts page.
     shortcut_search: String,
     shortcut_filter: &'static str,
+    /// Orca's double-tap of a modifier, followed from frame to frame.
+    taps: shortcuts::Taps,
+    /// Orca's Mission Control check: the keys macOS keeps for itself, read since the
+    /// shortcuts page opened, and the read under way.
+    mission_control: Option<Vec<(egui::Modifiers, egui::Key)>>,
+    mission_control_read: Option<job::Job<Vec<(egui::Modifiers, egui::Key)>>>,
     /// The settings page's diagnostics: when they were read, for which workspace.
     diagnostics: Option<(std::time::Instant, Option<PathBuf>, Vec<settings::Check>)>,
     /// The workspaces in the order they were opened, and the one that is open among them.
@@ -991,6 +997,9 @@ impl Desktop {
             rebinding: None,
             shortcut_search: String::new(),
             shortcut_filter: "all",
+            taps: Default::default(),
+            mission_control: None,
+            mission_control_read: None,
             diagnostics: None,
             visited: vec![],
             visited_at: 0,
@@ -2930,6 +2939,8 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        // Before anything takes a key from this frame: a key in it ends a double-tap.
+        ctx.input(|i| self.taps.step(i));
         self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_sessions(ctx);
@@ -6260,6 +6271,209 @@ mod tests {
         harness.run_steps(2);
         assert!(command(&harness));
         assert!(harness.query_by_label("Pane Actions").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_shortcuts_page_lists_orca_s_unbound_commands_and_mission_control_s_keys()
+    -> io::Result<()> {
+        use egui::{Key, Modifiers};
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let app = harness.state_mut();
+        app.page = Page::Settings;
+        app.settings_pane = settings::Pane::Shortcuts;
+        harness.run_steps(3);
+        // Listed with no keys, only a way to add some; a new profile has no board to toggle.
+        for title in [
+            "Open tasks",
+            "Send review notes to agent",
+            "Switch input source / language (native)",
+        ] {
+            harness.get_by_label(title);
+            harness.get_by_label(&format!("Add shortcut for {title}"));
+        }
+        assert!(harness.query_by_label("Toggle workspace board").is_none());
+        harness.state_mut().settings.workspace_board = true;
+        harness.run_steps(2);
+        harness.get_by_label("Toggle workspace board");
+
+        // Mission Control's keys are read off the UI thread once the page is open; a test
+        // reads none of the machine's.
+        for _ in 0..100 {
+            if harness.state().mission_control.is_some() {
+                break;
+            }
+            harness.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(harness.state().mission_control, Some(vec![]));
+        assert!(harness.query_by_label(shortcuts::MISSION_CONTROL).is_none());
+        // Control+1 is Go to tab by number's on macOS and Select Workspace 1–9's elsewhere:
+        // with Mission Control on it, that row says so, and the Conflicts filter shows it.
+        harness.state_mut().mission_control = Some(vec![(Modifiers::CTRL, Key::Num1)]);
+        harness.run_steps(2);
+        let warnings = harness.query_all_by_label(shortcuts::MISSION_CONTROL);
+        assert_eq!(warnings.count(), 1);
+        harness.get_by_label("Conflicts").click();
+        harness.run_steps(2);
+        harness.get_by_label(if cfg!(target_os = "macos") {
+            "Go to tab by number"
+        } else {
+            "Select Workspace 1–9"
+        });
+        assert!(harness.query_by_label("Open tasks").is_none());
+        // Leaving the page forgets them: they are read again when it opens next.
+        harness.state_mut().page = Page::Workbench;
+        harness.run_steps(2);
+        assert_eq!(harness.state().mission_control, None);
+        Ok(())
+    }
+
+    #[test]
+    fn keys_and_double_taps_given_to_orca_s_unbound_commands_do_their_action() -> io::Result<()> {
+        use egui::{Key, Modifiers};
+        use shortcuts::{Bound, Chord, Command};
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        std::fs::write(repo.join("file"), "one\n")?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        std::fs::write(repo.join("file"), "two\n")?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+        let (shift, keys) = (Modifiers::SHIFT, Modifiers::COMMAND | Modifiers::ALT);
+        // The list is long: a row is brought into view before it is clicked.
+        let click = |harness: &mut egui_kittest::Harness<'_, Desktop>, label: &str| {
+            harness.get_by_label(label).scroll_to_me();
+            harness.run_steps(3);
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+            harness.input_mut().events.push(egui::Event::PointerGone);
+            harness.run_steps(1);
+        };
+        // A modifier alone, a frame each: down, up, down and up again.
+        let tap = |harness: &mut egui_kittest::Harness<'_, Desktop>, modifiers| {
+            for held in [modifiers, Modifiers::NONE, modifiers, Modifiers::NONE] {
+                harness.input_mut().modifiers = held;
+                harness.step();
+            }
+            harness.run_steps(2);
+        };
+
+        // The recorder takes a double-tap of Shift for Open tasks and shows it as Orca does.
+        let app = harness.state_mut();
+        app.page = Page::Settings;
+        app.settings_pane = settings::Pane::Shortcuts;
+        harness.run_steps(3);
+        click(&mut harness, "Add shortcut for Open tasks");
+        harness.get_by_label_contains("or double-tap a modifier");
+        tap(&mut harness, shift);
+        let once = harness.ctx.format_modifiers(shift);
+        let shown = harness
+            .get_by_label(&format!("{once} {once}"))
+            .rect()
+            .center();
+        let saved = &harness.state().settings.shortcuts["OpenTasks"];
+        assert!(saved.chords()[0].double_tap);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(shown));
+        harness.run_steps(4);
+        harness.get_by_label(&format!("Double-tap {once}"));
+        harness.input_mut().events.push(egui::Event::PointerGone);
+        harness.run_steps(1);
+        // Shift with a key: Switch input source takes it, Open tasks does not.
+        click(
+            &mut harness,
+            "Add shortcut for Switch input source / language (native)",
+        );
+        harness.key_press_modifiers(shift, Key::Space);
+        harness.run_steps(2);
+        let space = egui::KeyboardShortcut::new(shift, Key::Space);
+        harness.get_by_label(&harness.ctx.format_shortcut(&space));
+        assert_eq!(harness.state().error, None);
+        click(&mut harness, "Add another shortcut for Open tasks");
+        harness.key_press_modifiers(shift, Key::Space);
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state_mut().error.take().as_deref(),
+            Some("Hold Ctrl, Alt or Command with the key, or use a function key.")
+        );
+
+        // Out of settings, typing with Shift opens nothing; the double-tap opens Tasks. The
+        // queued Shift+A takes its frames first, then Shift is pressed alone soon after.
+        harness.state_mut().page = Page::Workbench;
+        harness.run_steps(2);
+        harness.key_press_modifiers(shift, Key::A);
+        harness.step();
+        for held in [shift, Modifiers::NONE] {
+            harness.input_mut().modifiers = held;
+            harness.step();
+        }
+        assert_eq!(harness.state().page, Page::Workbench);
+        tap(&mut harness, shift);
+        assert_eq!(harness.state().page, Page::Tasks);
+
+        // The board's keys do nothing in a profile without the board, and in one with it
+        // go back to the workspaces with the board open.
+        let bind = |harness: &mut egui_kittest::Harness<'_, Desktop>, command, key| {
+            let chord = Chord::of(command, keys, key).unwrap();
+            let chords = &mut harness.state_mut().settings.shortcuts;
+            chords.insert(shortcuts::name(command), Bound::Many(vec![chord]));
+        };
+        bind(&mut harness, Command::ToggleBoard, Key::Y);
+        harness.key_press_modifiers(keys, Key::Y);
+        harness.run_steps(2);
+        assert_eq!(harness.state().page, Page::Tasks);
+        assert!(!harness.state().board_open);
+        harness.state_mut().settings.workspace_board = true;
+        harness.key_press_modifiers(keys, Key::Y);
+        harness.run_steps(2);
+        assert_eq!(harness.state().page, Page::Workbench);
+        assert!(harness.state().board_open);
+        harness.state_mut().board_open = false;
+
+        // Send review notes to agent: nothing while every note was sent; with one not sent,
+        // the changes tab with the notes and where to send them. Nothing is sent here.
+        bind(&mut harness, Command::SendReviewNotes, Key::U);
+        let workspace = harness.state().workspace.clone().unwrap();
+        let note = |sent| diff::Note {
+            path: "file".into(),
+            line: 1,
+            text: "Name the unit".into(),
+            sent,
+        };
+        let notes = &mut harness.state_mut().review.notes;
+        notes.insert(workspace.clone(), vec![note(true)]);
+        harness.key_press_modifiers(keys, Key::U);
+        harness.run_steps(2);
+        assert!(!matches!(harness.state().front_tab(), Some(Tab::Changes)));
+        let notes = &mut harness.state_mut().review.notes;
+        notes.insert(workspace, vec![note(true), note(false)]);
+        harness.key_press_modifiers(keys, Key::U);
+        harness.run_steps(2);
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
+        harness.get_by_label("Remove note 2");
+        harness.get_by_label("Send to new agent");
+        harness.get_by_label("Send to Chat");
+        // Above the changes they are about, read before the folder goes.
+        for _ in 0..200 {
+            if harness.query_by_label_contains("+two").is_some() {
+                break;
+            }
+            harness.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        harness.get_by_label_contains("+two");
         Ok(())
     }
 
