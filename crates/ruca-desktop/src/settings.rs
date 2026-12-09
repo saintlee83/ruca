@@ -165,6 +165,7 @@ impl Pane {
             ],
             Self::Git => &[
                 "Branch prefix",
+                "Keep local main up to date",
                 "Source Control agent",
                 "Action recipes",
                 "Default compare base",
@@ -1175,6 +1176,20 @@ impl Desktop {
                     }
                 };
                 ui.label(RichText::new(note).size(12.5).weak());
+                // Orca's Keep local main up to date, without its fetch of the remote first.
+                ui.add_space(8.0);
+                controls::switch_row(
+                    ui,
+                    &mut self.settings.refresh_local_base,
+                    "Keep local main up to date",
+                );
+                ui.label(
+                    RichText::new(
+                        "When you create a workspace, Ruca safely fast-forwards your matching local branch, such as main or master, to the remote base as last fetched. This keeps commands like git diff main...HEAD from comparing against stale history. Ruca skips the update if that branch is checked out or has local-only commits.",
+                    )
+                    .size(12.5)
+                    .weak(),
+                );
                 // Orca's Source Control AI: the agent that writes commit messages.
                 ui.add_space(8.0);
                 let able: Vec<&'static str> = self

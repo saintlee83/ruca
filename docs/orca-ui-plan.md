@@ -660,9 +660,9 @@ E′ 탭과 분할 창 재디자인 (Orca #57460)
 - [S] Card styles named Minimal and PR focused, with the card onboarding polish — `sidebar.rs, settings.rs` — (28단계의 Card style 옵션이 먼저 필요)
 
 새 기능
-- [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs`
-- [M] Explorer: one search field for file names and text — `explorer.rs, search.rs`
-- [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs`
+- ◐ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs` — (헤더 버튼, 메뉴 항목 제거; 보기 모드는 저장 안 함)
+- ◐ [M] Explorer: one search field for file names and text — `explorer.rs, search.rs` — (한 칸에서 이름 필터, Search text 행·⌘↵로 텍스트 검색, Files/Text 섹션·상태 줄·길이 제한 알림; 이름 행 파일 메뉴·워크스페이스별 초안·300ms 지연 없음)
+- ◐ [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs` — (체크아웃 안 된 base만: 빨리감기·Sync·Undo·Stop checking, 설정은 기본 꺼짐; 생성 전 fetch, 체크아웃된 base의 merge --ff-only, 제안 토스트, Unshallow 없음)
 - [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs`
 - [M] Activity answers bot items inline in a side popover — `activity.rs, bots.rs`
 - [M] Chat: reply to a specific message — `chat.rs, ruca-sessions`

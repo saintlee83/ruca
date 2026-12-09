@@ -24,6 +24,7 @@ mod icons;
 mod issues;
 mod job;
 mod launch;
+mod local_base;
 mod lucide;
 mod markdown;
 use ruca_workspace::file_metadata;
@@ -591,7 +592,8 @@ struct Creation {
     /// What that terminal is called when its command does not say: a setup script runs
     /// under a shell's name.
     title: Option<String>,
-    result: job::Job<Workspace>,
+    /// The worktree, and what Orca's Keep local main up to date found to tell.
+    result: job::Job<(Workspace, Option<ruca_workspace::local_base::Report>)>,
 }
 
 /// The running sessions of `cwd`, oldest first: the tabs a workspace reopens with.
@@ -872,6 +874,8 @@ struct Desktop {
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
     creation: Option<Creation>,
+    /// Orca's card for the local base branch a creation could not update.
+    local_base: local_base::LocalBase,
     /// A repository being cloned or created.
     provision: Option<job::Job<Project>>,
     error: Option<String>,
@@ -1062,6 +1066,7 @@ impl Desktop {
             dispatching: None,
             dispatched_at: None,
             creation: None,
+            local_base: Default::default(),
             provision: None,
             error: None,
         };
@@ -1625,6 +1630,8 @@ impl Desktop {
         } = asked;
         // A board lane's New workspace gives the worktree that lane's status.
         let status = self.create_status.take();
+        // Orca's Keep local main up to date looks at the base of a new branch only.
+        let refresh = self.settings.refresh_local_base && !existing;
         let store = self.store.clone();
         let target = project.clone();
         self.creation = Some(Creation {
@@ -1663,7 +1670,11 @@ impl Desktop {
                     };
                     store.workspace_metadata(&target, &workspace, patch)?;
                 }
-                Ok(workspace)
+                // It never fails the workspace just made.
+                let report = refresh
+                    .then(|| store.refresh_local_base(&target, base.as_deref(), &branch))
+                    .flatten();
+                Ok((workspace, report))
             }),
         });
         self.error = None;
@@ -1679,8 +1690,12 @@ impl Desktop {
             return;
         };
         match result {
-            Ok(workspace) => {
+            Ok((workspace, report)) => {
                 self.last_draft = None;
+                if let Some(report) = report {
+                    self.local_base
+                        .report(ctx, job.project.path.clone(), report);
+                }
                 if self.project.as_ref() != Some(&job.project) {
                     // Made in another project: it opens there, on its first terminal.
                     let (argv, title) = (job.argv.clone(), job.title.clone());
@@ -2821,6 +2836,8 @@ impl Desktop {
         self.follow_disk(ctx);
         self.poll_sessions(ctx);
         self.finish_creation(ctx);
+        self.local_base
+            .poll(ctx, &mut self.settings.refresh_local_base);
         self.finish_provision();
         self.load_appearance();
         if std::mem::take(&mut self.zoom_pending)
@@ -5074,6 +5091,119 @@ mod tests {
             Some(Form::Worktree { setup: Some(SetupChoice { script, run: false, .. }), .. })
                 if script.starts_with("echo other")
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_workspace_offers_sync_for_commits_only_its_local_base_has() -> io::Result<()> {
+        assert!(!state::Settings::default().refresh_local_base);
+        // `main` has two commits its remote, a bare repository beside it, lacks, and lacks
+        // one the remote has; no checkout has it, which Orca's Sync needs.
+        let root = tempfile::tempdir()?;
+        let (repo, other) = (root.path().join("repo"), root.path().join("other"));
+        let remote = root.path().join("remote.git").to_str().unwrap().to_owned();
+        git(
+            root.path(),
+            &["init", "-q", "--bare", "-b", "main", &remote],
+        )?;
+        std::fs::create_dir(&repo)?;
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"])?;
+        git(&repo, &["branch", "develop"])?;
+        git(&repo, &["remote", "add", "origin", &remote])?;
+        git(&repo, &["push", "-q", "origin", "main"])?;
+        git(root.path(), &["clone", "-q", &remote, "other"])?;
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "up"])?;
+        git(&other, &["push", "-q", "origin", "main"])?;
+        git(&repo, &["fetch", "-q", "origin"])?;
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "local a"])?;
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "local b"])?;
+        git(&repo, &["switch", "-q", "develop"])?;
+        let tip = |name: &str| git(&repo, &["rev-parse", name]).map(|id| id.trim().to_owned());
+        let (local, upstream) = (tip("main")?, tip("origin/main")?);
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.settings.refresh_local_base = true;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        harness.run_steps(2);
+
+        // One frame after the click the creation is taken, before its worktree can open a
+        // terminal; its work goes on and is waited for here.
+        harness.state_mut().open_worktree_form();
+        if let Some(Form::Worktree { branch, base, .. }) = &mut harness.state_mut().form {
+            (*branch, *base) = ("topic".into(), "origin/main".into());
+        }
+        harness.run_steps(2);
+        harness.get_by_label("Create").click();
+        harness.step();
+        let creation = harness.state_mut().creation.take().expect("a creation");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let (workspace, report) = loop {
+            if let Some(made) = creation.result.poll() {
+                break made?;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no workspace was made"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(workspace.branch.as_deref(), Some("topic"));
+        let report = report.expect("the commits only local main has");
+        // What the window does with it once the workspace is made. The toasts stand on the
+        // window's bottom edge, so a card that grows moves for a few frames: clicks wait.
+        let ctx = harness.ctx.clone();
+        let project = creation.project.path.clone();
+        harness
+            .state_mut()
+            .local_base
+            .report(&ctx, project.clone(), report.clone());
+        harness.run_steps(4);
+        harness.get_by_label("2 commits only on local main.");
+        // Stop checking waits behind the title's chevron.
+        assert!(harness.query_by_label("Stop checking main").is_none());
+        harness.get_by_label("main not updated").click();
+        harness.run_steps(4);
+        harness.get_by_label("Stop checking main");
+
+        harness.get_by_label("Sync").click();
+        wait_for(&mut harness, "main synced");
+        harness.run_steps(4);
+        harness.get_by_label("New branch main-backup has your 2 commits");
+        assert_eq!(
+            (tip("main")?, tip("main-backup")?),
+            (upstream, local.clone())
+        );
+        // A card that names a new branch keeps its place: a newer report waits.
+        let again = report.clone();
+        harness
+            .state_mut()
+            .local_base
+            .report(&ctx, project.clone(), again);
+        harness.run_steps(4);
+        harness.get_by_label("main synced");
+        harness.get_by_label("Undo").click();
+        wait_for(&mut harness, "main restored");
+        harness.run_steps(4);
+        harness.get_by_label("Your commits stay on main-backup");
+        assert_eq!((tip("main")?, tip("main-backup")?), (local.clone(), local));
+        assert!(harness.query_by_label("Undo").is_none());
+
+        // Stop checking turns the check off and says where it turns back on.
+        harness.state_mut().local_base.report(&ctx, project, report);
+        harness.run_steps(4);
+        harness.get_by_label("main not updated").click();
+        harness.run_steps(4);
+        harness.get_by_label("Stop checking main").click();
+        harness.run_steps(2);
+        assert!(!harness.state().settings.refresh_local_base);
+        harness.get_by_label("Ruca will no longer update local main");
+        harness.get_by_label("Turn it back on in Settings › Keep local main up to date.");
+        assert!(harness.query_by_label("main not updated").is_none());
         Ok(())
     }
 

@@ -133,6 +133,9 @@ pub struct Settings {
     pub compare_upstream: bool,
     /// Orca's Source control group order: Staged changes first rather than Changes.
     pub staged_first: bool,
+    /// Orca's Keep local main up to date, off as in Orca: a workspace made from a remote
+    /// branch such as `origin/main` moves the local branch of that name up to it.
+    pub refresh_local_base: bool,
     /// Orca's right sidebar tabs: the order the user gave them and those hidden, by key.
     pub activity_order: Vec<String>,
     pub activity_hidden: Vec<String>,
@@ -398,6 +401,7 @@ impl Default for Settings {
             source_control_agent: String::new(),
             source_control_model: String::new(),
             staged_first: false,
+            refresh_local_base: false,
             show_git_ignored: true,
             show_dotfiles: true,
             follow_symlinks: false,

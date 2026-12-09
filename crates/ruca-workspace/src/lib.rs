@@ -33,6 +33,7 @@ pub mod groups;
 pub mod history_usage;
 pub mod hook_inspection;
 pub mod lineage;
+pub mod local_base;
 pub mod manifest_tools;
 pub mod plugin;
 #[cfg(feature = "ports")]
