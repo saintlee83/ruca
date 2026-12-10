@@ -2212,6 +2212,14 @@ impl Desktop {
     }
 
     /// Opens an address in Ruca's browser tab, or in the system's browser.
+    /// Orca's Open in Orca Browser for a page among the open workspace's own files.
+    pub(crate) fn open_page(&mut self, file: &Path, ctx: &egui::Context) {
+        let Some(root) = &self.workspace else { return };
+        if let Err(e) = self.browser.open_file(root, file, ctx) {
+            self.error = Some(e.to_string());
+        }
+    }
+
     fn open_url(&mut self, ctx: &egui::Context, url: &str, in_ruca: bool) {
         if in_ruca {
             if let Err(e) = self.browser.open(url, ctx) {
@@ -2525,12 +2533,10 @@ impl Desktop {
                 }
                 Some((_, Action::Open(link, click))) => self.open_link(ui.ctx(), link, click),
                 Some((_, Action::AddToChat(text))) => {
-                    // Quoted, as Orca adds a selection: the agent reads it as context.
-                    let quoted: String = text.lines().map(|line| format!("> {line}\n")).collect();
                     self.chat_panes
                         .entry(path.clone())
                         .or_default()
-                        .add_to_composer(&quoted);
+                        .add_to_composer(&crate::chat::quote(&text));
                     self.benches
                         .entry(path.clone())
                         .or_default()
@@ -2644,6 +2650,19 @@ impl Desktop {
                             .entry(path.clone())
                             .or_default()
                             .reveal(Tab::Chat);
+                    }
+                    Some(crate::review::Ask::Preview(file)) => {
+                        // Orca's preview to the side: the diff stays in view beside what opens.
+                        // It is this tab, which is not the front one once a preview has opened.
+                        if let Some(tabs) = self.benches.get_mut(&path) {
+                            tabs.side = Some(index);
+                        }
+                        if crate::diff::preview_of(&file) == Some(crate::diff::Preview::Page) {
+                            self.open_page(&path.join(&file), ui.ctx());
+                        } else {
+                            self.previews.insert(file.clone());
+                            self.next = Some(Navigation::File(file));
+                        }
                     }
                     None => {}
                 }

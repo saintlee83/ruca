@@ -995,10 +995,7 @@ impl Chats {
                     continue;
                 }
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
-                let found = steps::of(provider, &e);
-                if !found.is_empty() && taken.len() < steps::LIMIT {
-                    steps::merge(&mut taken, found);
-                    taken.truncate(steps::LIMIT);
+                if steps::merge(&mut taken, steps::of(provider, &e)) {
                     store_steps(&taken)?;
                 }
                 // A tool's result goes onto the step of its call.

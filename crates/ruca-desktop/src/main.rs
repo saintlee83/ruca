@@ -4163,6 +4163,103 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_page_or_markdown_file_opens_from_source_control_and_its_diff() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo)?;
+        for file in ["guide.md", "page.html", "gone.md"] {
+            std::fs::write(repo.join(file), "one\n")?;
+        }
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-q", "-m", "init"])?;
+        for file in ["guide.md", "page.html"] {
+            std::fs::write(repo.join(file), "two\n")?;
+        }
+        std::fs::remove_file(repo.join("gone.md"))?;
+        let store = Store::new(root.path().join("state"));
+        store.add(&repo)?;
+        let mut app = Desktop::new(store)?;
+        app.activity = right_sidebar::Activity::SourceControl;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&harness.ctx);
+        wait_for(&mut harness, "Changes, 3 files");
+        let menu = |harness: &mut egui_kittest::Harness<'_, Desktop>, row: &str| {
+            harness.key_press(egui::Key::Escape);
+            harness.get_by_label(row).click_secondary();
+            harness.run_steps(2);
+        };
+        // A page opens in the browser, and a file the working tree no longer has not at all.
+        menu(&mut harness, "page.html");
+        harness.get_by_label("Open in Ruca Browser");
+        assert!(harness.query_by_label("Open Markdown Preview").is_none());
+        // Where the page shows inside the window, it is served from the workspace's own
+        // files; elsewhere the click would start a browser window.
+        #[cfg(target_os = "macos")]
+        {
+            harness.get_by_label("Open in Ruca Browser").click();
+            harness.run_steps(3);
+            let app = harness.state();
+            assert_eq!(app.error, None);
+            assert_eq!(
+                app.browser.address(),
+                Some("ruca-file://workspace/page.html")
+            );
+            assert!(matches!(app.front_tab(), Some(Tab::Browser)));
+        }
+        menu(&mut harness, "gone.md");
+        harness.get_by_label("Copy Relative Path");
+        assert!(harness.query_by_label("Open Markdown Preview").is_none());
+        // Markdown opens rendered.
+        menu(&mut harness, "guide.md");
+        harness.get_by_label("Open Markdown Preview").click();
+        harness.run_steps(3);
+        let guide = |app: &Desktop| matches!(app.front_tab(), Some(Tab::File(f)) if f == Path::new("guide.md"));
+        assert!(harness.state().previews.contains(Path::new("guide.md")));
+        assert!(guide(harness.state()));
+        // The diff offers the same, opened to its side so that it stays in view.
+        let workspace = harness.state().workspace.clone().unwrap();
+        let bench = harness.state_mut().benches.entry(workspace.clone());
+        bench.or_default().reveal(Tab::Changes);
+        wait_for(&mut harness, "Open Markdown Preview to the Side");
+        harness.get_by_label("Open in Ruca Browser to the Side");
+        let offered = harness.get_all_by_label("Open Markdown Preview to the Side");
+        assert_eq!(offered.count(), 1);
+        harness
+            .get_by_label("Open Markdown Preview to the Side")
+            .click();
+        harness.run_steps(3);
+        assert!(guide(harness.state()));
+        let diff_beside = |app: &Desktop| {
+            let tabs = &app.benches[&workspace];
+            matches!(
+                tabs.beside().map(|side| &tabs.list[side]),
+                Some(Tab::Changes)
+            )
+        };
+        assert!(diff_beside(harness.state()));
+        // Asked again from the diff, now the tab beside, the diff still stays in view.
+        harness
+            .get_by_label("Open Markdown Preview to the Side")
+            .click();
+        harness.run_steps(3);
+        assert!(guide(harness.state()) && diff_beside(harness.state()));
+        #[cfg(target_os = "macos")]
+        {
+            harness
+                .get_by_label("Open in Ruca Browser to the Side")
+                .click();
+            harness.run_steps(3);
+            let app = harness.state();
+            assert_eq!(app.error, None);
+            assert!(matches!(app.front_tab(), Some(Tab::Browser)) && diff_beside(app));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_closing_window_saves_what_changed_in_its_last_second() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
@@ -7583,6 +7680,39 @@ mod tests {
         harness.state_mut().next = Some(Navigation::File("notes".into()));
         harness.run_steps(3);
         assert!(harness.query_by_label("Preview").is_none());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_web_page_is_offered_to_the_default_browser() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("page.html");
+        std::fs::write(&file, "<p>hi</p>")?;
+        let mut harness = window(root.path())?;
+        let ctx = harness.ctx.clone();
+        let offered = |harness: &egui_kittest::Harness<'_, Desktop>| {
+            let item = harness.get_by_label("Open Page In Default Browser");
+            !egui_kittest::kittest::NodeT::accesskit_node(&item).is_disabled()
+        };
+
+        harness
+            .state_mut()
+            .browser
+            .open("http://localhost:3000/a", &ctx)?;
+        harness.run_steps(3);
+        harness.get_by_label("Browser menu").click();
+        harness.run_steps(3);
+        assert!(offered(&harness));
+
+        // A local page's address is this window's own: another browser can do nothing with
+        // it. The menu stays open over the change.
+        harness
+            .state_mut()
+            .browser
+            .open_file(root.path(), &file, &ctx)?;
+        harness.run_steps(3);
+        assert!(!offered(&harness));
         Ok(())
     }
 
