@@ -639,14 +639,14 @@ E′ 탭과 분할 창 재디자인 (Orca #57460)
 - ◐ [M] A quiet 24px pane header with status, agent icon and a derived title in every split pane; plain shells named after their folder; a narrow pane drops its sub-label whole — `split.rs, terminal.rs` — (머리·제목 규칙·좁을 때 규칙·탭 이름의 폴더화와 · 2 번호; 세션 제목·프롬프트 제목 없음)
 - ✓ [S] Status bar painted on the app canvas with no top line — `status_bar.rs`
 - ◐ [S] Right sidebar closed into a card that follows the pane cards, the selected activity tab as a pill, a faint light-only edge next to a lone pane — `right_sidebar.rs` — (Orca HEAD처럼 카드 없이 프레임 위, 선택 탭 알약; 밝은 테마 가장자리 없음)
-- ◐ [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs` — (에디터 여백만)
-- [S] Drag-handle design D on tab-group and right panel dividers — `workbench.rs, right_sidebar.rs`
+- ◐ [S] Browser toolbar tinted like the strip and editor insets inside cards; full app pages have no pane card — `browser.rs, workbench.rs` — (에디터 여백, 브라우저 툴바 색과 주소 칸; 툴바 높이는 32pt 그대로)
+- ◐ [S] Drag-handle design D on tab-group and right panel dividers — `workbench.rs, right_sidebar.rs` — (그룹 간격의 띠와 선·200ms 지연, 사이드바와 분할 창은 선 없음; 잡는 영역은 egui 것, 키보드 포커스 띠 없음)
 
 다른 화면 변경
 - [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs` — (Ruca에 일괄 삭제가 없음; '결정 필요'의 대량 정리에 속함)
 - ◐ [S] Local main behind toast redesign (no icons) — `main.rs` — (Keep main up to date? 제안 토스트; 체크아웃된 base에는 제안하지 않음)
-- [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs`
-- [S] Jump palette loading skeleton and a 150ms height glide — `sidebar.rs`
+- ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — (Markdown 목차가 새로 움직임; egui 접기는 이미 움직이지만 Orca의 200/180ms와 다름, diff 파일 접기는 없음)
+- ◐ [S] Jump palette loading skeleton and a 150ms height glide — `sidebar.rs` — (뼈대 줄·150ms 높이 변화·No matches; 줄 앞 원과 오른쪽 알약 없음)
 - ◐ [S] Tab bar hides an empty Command button; a 24px play icon when one is set — `workbench.rs` — (빈 버튼 숨김과 Pane Actions의 Add command…; Orca가 이후 바꾼 분할 버튼은 없음)
 - ◐ [S] New workspace Advanced section as a compact property list — `main.rs` — (속성 목록·More options; Setup은 밖에 그대로, 프리셋 편집 상태 없음)
 - [S] Resource Manager PTYs tab as one folded list, one line per workspace — `status_bar.rs` — (Ruca에 PTYs 탭 없음; 전체 워크스페이스 세션 목록과 일괄 종료가 먼저)
@@ -677,11 +677,11 @@ E′ 탭과 분할 창 재디자인 (Orca #57460)
 - ◐ [S] Open changed HTML and Markdown files from chat and diffs — `chat.rs, diff.rs` — (소스 컨트롤 메뉴와 diff 머리 버튼; 채팅 파일 카드는 29단계 diff 카드가 먼저)
 - [L] Multi-repo projects, plain-folder task folders, unified Source Control and project secrets — `ruca-workspace, sidebar.rs, review.rs`
 - [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots.rs, ruca-sessions`
-- [S] Bots: Skip instead of Templates on the sidebar onboarding card; a New bot card shows and keeps the agent it asks for — `bots.rs`
+- [S] Bots: Skip instead of Templates on the sidebar onboarding card; a New bot card shows and keeps the agent it asks for — `bots.rs` — (Ruca에 첫 봇 카드와 봇이 제안하는 New bot 카드가 없음)
 - [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser.rs`
 - [M] Mermaid diagrams in Markdown — `markdown.rs`
 - ✓ [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
-- [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs`
+- ◐ [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs` — (MiniMax Code·Reasonix 추가, Gemini 선택 순서와 --yolo; Gemini 모델 목록과 세 에이전트의 로고 없음)
 - [M] Continue a Copilot CLI terminal session in chat — `chat.rs, ruca-sessions`
 
 ## 결정 필요

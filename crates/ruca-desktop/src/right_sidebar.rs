@@ -138,206 +138,219 @@ impl Desktop {
         if !git && matches!(self.activity, Activity::SourceControl | Activity::Checks) {
             self.activity = Activity::Explorer;
         }
-        // Orca's E′: on the shell frame, with no line at its edge or under its tabs.
-        egui::SidePanel::right("right-sidebar")
-            .frame(controls::surface(p.frame()))
-            .show_separator_line(false)
-            .default_width(self.saved.right_sidebar_width.unwrap_or(300.0))
-            .width_range(220.0..=520.0)
-            .show(ctx, |ui| {
-                egui::TopBottomPanel::top("activity-bar")
-                    .frame(Frame::NONE)
-                    .show_separator_line(false)
-                    .exact_height(HEADER_HEIGHT)
-                    .show_inside(ui, |ui| {
-                        controls::window_drag(ui);
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(6.0);
-                            if controls::icon_button(ui, Icon::PanelRight, "Toggle right sidebar")
+        // Orca's E′: on the shell frame, with no line at its edge or under its tabs, and none
+        // under the pointer either: only the cursor says the edge resizes.
+        controls::quiet_top_edge(ctx, |own| {
+            egui::SidePanel::right("right-sidebar")
+                .frame(controls::surface(p.frame()))
+                .show_separator_line(false)
+                .default_width(self.saved.right_sidebar_width.unwrap_or(300.0))
+                .width_range(220.0..=520.0)
+                .show(ctx, |ui| {
+                    own(ui);
+                    egui::TopBottomPanel::top("activity-bar")
+                        .frame(Frame::NONE)
+                        .show_separator_line(false)
+                        .exact_height(HEADER_HEIGHT)
+                        .show_inside(ui, |ui| {
+                            controls::window_drag(ui);
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(6.0);
+                                if controls::icon_button(
+                                    ui,
+                                    Icon::PanelRight,
+                                    "Toggle right sidebar",
+                                )
                                 .clicked()
-                            {
-                                self.right_sidebar_open = false;
-                            }
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.add_space(8.0);
-                                // Orca's order, or the user's; its search lives in the Explorer.
-                                let all = arranged(items(git), &self.settings.activity_order);
-                                let hidden = &self.settings.activity_hidden;
-                                let shown_items: Vec<Item> = all
-                                    .iter()
-                                    .copied()
-                                    .filter(|item| !hidden.iter().any(|h| h == item.4))
-                                    .collect();
-                                // What does not fit goes in Orca's More sidebar tabs.
-                                let room = ((ui.available_width() - 40.0) / 36.0).floor().max(1.0)
-                                    as usize;
-                                let (fits, over) = if shown_items.len() > room {
-                                    shown_items.split_at(room.saturating_sub(1))
-                                } else {
-                                    (&shown_items[..], &[][..])
-                                };
-                                let ctx = ui.ctx().clone();
-                                let (mut arrange, mut picked) = (None, None);
-                                let mut rects = vec![];
-                                for (at, (activity, icon, label, command, key)) in
-                                    fits.iter().copied().enumerate()
                                 {
-                                    let shown = self.activity == activity;
-                                    let tip = match command {
-                                        Some(command) => shortcuts::tip(
-                                            &ctx,
-                                            &self.settings.shortcuts,
-                                            label,
-                                            command,
-                                        ),
-                                        None => label.to_owned(),
-                                    };
-                                    let response = activity_button(ui, icon, label, shown);
-                                    rects.push(response.rect);
-                                    // Dragged onto another place among the tabs.
-                                    if response.drag_started() {
-                                        response.dnd_set_drag_payload(ActivityDrag(key));
-                                    }
-                                    // Orca's tab menu.
-                                    response.context_menu(|ui| {
-                                        if at > 0 && ui.button("Move left").clicked() {
-                                            arrange = Some(Arrange::Move(key, -1));
-                                            ui.close();
-                                        }
-                                        if at + 1 < fits.len() && ui.button("Move right").clicked()
-                                        {
-                                            arrange = Some(Arrange::Move(key, 1));
-                                            ui.close();
-                                        }
-                                        if shown_items.len() > 1 && ui.button("Hide").clicked() {
-                                            arrange = Some(Arrange::Hide(key));
-                                            ui.close();
-                                        }
-                                        let missing: Vec<_> = all
-                                            .iter()
-                                            .filter(|i| hidden.iter().any(|h| h == i.4))
-                                            .collect();
-                                        if !missing.is_empty() {
-                                            ui.separator();
-                                        }
-                                        for item in missing {
-                                            if ui.button(format!("Show {}", item.2)).clicked() {
-                                                arrange = Some(Arrange::Show(item.4));
-                                                ui.close();
-                                            }
-                                        }
-                                        ui.separator();
-                                        if ui.button("Reset tab order").clicked() {
-                                            arrange = Some(Arrange::Reset);
-                                            ui.close();
-                                        }
-                                    });
-                                    if response.on_hover_text(tip).clicked() {
-                                        picked = Some(activity);
-                                    }
+                                    self.right_sidebar_open = false;
                                 }
-                                if !over.is_empty() {
-                                    let more = controls::small_icon_button(
-                                        ui,
-                                        Icon::Ellipsis,
-                                        "More sidebar tabs",
-                                    );
-                                    egui::Popup::menu(&more).show(|ui| {
-                                        for (activity, _, label, ..) in over.iter().copied() {
-                                            if ui.button(label).clicked() {
-                                                picked = Some(activity);
-                                                ui.close();
-                                            }
-                                        }
-                                    });
-                                }
-                                // A dragged tab lands where the pointer is.
-                                if let Some(pointer) = ui.ctx().pointer_interact_pos()
-                                    && let Some(dragged) =
-                                        egui::DragAndDrop::payload::<ActivityDrag>(ui.ctx())
-                                    && ui.input(|i| i.pointer.any_released())
-                                {
-                                    let place =
-                                        rects.iter().filter(|r| r.center().x < pointer.x).count();
-                                    if rects
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add_space(8.0);
+                                    // Orca's order, or the user's; its search lives in the Explorer.
+                                    let all = arranged(items(git), &self.settings.activity_order);
+                                    let hidden = &self.settings.activity_hidden;
+                                    let shown_items: Vec<Item> = all
                                         .iter()
-                                        .any(|r| r.expand2(vec2(0.0, 4.0)).contains(pointer))
+                                        .copied()
+                                        .filter(|item| !hidden.iter().any(|h| h == item.4))
+                                        .collect();
+                                    // What does not fit goes in Orca's More sidebar tabs.
+                                    let room =
+                                        ((ui.available_width() - 40.0) / 36.0).floor().max(1.0)
+                                            as usize;
+                                    let (fits, over) = if shown_items.len() > room {
+                                        shown_items.split_at(room.saturating_sub(1))
+                                    } else {
+                                        (&shown_items[..], &[][..])
+                                    };
+                                    let ctx = ui.ctx().clone();
+                                    let (mut arrange, mut picked) = (None, None);
+                                    let mut rects = vec![];
+                                    for (at, (activity, icon, label, command, key)) in
+                                        fits.iter().copied().enumerate()
                                     {
-                                        arrange = Some(Arrange::Drop(dragged.0, place));
+                                        let shown = self.activity == activity;
+                                        let tip = match command {
+                                            Some(command) => shortcuts::tip(
+                                                &ctx,
+                                                &self.settings.shortcuts,
+                                                label,
+                                                command,
+                                            ),
+                                            None => label.to_owned(),
+                                        };
+                                        let response = activity_button(ui, icon, label, shown);
+                                        rects.push(response.rect);
+                                        // Dragged onto another place among the tabs.
+                                        if response.drag_started() {
+                                            response.dnd_set_drag_payload(ActivityDrag(key));
+                                        }
+                                        // Orca's tab menu.
+                                        response.context_menu(|ui| {
+                                            if at > 0 && ui.button("Move left").clicked() {
+                                                arrange = Some(Arrange::Move(key, -1));
+                                                ui.close();
+                                            }
+                                            if at + 1 < fits.len()
+                                                && ui.button("Move right").clicked()
+                                            {
+                                                arrange = Some(Arrange::Move(key, 1));
+                                                ui.close();
+                                            }
+                                            if shown_items.len() > 1 && ui.button("Hide").clicked()
+                                            {
+                                                arrange = Some(Arrange::Hide(key));
+                                                ui.close();
+                                            }
+                                            let missing: Vec<_> = all
+                                                .iter()
+                                                .filter(|i| hidden.iter().any(|h| h == i.4))
+                                                .collect();
+                                            if !missing.is_empty() {
+                                                ui.separator();
+                                            }
+                                            for item in missing {
+                                                if ui.button(format!("Show {}", item.2)).clicked() {
+                                                    arrange = Some(Arrange::Show(item.4));
+                                                    ui.close();
+                                                }
+                                            }
+                                            ui.separator();
+                                            if ui.button("Reset tab order").clicked() {
+                                                arrange = Some(Arrange::Reset);
+                                                ui.close();
+                                            }
+                                        });
+                                        if response.on_hover_text(tip).clicked() {
+                                            picked = Some(activity);
+                                        }
                                     }
-                                }
-                                if let Some(activity) = picked {
-                                    self.show_activity(activity);
-                                }
-                                if let Some(arrange) = arrange {
-                                    self.arrange_activities(&all, arrange);
-                                }
+                                    if !over.is_empty() {
+                                        let more = controls::small_icon_button(
+                                            ui,
+                                            Icon::Ellipsis,
+                                            "More sidebar tabs",
+                                        );
+                                        egui::Popup::menu(&more).show(|ui| {
+                                            for (activity, _, label, ..) in over.iter().copied() {
+                                                if ui.button(label).clicked() {
+                                                    picked = Some(activity);
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    }
+                                    // A dragged tab lands where the pointer is.
+                                    if let Some(pointer) = ui.ctx().pointer_interact_pos()
+                                        && let Some(dragged) =
+                                            egui::DragAndDrop::payload::<ActivityDrag>(ui.ctx())
+                                        && ui.input(|i| i.pointer.any_released())
+                                    {
+                                        let place = rects
+                                            .iter()
+                                            .filter(|r| r.center().x < pointer.x)
+                                            .count();
+                                        if rects
+                                            .iter()
+                                            .any(|r| r.expand2(vec2(0.0, 4.0)).contains(pointer))
+                                        {
+                                            arrange = Some(Arrange::Drop(dragged.0, place));
+                                        }
+                                    }
+                                    if let Some(activity) = picked {
+                                        self.show_activity(activity);
+                                    }
+                                    if let Some(arrange) = arrange {
+                                        self.arrange_activities(&all, arrange);
+                                    }
+                                });
                             });
                         });
-                    });
-                egui::CentralPanel::default()
-                    .frame(Frame::NONE)
-                    .show_inside(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        match self.activity {
-                            Activity::Explorer => self.explorer_panel(ui),
-                            Activity::Ports => self.ports_panel(ui),
-                            Activity::Checks => self.checks_panel(ui),
-                            Activity::Agents => self.agents_panel(ui, &path),
-                            Activity::SourceControl => {
-                                match self.review.panel(ui, &path, &self.store) {
-                                    Some(Activation::Changes) => self
-                                        .benches
-                                        .entry(path.clone())
-                                        .or_default()
-                                        .reveal(Tab::Changes),
-                                    Some(Activation::File(file)) => {
-                                        self.next = Some(Navigation::File(file));
-                                    }
-                                    Some(Activation::Browser(file)) => {
-                                        self.open_page(&file, ui.ctx());
-                                    }
-                                    Some(Activation::Preview(file)) => {
-                                        self.previews.insert(file.clone());
-                                        self.next = Some(Navigation::File(file));
-                                    }
-                                    Some(Activation::Conflicts) => {
-                                        // Read afresh each time it is asked for.
-                                        self.conflict_reviews.remove(&path);
-                                        self.benches
+                    egui::CentralPanel::default()
+                        .frame(Frame::NONE)
+                        .show_inside(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            match self.activity {
+                                Activity::Explorer => self.explorer_panel(ui),
+                                Activity::Ports => self.ports_panel(ui),
+                                Activity::Checks => self.checks_panel(ui),
+                                Activity::Agents => self.agents_panel(ui, &path),
+                                Activity::SourceControl => {
+                                    match self.review.panel(ui, &path, &self.store) {
+                                        Some(Activation::Changes) => self
+                                            .benches
                                             .entry(path.clone())
                                             .or_default()
-                                            .reveal(Tab::Conflicts);
-                                    }
-                                    Some(Activation::Graph) => self
-                                        .benches
-                                        .entry(path.clone())
-                                        .or_default()
-                                        .reveal(Tab::Graph),
-                                    Some(Activation::Agent(action, prompt)) => {
-                                        self.open_agent_action(path.clone(), action, &prompt);
-                                    }
-                                    Some(Activation::Branch(branch)) => {
-                                        // The cards, the status bar and the tree follow the checkout.
-                                        if let Some(workspace) =
-                                            self.workspaces.iter_mut().find(|w| w.path == path)
-                                        {
-                                            workspace.branch = Some(branch);
+                                            .reveal(Tab::Changes),
+                                        Some(Activation::File(file)) => {
+                                            self.next = Some(Navigation::File(file));
                                         }
-                                        self.listings_stale = true;
-                                        if let Some(explorer) = &mut self.explorer
-                                            && let Err(e) = explorer.refresh()
-                                        {
-                                            self.error = Some(e.to_string());
+                                        Some(Activation::Browser(file)) => {
+                                            self.open_page(&file, ui.ctx());
                                         }
+                                        Some(Activation::Preview(file)) => {
+                                            self.previews.insert(file.clone());
+                                            self.next = Some(Navigation::File(file));
+                                        }
+                                        Some(Activation::Conflicts) => {
+                                            // Read afresh each time it is asked for.
+                                            self.conflict_reviews.remove(&path);
+                                            self.benches
+                                                .entry(path.clone())
+                                                .or_default()
+                                                .reveal(Tab::Conflicts);
+                                        }
+                                        Some(Activation::Graph) => self
+                                            .benches
+                                            .entry(path.clone())
+                                            .or_default()
+                                            .reveal(Tab::Graph),
+                                        Some(Activation::Agent(action, prompt)) => {
+                                            self.open_agent_action(path.clone(), action, &prompt);
+                                        }
+                                        Some(Activation::Branch(branch)) => {
+                                            // The cards, the status bar and the tree follow the checkout.
+                                            if let Some(workspace) =
+                                                self.workspaces.iter_mut().find(|w| w.path == path)
+                                            {
+                                                workspace.branch = Some(branch);
+                                            }
+                                            self.listings_stale = true;
+                                            if let Some(explorer) = &mut self.explorer
+                                                && let Err(e) = explorer.refresh()
+                                            {
+                                                self.error = Some(e.to_string());
+                                            }
+                                        }
+                                        None => {}
                                     }
-                                    None => {}
                                 }
                             }
-                        }
-                    });
-            });
+                        });
+                });
+        });
     }
 
     /// Carries out a confirmed file prompt in the open workspace. A refused one stays open.

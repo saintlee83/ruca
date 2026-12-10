@@ -623,7 +623,26 @@ impl Browser {
             .copied()
             .unwrap_or(1.0);
         let mut zoomed = None;
-        controls::toolbar(ui, p.card, |ui| {
+        // Orca's E′ browser toolbar takes the tab strip's tint inside the pane card: the app
+        // canvas, rounded with the card's top corners, over a strip-border line.
+        let (canvas, line, field_fill) = p.strip_toolbar();
+        let bar = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), crate::theme::TOOLBAR_HEIGHT),
+        );
+        let corner = crate::theme::CARD_RADIUS - 1;
+        let top = egui::CornerRadius {
+            nw: corner,
+            ne: corner,
+            ..Default::default()
+        };
+        ui.painter().rect_filled(bar, top, canvas);
+        ui.painter().hline(
+            bar.x_range(),
+            bar.bottom() - 0.5,
+            egui::Stroke::new(1.0_f32, line),
+        );
+        controls::strip(ui, crate::theme::TOOLBAR_HEIGHT, 12.0, |ui| {
             // Orca's arrows, and Reload that turns Stop while the page loads.
             for (icon, label, script) in [
                 (Icon::ArrowLeft, "Back", "history.back()"),
@@ -740,11 +759,29 @@ impl Browser {
                 {
                     zoomed = Some(1.0);
                 }
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.url)
-                        .hint_text("Search or enter address")
-                        .desired_width(f32::INFINITY),
-                );
+                // Orca's address field: filled a step off the canvas, rounded 10, with an edge
+                // only while it has the keyboard.
+                let field = ui
+                    .scope(|ui| {
+                        let visuals = ui.visuals_mut();
+                        let widgets = &mut visuals.widgets;
+                        for state in [
+                            &mut widgets.inactive,
+                            &mut widgets.hovered,
+                            &mut widgets.active,
+                        ] {
+                            state.corner_radius = egui::CornerRadius::same(10);
+                            state.bg_stroke = egui::Stroke::NONE;
+                        }
+                        visuals.selection.stroke = egui::Stroke::new(1.0_f32, p.border);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.url)
+                                .hint_text("Search or enter address")
+                                .background_color(field_fill)
+                                .desired_width(f32::INFINITY),
+                        )
+                    })
+                    .inner;
                 go = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 editing = field.has_focus();
             });

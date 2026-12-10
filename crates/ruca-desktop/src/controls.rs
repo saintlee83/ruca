@@ -22,6 +22,123 @@ pub fn card(fill: Color32, edge: Color32) -> Frame {
         .corner_radius(theme::CARD_RADIUS)
 }
 
+/// Shows a resizable panel with `hover` and `press` as the line on its edge, where egui
+/// draws the hovered and pressed strokes of the `Ui` the panel is in: Orca's dividers have a
+/// cue of their own, or none. `show` gets that `Ui` and a call that gives the panel's
+/// contents their style back.
+pub fn panel_edge<R>(
+    ui: &mut Ui,
+    hover: Stroke,
+    press: Stroke,
+    show: impl FnOnce(&mut Ui, &dyn Fn(&mut Ui)) -> R,
+) -> R {
+    let style = ui.style().clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.hovered.fg_stroke = hover;
+    widgets.active.fg_stroke = press;
+    let out = show(ui, &|ui: &mut Ui| ui.set_style(style.clone()));
+    ui.set_style(style);
+    out
+}
+
+/// [`panel_edge`] with no line, for a panel at the top level, which takes the context's
+/// style: Orca's sidebars resize with only the cursor for a cue.
+pub fn quiet_top_edge<R>(ctx: &egui::Context, show: impl FnOnce(&dyn Fn(&mut Ui)) -> R) -> R {
+    let style = ctx.style();
+    ctx.style_mut(|s| {
+        s.visuals.widgets.hovered.fg_stroke = Stroke::NONE;
+        s.visuals.widgets.active.fg_stroke = Stroke::NONE;
+    });
+    let given_back = std::cell::Cell::new(false);
+    let out = show(&|ui: &mut Ui| {
+        ctx.set_style(style.clone());
+        ui.set_style(style.clone());
+        given_back.set(true);
+    });
+    // Only for a panel whose contents never ran: one that got its style back keeps what its
+    // contents have made of the context's since.
+    if !given_back.get() {
+        ctx.set_style(style);
+    }
+    out
+}
+
+/// The handle egui gives a resizable panel, as this frame left it: it keys it by the
+/// panel's id.
+pub fn panel_handle(ctx: &egui::Context, panel: egui::Id) -> Option<Response> {
+    ctx.read_response(panel.with("__resize"))
+}
+
+/// Orca's `--divider-hover-delay`: a pointer crossing a gutter does not light it up.
+const HANDLE_DELAY: f64 = 0.2;
+
+/// The band and the line of Orca's drag handle design D on `gutter`, 10pt and 2pt across
+/// it, both centred, as long as it is. `across` is a gutter running left to right.
+pub fn handle_band(gutter: Rect, across: bool) -> (Rect, Rect) {
+    let middle = gutter.center();
+    let span = |width: f32| {
+        if across {
+            Rect::from_x_y_ranges(
+                gutter.x_range(),
+                middle.y - width / 2.0..=middle.y + width / 2.0,
+            )
+        } else {
+            Rect::from_x_y_ranges(
+                middle.x - width / 2.0..=middle.x + width / 2.0,
+                gutter.y_range(),
+            )
+        }
+    };
+    (span(10.0), span(2.0))
+}
+
+/// Orca's drag handle design D on the gutter between two cards: nothing at rest; under a
+/// pointer resting there 200ms, or at once while `handle` is dragged, the band with 4pt
+/// corners and its line, fading in and out over 120ms.
+pub fn gutter_handle(ui: &Ui, handle: &Response, gutter: Rect, across: bool) {
+    let ctx = ui.ctx();
+    let id = handle.id.with("design-d");
+    let now = ctx.input(|i| i.time);
+    let since = ctx.data_mut(|d| {
+        let since = d.get_temp_mut_or_default::<Option<f64>>(id);
+        // A drag counts as a rest, so a pointer still there after it keeps the band.
+        *since = if handle.dragged() {
+            Some(now - HANDLE_DELAY)
+        } else if handle.hovered() {
+            Some(since.unwrap_or(now))
+        } else {
+            None
+        };
+        *since
+    });
+    let rested = since.is_some_and(|since| now - since >= HANDLE_DELAY);
+    if let Some(since) = since
+        && !rested
+    {
+        ctx.request_repaint_after_secs((since + HANDLE_DELAY - now) as f32);
+    }
+    let shown = if handle.dragged() {
+        ctx.animate_bool_with_time(id, true, 0.0)
+    } else {
+        ctx.animate_bool_with_time_and_easing(id, rested, 0.12, egui::emath::easing::quadratic_out)
+    };
+    if shown > 0.0 {
+        let p = theme::palette(ctx);
+        let (band_fill, line_fill) = p.divider_band();
+        let (band, line) = handle_band(gutter, across);
+        ui.painter()
+            .rect_filled(band, 4, band_fill.gamma_multiply(shown));
+        ui.painter()
+            .rect_filled(line, 0, line_fill.gamma_multiply(shown));
+    }
+}
+
+/// How open one of Orca's animated disclosures is, 0 to 1: it opens over 200ms and closes
+/// over 180ms, with `easing`.
+pub fn fold(ctx: &egui::Context, id: egui::Id, open: bool, easing: fn(f32) -> f32) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, open, if open { 0.2 } else { 0.18 }, easing)
+}
+
 pub fn hairline_below(ui: &Ui, rect: Rect) {
     let p = theme::palette(ui.ctx());
     ui.painter()
@@ -575,11 +692,14 @@ impl PaletteRow {
     }
 }
 
+/// `loading` is `Some` for Orca's search dialog (Cmd+J): its list glides to each new height,
+/// and while `Some(true)` with no rows yet a skeleton stands in for the rows to come.
 pub fn palette(
     ctx: &egui::Context,
     id: &str,
     hint: &str,
     empty: &str,
+    loading: Option<bool>,
     query: &mut String,
     rows: impl FnOnce(&str) -> Vec<PaletteRow>,
 ) -> (Option<usize>, bool) {
@@ -621,9 +741,27 @@ pub fn palette(
             };
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 1.0;
-            egui::ScrollArea::vertical()
-                .max_height(420.0)
-                .show(ui, |ui| {
+            // Orca's search dialog glides to the height its rows took last frame; a dialog
+            // just opened takes it at once.
+            let now = ui.input(|i| i.time);
+            let pass = ui.ctx().cumulative_pass_nr();
+            let glide_id = id.with("glide");
+            let held = loading
+                .and_then(|_| ui.data(|d| d.get_temp::<Glide>(glide_id)))
+                .filter(|glide| glide.pass + 1 >= pass);
+            let height = held.map(|glide| glide.at(now));
+            let mut area = egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .max_height(LIST_HEIGHT);
+            if let Some(height) = height {
+                // Pinned both ways: egui keeps an area that scrolls at least 64pt tall.
+                area = area
+                    .auto_shrink(false)
+                    .max_height(height)
+                    .min_scrolled_height(height);
+            }
+            let show = |ui: &mut Ui| {
+                area.show(ui, |ui| {
                     let mut section = None;
                     for (index, palette_row) in rows.iter().enumerate() {
                         if palette_row.section.is_some() && palette_row.section != section {
@@ -685,9 +823,45 @@ pub fn palette(
                             chosen = Some(index);
                         }
                     }
-                });
-            if rows.is_empty() {
-                empty_state(ui, empty);
+                    if rows.is_empty() {
+                        if loading == Some(true) {
+                            skeleton(ui);
+                        } else {
+                            empty_state(ui, empty);
+                        }
+                    }
+                })
+            };
+            // The dialog is only as tall as it was last frame: a glided height is taken
+            // outright, or a growing list would creep into it a line at a time.
+            let list = match height {
+                Some(height) => {
+                    ui.allocate_ui(vec2(ui.available_width(), height), show)
+                        .inner
+                }
+                None => show(ui),
+            };
+            if loading.is_some() {
+                let natural = list.content_size.y.min(LIST_HEIGHT);
+                let next = match held {
+                    Some(glide) if glide.to == natural => Glide { pass, ..glide },
+                    Some(glide) => Glide {
+                        from: glide.at(now),
+                        to: natural,
+                        start: now,
+                        pass,
+                    },
+                    None => Glide {
+                        from: natural,
+                        to: natural,
+                        start: now,
+                        pass,
+                    },
+                };
+                if next.at(now) != natural {
+                    ui.ctx().request_repaint();
+                }
+                ui.data_mut(|d| d.insert_temp(glide_id, next));
             }
             // Orca's key hints under the list.
             ui.add_space(6.0);
@@ -698,6 +872,96 @@ pub fn palette(
             );
         });
     (chosen, modal.should_close())
+}
+
+/// The tallest a palette's list grows before it scrolls.
+const LIST_HEIGHT: f32 = 420.0;
+
+/// Orca's search dialog list height on its way to `to`: a 150ms glide from `from`, easing
+/// out, started at `start`, kept by the pass that last drew the dialog.
+#[derive(Clone, Copy)]
+struct Glide {
+    from: f32,
+    to: f32,
+    start: f64,
+    pass: u64,
+}
+
+impl Glide {
+    fn at(&self, now: f64) -> f32 {
+        let t = ((now - self.start) / 0.15).clamp(0.0, 1.0) as f32;
+        // CSS's ease-out; emath's sin_out is a full sine wave in 0.32, so the quadratic.
+        egui::lerp(self.from..=self.to, egui::emath::easing::quadratic_out(t))
+    }
+}
+
+/// Orca's search dialog skeleton: eight rows under two section headers, quiet bars where
+/// titles and details will be, and a shimmer passing over them every 1.45s.
+fn skeleton(ui: &mut Ui) {
+    // Each row's title and detail as shares of the row, and the section bar before it.
+    const ROWS: [(f32, f32, Option<f32>); 8] = [
+        (0.38, 0.18, Some(132.0)),
+        (0.48, 0.22, None),
+        (0.32, 0.16, None),
+        (0.52, 0.20, None),
+        (0.42, 0.17, Some(84.0)),
+        (0.46, 0.21, None),
+        (0.35, 0.15, None),
+        (0.50, 0.19, None),
+    ];
+    let p = theme::palette(ui.ctx());
+    let section_height = ui.fonts(|f| f.row_height(&theme::sans(11.0)));
+    let mut bars = vec![];
+    let mut whole = Rect::NOTHING;
+    for (title, detail, section) in ROWS {
+        if let Some(width) = section {
+            ui.add_space(6.0);
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), section_height), Sense::hover());
+            let bar = Rect::from_min_size(rect.left_center() - vec2(0.0, 4.5), vec2(width, 9.0));
+            bars.push((bar, 3, 1.0));
+            whole = whole.union(rect);
+        }
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        whole = whole.union(rect);
+        let room = rect.width() - 20.0;
+        let left = rect.left_center() + vec2(10.0, 0.0);
+        let title = Rect::from_min_size(left - vec2(0.0, 6.0), vec2(room * title, 12.0));
+        let detail = Rect::from_min_size(
+            title.right_center() + vec2(12.0, -5.0),
+            vec2(room * detail, 10.0),
+        );
+        bars.extend([(title, 4, 1.0), (detail, 4, 0.65)]);
+    }
+    // Orca's shimmer runs from a bar's width before each bar to one past it, easing in and out.
+    let time = ui.input(|i| i.time);
+    let sweep = egui::emath::easing::quadratic_in_out((time % 1.45 / 1.45) as f32);
+    let tint = p.wash(0.07);
+    for (bar, radius, opacity) in bars {
+        let tint = tint.gamma_multiply(opacity);
+        ui.painter().rect_filled(bar, radius, tint);
+        let left = bar.left() + bar.width() * (2.0 * sweep - 1.0);
+        let mut mesh = egui::Mesh::default();
+        for (x, color) in [
+            (left, Color32::TRANSPARENT),
+            (left + bar.width() / 2.0, tint),
+            (left + bar.width(), Color32::TRANSPARENT),
+        ] {
+            mesh.colored_vertex(egui::pos2(x, bar.top()), color);
+            mesh.colored_vertex(egui::pos2(x, bar.bottom()), color);
+        }
+        for at in [0, 2] {
+            mesh.add_triangle(at, at + 1, at + 2);
+            mesh.add_triangle(at + 1, at + 2, at + 3);
+        }
+        ui.painter()
+            .with_clip_rect(bar.intersect(ui.clip_rect()))
+            .add(mesh);
+    }
+    ui.ctx().request_repaint();
+    // Orca's live region says what the bars are.
+    ui.interact(whole, ui.id().with("skeleton"), Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Loading search results"));
 }
 
 pub fn empty_state(ui: &mut Ui, message: &str) {
@@ -727,7 +991,47 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
 
 #[cfg(test)]
 mod tests {
-    use super::shortcodes;
+    use super::{Glide, handle_band, shortcodes};
+    use eframe::egui::{Rect, pos2};
+
+    #[test]
+    fn the_search_dialog_s_list_glides_over_150ms_easing_out() {
+        let glide = Glide {
+            from: 100.0,
+            to: 300.0,
+            start: 2.0,
+            pass: 0,
+        };
+        assert_eq!(glide.at(2.0), 100.0);
+        // Past halfway at half the time, there at 150ms, and staying.
+        assert!(glide.at(2.075) > 200.0 && glide.at(2.075) < 300.0);
+        assert_eq!((glide.at(2.15), glide.at(9.0)), (300.0, 300.0));
+    }
+
+    #[test]
+    fn orca_s_band_and_line_lie_across_the_middle_of_the_gutter() {
+        // A gutter between cards side by side, and one between cards stacked.
+        let gutter = Rect::from_min_max(pos2(600.0, 40.0), pos2(606.0, 700.0));
+        let (band, line) = handle_band(gutter, false);
+        assert_eq!(
+            band,
+            Rect::from_min_max(pos2(598.0, 40.0), pos2(608.0, 700.0))
+        );
+        assert_eq!(
+            line,
+            Rect::from_min_max(pos2(602.0, 40.0), pos2(604.0, 700.0))
+        );
+        let gutter = Rect::from_min_max(pos2(300.0, 400.0), pos2(900.0, 406.0));
+        let (band, line) = handle_band(gutter, true);
+        assert_eq!(
+            band,
+            Rect::from_min_max(pos2(300.0, 398.0), pos2(900.0, 408.0))
+        );
+        assert_eq!(
+            line,
+            Rect::from_min_max(pos2(300.0, 402.0), pos2(900.0, 404.0))
+        );
+    }
 
     #[test]
     fn known_shortcodes_become_emoji_and_other_colons_stay() {

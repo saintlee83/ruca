@@ -1,7 +1,7 @@
 //! A unified diff in one galley: colored ink per line and a full-width tint behind changes.
 
 use crate::theme::{self, Palette};
-use eframe::egui::{self, Color32, Galley, Rect, Shape, TextFormat, Ui, text::LayoutJob};
+use eframe::egui::{self, Color32, Galley, Rect, Shape, Stroke, TextFormat, Ui, text::LayoutJob};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -449,34 +449,43 @@ impl DiffView {
         // Orca's list of the patch's files, each going to its diff, Viewed ones checked.
         if self.files.len() > 1 {
             let mut go = None;
-            egui::SidePanel::left(ui.id().with("diff-files"))
-                .default_width(200.0)
-                .resizable(true)
-                .frame(
-                    egui::Frame::new()
-                        .fill(p.card)
-                        .inner_margin(egui::Margin::same(8)),
-                )
-                .show_inside(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("diff-file-list")
-                        .show(ui, |ui| {
-                            for (header, path, added, deleted) in &self.files {
-                                let name = path.rsplit('/').next().unwrap_or(path);
-                                let viewed = self.viewed.contains(path);
-                                let mark = if viewed { "✔ " } else { "" };
-                                let row = ui
-                                    .selectable_label(
-                                        false,
-                                        format!("{mark}{name}  +{added} −{deleted}"),
-                                    )
-                                    .on_hover_text(path);
-                                if row.clicked() {
-                                    go = Some(*header);
+            // Orca's file tree edge: its line turns `ring` at half under the pointer, whole
+            // while dragged.
+            let (hover, press) = (
+                Stroke::new(1.0_f32, p.ring.gamma_multiply(0.5)),
+                Stroke::new(1.0_f32, p.ring),
+            );
+            crate::controls::panel_edge(ui, hover, press, |ui, own| {
+                egui::SidePanel::left(ui.id().with("diff-files"))
+                    .default_width(200.0)
+                    .resizable(true)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(p.card)
+                            .inner_margin(egui::Margin::same(8)),
+                    )
+                    .show_inside(ui, |ui| {
+                        own(ui);
+                        egui::ScrollArea::vertical()
+                            .id_salt("diff-file-list")
+                            .show(ui, |ui| {
+                                for (header, path, added, deleted) in &self.files {
+                                    let name = path.rsplit('/').next().unwrap_or(path);
+                                    let viewed = self.viewed.contains(path);
+                                    let mark = if viewed { "✔ " } else { "" };
+                                    let row = ui
+                                        .selectable_label(
+                                            false,
+                                            format!("{mark}{name}  +{added} −{deleted}"),
+                                        )
+                                        .on_hover_text(path);
+                                    if row.clicked() {
+                                        go = Some(*header);
+                                    }
                                 }
-                            }
-                        });
-                });
+                            });
+                    });
+            });
             if let Some(header) = go {
                 self.fold(header, false);
                 self.reveal = Some(header);

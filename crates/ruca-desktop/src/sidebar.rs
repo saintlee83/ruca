@@ -1398,26 +1398,30 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
 impl Desktop {
     pub(crate) fn sidebar(&mut self, ctx: &egui::Context) {
         let p = theme::palette(ctx);
-        // Orca's E′: no seam beside the sidebar, nor under its title bar.
-        egui::SidePanel::left("project-navigation")
-            .frame(controls::surface(p.worktree_sidebar))
-            .show_separator_line(false)
-            .default_width(self.saved.sidebar_width.unwrap_or(280.0))
-            .width_range(220.0..=500.0)
-            .show(ctx, |ui| {
-                egui::TopBottomPanel::top("sidebar-header")
-                    .frame(Frame::NONE)
-                    .show_separator_line(false)
-                    .exact_height(HEADER_HEIGHT)
-                    .show_inside(ui, |ui| self.sidebar_header(ui));
-                egui::TopBottomPanel::bottom("sidebar-toolbar")
-                    .frame(Frame::NONE)
-                    .exact_height(HEADER_HEIGHT)
-                    .show_inside(ui, |ui| self.sidebar_toolbar(ui));
-                egui::CentralPanel::default()
-                    .frame(Frame::NONE)
-                    .show_inside(ui, |ui| self.sidebar_body(ui));
-            });
+        // Orca's E′: no seam beside the sidebar, nor under its title bar, and none under the
+        // pointer either: only the cursor says the edge resizes.
+        controls::quiet_top_edge(ctx, |own| {
+            egui::SidePanel::left("project-navigation")
+                .frame(controls::surface(p.worktree_sidebar))
+                .show_separator_line(false)
+                .default_width(self.saved.sidebar_width.unwrap_or(280.0))
+                .width_range(220.0..=500.0)
+                .show(ctx, |ui| {
+                    own(ui);
+                    egui::TopBottomPanel::top("sidebar-header")
+                        .frame(Frame::NONE)
+                        .show_separator_line(false)
+                        .exact_height(HEADER_HEIGHT)
+                        .show_inside(ui, |ui| self.sidebar_header(ui));
+                    egui::TopBottomPanel::bottom("sidebar-toolbar")
+                        .frame(Frame::NONE)
+                        .exact_height(HEADER_HEIGHT)
+                        .show_inside(ui, |ui| self.sidebar_toolbar(ui));
+                    egui::CentralPanel::default()
+                        .frame(Frame::NONE)
+                        .show_inside(ui, |ui| self.sidebar_body(ui));
+                });
+        });
     }
 
     /// Orca's Import repositories from folder: the folder is scanned off the UI thread, then
@@ -3513,11 +3517,16 @@ impl Desktop {
         let git = |project: &Project| project.kind == ProjectKind::Git;
         let mut found: Vec<Jump> = vec![];
         let more = self.palette_more;
+        // Orca's skeleton stands in while the projects' worktree lists are first read: till
+        // they come, finding nothing is no answer yet.
+        let loading =
+            !self.projects.is_empty() && self.listings.is_empty() && self.listings_job.is_some();
         let (chosen, closed) = controls::palette(
             ctx,
             "jump-palette",
             "Jump to...",
-            "No results match your search",
+            "No matches",
+            Some(loading),
             query,
             |query| {
                 let wanted = query.trim().to_lowercase();

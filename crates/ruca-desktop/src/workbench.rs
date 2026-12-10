@@ -14,8 +14,8 @@ use crate::terminal::{Link, Terminal};
 use crate::theme::{self, HEADER_HEIGHT};
 use crate::{Desktop, Form, Launch};
 use eframe::egui::{
-    self, Align, Color32, Frame, Label, Layout, Margin, Rect, RichText, Sense, Ui, WidgetInfo,
-    WidgetType, pos2, vec2,
+    self, Align, Color32, Frame, Label, Layout, Margin, Rect, RichText, Sense, Stroke, Ui,
+    WidgetInfo, WidgetType, emath::easing, pos2, vec2,
 };
 use ruca_sessions::Uuid;
 use ruca_terminal::agents::installed;
@@ -2121,20 +2121,34 @@ impl Desktop {
             self.tab_contents(ui, path, front, false, false);
             return;
         };
-        // The front tab keeps the left; the tab shown beside it takes the right.
+        // The front tab keeps the left; the tab shown beside it takes the right, past a gutter
+        // with the handle Orca's groups have.
         let space = ui.available_width();
-        egui::SidePanel::right("tab-beside")
+        let id = egui::Id::new("tab-beside");
+        controls::panel_edge(ui, Stroke::NONE, Stroke::NONE, |ui, own| {
+            egui::SidePanel::right(id)
+                .frame(egui::Frame::NONE)
+                .show_separator_line(false)
+                .resizable(true)
+                .default_width(space / 2.0)
+                .width_range(200.0..=(space - 200.0).max(200.0))
+                .show_inside(ui, |ui| {
+                    own(ui);
+                    self.tab_contents(ui, path.clone(), beside, true, false)
+                })
+        });
+        let front = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show_separator_line(false)
-            .resizable(true)
-            .default_width(space / 2.0)
-            .width_range(200.0..=(space - 200.0).max(200.0))
             .show_inside(ui, |ui| {
-                self.tab_contents(ui, path.clone(), beside, true, false)
-            });
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show_inside(ui, |ui| self.tab_contents(ui, path, front, true, false));
+                let rect = ui.max_rect();
+                self.tab_contents(ui, path, front, true, false);
+                rect
+            })
+            .inner;
+        if let Some(handle) = controls::panel_handle(ui.ctx(), id) {
+            let gutter = front.with_min_x(front.right() - theme::GUTTER);
+            controls::gutter_handle(ui, &handle, gutter, false);
+        }
     }
 
     /// Orca's drop on the work area's edges: a tab dragged from the strip toward a side shows
@@ -2350,37 +2364,46 @@ impl Desktop {
                 });
             rect
         };
-        let other = if down {
-            let space = ui.available_height();
-            let panel = if before {
-                egui::TopBottomPanel::top(id)
+        // Orca's gutter between groups draws its own handle: egui's line stays off.
+        let other = controls::panel_edge(ui, Stroke::NONE, Stroke::NONE, |ui, own| {
+            if down {
+                let space = ui.available_height();
+                let panel = if before {
+                    egui::TopBottomPanel::top(id)
+                } else {
+                    egui::TopBottomPanel::bottom(id)
+                };
+                panel
+                    .frame(egui::Frame::NONE)
+                    .show_separator_line(false)
+                    .resizable(true)
+                    .default_height(space / 2.0)
+                    .height_range(120.0..=(space - 120.0).max(120.0))
+                    .show_inside(ui, |ui| {
+                        own(ui);
+                        second_half(ui)
+                    })
+                    .inner
             } else {
-                egui::TopBottomPanel::bottom(id)
-            };
-            panel
-                .frame(egui::Frame::NONE)
-                .show_separator_line(false)
-                .resizable(true)
-                .default_height(space / 2.0)
-                .height_range(120.0..=(space - 120.0).max(120.0))
-                .show_inside(ui, &mut second_half)
-                .inner
-        } else {
-            let space = ui.available_width();
-            let panel = if before {
-                egui::SidePanel::left(id)
-            } else {
-                egui::SidePanel::right(id)
-            };
-            panel
-                .frame(egui::Frame::NONE)
-                .show_separator_line(false)
-                .resizable(true)
-                .default_width(space / 2.0)
-                .width_range(200.0..=(space - 200.0).max(200.0))
-                .show_inside(ui, &mut second_half)
-                .inner
-        };
+                let space = ui.available_width();
+                let panel = if before {
+                    egui::SidePanel::left(id)
+                } else {
+                    egui::SidePanel::right(id)
+                };
+                panel
+                    .frame(egui::Frame::NONE)
+                    .show_separator_line(false)
+                    .resizable(true)
+                    .default_width(space / 2.0)
+                    .width_range(200.0..=(space - 200.0).max(200.0))
+                    .show_inside(ui, |ui| {
+                        own(ui);
+                        second_half(ui)
+                    })
+                    .inner
+            }
+        });
         let main = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
@@ -2389,6 +2412,16 @@ impl Desktop {
                 rect
             })
             .inner;
+        // The gutter is the last 6pt of the group before it, over both cards' edges.
+        let earlier = if before { other } else { main };
+        let gutter = if down {
+            earlier.with_min_y(earlier.bottom() - theme::GUTTER)
+        } else {
+            earlier.with_min_x(earlier.right() - theme::GUTTER)
+        };
+        if let Some(handle) = controls::panel_handle(ui.ctx(), id) {
+            controls::gutter_handle(ui, &handle, gutter, down);
+        }
         // The half pressed in has the keyboard: its tab comes to the front.
         let wanted = pressed.and_then(|at| {
             if other.contains(at) {
@@ -2901,40 +2934,86 @@ impl Desktop {
         }
         // Orca's Markdown: its table of contents, and a preview in place or to the side.
         let side = markdown && self.side_previews.contains(&doc.path);
-        if markdown && (preview || side || self.md_toc) {
+        // Orca's HorizontalCollapse: the contents fold in and out sideways, easing out fast,
+        // and fade over 160ms in, 180ms out. Both run every frame, so each starts from where
+        // it rests rather than at its end.
+        let toc_id = egui::Id::new(("md-toc", &doc.path));
+        let toc = controls::fold(
+            ui.ctx(),
+            toc_id.with("fold"),
+            self.md_toc,
+            easing::exponential_out,
+        );
+        let fade = ui.ctx().animate_bool_with_time_and_easing(
+            toc_id.with("fade"),
+            self.md_toc,
+            if self.md_toc { 0.16 } else { 0.18 },
+            easing::quadratic_out,
+        );
+        if markdown && (preview || side || toc > 0.0) {
             let path = doc.path.clone();
             let (front, body) = crate::markdown::split_front_matter(&doc.text);
             let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
             let front = front.map(str::to_owned);
             let dir = path.parent().map(Path::to_owned).unwrap_or_default();
             let source_body = body.to_owned();
-            if self.md_toc {
+            if toc > 0.0 {
                 let found = crate::markdown::sections(&source_body, first_line);
-                egui::SidePanel::right(egui::Id::new(("md-toc", &path)))
-                    .default_width(220.0)
-                    .frame(Frame::new().fill(p.card).inner_margin(Margin::same(8)))
-                    .show_inside(ui, |ui| {
-                        ui.label(RichText::new("Table of Contents").size(12.0).strong());
-                        egui::ScrollArea::vertical()
-                            .id_salt("md-toc-list")
-                            .show(ui, |ui| {
-                                for (index, section) in
-                                    found.iter().enumerate().filter(|(_, s)| s.level > 0)
-                                {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(12.0 * (section.level - 1) as f32);
-                                        if ui.link(&section.title).clicked() {
-                                            if preview {
-                                                self.md_scroll_to = Some(index);
-                                            } else {
-                                                self.reveal_line =
-                                                    Some((path.clone(), section.line));
-                                            }
+                let mut list = |ui: &mut Ui| {
+                    // The panel keeps its width, as Orca's does, for the fold to open to.
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new("Table of Contents").size(12.0).strong());
+                    egui::ScrollArea::vertical()
+                        .id_salt("md-toc-list")
+                        .show(ui, |ui| {
+                            for (index, section) in
+                                found.iter().enumerate().filter(|(_, s)| s.level > 0)
+                            {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(12.0 * (section.level - 1) as f32);
+                                    if ui.link(&section.title).clicked() {
+                                        if preview {
+                                            self.md_scroll_to = Some(index);
+                                        } else {
+                                            self.reveal_line = Some((path.clone(), section.line));
                                         }
-                                    });
-                                }
+                                    }
+                                });
+                            }
+                        });
+                };
+                let frame = Frame::new().fill(p.card).inner_margin(Margin::same(8));
+                if toc < 1.0 {
+                    // While it moves, the list keeps its width and comes in with the panel's
+                    // inner edge, titles first, as Orca's does from the other side; the
+                    // panel's own width waits under its id.
+                    let open = egui::containers::panel::PanelState::load(ui.ctx(), toc_id)
+                        .map_or(220.0, |state| state.rect.width());
+                    egui::SidePanel::right(toc_id.with("folding"))
+                        .resizable(false)
+                        .exact_width(open * toc)
+                        .frame(frame)
+                        .show_inside(ui, |ui| {
+                            let shown = ui.max_rect();
+                            let whole = shown.with_max_x(shown.left() + open - 16.0);
+                            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(whole));
+                            ui.multiply_opacity(fade);
+                            list(&mut ui);
+                        });
+                } else {
+                    // Orca's table of contents edge: a 4pt `ring` tint, 20% under the
+                    // pointer and 30% while dragged.
+                    let tint = |alpha: f32| Stroke::new(4.0_f32, p.ring.gamma_multiply(alpha));
+                    controls::panel_edge(ui, tint(0.2), tint(0.3), |ui, own| {
+                        egui::SidePanel::right(toc_id)
+                            .default_width(220.0)
+                            .frame(frame)
+                            .show_inside(ui, |ui| {
+                                own(ui);
+                                list(ui);
                             });
                     });
+                }
             }
             if preview || side {
                 let explorer = self.explorer.as_ref();
