@@ -8,6 +8,7 @@ use std::{
     fs::{self, File, TryLockError},
     io,
     path::Path,
+    process::Command,
 };
 
 fn records(profile: &Path, create: bool) -> io::Result<Dir> {
@@ -65,6 +66,31 @@ pub fn begin_in(profile: &Path, worktree: &Path) -> io::Result<File> {
     let file = marker(&dir, &name, true)?;
     file.lock_shared()?;
     Ok(file)
+}
+
+/// Names, to `add`'s Git hooks, the lock their `git worktree add` holds.
+const ADD_HELD: &str = "RUCA_WORKTREE_ADD_HELD";
+
+/// Run this profile's `git worktree add`s in one repository one at a time, for the lifetime of the
+/// returned file: an add reads the other linked checkouts' metadata while another add writes its own.
+/// `add` is that Git command. A worktree created from its hooks goes ahead without the lock: the
+/// add holding it waits for its hook, so it writes nothing meanwhile.
+// shortcut: other profiles and plain `git worktree add` runs still overlap; take Git's own lock if they matter.
+pub(crate) fn serialize_worktree_add(
+    profile: &Path,
+    repo: &Path,
+    add: &mut Command,
+) -> io::Result<Option<File>> {
+    let key = format!("{}.worktree-add", name(repo)?);
+    let held = profile.join("git-activity").join(&key);
+    if std::env::var_os(ADD_HELD).is_some_and(|value| value == held.as_os_str()) {
+        return Ok(None);
+    }
+    let dir = records(profile, true)?;
+    let file = marker(&dir, &key, true)?;
+    file.lock()?;
+    add.env(ADD_HELD, held);
+    Ok(Some(file))
 }
 
 /// Refuse an overlapping Ruca mutation, and exclude new ones until this handle is dropped.
