@@ -538,8 +538,9 @@ impl Desktop {
         let Some((path, is_dir, expanded)) = at.map(|at| order[at].clone()) else {
             return;
         };
-        if pressed(ui, Modifiers::NONE, Key::ArrowRight) && is_dir && !expanded
-            || pressed(ui, Modifiers::NONE, Key::ArrowLeft) && is_dir && expanded
+        if (pressed(ui, Modifiers::NONE, Key::ArrowRight) && !expanded
+            || pressed(ui, Modifiers::NONE, Key::ArrowLeft) && expanded)
+            && is_dir
         {
             if let Some(explorer) = &mut self.explorer {
                 let _ = explorer.toggle(path);
