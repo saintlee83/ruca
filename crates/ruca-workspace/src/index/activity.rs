@@ -67,6 +67,16 @@ pub fn begin_in(profile: &Path, worktree: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Run this profile's `git worktree add`s in one repository one at a time, for the lifetime of the
+/// returned file: an add reads the other linked checkouts' metadata while another add writes its own.
+// shortcut: other profiles and plain `git worktree add` runs still overlap; take Git's own lock if they matter.
+pub(crate) fn serialize_worktree_add(profile: &Path, repo: &Path) -> io::Result<File> {
+    let dir = records(profile, true)?;
+    let file = marker(&dir, &format!("{}.worktree-add", name(repo)?), true)?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Refuse an overlapping Ruca mutation, and exclude new ones until this handle is dropped.
 pub fn try_exclusive(profile: &Path, worktree: &Path) -> io::Result<File> {
     let name = name(worktree)?;

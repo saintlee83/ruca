@@ -94,6 +94,8 @@ impl Store {
                     ));
                 }
                 safe_git(&p.path)?;
+                let _one_add =
+                    crate::index::activity::serialize_worktree_add(self.profile_dir(), &p.path)?;
                 checked(
                     command(&p.path)
                         .args([

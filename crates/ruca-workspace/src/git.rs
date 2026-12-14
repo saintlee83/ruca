@@ -309,6 +309,7 @@ pub(super) fn add_worktree(
         })?;
     let result = (|| {
         let _destination_mutation = crate::index::activity::begin_in(profile, &dest)?;
+        let _one_add = crate::index::activity::serialize_worktree_add(profile, &project.path)?;
         let mut add = git(&project.path);
         add.args(["worktree", "add"]);
         if existing {
