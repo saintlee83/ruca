@@ -209,6 +209,21 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, message.into())
 }
 
+/// Take `file`'s exclusive lock without waiting on a real holder. A child being spawned on any
+/// thread briefly shares this process's open files, so a lock just released here can still look
+/// held for a moment; that is retried for up to a second.
+fn try_lock_settled(file: &fs::File) -> io::Result<()> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match file.try_lock() {
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result => return result.map_err(io::Error::from),
+        }
+    }
+}
+
 /// Extract the distribution from a WSL UNC prefix without touching its filesystem.
 #[cfg(windows)]
 pub fn wsl_unc_distro(path: &Path) -> Option<&std::ffi::OsStr> {
@@ -707,5 +722,33 @@ impl Catalog {
         }
         self.projects.push(project.clone());
         Ok(project)
+    }
+}
+
+#[cfg(test)]
+mod try_lock_settled_tests {
+    use std::{fs, io, thread, time::Duration};
+
+    #[test]
+    fn a_lock_held_only_by_a_passing_duplicate_is_taken() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("lock");
+        let first = fs::File::create(&path)?;
+        first.lock()?;
+        // A spawning child's copy of the descriptor keeps the lock after this process drops its own.
+        let child = first.try_clone()?;
+        drop(first);
+        let gone = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            drop(child);
+        });
+        super::try_lock_settled(&fs::File::open(&path)?)?;
+        gone.join().unwrap();
+        // A holder that stays is still refused rather than waited for.
+        let held = fs::File::open(&path)?;
+        held.lock()?;
+        let refused = super::try_lock_settled(&fs::File::open(&path)?).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        Ok(())
     }
 }

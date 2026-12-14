@@ -481,9 +481,12 @@ pub struct Browser {
     /// Browser Settings… was chosen from the menu.
     pub(crate) wants_settings: bool,
     /// The page is loading; each site's zoom, by host.
+    #[cfg(target_os = "macos")]
     loading: bool,
+    #[cfg(target_os = "macos")]
     zooms: std::collections::HashMap<String, f64>,
     /// Orca's Viewport Size: the page drawn at a device's size, centered.
+    #[cfg(target_os = "macos")]
     viewport: Option<(f32, f32)>,
     #[cfg(target_os = "macos")]
     pub(crate) page: Page,

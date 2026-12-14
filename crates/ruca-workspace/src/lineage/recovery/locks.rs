@@ -187,7 +187,7 @@ impl Recovery {
         if lease.metadata()?.nlink() != 1 {
             return Err(invalid("Invalid removal activity lock"));
         }
-        lease.try_lock().map_err(io::Error::from)?;
+        crate::try_lock_settled(&lease)?;
         Ok(lease)
     }
 
