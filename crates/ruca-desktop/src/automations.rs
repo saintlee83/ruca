@@ -1013,13 +1013,13 @@ impl Desktop {
     }
 
     /// Reads the automations again on the next frame.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn automations_refresh(&mut self) {
         self.automations.listed = None;
     }
 
     /// What the page last failed with.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn automations_error(&self) -> Option<&str> {
         self.automations.error.as_deref()
     }
