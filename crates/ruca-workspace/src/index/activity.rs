@@ -74,7 +74,7 @@ pub fn try_exclusive(profile: &Path, worktree: &Path) -> io::Result<File> {
     let gate = marker(&dir, &format!("{name}.probe"), true)?;
     gate.lock()?;
     let file = marker(&dir, &name, true)?;
-    file.try_lock().map_err(io::Error::from)?;
+    crate::try_lock_settled(&file)?;
     Ok(file)
 }
 
