@@ -2201,7 +2201,6 @@ impl Desktop {
                 ui,
                 "No agents detected. If one is installed, the probe may have timed out.",
             );
-            return;
         }
         // The default to set, or an agent to show or hide.
         let mut default = None;
