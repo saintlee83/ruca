@@ -1574,3 +1574,35 @@ fn scanning_a_json_path_on_stdin_preserves_its_literal_name() {
         assert!(!call(input).status.success());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_post_checkout_hook_creates_another_worktree_of_the_repository_being_added_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let r = t.path();
+    ok(r, &["repo", "create", "--path", "main"]);
+    let hook = r.join("main/.git/hooks/post-checkout");
+    // The outer add waits on this hook; a nested create still waiting after 30 s is a deadlock.
+    let script = r#"#!/bin/sh
+cd "$ROOT" && test ! -e nested || exit 0
+touch nested
+"$RUCA" --json worktree create --repo main --name inner --path inner & nested=$!
+i=0
+while kill -0 "$nested" 2>/dev/null && test "$i" -lt 300; do i=$((i+1)); sleep .1; done
+if kill -0 "$nested" 2>/dev/null; then kill "$nested"; echo "nested create hung" >&2; exit 1; fi
+wait "$nested"
+"#;
+    let script = script
+        .replace("$ROOT", &r.display().to_string())
+        .replace("$RUCA", env!("CARGO_BIN_EXE_ruca"));
+    fs::write(&hook, script).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    ok(
+        r,
+        &[
+            "worktree", "create", "--repo", "main", "--name", "outer", "--path", "outer",
+        ],
+    );
+    assert!(r.join("outer").is_dir() && r.join("inner").is_dir());
+}

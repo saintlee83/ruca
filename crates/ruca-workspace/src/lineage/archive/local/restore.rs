@@ -94,11 +94,14 @@ impl Store {
                     ));
                 }
                 safe_git(&p.path)?;
-                let _one_add =
-                    crate::index::activity::serialize_worktree_add(self.profile_dir(), &p.path)?;
+                let mut add = command(&p.path);
+                let _one_add = crate::index::activity::serialize_worktree_add(
+                    self.profile_dir(),
+                    &p.path,
+                    &mut add,
+                )?;
                 checked(
-                    command(&p.path)
-                        .args([
+                    add.args([
                             "worktree",
                             "add",
                             "--no-guess-remote",
