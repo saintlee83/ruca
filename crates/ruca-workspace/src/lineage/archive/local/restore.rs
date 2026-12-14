@@ -102,16 +102,16 @@ impl Store {
                 )?;
                 checked(
                     add.args([
-                            "worktree",
-                            "add",
-                            "--no-guess-remote",
-                            "--lock",
-                            "--reason",
-                            &r.operation.to_string(),
-                            "--",
-                        ])
-                        .arg(&stage.path)
-                        .arg(&r.branch),
+                        "worktree",
+                        "add",
+                        "--no-guess-remote",
+                        "--lock",
+                        "--reason",
+                        &r.operation.to_string(),
+                        "--",
+                    ])
+                    .arg(&stage.path)
+                    .arg(&r.branch),
                 )?;
             }
             let row = workspace(p, &stage.path)?;
