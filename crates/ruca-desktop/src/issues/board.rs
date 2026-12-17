@@ -267,6 +267,7 @@ pub(super) struct Detail {
     pub card: Card,
     pub description: String,
     pub comments: Vec<(String, String)>,
+    pub more_comments: bool,
 }
 
 impl Card {
@@ -508,6 +509,10 @@ impl Pages {
                                     &entry.description,
                                 );
                             }
+                            if entry.more_comments {
+                                ui.separator();
+                                ui.weak(format!("More comments are available. Open in {provider} for the full discussion."));
+                            }
                             for (at, (author, body)) in entry.comments.iter().enumerate() {
                                 ui.separator();
                                 ui.strong(author);
@@ -590,6 +595,7 @@ mod interactions {
             card: demo(id.parse().unwrap()),
             description: "Issue text".into(),
             comments: vec![("Reviewer".into(), "Thank you".into())],
+            more_comments: true,
         })
     }
 
@@ -644,6 +650,7 @@ mod interactions {
         h.get_by_label(label).click();
         wait(&mut h, "Reviewer");
         h.get_by_label("DOC-2");
+        h.get_by_label("More comments are available. Open in Linear for the full discussion.");
         h.get_by_label("Start workspace");
         h.get_by_label("Back").click();
         wait(&mut h, label);

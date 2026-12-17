@@ -72,7 +72,10 @@ fn card(v: &Value) -> io::Result<Card> {
 }
 
 fn detail(path: &Path, id: &str) -> io::Result<Detail> {
-    let issue = Linear::for_path(path)?.issue(id, true)?;
+    parse_detail(&Linear::for_path(path)?.issue(id, true)?)
+}
+
+fn parse_detail(issue: &Value) -> io::Result<Detail> {
     let comments = nodes(&issue["comments"])?
         .iter()
         .map(|c| {
@@ -83,9 +86,10 @@ fn detail(path: &Path, id: &str) -> io::Result<Detail> {
         })
         .collect();
     Ok(Detail {
-        card: card(&issue)?,
+        card: card(issue)?,
         description: text(&issue["description"]).to_owned(),
         comments,
+        more_comments: issue["comments"]["pageInfo"]["hasNextPage"] == true,
     })
 }
 
@@ -243,6 +247,18 @@ impl Tasks {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn comments_keep_the_continuation_flag_instead_of_guessing_from_the_page_size() -> io::Result<()>
+    {
+        let mut issue = json!({"id":"one","identifier":"DOC-8","comments":{"nodes":[{"body":"Hi"}],"pageInfo":{"hasNextPage":true,"endCursor":"more"}}});
+        let page = parse_detail(&issue)?;
+        assert_eq!(page.comments.len(), 1);
+        assert!(page.more_comments);
+        issue["comments"]["pageInfo"]["hasNextPage"] = json!(false);
+        assert!(!parse_detail(&issue)?.more_comments);
+        Ok(())
+    }
+
     #[test]
     fn due_dates_are_local_days_and_missing_assignees_remain_visible() -> io::Result<()> {
         let mut data = json!({"id":"a1","identifier":"ENG-1","title":"Meet","state":{"type":"started","name":"Started"},"dueDate":"2026-12-16"});
