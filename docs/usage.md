@@ -102,7 +102,7 @@ In **Settings**, choose **Install theme pack…** to select a theme pack directo
 
 In **Settings → Terminal → Terminal application**, choose **Ruca (built-in)** or an installed app. The picker recognizes Terminal.app, iTerm2, Ghostty, WezTerm, Warp, kitty, and Alacritty. Ruca uses its built-in terminal by default. If an app becomes unavailable, choose another app here.
 
-Command+T, **New Terminal** in the **+** menu, and blank shells from the workspace landing page, agent picker and session history open the selected app at the workspace folder. **Open in Terminal** in Explorer uses the folder you clicked. External apps manage their own windows, shell settings, and history. Startup shells, split panes, agents and restored sessions stay inside Ruca. **Terminal shell** and **Shell arguments** configure Ruca's own shells.
+Command+T, **New Terminal** in the **+** menu, and blank shells from the workspace landing page, agent picker and session history open the selected app at the workspace folder. **Open in Terminal** in Explorer uses the folder you clicked. External apps manage their own windows, shell settings, and history. To start in the requested folder, Ruca launches Ghostty with window restoration disabled and kitty with its startup session disabled. These options apply to that launch only. Startup shells, split panes, agents and restored sessions stay inside Ruca. **Terminal shell** and **Shell arguments** configure Ruca's own shells.
 
 ### Panes and tabs
 

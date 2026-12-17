@@ -90,14 +90,29 @@ fn each_launcher_passes_one_literal_working_directory_and_never_a_shell_command(
         match item.name {
             "Terminal.app" | "iTerm2" | "Warp" => expected.push(cwd.join("").into_os_string()),
             "Ghostty" => {
-                expected.extend(["-n", "--args"].map(OsString::from));
+                expected.extend(
+                    [
+                        "-n",
+                        "--args",
+                        "--window-save-state=never",
+                        "--initial-window=true",
+                    ]
+                    .map(OsString::from),
+                );
                 expected.push(format!("--working-directory={}", cwd.display()).into());
             }
             "WezTerm" => {
                 expected.extend(["-n", "--args", "start", "--cwd"].map(OsString::from));
                 expected.push(cwd.as_os_str().to_owned());
             }
-            "kitty" | "Alacritty" => {
+            "kitty" => {
+                expected.extend(
+                    ["-n", "--args", "--session", "none", "--working-directory"]
+                        .map(OsString::from),
+                );
+                expected.push(cwd.as_os_str().to_owned());
+            }
+            "Alacritty" => {
                 expected.extend(["-n", "--args", "--working-directory"].map(OsString::from));
                 expected.push(cwd.as_os_str().to_owned());
             }

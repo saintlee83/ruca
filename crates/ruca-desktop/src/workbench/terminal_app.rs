@@ -22,7 +22,8 @@ enum Launch {
     Folder,
     Ghostty,
     WezTerm,
-    WorkingDirectory,
+    Kitty,
+    Alacritty,
 }
 
 const APPS: [App; 7] = [
@@ -54,12 +55,12 @@ const APPS: [App; 7] = [
     App {
         name: "kitty",
         bundle: "net.kovidgoyal.kitty",
-        launch: Launch::WorkingDirectory,
+        launch: Launch::Kitty,
     },
     App {
         name: "Alacritty",
         bundle: "org.alacritty",
-        launch: Launch::WorkingDirectory,
+        launch: Launch::Alacritty,
     },
 ];
 
@@ -108,12 +109,25 @@ impl App {
             Launch::Ghostty => {
                 let mut directory = OsString::from("--working-directory=");
                 directory.push(cwd);
-                open.args(["-n", "--args"]).arg(directory);
+                // A restored window can override the requested directory.
+                // Always create the first window even if initial-window is off.
+                open.args([
+                    "-n",
+                    "--args",
+                    "--window-save-state=never",
+                    "--initial-window=true",
+                ])
+                .arg(directory);
             }
             Launch::WezTerm => {
                 open.args(["-n", "--args", "start", "--cwd"]).arg(cwd);
             }
-            Launch::WorkingDirectory => {
+            Launch::Kitty => {
+                // A startup session can specify a different cwd or program.
+                open.args(["-n", "--args", "--session", "none", "--working-directory"])
+                    .arg(cwd);
+            }
+            Launch::Alacritty => {
                 open.args(["-n", "--args", "--working-directory"]).arg(cwd);
             }
         }
