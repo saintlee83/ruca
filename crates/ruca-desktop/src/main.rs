@@ -32,6 +32,7 @@ mod navigation;
 mod new_markdown;
 mod notify;
 mod onboarding;
+mod picker;
 mod plugins;
 mod ports;
 mod pulls;
@@ -335,12 +336,11 @@ fn preset_editor(
             );
         }
         ui.horizontal(|ui| {
-            if ui.button("Browse…").clicked()
-                && !cfg!(test)
-                && let Some(folder) = rfd::FileDialog::new()
-                    .set_directory(&project.path)
-                    .pick_folder()
-                && let Ok(inside) = folder.strip_prefix(&project.path)
+            if let Some(folder) = picker::folder(
+                &ui.button("Browse…"),
+                ("sparse-preset", &project.path, &*original),
+                Some(&project.path),
+            ) && let Ok(inside) = folder.strip_prefix(&project.path)
             {
                 if !dirs.is_empty() && !dirs.ends_with('\n') {
                     dirs.push('\n');
@@ -768,6 +768,8 @@ struct Desktop {
     installed_agents: Vec<Agent>,
     agent_preferences: Preferences,
     form: Option<Form>,
+    native_picker: Option<picker::Pending>,
+    project_picker: Option<egui::Id>,
     prompt: Option<sidebar::Prompt>,
     markdown_dialog: Option<new_markdown::Dialog>,
     /// The worktrees of every project, by project path, as last read in the background.
@@ -1042,6 +1044,8 @@ impl Desktop {
             installed_agents,
             agent_preferences,
             form: None,
+            native_picker: None,
+            project_picker: None,
             prompt: None,
             markdown_dialog: None,
             listings: HashMap::new(),
@@ -2071,8 +2075,26 @@ impl Desktop {
     fn dialog(&mut self, ctx: &egui::Context) {
         // Worked out before the form is borrowed: it reads Git's configuration once.
         let prefix = self.branch_prefix();
-        let Some(form) = &mut self.form else { return };
         let mut add = None;
+        if let Some(id) = self.project_picker
+            && let Some(mut folders) = picker::take(ctx, id)
+        {
+            self.project_picker = None;
+            if let (Some(folder), Some(Form::Project { step, path, .. })) =
+                (folders.pop(), &mut self.form)
+            {
+                *path = folder.display().to_string();
+                if *step == AddStep::Start {
+                    if folder.join(".git").exists() {
+                        add = Some(folder);
+                    } else {
+                        *step = AddStep::Folder;
+                    }
+                }
+            }
+        }
+        let Some(form) = &mut self.form else { return };
+        let mut browse = false;
         let mut provision = None;
         let mut configure_agents = false;
         let mut switch_project: Option<Project> = None;
@@ -2084,6 +2106,9 @@ impl Desktop {
         let modal = egui::Modal::new("project_dialog".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
+                if self.project_picker.is_some() {
+                    ui.disable();
+                }
                 // Orca's dialog width, less the frame's margins.
                 ui.set_width(512.0 - 40.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -2103,7 +2128,7 @@ impl Desktop {
                         ui.label(egui::RichText::new(title).size(16.0).strong());
                         ui.add_space(4.0);
                         // A parent folder, chosen or typed, for a clone or a new project.
-                        let parent = |ui: &mut egui::Ui, path: &mut String| {
+                        let mut parent = |ui: &mut egui::Ui, path: &mut String| {
                             let label = field_label(ui, "Parent folder");
                             ui.horizontal(|ui| {
                                 let field = ui
@@ -2113,11 +2138,7 @@ impl Desktop {
                                             .desired_width(ui.available_width() - 90.0),
                                     )
                                     .labelled_by(label.id);
-                                if ui.button("Choose folder").clicked()
-                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    *path = folder.display().to_string();
-                                }
+                                browse = ui.button("Choose folder").clicked();
                                 field
                             })
                             .inner
@@ -2125,16 +2146,7 @@ impl Desktop {
                         match step {
                             AddStep::Start => {
                                 // Orca's three ways, then a folder typed for Other ways to add.
-                                if ui.button("Browse folder…").clicked()
-                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    *path = folder.display().to_string();
-                                    if folder.join(".git").exists() {
-                                        add = Some(folder);
-                                    } else {
-                                        *step = AddStep::Folder;
-                                    }
-                                }
+                                browse = ui.button("Browse folder…").clicked();
                                 if ui.button("Clone from URL…").clicked() {
                                     *step = AddStep::Clone;
                                 }
@@ -2901,6 +2913,12 @@ impl Desktop {
                     },
                 );
             });
+        if browse && self.project_picker.is_none() {
+            self.project_picker = picker::project(ctx);
+        }
+        if self.project_picker.is_some() {
+            return;
+        }
         if modal.should_close() {
             self.form = None;
             self.error = None;
@@ -2927,12 +2945,7 @@ impl Desktop {
             }
         }
         if add_project_form {
-            self.form = Some(Form::Project {
-                step: AddStep::Start,
-                path: String::new(),
-                url: String::new(),
-                name: String::new(),
-            });
+            self.open_project_step(AddStep::Start);
         }
         if let Some(path) = add {
             self.form = None;
@@ -3022,7 +3035,14 @@ impl Desktop {
         }
     }
 
+    fn project_sidebar_visible(&self) -> bool {
+        self.sidebar_open
+            && self.page != Page::Settings
+            && (!self.settings.app_rail || self.page == Page::Workbench)
+    }
+
     fn show(&mut self, ctx: &egui::Context) {
+        self.poll_picker(ctx);
         self.settings_frame(ctx);
         // Before anything takes a key from this frame: a key in it ends a double-tap.
         ctx.input(|i| self.taps.step(i));
@@ -3188,8 +3208,7 @@ impl Desktop {
         if self.settings.app_rail {
             self.app_rail(ctx);
         }
-        let list_hidden = self.settings.app_rail && self.page != Page::Workbench;
-        if self.sidebar_open && self.page != Page::Settings && !list_hidden {
+        if self.project_sidebar_visible() {
             self.sidebar(ctx);
         }
         if self.page == Page::Workbench {
@@ -3247,6 +3266,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.show(ctx);
+        self.present_picker(ctx, frame);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);
         #[cfg(target_os = "macos")]
         {
@@ -3257,8 +3277,6 @@ impl eframe::App for Desktop {
                 tabs.browser_pages.embed(ctx, frame);
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = frame;
     }
 }
 

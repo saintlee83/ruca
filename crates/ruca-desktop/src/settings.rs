@@ -1037,8 +1037,8 @@ impl Desktop {
                     .hint_text("Ruca's data directory")
                     .desired_width(320.0),
             );
-            if ui.button("Browse").clicked()
-                && let Some(folder) = rfd::FileDialog::new().pick_folder()
+            if let Some(folder) =
+                crate::picker::folder(&ui.button("Browse"), "workspace-directory", None)
             {
                 self.settings.workspace_directory = folder.display().to_string();
             }
@@ -1759,11 +1759,12 @@ impl Desktop {
                             choose_file =
                                 ui.selectable_label(false, "Choose custom file").clicked();
                         });
-                    if choose_file
-                        && let Some(file) = rfd::FileDialog::new()
-                            .add_filter("Sound", &["aiff", "aif", "wav", "mp3", "m4a", "caf"])
-                            .pick_file()
-                    {
+                    if let Some(file) = crate::picker::file(
+                        ui.ctx(),
+                        "notification-sound",
+                        choose_file,
+                        Some(("Sound", &["aiff", "aif", "wav", "mp3", "m4a", "caf"])),
+                    ) {
                         *sound = file.display().to_string();
                     }
                     if !matches!(sound.as_str(), "system" | "none") {
@@ -2900,8 +2901,8 @@ impl Desktop {
         });
         ui.label(RichText::new("Recent or tab strip.").size(12.5).weak());
         ui.add_space(6.0);
-        if ui.button("Install theme pack…").clicked()
-            && let Some(dir) = rfd::FileDialog::new().pick_folder()
+        if let Some(dir) =
+            crate::picker::folder(&ui.button("Install theme pack…"), "theme-pack", None)
         {
             match self.store.install_theme_pack(&dir) {
                 // Cleared so the next frame reads the catalog with the new pack.

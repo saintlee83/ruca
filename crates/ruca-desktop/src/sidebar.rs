@@ -1860,10 +1860,9 @@ impl Desktop {
                     if ui.button("Remote runtime…").clicked() {
                         self.remote.open(&self.store);
                     }
-                    if ui.button("Import repositories from folder…").clicked()
-                        && let Some(root) = rfd::FileDialog::new().pick_folder()
-                    {
-                        self.import_nested(ui.ctx(), &root);
+                    if ui.button("Import repositories from folder…").clicked() {
+                        crate::picker::import(ui.ctx());
+                        ui.close();
                     }
                     ui.separator();
                     if ui.button("Refresh projects").clicked() {
@@ -2075,6 +2074,7 @@ impl Desktop {
 
     /// Orca's add project dialog, at one of its steps.
     pub(crate) fn open_project_step(&mut self, step: crate::AddStep) {
+        self.project_picker = None;
         self.error = None;
         self.form = Some(Form::Project {
             step,

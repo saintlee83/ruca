@@ -1144,10 +1144,8 @@ impl Chat {
                                             )
                                         })
                                         .inner;
-                                    if attach.clicked()
-                                        && let Some(paths) = rfd::FileDialog::new()
-                                            .add_filter("Images", pictures::TYPES)
-                                            .pick_files()
+                                    if let Some(paths) = crate::picker::images(&attach, field_id, pictures::TYPES)
+                                        && attachable
                                         && let Err(e)=self.pictures.pick(ui.ctx(),paths)
                                     {
                                         self.error=Some(e.to_string());

@@ -133,8 +133,8 @@ impl Desktop {
         }
         // Orca's Add plugin: from a folder, read first and added once trusted.
         ui.horizontal(|ui| {
-            if ui.button("Add plugin from a folder…").clicked()
-                && let Some(folder) = rfd::FileDialog::new().pick_folder()
+            if let Some(folder) =
+                crate::picker::folder(&ui.button("Add plugin from a folder…"), "add-plugin", None)
             {
                 let target = folder.display().to_string();
                 match ruca_plugins::manage(&store, &target, None, None, None) {
