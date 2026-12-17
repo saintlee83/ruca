@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn nested_checkout_pin_change_discards_the_catalog_transaction() -> anyhow::Result<()> {
         let scratch = tempdir()?;
-        let base = fs::canonicalize(scratch.path())?;
+        let base = ruca_workspace::canonical_path(scratch.path())?;
         let root = base.join("chosen");
         let project = root.join("repo");
         let profile = base.join("profile");

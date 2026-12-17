@@ -309,7 +309,7 @@ async fn paired_issue_command_reads_only_explicit_project_and_sources() -> Resul
     fs::create_dir_all(repo.join(".orca"))?;
     git(&repo, &["init", "-qb", "main"])?;
     let project = store.add(&repo)?;
-    let local_path = repo.join(".orca/issue-command");
+    let local_path = project.path.join(".orca").join("issue-command");
     let marker = tmp.path().join("not-run");
     let content = format!("touch {}", marker.display());
     fs::write(&local_path, format!("  {content}\n"))?;
@@ -324,7 +324,7 @@ async fn paired_issue_command_reads_only_explicit_project_and_sources() -> Resul
     assert_eq!(
         read().await?["result"],
         json!({
-            "localContent":content,"sharedContent":"shared command","effectiveContent":content,"localFilePath":project.path.join(".orca/issue-command"),"source":"local"
+            "localContent":content,"sharedContent":"shared command","effectiveContent":content,"localFilePath":local_path,"source":"local"
         })
     );
     let write = |content: &str| RuntimeRequest::RepoWriteIssueCommand {

@@ -968,7 +968,8 @@ mod hook_sources;
 #[tokio::test]
 async fn linked_checkout_removal_preview_is_deepest_first_and_grants_no_deletion() -> Result<()> {
     let tmp = tempdir()?;
-    let dir = tmp.path().canonicalize()?;
+    // Git for Windows cannot create checkout paths under a verbatim disk prefix.
+    let dir = ruca_workspace::canonical_path(tmp.path())?;
     let profile = dir.join("profile");
     let primary = dir.join("primary");
     let parent = dir.join("parent");
