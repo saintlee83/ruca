@@ -90,6 +90,47 @@ pub(super) fn last_note(prompt: &str) -> usize {
     n
 }
 
+// The generated PNG carries only the maximum badge number. It survives
+// subsequent unmodified forwards and queue text edits without copying any
+// prior message or note text into the new prompt.
+const MARK_COUNT: &str = "Ruca-Last-Note";
+
+fn embedded_number(bytes: &[u8]) -> usize {
+    if !matches!(image::guess_format(bytes), Ok(ImageFormat::Png)) {
+        return 0;
+    }
+    let Ok(reader) = png::Decoder::new(Cursor::new(bytes)).read_info() else {
+        return 0;
+    };
+    reader
+        .info()
+        .uncompressed_latin1_text
+        .iter()
+        .filter(|chunk| chunk.keyword == MARK_COUNT)
+        .filter_map(|chunk| chunk.text.parse::<u32>().ok())
+        .filter_map(|n| usize::try_from(n).ok())
+        .filter(|&n| n <= usize::MAX / 2)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Insert one standard tEXt chunk immediately after PNG's fixed-size IHDR,
+/// so even a legacy annotated copy can keep its original compressed pixels.
+fn with_number(bytes: &[u8], number: usize) -> io::Result<Vec<u8>> {
+    use png::text_metadata::{EncodableTextChunk, TEXtChunk};
+    const HEADER: usize = 8 + 4 + 4 + 13 + 4; // signature, length, IHDR, data, CRC
+    if bytes.len() < HEADER || bytes.get(12..16) != Some(b"IHDR") {
+        return Err(io::Error::other("Invalid note image header."));
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 48);
+    out.extend_from_slice(&bytes[..HEADER]);
+    TEXtChunk::new(MARK_COUNT, number.to_string())
+        .encode(&mut out)
+        .map_err(io::Error::other)?;
+    out.extend_from_slice(&bytes[HEADER..]);
+    Ok(out)
+}
+
 fn read(path: &Path) -> io::Result<Vec<u8>> {
     let file = fs::File::open(path)?;
     if !file.metadata()?.is_file() {
@@ -199,11 +240,33 @@ impl File {
         if bytes.len() as u64 > BYTES {
             return Err(io::Error::other("Converted image exceeds 8 MiB."));
         }
-        Ok(Self {
+        Ok(Self::saved(name, bytes))
+    }
+
+    pub fn saved(name: String, bytes: Vec<u8>) -> Self {
+        Self {
             name,
-            existing: 0,
+            existing: embedded_number(&bytes),
             bytes: bytes.into(),
-        })
+        }
+    }
+
+    pub fn inherit_legacy_number(&mut self, number: usize) {
+        // Pre-metadata copies have a generated name and the original notes
+        // alongside them. An unmarked sibling should keep its exact bytes.
+        if self.existing == 0
+            && matches!(image::guess_format(&self.bytes), Ok(ImageFormat::Png))
+            && let Some((_, suffix)) = self
+                .name
+                .strip_suffix(".png")
+                .and_then(|stem| stem.rsplit_once("-notes"))
+            && (suffix.is_empty()
+                || suffix
+                    .strip_prefix('-')
+                    .is_some_and(|n| n.parse::<u32>().is_ok()))
+        {
+            self.existing = number;
+        }
     }
 
     pub fn preview(&self, ctx: &Context) -> io::Result<([u32; 2], TextureHandle)> {
@@ -220,7 +283,11 @@ impl File {
 
     fn marked(&self, notes: &[Note], after: usize) -> io::Result<Self> {
         if notes.is_empty() {
-            return Ok(self.clone());
+            let mut file = self.clone();
+            if self.existing > 0 && embedded_number(&self.bytes) == 0 {
+                file.bytes = with_number(&self.bytes, self.existing)?.into();
+            }
+            return Ok(file);
         }
         let original = fit(decode(&self.bytes)?, EDGE);
         let mut edge = original.width().max(original.height());
@@ -237,11 +304,12 @@ impl File {
             pixels
                 .write_to(&mut out, ImageFormat::Png)
                 .map_err(io::Error::other)?;
-            if out.get_ref().len() <= MARKED_BYTES {
+            let bytes = with_number(out.get_ref(), after + notes.len())?;
+            if bytes.len() <= MARKED_BYTES {
                 return Ok(Self {
                     name: marked_name(&self.name),
                     existing: after + notes.len(),
-                    bytes: out.into_inner().into(),
+                    bytes: bytes.into(),
                 });
             }
             edge = (edge * 3 / 4).max(1);

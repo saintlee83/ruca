@@ -56,6 +56,44 @@ fn copies_have_real_marks_stable_numbering_and_do_not_modify_originals() -> io::
 }
 
 #[test]
+fn an_unchanged_forward_keeps_the_mark_without_repeating_prior_notes() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = Store::at(&root.path().join("profile"))?;
+    let chats = store.chats()?;
+    let id = chats.create(root.path(), Provider::Claude)?;
+    let file = File::pick(&fixture(root.path(), "draft.png"))?;
+    let pin = note([0.5, 0.5], [0.5, 0.5], "Original private note");
+    let (_, mut marked) = data::prepare(String::new(), vec![(file.clone(), vec![pin])])?;
+    let saved = marked.pop().unwrap();
+    let original = saved.bytes.clone();
+    let (body, mut files) = data::prepare("Forward only".into(), vec![(saved, vec![])])?;
+    assert_eq!(body, "Forward only");
+    let uploaded = files.pop().unwrap().upload(&chats, id)?;
+    let (name, _, bytes) = chats.attachment_preview(id, uploaded, data::BYTES)?;
+    assert_eq!(&*original, bytes.as_slice());
+    let restored = File::saved(name, bytes);
+    let next = note([0.3, 0.1], [0.3, 0.1], "Fresh request");
+    let (body, _) = data::prepare("Follow-up".into(), vec![(restored, vec![next])])?;
+    assert!(body.ends_with("\n2. Fresh request"));
+    assert!(!body.contains("Original private note"));
+
+    // One legacy copy receives the counter once, with no change to pixels.
+    let mut prior = File::saved("old-notes.png".into(), file.bytes.to_vec());
+    prior.inherit_legacy_number(7);
+    let (_, legacy) = data::prepare("Body".into(), vec![(prior, vec![])])?;
+    let restored = File::saved(legacy[0].name.clone(), legacy[0].bytes.to_vec());
+    assert_eq!(restored.existing, 7);
+    assert_eq!(
+        image::load_from_memory(&restored.bytes).unwrap(),
+        image::load_from_memory(&file.bytes).unwrap()
+    );
+    let mut sibling = file;
+    sibling.inherit_legacy_number(7);
+    assert_eq!(sibling.existing, 0);
+    Ok(())
+}
+
+#[test]
 fn drafts_are_bounded_isolated_and_keep_the_bytes_reviewed_before_a_file_changes() -> io::Result<()>
 {
     let tmp = tempfile::tempdir()?;
@@ -269,6 +307,46 @@ fn preview_navigation_notes_and_queue_use_the_same_selected_images() -> io::Resu
     h.get_by_label("Add copy to draft").click();
     h.run_steps(4);
     h.get_by_label("Annotate");
+    let unchanged = h.state().pictures.snapshot()?;
+    assert_eq!(unchanged[0].0.existing, 1);
+    // Forward this copy without annotating it. A second Add copy must
+    // still know that the image already contains pin 1, even after a queue edit.
+    chats.queue_edit(id, row.id, row.revision, None)?;
+    deliver(
+        &chats,
+        id,
+        "Forward".into(),
+        unchanged,
+        true,
+        Path::new("no-worker"),
+    )?;
+    let forwarded = chats.queue_list(id)?.pop().unwrap();
+    chats.queue_edit(
+        id,
+        forwarded.id,
+        forwarded.revision,
+        Some("Edited body".into()),
+    )?;
+    let row = chats.queue_list(id)?.pop().unwrap();
+    assert_eq!(row.prompt, "Edited body");
+    assert_eq!(
+        chats
+            .attachment_preview(id, row.image_attachments[0], data::BYTES)?
+            .2,
+        marked
+    );
+    h.state_mut().pictures.sent(Some(id), true);
+    h.state_mut().queued = chats.queue_list(id)?;
+    h.run_steps(4);
+    h.get_by_label("Open image 1").click();
+    wait(&mut h, |c| {
+        c.pictures
+            .saved
+            .get(&(id, row.image_attachments[0]))
+            .is_some_and(|cached| matches!(cached.data, Load::Ready(_)))
+    });
+    h.get_by_label("Add copy to draft").click();
+    h.run_steps(4);
     assert_eq!(h.state().pictures.snapshot()?[0].0.existing, 1);
     h.get_by_label("Annotate").click();
     h.run_steps(3);

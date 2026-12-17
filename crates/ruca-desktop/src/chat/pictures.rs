@@ -206,7 +206,7 @@ impl Pictures {
                     && let Load::Ready(ready) = data
                 {
                     let mut picked = ready.clone();
-                    picked.file.existing = existing;
+                    picked.file.inherit_legacy_number(existing);
                     copy = Some(picked);
                 }
                 closed
@@ -270,14 +270,7 @@ impl Pictures {
                     sessions
                         .chats()?
                         .attachment_preview(chat, id, data::BYTES)?;
-                Ready::new(
-                    &draw,
-                    File {
-                        name,
-                        existing: 0,
-                        bytes: bytes.into(),
-                    },
-                )
+                Ready::new(&draw, File::saved(name, bytes))
             }));
             Cached { frame, data }
         });

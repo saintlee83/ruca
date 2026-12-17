@@ -5091,6 +5091,7 @@ dependencies = [
  "libc",
  "notify",
  "objc2 0.6.5",
+ "png 0.18.1",
  "pulldown-cmark",
  "regex",
  "rfd",
