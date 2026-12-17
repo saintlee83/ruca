@@ -232,7 +232,8 @@ mod tests {
             ));
             Ok(())
         })?;
-        writer.try_lock()?;
+        // A child spawning in another test can briefly inherit the released reader.
+        crate::try_lock_settled(&writer)?;
         writer.unlock()?;
         store.set_plugin_system_enabled(false)?;
         let denied = store.with_plugins_enabled(|| -> io::Result<()> {
