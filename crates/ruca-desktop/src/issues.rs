@@ -292,11 +292,13 @@ pub(super) fn read_error(ui: &mut egui::Ui, error: &std::io::Error) -> bool {
         .inner
 }
 
+mod create;
 mod details;
 
 struct Issues {
     rows: Vec<Issue>,
     open: Option<details::Details>,
+    creation: create::Dialog,
     pending: Option<Job<Page>>,
     error: Option<std::io::Error>,
     search: Search,
@@ -307,6 +309,7 @@ impl Default for Issues {
         Self {
             rows: vec![],
             open: None,
+            creation: create::Dialog::default(),
             pending: None,
             error: None,
             search: Search::new(Kind::Issue),
@@ -353,7 +356,12 @@ impl Issues {
             }
             return (outcome.start, outcome.url);
         }
-        (self.show_list(ui, path), None)
+        let url = self.creation.toolbar(ui, path);
+        let start = self.show_list(ui, path);
+        if self.creation.show(ui.ctx(), path, markdown) {
+            self.reload(path, ui.ctx());
+        }
+        (start, url)
     }
 
     fn show_list(&mut self, ui: &mut egui::Ui, path: &Path) -> Option<Start> {
