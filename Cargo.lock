@@ -5107,6 +5107,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "trash",
+ "unicode-normalization",
+ "unicode-segmentation",
  "url",
  "wry",
  "xattr",

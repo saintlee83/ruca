@@ -115,6 +115,9 @@ pub struct Settings {
     pub sidebar_tint_strength: f32,
     /// Orca's Compact worktree cards: the title line alone.
     pub compact_cards: bool,
+    /// Project identity on pinned cards and the cross-project board.
+    pub card_project_icon: bool,
+    pub card_project_name: bool,
     /// Orca's chat Width: comfortable, wide or full.
     pub chat_width: String,
     /// Orca's experimental Terminal attention: a pane stays highlighted after a bell or a
@@ -397,6 +400,8 @@ impl Default for Settings {
             sidebar_tint: [0x18, 0x18, 0x1b],
             sidebar_tint_strength: 0.08,
             compact_cards: false,
+            card_project_icon: true,
+            card_project_name: true,
             chat_width: "comfortable".to_owned(),
             terminal_attention: false,
             cache_timer: false,
@@ -872,6 +877,35 @@ mod tests {
         let (old, unreadable) = Saved::load(profile.path());
         assert!(!unreadable && old.source_control && old.settings.split_diff);
         assert!(!old.settings.source_control_tree);
+        Ok(())
+    }
+
+    #[test]
+    fn card_identity_defaults_and_independent_choices_survive_profile_loads() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let fresh = Saved::load(profile.path()).0.settings;
+        assert!(fresh.card_project_icon && fresh.card_project_name);
+        std::fs::write(
+            profile.path().join(FILE),
+            r#"{"settings":{"compact_cards":true}}"#,
+        )?;
+        let (mut old, unreadable) = Saved::load(profile.path());
+        assert!(!unreadable && old.settings.compact_cards);
+        assert!(old.settings.card_project_icon && old.settings.card_project_name);
+        for (icon, name) in [(false, true), (true, false), (false, false)] {
+            old.settings.card_project_icon = icon;
+            old.settings.card_project_name = name;
+            old.store(profile.path())?;
+            let (saved, unreadable) = Saved::load(profile.path());
+            assert!(!unreadable);
+            assert_eq!(
+                (
+                    saved.settings.card_project_icon,
+                    saved.settings.card_project_name
+                ),
+                (icon, name)
+            );
+        }
         Ok(())
     }
 

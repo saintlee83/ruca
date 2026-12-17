@@ -1,5 +1,8 @@
 //! The left sidebar: app header, navigation, projects with their worktree cards, and the toolbar.
 
+pub(crate) mod project_badges;
+use project_badges::{mark, monogram};
+
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::job::Job;
@@ -419,6 +422,7 @@ struct Card<'a> {
 
 /// What a click on one of a card's own controls asked for.
 enum CardHit {
+    Project,
     /// The agent line for this tab.
     Agent(usize),
     /// The fold toggle of its child workspaces.
@@ -731,73 +735,9 @@ const MARK_COLORS: [u32; 7] = [
     0xef4444, 0xf97316, 0xeab308, 0x22c55e, 0x14b8a6, 0x8b5cf6, 0xec4899,
 ];
 
-/// Words Orca leaves out of a project's letters.
-const FILLER: [&str; 18] = [
-    "the", "a", "an", "of", "and", "js", "ts", "jsx", "tsx", "py", "rb", "rs", "io", "com", "org",
-    "net", "dev", "git",
-];
-
-/// The two letters Orca marks a project with, unlike those of the projects before it.
-fn monogram(name: &str, taken: &[String]) -> String {
-    // Words split at separators, at a capital after a small letter or digit, and between
-    // letters and digits.
-    let mut words: Vec<Vec<char>> = vec![];
-    let mut previous: Option<char> = None;
-    for c in name.chars() {
-        if !c.is_alphanumeric() {
-            previous = None;
-            continue;
-        }
-        let split = previous.is_some_and(|p| {
-            ((p.is_lowercase() || p.is_numeric()) && c.is_uppercase())
-                || (p.is_alphabetic() && c.is_numeric())
-                || (p.is_numeric() && c.is_alphabetic())
-        });
-        if previous.is_none() || split {
-            words.push(vec![]);
-        }
-        words.last_mut().expect("pushed").push(c);
-        previous = Some(c);
-    }
-    let meaningful: Vec<_> = words
-        .iter()
-        .filter(|w| !FILLER.contains(&w.iter().collect::<String>().to_lowercase().as_str()))
-        .cloned()
-        .collect();
-    let words: Vec<Vec<char>> = if meaningful.is_empty() {
-        words
-    } else {
-        meaningful
-    }
-    .into_iter()
-    .map(|w| w.into_iter().flat_map(char::to_uppercase).collect())
-    .collect();
-    let Some((first, rest)) = words.split_first() else {
-        return "?".to_owned();
-    };
-    let lead = first[0];
-    let later = &first[1..];
-    let consonant = |c: &&char| c.is_alphabetic() && !"AEIOUY".contains(**c);
-    let pair = |a: char, b: Option<char>| -> String { std::iter::once(a).chain(b).collect() };
-    let candidates: Vec<String> = rest
-        .iter()
-        .map(|w| pair(lead, w.first().copied()))
-        .chain([pair(lead, later.first().copied())])
-        .chain(later.iter().filter(consonant).map(|c| pair(lead, Some(*c))))
-        .chain(later.iter().map(|c| pair(lead, Some(*c))))
-        .chain(rest.iter().map(|w| pair(w[0], w.get(1).copied())))
-        .chain([lead.to_string()])
-        .collect();
-    candidates
-        .iter()
-        .find(|c| !taken.contains(c))
-        .unwrap_or(&candidates[0])
-        .clone()
-}
-
 /// Each project's letters and color, in the projects' order, as Orca hands them out. They
 /// are handed out by path, so that moving a project in the list keeps its mark.
-fn project_marks(projects: &[Project]) -> Vec<(String, Color32)> {
+pub(crate) fn project_marks(projects: &[Project]) -> Vec<(String, Color32)> {
     let mut by_path: Vec<usize> = (0..projects.len()).collect();
     by_path.sort_by(|a, b| projects[*a].path.cmp(&projects[*b].path));
     let mut marks = vec![(String::new(), Color32::TRANSPARENT); projects.len()];
@@ -810,31 +750,6 @@ fn project_marks(projects: &[Project]) -> Vec<(String, Color32)> {
         marks[index] = (letters, color);
     }
     marks
-}
-
-/// A project's letters on a soft tile of its color.
-fn mark(ui: &Ui, rect: Rect, letters: &str, color: Color32) {
-    let dark = ui.visuals().dark_mode;
-    let toward = if dark { Color32::WHITE } else { Color32::BLACK };
-    let surface = if dark {
-        Color32::from_rgb(53, 53, 53)
-    } else {
-        Color32::from_rgb(234, 234, 234)
-    };
-    ui.painter()
-        .rect_filled(rect, 4, theme::mix(color, 0.2, surface));
-    let size = if letters.chars().count() > 1 {
-        8.5
-    } else {
-        10.0
-    };
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        letters,
-        theme::sans(size),
-        theme::mix(toward, 0.6, color),
-    );
 }
 
 /// Orca's mark of a failed worktree scan at `at`, after the project's name: a click scans
@@ -985,7 +900,12 @@ impl<'a> Card<'a> {
 /// Where Orca's Compact worktree cards setting is kept for the cards to read.
 pub(crate) const COMPACT_CARDS: &str = "ruca-compact-cards";
 
-fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<CardHit>) {
+fn worktree_card(
+    ui: &mut Ui,
+    p: &Palette,
+    card: &Card,
+    project: Option<(&str, &(String, Color32))>,
+) -> (Response, Option<CardHit>) {
     // Orca's Compact cards keep the title line and leave out the lines under it.
     let compact = ui
         .ctx()
@@ -1255,17 +1175,28 @@ fn worktree_card(ui: &mut Ui, p: &Palette, card: &Card) -> (Response, Option<Car
         )
     });
     let badge_width = badge.as_ref().map_or(0.0, |b| b.size().x + 18.0);
+    let mut title_left = left;
+    // An indented card with many controls still needs room for its title.
+    if let Some((name, mark)) = project
+        && right - left - badge_width >= 48.0
+    {
+        let tile = Rect::from_min_size(pos2(left, y - 8.0), vec2(16.0, 16.0));
+        if project_badges::icon(ui, &response, tile, name, mark) {
+            chosen = Some(CardHit::Project);
+        }
+        title_left += 22.0;
+    }
     let used = controls::text(
         ui,
-        pos2(left, y),
-        right - left - badge_width,
+        pos2(title_left, y),
+        right - title_left - badge_width,
         card.title,
         theme::sans(13.5),
         p.foreground,
     );
     if let Some(badge) = badge {
         let size = badge.size() + vec2(10.0, 3.0);
-        let frame = Rect::from_min_size(pos2(left + used + 8.0, y - size.y / 2.0), size);
+        let frame = Rect::from_min_size(pos2(title_left + used + 8.0, y - size.y / 2.0), size);
         painter.rect_filled(frame, 4, p.wash(0.09));
         painter.galley(
             frame.center() - badge.size() / 2.0,
@@ -1984,6 +1915,11 @@ impl Desktop {
                         {
                             (settings.sort_by_name, settings.sort_by_activity) = (false, false);
                         }
+                        let multiple = settings.workspace_board
+                            && project_badges::multiple(&self.projects, &settings.hidden_projects);
+                        ui.menu_button("Card display", |ui| {
+                            project_badges::options(ui, settings, multiple)
+                        });
                         // Orca's Project order.
                         ui.separator();
                         ui.label(
@@ -2647,8 +2583,16 @@ impl Desktop {
                     })
                     .collect();
                 let depth = card.depth;
-                let (card, hit) = worktree_card(ui, p, &card);
+                // Project headers already identify their grouped rows. Only a pinned
+                // workspace gets its own project mark in this list.
+                let badge = (self.settings.card_project_icon
+                    && card.pinned
+                    && renaming.as_ref().is_none_or(|(path, _)| *path != w.path))
+                .then_some((project.name.as_str(), &marks[index]));
+                let (card, hit) = worktree_card(ui, p, &card, badge);
+                let project_clicked = matches!(hit, Some(CardHit::Project));
                 match hit {
+                    Some(CardHit::Project) => request = Some(Request::Settings(project.clone())),
                     Some(CardHit::Agent(tab)) => {
                         agent_line = Some((w.path.clone(), tab));
                         if !selected {
@@ -2672,7 +2616,7 @@ impl Desktop {
                 }
                 // Orca's rename in place: a double-click on the open project's card edits its
                 // title; Enter or leaving the field saves, Escape keeps the old name.
-                if current && card.double_clicked() {
+                if current && !project_clicked && card.double_clicked() {
                     renaming = Some((w.path.clone(), card_title(w, meta).to_owned()));
                 }
                 if let Some((path, text)) = &mut renaming
@@ -2794,11 +2738,11 @@ impl Desktop {
                     rows.push((w.path.clone(), card.rect));
                 }
                 // A card leads back to the workbench, as in Orca.
-                if card.clicked() {
+                if card.clicked() && !project_clicked {
                     leave_page = true;
                 }
                 // Reopening the current workspace would drop its open editor tabs.
-                if card.clicked() && !selected {
+                if card.clicked() && !project_clicked && !selected {
                     if current {
                         open_workspace = Some(w.path.clone());
                     } else {

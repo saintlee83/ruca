@@ -5954,6 +5954,77 @@ mod tests {
     }
 
     #[test]
+    fn board_project_badges_toggle_independently_without_switching_workspaces() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = pair(root.path())?;
+        let first = h.state().workspace.clone();
+        h.state_mut().settings.workspace_board = true;
+        h.state_mut().board_open = true;
+        wait_for(&mut h, "Project name · beta");
+        h.get_by_label("Project icon · beta");
+        let tall = h.get_by_label("beta, beta").rect().height();
+        h.get_by_label("Board settings").click();
+        h.run_steps(3);
+        h.get_by_label("Project icon").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Project icon · beta").is_none());
+        h.get_by_label("Project name · beta");
+        h.get_by_label("Project name").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Project name · beta").is_none());
+        assert!(h.get_by_label("beta, beta").rect().height() < tall);
+        h.get_by_label("Project icon").click();
+        h.run_steps(3);
+        h.get_by_label("Project icon · beta");
+        assert!(h.query_by_label("Project name · beta").is_none());
+        h.get_by_label("Project name").click();
+        h.run_steps(3);
+        h.get_by_label("Board settings").click();
+        h.run_steps(3);
+        // Compact cards have no metadata row. A hidden project does not
+        // make the name badge necessary on the remaining visible project.
+        h.state_mut().settings.compact_cards = true;
+        h.run_steps(2);
+        assert!(h.query_by_label("Project name · beta").is_none());
+        h.get_by_label("Project icon · beta");
+        h.state_mut().settings.compact_cards = false;
+        let hidden = h.state().projects[0].path.display().to_string();
+        h.state_mut().settings.hidden_projects = vec![hidden];
+        h.run_steps(2);
+        assert!(h.query_by_label("Project name · beta").is_none());
+        assert!(h.query_by_label("alpha, alpha").is_none());
+        h.state_mut().settings.hidden_projects.clear();
+        // A temporary search must keep the name on the remaining card.
+        h.state_mut().board_search = "beta".into();
+        h.run_steps(2);
+        h.get_by_label("Project name · beta").click();
+        h.run_steps(3);
+        assert!(h.state().page == Page::Settings);
+        assert_eq!(
+            h.state().settings_project.as_ref().unwrap().project.name,
+            "beta"
+        );
+        assert_eq!(h.state().workspace, first);
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_project_icons_are_separate_from_group_headers() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let workspace = h.state().workspace.clone().unwrap();
+        assert!(h.query_by_label("Project icon · project").is_none());
+        h.state_mut().metadata.entry(workspace).or_default().pinned = true;
+        h.run_steps(3);
+        h.get_by_label("Project icon · project");
+        h.state_mut().settings.card_project_icon = false;
+        h.run_steps(3);
+        assert!(h.query_by_label("Project icon · project").is_none());
+        assert!(h.query_all_by_label("project").count() >= 2);
+        Ok(())
+    }
+
+    #[test]
     fn the_board_moves_a_workspace_between_statuses() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
