@@ -8,6 +8,7 @@ pub mod issues;
 pub mod lookup;
 pub mod manage;
 pub mod projects;
+pub mod pull_details;
 #[cfg(test)]
 pub(crate) mod service_test;
 pub mod work_items;
@@ -195,13 +196,17 @@ struct Branch {
 }
 
 pub fn pulls(path: &Path) -> io::Result<Vec<PullRequest>> {
+    pulls_at(&repository(path)?, token(path)?.as_deref())
+}
+
+fn pulls_at(base: &str, token: Option<&str>) -> io::Result<Vec<PullRequest>> {
     let rows: Vec<ApiPull> = read_json(request(
         Method::GET,
-        &repository(path)?,
+        base,
         "?state=open&per_page=100",
         "application/vnd.github+json",
         None,
-        token(path)?.as_deref(),
+        token,
     )?)?;
     Ok(rows
         .into_iter()

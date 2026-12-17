@@ -1,83 +1,19 @@
+mod conversation;
+mod detail;
+mod files;
+mod runs;
+
 use crate::controls::{self, RowFill};
-use crate::diff::DiffView;
 use crate::issues::search::Search;
 use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::github::work_items::tasks::{Kind, Page};
 use ruca_workspace::{
-    Changes,
-    github::{
-        PullAction, PullRequest, ReviewAction, checks, pull_action, pull_diff, pulls, review,
-    },
+    github::{PullAction, PullRequest, checks, pull_action, pull_details},
     index::{GitInspect, inspect_git},
 };
 use std::path::{Path, PathBuf};
-
-struct Patch {
-    number: u64,
-    truncated: bool,
-    view: DiffView,
-    /// The checks of the pull request's head, or why they could not be read.
-    checks: Result<checks::Report, String>,
-    checks_open: bool,
-    /// What reviewers said, or why it could not be read.
-    talk: Result<Vec<Remark>, String>,
-    talk_open: bool,
-}
-
-/// A review of the pull request, or a comment on one of its lines.
-#[derive(Debug, PartialEq)]
-struct Remark {
-    author: String,
-    /// `approved` and the like for a review; the file and line for a comment.
-    about: String,
-    /// The file a comment is on, to show its diff.
-    path: Option<String>,
-    body: String,
-}
-
-/// The first line of a remark that says something: review bots lead with markup.
-fn gist(body: &str) -> &str {
-    let said = |line: &&str| !line.is_empty() && !line.starts_with("<!--");
-    body.lines().map(str::trim).find(said).unwrap_or_default()
-}
-
-/// Reads GitHub's reviews and review comments, reviews first. A review that only carries
-/// its comments, with no verdict and no text of its own, says nothing and is left out.
-fn remarks(reviews: &serde_json::Value, comments: &serde_json::Value) -> Vec<Remark> {
-    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
-    let rows = |value: &'_ serde_json::Value| value.as_array().cloned().unwrap_or_default();
-    let mut list = Vec::new();
-    for review in rows(reviews) {
-        let (state, body) = (text(&review["state"]), text(&review["body"]));
-        if state == "COMMENTED" && body.trim().is_empty() {
-            continue;
-        }
-        list.push(Remark {
-            author: text(&review["user"]["login"]),
-            about: state.to_lowercase().replace('_', " "),
-            path: None,
-            body,
-        });
-    }
-    for comment in rows(comments) {
-        let path = text(&comment["path"]);
-        let line = comment["line"]
-            .as_u64()
-            .or(comment["original_line"].as_u64());
-        list.push(Remark {
-            author: text(&comment["user"]["login"]),
-            about: match line {
-                Some(line) => format!("{path}:{line}"),
-                None => path.clone(),
-            },
-            path: Some(path),
-            body: text(&comment["body"]),
-        });
-    }
-    list
-}
 
 /// A pull request being written.
 #[derive(Default)]
@@ -106,65 +42,14 @@ fn draft_branches(listing: &str) -> Option<(String, String)> {
     Some((head, base.unwrap_or_default().to_owned()))
 }
 
-/// How a finished check ended, or how far an unfinished one is, in words for a row.
-fn check_state(check: &checks::Check) -> &'static str {
-    check.conclusion.unwrap_or(check.status)
-}
-
-/// One row per check with its state. A click reports the check's page, which holds its log.
-pub(crate) fn check_rows(
-    ui: &mut egui::Ui,
-    report: &checks::Report,
-    fill: RowFill,
-) -> Option<String> {
-    let p = theme::palette(ui.ctx());
-    let mut ask = None;
-    ui.spacing_mut().item_spacing.y = 1.0;
-    for check in &report.checks {
-        let state = check_state(check);
-        let label = format!("{}, {state}", check.name);
-        let (rect, row) = controls::row(ui, 24.0, false, true, fill, &label);
-        let middle = rect.center().y;
-        let color = match state {
-            "success" => p.status_success,
-            "failure" | "timed_out" | "startup_failure" => p.destructive,
-            "queued" | "in_progress" | "pending" | "waiting" | "requested" => p.status_warning,
-            _ => p.muted_foreground,
-        };
-        ui.painter()
-            .circle_filled(pos2(rect.left() + 18.0, middle), 3.5, color);
-        let used = controls::text(
-            ui,
-            pos2(rect.left() + 30.0, middle),
-            rect.width() - 140.0,
-            &check.name,
-            theme::sans(12.5),
-            p.foreground,
-        );
-        controls::text(
-            ui,
-            pos2(rect.left() + 40.0 + used, middle),
-            100.0,
-            &state.replace('_', " "),
-            theme::sans(12.0),
-            p.muted_foreground,
-        );
-        if row.clicked()
-            && let Some(url) = &check.url
-        {
-            ask = Some(url.clone());
-        }
-    }
-    ask
-}
-
 /// "3 passed, 1 failed, 2 pending" for the counts that are not zero.
 pub(crate) fn summarize(summary: &checks::Summary) -> String {
-    // A check that waits for someone is counted as pending too.
+    // The report counts cancellations as failures and approval waits as pending.
+    let failed = summary.failed.saturating_sub(summary.cancelled);
     let pending = summary.pending.saturating_sub(summary.action_required);
     let counts = [
         (summary.passed, "passed"),
-        (summary.failed, "failed"),
+        (failed, "failed"),
         (pending, "pending"),
         (summary.cancelled, "cancelled"),
         (summary.action_required, "waiting for action"),
@@ -183,6 +68,7 @@ pub(crate) fn summarize(summary: &checks::Summary) -> String {
 }
 
 struct Row {
+    repo: Option<String>,
     number: u64,
     title: String,
     detail: String,
@@ -191,6 +77,7 @@ struct Row {
 impl From<PullRequest> for Row {
     fn from(pull: PullRequest) -> Self {
         Self {
+            repo: None,
             number: pull.number,
             title: pull.title,
             detail: format!("{} → {}", pull.head_ref_name, pull.base_ref_name),
@@ -220,7 +107,13 @@ impl Row {
                 }
             }
         };
+        let repo = item["base"]["repo"]["full_name"].as_str().or_else(|| {
+            item["repository_url"]
+                .as_str()?
+                .strip_prefix("https://api.github.com/repos/")
+        });
         Some(Self {
+            repo: repo.map(str::to_owned),
             number: item["number"].as_u64()?,
             title: item["title"].as_str()?.to_owned(),
             detail,
@@ -234,7 +127,8 @@ pub(super) struct Pulls {
     rows: Vec<Row>,
     /// Changes keeps its existing open-pull list, without the Tasks search controls.
     search: Option<Search>,
-    patch: Option<Patch>,
+    detail: Option<detail::Detail>,
+    viewed: files::Viewed,
     draft: Option<Draft>,
     pending: Option<Job<Reply>>,
     error: Option<std::io::Error>,
@@ -245,18 +139,13 @@ pub(super) struct Pulls {
 #[derive(Clone, Copy)]
 enum Read {
     List,
-    Diff(u64),
+    Pull(u64),
 }
 
 enum Reply {
-    List(Vec<PullRequest>),
+    List(String, Vec<PullRequest>),
     Tasks(Page),
-    Diff(
-        u64,
-        Changes,
-        Result<checks::Report, String>,
-        Result<Vec<Remark>, String>,
-    ),
+    Pull(Box<pull_details::Header>),
     /// The branch and the subject of its last commit, to start a pull request from.
     Draft(Draft),
     Created(u64),
@@ -283,20 +172,26 @@ impl Pulls {
         self.read = Some(read);
         let path = self.path.clone();
         let request = self.search.as_ref().map(Search::request);
+        let repo = match read {
+            Read::List => None,
+            Read::Pull(n) => self
+                .detail
+                .as_ref()
+                .map(|detail| detail.revision().repo.clone())
+                .or_else(|| {
+                    self.rows
+                        .iter()
+                        .find(|row| row.number == n)
+                        .and_then(|row| row.repo.clone())
+                }),
+        };
         self.pending = Some(Job::start(ctx, move || match read {
             Read::List => match request {
                 Some((query, page)) => query.read(&path, page).map(Reply::Tasks),
-                None => pulls(&path).map(Reply::List),
+                None => pull_details::list(&path).map(|(repo, rows)| Reply::List(repo, rows)),
             },
-            Read::Diff(n) => pull_diff(&path, n).map(|diff| {
-                // The diff is worth showing even when the checks cannot be read.
-                let checks = checks::read(&path, n, None).map_err(|e| e.to_string());
-                let list = |comments| review(&path, n, ReviewAction::List { comments, page: 1 });
-                let talk = list(false)
-                    .and_then(|reviews| Ok(remarks(&reviews, &list(true)?)))
-                    .map_err(|e| e.to_string());
-                Reply::Diff(n, diff, checks, talk)
-            }),
+            Read::Pull(number) => pull_details::Header::read(&path, number, repo.as_deref())
+                .map(|header| Reply::Pull(Box::new(header))),
         }));
     }
 
@@ -365,7 +260,7 @@ impl Pulls {
     }
     /// The Tasks filter only applies to list rows. Keep it when inspecting a diff.
     pub fn search(&mut self) -> Option<&mut Search> {
-        if self.patch.is_none() && self.draft.is_none() {
+        if self.detail.is_none() && self.draft.is_none() {
             self.search.as_mut()
         } else {
             None
@@ -374,9 +269,9 @@ impl Pulls {
     /// Reads the open pull request again, or the list when none is open.
     pub fn reload(&mut self, ctx: &egui::Context) {
         let read = self
-            .patch
+            .detail
             .as_ref()
-            .map_or(Read::List, |patch| Read::Diff(patch.number));
+            .map_or(Read::List, |detail| Read::Pull(detail.revision().number));
         self.load(read, ctx);
     }
     /// Draws the pane. Reports a page to open in the browser.
@@ -391,31 +286,33 @@ impl Pulls {
             self.pending = None;
             ui.ctx().request_repaint();
             match reply {
-                Ok(Reply::List(rows)) => self.rows = rows.into_iter().map(Row::from).collect(),
+                Ok(Reply::List(repo, rows)) => {
+                    self.rows = rows
+                        .into_iter()
+                        .map(|pull| Row {
+                            repo: Some(repo.clone()),
+                            ..Row::from(pull)
+                        })
+                        .collect()
+                }
                 Ok(Reply::Tasks(page)) => {
                     if let Some(search) = &mut self.search {
                         search.loaded(&page);
                     }
                     self.rows = page.rows.iter().filter_map(Row::task).collect();
                 }
-                Ok(Reply::Diff(number, patch, checks, talk)) => {
-                    self.patch = Some(Patch {
-                        number,
-                        truncated: patch.truncated,
-                        view: DiffView::new(patch.text),
-                        // Failed checks are what one opens the list for.
-                        checks_open: checks
-                            .as_ref()
-                            .is_ok_and(|report| report.summary.failed > 0),
-                        checks,
-                        talk,
-                        talk_open: false,
-                    });
+                Ok(Reply::Pull(header)) => {
+                    let tab = self
+                        .detail
+                        .as_ref()
+                        .map(|detail| detail.tab)
+                        .unwrap_or_default();
+                    self.detail = Some(detail::Detail::new(*header, tab));
                 }
                 Ok(Reply::Draft(draft)) => self.draft = Some(draft),
                 Ok(Reply::Created(number)) => {
                     self.draft = None;
-                    self.load(Read::Diff(number), ui.ctx());
+                    self.load(Read::Pull(number), ui.ctx());
                     return None;
                 }
                 Err(e) => {
@@ -442,116 +339,18 @@ impl Pulls {
                     .show(ui, |ui| ui.colored_label(p.destructive, error.to_string()));
             }
         }
-        if let Some(patch) = &mut self.patch {
-            let back = controls::toolbar(ui, p.card, |ui| {
-                let back = controls::ghost_button(ui, true, "Pull requests").clicked();
-                ui.label(egui::RichText::new(format!("#{}", patch.number)).size(13.0));
-                back
-            });
+        if let Some(detail) = &mut self.detail {
+            let (back, page) = detail.show(
+                ui,
+                &self.path,
+                self.search.is_none().then_some(split),
+                &mut self.viewed,
+            );
             if back {
-                self.patch = None;
+                self.detail = None;
                 self.error = None;
-                return None;
             }
-            let fill = RowFill {
-                hover: p.hover(p.background),
-                current: p.accent,
-            };
-            let mut ask = None;
-            match &patch.checks {
-                Ok(report) => {
-                    let label = format!("Checks: {}", summarize(&report.summary));
-                    let (rect, row) = controls::row(ui, 28.0, false, true, fill, &label);
-                    controls::text(
-                        ui,
-                        pos2(rect.left() + 12.0, rect.center().y),
-                        rect.width() - 24.0,
-                        &label,
-                        theme::sans(12.5),
-                        if report.summary.failed > 0 {
-                            p.destructive
-                        } else {
-                            p.foreground
-                        },
-                    );
-                    if row.clicked() {
-                        patch.checks_open = !patch.checks_open;
-                    }
-                    if patch.checks_open {
-                        egui::ScrollArea::vertical()
-                            .id_salt("checks")
-                            .max_height(200.0)
-                            .show(ui, |ui| ask = check_rows(ui, report, fill));
-                    }
-                }
-                Err(error) => crate::review::notice(ui, &format!("Checks: {error}")),
-            }
-            match &patch.talk {
-                Ok(list) if list.is_empty() => {}
-                Ok(list) => {
-                    let label = format!("Reviews and comments: {}", list.len());
-                    let (rect, row) = controls::row(ui, 28.0, false, true, fill, &label);
-                    controls::text(
-                        ui,
-                        pos2(rect.left() + 12.0, rect.center().y),
-                        rect.width() - 24.0,
-                        &label,
-                        theme::sans(12.5),
-                        p.foreground,
-                    );
-                    if row.clicked() {
-                        patch.talk_open = !patch.talk_open;
-                    }
-                    let mut shown = None;
-                    if patch.talk_open {
-                        egui::ScrollArea::vertical()
-                            .id_salt("talk")
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                for remark in list {
-                                    // The first line says enough to find the remark.
-                                    let first = gist(&remark.body);
-                                    let label = format!("{} {}", remark.author, remark.about);
-                                    let (rect, row) =
-                                        controls::row(ui, 24.0, false, true, fill, &label);
-                                    let middle = rect.center().y;
-                                    let used = controls::text(
-                                        ui,
-                                        pos2(rect.left() + 18.0, middle),
-                                        rect.width() * 0.45,
-                                        &label,
-                                        theme::sans(12.5),
-                                        p.foreground,
-                                    );
-                                    controls::text(
-                                        ui,
-                                        pos2(rect.left() + 30.0 + used, middle),
-                                        rect.right() - rect.left() - 42.0 - used,
-                                        first,
-                                        theme::sans(12.0),
-                                        p.muted_foreground,
-                                    );
-                                    let row = row.on_hover_text(&remark.body);
-                                    if row.clicked() {
-                                        shown = remark.path.clone();
-                                    }
-                                }
-                            });
-                    }
-                    // A comment's row brings the diff of its file into view.
-                    if let Some(path) = shown {
-                        patch.view.reveal(&path);
-                    }
-                }
-                Err(error) => crate::review::notice(ui, &format!("Reviews: {error}")),
-            }
-            if patch.truncated {
-                crate::review::notice(ui, "Showing the first 256 KiB.");
-            }
-            patch.view.split = split;
-            patch.view.show(ui);
-            return ask;
+            return page;
         }
         if let Some(draft) = &mut self.draft {
             let mut create = false;
@@ -704,7 +503,7 @@ impl Pulls {
                     });
             });
         if let Some(n) = selection {
-            self.load(Read::Diff(n), ui.ctx());
+            self.load(Read::Pull(n), ui.ctx());
         }
         None
     }
@@ -765,41 +564,6 @@ mod tests {
     }
 
     #[test]
-    fn reviews_come_before_comments_and_an_empty_review_is_left_out() {
-        let reviews = serde_json::json!([
-            {"user": {"login": "ada"}, "state": "CHANGES_REQUESTED", "body": "Two things."},
-            {"user": {"login": "bot"}, "state": "COMMENTED", "body": ""},
-            {"user": {"login": "lin"}, "state": "APPROVED", "body": ""},
-        ]);
-        let comments = serde_json::json!([
-            {"user": {"login": "ada"}, "path": "src/a.rs", "line": 12, "body": "Name it.\nPlease."},
-            {"user": {"login": "ada"}, "path": "src/b.rs", "line": null, "original_line": 3,
-             "body": "Gone now."},
-        ]);
-        let list = remarks(&reviews, &comments);
-        let seen: Vec<_> = list
-            .iter()
-            .map(|r| (r.author.as_str(), r.about.as_str(), r.path.as_deref()))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("ada", "changes requested", None),
-                ("lin", "approved", None),
-                ("ada", "src/a.rs:12", Some("src/a.rs")),
-                ("ada", "src/b.rs:3", Some("src/b.rs")),
-            ]
-        );
-        assert_eq!(
-            gist("<!-- generated -->\n\n  **Rename** it.\nmore"),
-            "**Rename** it."
-        );
-        assert_eq!(gist("<!-- only markup -->"), "");
-        // Anything that is not a list reads as nothing said.
-        assert!(remarks(&serde_json::Value::Null, &serde_json::json!({})).is_empty());
-    }
-
-    #[test]
     fn the_checks_line_counts_only_what_there_is() {
         let mut summary = checks::Summary::default();
         assert_eq!(summarize(&summary), "No checks");
@@ -809,6 +573,12 @@ mod tests {
         assert_eq!(
             summarize(&summary),
             "3 passed, 1 failed, 2 pending, 3 waiting for action"
+        );
+
+        summary.cancelled = 1;
+        assert_eq!(
+            summarize(&summary),
+            "3 passed, 2 pending, 1 cancelled, 3 waiting for action"
         );
 
         let listing = "  develop 1a2b work\n* feature 1a2b more\n  master 1a2b init\n";

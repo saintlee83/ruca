@@ -1,0 +1,296 @@
+//! Render the PR description, ordinary comments, reviews and inline discussions.
+
+use super::detail::Pages;
+use crate::{controls, theme};
+use eframe::egui::{self, RichText, Ui};
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use ruca_workspace::github::pull_details::{Collection, Header, Revision};
+use serde_json::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
+
+#[derive(Default)]
+pub(super) struct Conversation {
+    comments: Pages,
+    reviews: Pages,
+    threads: Pages,
+    markdown: CommonMarkCache,
+}
+
+struct Entry<'a> {
+    source: Collection,
+    item: &'a Value,
+    replies: Vec<&'a Value>,
+}
+
+fn timestamp(item: &Value) -> &str {
+    item["submitted_at"]
+        .as_str()
+        .or_else(|| item["created_at"].as_str())
+        .unwrap_or_default()
+}
+
+fn timeline<'a>(
+    comments: &'a [Value],
+    reviews: &'a [Value],
+    threads: &'a [Value],
+) -> Vec<Entry<'a>> {
+    let mut entries = vec![];
+    for (source, items) in [
+        (Collection::Reviews, reviews),
+        (Collection::Comments, comments),
+    ] {
+        for item in items {
+            if source == Collection::Reviews
+                && item["state"] == "COMMENTED"
+                && item["body"]
+                    .as_str()
+                    .is_none_or(|body| body.trim().is_empty())
+            {
+                continue;
+            }
+            entries.push(Entry {
+                source,
+                item,
+                replies: vec![],
+            });
+        }
+    }
+    let roots: HashSet<_> = threads
+        .iter()
+        .filter(|c| c["in_reply_to_id"].is_null())
+        .filter_map(|c| c["id"].as_u64())
+        .collect();
+    let mut replies: HashMap<_, Vec<_>> = HashMap::new();
+    for item in threads {
+        if let Some(id) = item["in_reply_to_id"].as_u64()
+            && roots.contains(&id)
+        {
+            replies.entry(id).or_default().push(item);
+        }
+    }
+    for item in threads {
+        if item["in_reply_to_id"]
+            .as_u64()
+            .is_some_and(|id| roots.contains(&id))
+        {
+            continue;
+        }
+        let mut nested = item["id"]
+            .as_u64()
+            .and_then(|id| replies.remove(&id))
+            .unwrap_or_default();
+        nested.sort_by_key(|item| timestamp(item));
+        entries.push(Entry {
+            source: Collection::Threads,
+            item,
+            replies: nested,
+        });
+    }
+    entries.sort_by_key(|entry| timestamp(entry.item));
+    entries
+}
+
+fn text(ui: &mut Ui, markdown: &mut CommonMarkCache, body: &Value) {
+    if let Some(body) = body.as_str().filter(|s| !s.trim().is_empty()) {
+        CommonMarkViewer::new()
+            .explicit_image_uri_scheme(true)
+            .show(ui, markdown, body);
+    }
+}
+
+fn who(ui: &mut Ui, item: &Value, about: &str) {
+    ui.horizontal_wrapped(|ui| {
+        let name = item["user"]["login"].as_str().unwrap_or("unknown");
+        ui.strong(format!("@{name}"));
+        ui.label(about);
+        ui.weak(timestamp(item).replace('T', " "));
+    });
+}
+
+fn location(item: &Value) -> Option<String> {
+    let file = item["path"].as_str()?;
+    let line = item["line"]
+        .as_u64()
+        .or_else(|| item["original_line"].as_u64());
+    Some(match line {
+        Some(n) => format!("{file}:{n}"),
+        None => file.into(),
+    })
+}
+
+fn outdated(item: &Value, revision: &Revision) -> bool {
+    item["commit_id"]
+        .as_str()
+        .is_some_and(|id| !id.eq_ignore_ascii_case(&revision.head))
+        || (item["line"].is_null() && item["original_line"].is_number())
+}
+
+impl Conversation {
+    #[cfg(test)]
+    pub(super) fn fixture(threads: Vec<Value>) -> Self {
+        let page = |rows| Pages {
+            rows,
+            loaded: true,
+            ..Default::default()
+        };
+        Self {
+            comments: page(vec![]),
+            reviews: page(vec![]),
+            threads: page(threads),
+            markdown: Default::default(),
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, path: &Path, header: &Header) -> Option<String> {
+        let rev = &header.revision;
+        for (page, kind) in [
+            (&mut self.comments, Collection::Comments),
+            (&mut self.reviews, Collection::Reviews),
+            (&mut self.threads, Collection::Threads),
+        ] {
+            page.poll(ui.ctx(), path, rev, kind);
+        }
+        let p = theme::palette(ui.ctx());
+        let mut file = None;
+        egui::ScrollArea::vertical()
+            .id_salt("pr-conversation")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                controls::column(ui, 860.0, |ui| {
+                    ui.add_space(10.0);
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.strong("Description");
+                    let body = &header.item["body"];
+                    if body.as_str().is_none_or(|s| s.trim().is_empty()) {
+                        ui.weak("No description.");
+                    } else {
+                        text(ui, &mut self.markdown, body);
+                    }
+                    let reviewers = header.item["requested_reviewers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|user| user["login"].as_str())
+                        .collect::<Vec<_>>();
+                    if !reviewers.is_empty() {
+                        ui.weak(format!("Review requested from @{}", reviewers.join(", @")));
+                    }
+                    ui.separator();
+                    let items =
+                        timeline(&self.comments.rows, &self.reviews.rows, &self.threads.rows);
+                    if items.is_empty()
+                        && self.comments.loaded
+                        && self.reviews.loaded
+                        && self.threads.loaded
+                    {
+                        ui.weak("No reviews or comments yet.");
+                    }
+                    for entry in items {
+                        let item = entry.item;
+                        controls::card(p.card, p.border)
+                            .inner_margin(12)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let about = match entry.source {
+                                    Collection::Reviews => item["state"]
+                                        .as_str()
+                                        .unwrap_or("reviewed")
+                                        .to_lowercase()
+                                        .replace('_', " "),
+                                    Collection::Threads if item["in_reply_to_id"].is_number() => {
+                                        format!("replied to comment #{}", item["in_reply_to_id"])
+                                    }
+                                    Collection::Threads => "commented on a change".into(),
+                                    _ => "commented".into(),
+                                };
+                                who(ui, item, &about);
+                                if let Some(location) = location(item) {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if outdated(item, rev) {
+                                            ui.monospace(&location);
+                                            ui.weak("Earlier revision");
+                                        } else if ui
+                                            .link(&location)
+                                            .on_hover_text("Show file in Files")
+                                            .clicked()
+                                        {
+                                            file = item["path"].as_str().map(str::to_owned);
+                                        }
+                                        if let Some(side) = item["side"].as_str() {
+                                            ui.weak(if side == "LEFT" { "Base" } else { "Head" });
+                                        }
+                                    });
+                                    if let Some(hunk) =
+                                        item["diff_hunk"].as_str().filter(|s| !s.is_empty())
+                                    {
+                                        egui::ScrollArea::both()
+                                            .id_salt(("context", item["id"].as_u64()))
+                                            .max_height(145.0)
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(hunk).monospace().size(12.0),
+                                                    )
+                                                    .extend()
+                                                    .selectable(true),
+                                                );
+                                            });
+                                    }
+                                }
+                                text(ui, &mut self.markdown, &item["body"]);
+                                for reply in entry.replies {
+                                    ui.separator();
+                                    ui.indent(("reply", reply["id"].as_u64()), |ui| {
+                                        who(ui, reply, "replied");
+                                        text(ui, &mut self.markdown, &reply["body"]);
+                                    });
+                                }
+                            });
+                    }
+                    for (pages, kind) in [
+                        (&mut self.comments, Collection::Comments),
+                        (&mut self.reviews, Collection::Reviews),
+                        (&mut self.threads, Collection::Threads),
+                    ] {
+                        pages.controls(ui, path, rev, kind);
+                    }
+                    ui.add_space(12.0);
+                });
+            });
+        file
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn empty_reviews_are_omitted_and_replies_stay_with_their_file_context() {
+        let reviews = [
+            json!({"user":{"login":"ada"},"state":"CHANGES_REQUESTED","body":"Two things.","submitted_at":"2026-01-01"}),
+            json!({"state":"COMMENTED","body":""}),
+            json!({"state":"APPROVED","body":"","submitted_at":"2026-01-03"}),
+        ];
+        let threads = [
+            json!({"id":5,"in_reply_to_id":3,"body":"Reply","created_at":"2026-01-05"}),
+            json!({"id":3,"path":"src/a.rs","line":12,"body":"Name it.","created_at":"2026-01-02"}),
+            json!({"id":4,"path":"src/b.rs","line":null,"original_line":3,"body":"Gone now.","created_at":"2026-01-04"}),
+            json!({"id":6,"in_reply_to_id":99,"body":"Parent not loaded","created_at":"2026-01-06"}),
+        ];
+        let comments = [json!({"id":1,"body":"First","created_at":"2025-12-31"})];
+        let list = timeline(&comments, &reviews, &threads);
+        assert_eq!(list.len(), 6);
+        assert_eq!(list[0].item["body"], "First");
+        assert_eq!(list[1].item["state"], "CHANGES_REQUESTED");
+        assert_eq!(location(list[2].item).as_deref(), Some("src/a.rs:12"));
+        assert_eq!(list[2].replies[0]["body"], "Reply");
+        assert_eq!(list[3].item["state"], "APPROVED");
+        assert_eq!(location(list[4].item).as_deref(), Some("src/b.rs:3"));
+        assert_eq!(list[5].item["body"], "Parent not loaded");
+    }
+}
