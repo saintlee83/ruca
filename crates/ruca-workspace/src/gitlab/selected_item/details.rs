@@ -165,6 +165,52 @@ impl GitLab {
         }
         Err(invalid("GitLab pagination exhausted"))
     }
+    /// Read just the changed files for an MR. Unlike the optional preview in
+    /// item details, this reports an inaccessible or incomplete diff as an error.
+    pub fn mr_files(&self, selector: &str, expected: Option<&str>) -> io::Result<Value> {
+        let iid = self.iid(Resource::MergeRequest, selector)?;
+        let deadline = Instant::now() + std::time::Duration::from_secs(85);
+        let project = self.project_id()?;
+        let mut pinned = self.clone();
+        pinned
+            .base
+            .path_segments_mut()
+            .unwrap()
+            .pop()
+            .push(&project.to_string());
+        let read = || pinned.checked_mr(project, iid, &|| check(deadline));
+        let first = read()?;
+        if expected.is_some_and(|head| {
+            first["sha"]
+                .as_str()
+                .is_none_or(|sha| !sha.eq_ignore_ascii_case(head))
+        }) {
+            return Err(invalid(
+                "Merge request head changed. Refresh the GitLab list.",
+            ));
+        }
+        let diffs = pinned.item_pages(&["merge_requests", &iid.to_string(), "diffs"], deadline)?;
+        let mut paths = HashSet::new();
+        let mut files = Vec::with_capacity(diffs.len());
+        for diff in &diffs {
+            let row = file(diff).ok_or_else(|| invalid("GitLab returned a diff without a path"))?;
+            if !paths.insert(row["path"].as_str().unwrap().to_owned()) {
+                return Err(invalid("GitLab repeated a changed file during pagination"));
+            }
+            files.push(row);
+        }
+        let latest = read()?;
+        if ["id", "sha", "diff_refs"]
+            .iter()
+            .any(|key| latest[*key] != first[*key])
+        {
+            return Err(invalid(
+                "Merge request changed while reading files. Refresh the GitLab list.",
+            ));
+        }
+        Ok(json!({"headSha": first["sha"], "files": files}))
+    }
+
     pub(super) fn item_details(
         &self,
         id: u64,
@@ -452,6 +498,70 @@ impl GitLab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn files_read_every_page_at_the_same_merge_request_revision_and_propagate_errors() {
+        use crate::github::service_test::serve_raw;
+        let sha = "a".repeat(40);
+        let project = json!({"id":8, "path_with_namespace":"team/demo"});
+        let mr = json!({"id":400,"iid":7,"project_id":8,"target_project_id":8,
+            "web_url":"https://gitlab.example/team/demo/-/merge_requests/7",
+            "state":"opened","title":"Hello","sha":sha,"diff_refs":{"head_sha":sha}});
+        let ok = |v: &Value| (200, vec![], serde_json::to_vec(v).unwrap());
+        let fixture = |mut extra: Vec<crate::github::service_test::Reply>| {
+            let mut steps = vec![ok(&project), ok(&project), ok(&mr)];
+            steps.append(&mut extra);
+            let (result, requests) = serve_raw(steps, |root| {
+                let mut client = GitLab::from_origin(
+                    crate::api::https_authority("gitlab.example").unwrap(),
+                    None,
+                    "git@gitlab.example:team/demo.git",
+                )
+                .unwrap();
+                client.base = format!("{root}/api/v4/projects/team%2Fdemo")
+                    .parse()
+                    .unwrap();
+                client.mr_files("!7", Some(&sha))
+            });
+            assert!(requests.iter().all(|r| r.method == "GET"));
+            (result, requests)
+        };
+        let first = json!([{"old_path":"old.rs","new_path":"lib.rs","renamed_file":true,"diff":"@@ -1 +1 @@\n-old\n+new\n"}]);
+        let (result, requests) = fixture(vec![
+            (
+                200,
+                vec![("X-Next-Page".into(), "2".into())],
+                serde_json::to_vec(&first).unwrap(),
+            ),
+            ok(&json!([{"new_path":"icon.png","binary":true}])),
+            ok(&project),
+            ok(&mr),
+        ]);
+        let data = result.unwrap();
+        assert_eq!(
+            requests[3].target,
+            "/api/v4/projects/8/merge_requests/7/diffs?page=1&per_page=100"
+        );
+        assert_eq!(
+            requests[4].target,
+            "/api/v4/projects/8/merge_requests/7/diffs?page=2&per_page=100"
+        );
+        assert_eq!(data["headSha"], sha);
+        assert_eq!(data["files"][0]["oldPath"], "old.rs");
+        assert_eq!(data["files"][0]["additions"], 1);
+        assert_eq!(data["files"][1]["isBinary"], true);
+        assert_eq!(
+            fixture(vec![(403, vec![], vec![])]).0.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let mut changed = mr.clone();
+        changed["diff_refs"]["base_sha"] = "b".repeat(40).into();
+        assert!(
+            fixture(vec![ok(&first), ok(&project), ok(&changed)])
+                .0
+                .is_err()
+        );
+    }
+
     #[test]
     fn discussions_preserve_viewer_marks_threads_and_in_hunk_diff_counts() {
         let rows = [
