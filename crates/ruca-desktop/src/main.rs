@@ -3420,21 +3420,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         harness.get_by_label_contains("Found 2 repositories");
-        // A pointer's click: a button in a row of a dialog misses kittest's own.
-        let at = harness.get_by_label("Yes, import as group").rect().center();
-        for pressed in [true, false] {
-            harness
-                .input_mut()
-                .events
-                .push(egui::Event::PointerMoved(at));
-            harness.input_mut().events.push(egui::Event::PointerButton {
-                pos: at,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            });
-            harness.run_steps(1);
-        }
+        // The scan may finish before the dialog's first sizing pass. Let the results
+        // lay out and the modal recenter before the harness reads the button position.
+        harness.run_steps(2);
+        harness.get_by_label("Yes, import as group").click();
         harness.run_steps(6);
         let app = harness.state();
         assert_eq!(app.error, None);

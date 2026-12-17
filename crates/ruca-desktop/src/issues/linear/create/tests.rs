@@ -220,6 +220,9 @@ fn wait(h: &mut Harness<'_, Fixture>, label: &str) {
     for _ in 0..100 {
         h.run_steps(2);
         if h.query_by_label(label).is_some() {
+            // A receipt replaces the form and an error changes its height. Let the
+            // modal recenter before the next click reads its target coordinates.
+            h.run_steps(2);
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -263,6 +266,7 @@ fn explicit_issue_submission_keeps_a_failed_draft_and_reuses_its_id() {
     assert_eq!(h.state().sent.len(), 1);
     let id = h.state().sent[0].id;
     click(&mut h, "Keep draft");
+    assert!(h.state().form.dialog.is_none());
     open(&mut h, Kind::Issue);
     let draft = &h.state().form.dialog.as_ref().unwrap().draft;
     assert_eq!(draft.id, id);
@@ -302,5 +306,6 @@ fn the_project_dialog_has_its_own_team_and_never_runs_an_issue_action() {
     assert_eq!(h.state().sent[0].team.as_deref(), Some(SECOND));
     assert_eq!(h.state().refreshed, 0);
     click(&mut h, "Done");
+    assert!(h.state().form.dialog.is_none());
     assert!(h.state().form.project.is_none());
 }
