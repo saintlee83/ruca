@@ -17,7 +17,10 @@ pub enum Tab {
     Chat,
     /// Orca's chat in a tab of its own, by its conversation and the title it last had.
     Conversation(Uuid, String),
+    /// The original Browser tab is still the destination of workspace links.
     Browser,
+    /// A user-created browser has a page of its own, independent of its position.
+    BrowserPage(Uuid),
     Changes,
     /// Orca's Git Graph: every branch's commits, drawn as a graph.
     Graph,
@@ -30,6 +33,18 @@ pub enum Tab {
 }
 
 impl Tab {
+    pub fn new_browser() -> Self {
+        Self::BrowserPage(Uuid::new_v4())
+    }
+
+    /// Next/Previous Tab of Same Type also visits the workspace's link destination.
+    pub fn kind(&self) -> std::mem::Discriminant<Self> {
+        match self {
+            Self::BrowserPage(_) => std::mem::discriminant(&Self::Browser),
+            _ => std::mem::discriminant(self),
+        }
+    }
+
     /// What the strip and Orca's palette call the tab.
     pub fn title(&self) -> String {
         match self {
@@ -39,6 +54,7 @@ impl Tab {
             Tab::Conversation(_, title) if title.is_empty() => "Chat".to_owned(),
             Tab::Conversation(_, title) => title.clone(),
             Tab::Browser => "Browser".to_owned(),
+            Tab::BrowserPage(_) => "New Browser Tab".to_owned(),
             Tab::Changes => "Changes".to_owned(),
             Tab::Graph => "Git Graph".to_owned(),
             Tab::Conflicts => "Conflicts".to_owned(),
@@ -59,6 +75,7 @@ impl Tab {
                 .map_or_else(String::new, |t| t.id().to_string()),
             Tab::File(path) | Tab::Image(path) => format!("file:{}", path.display()),
             Tab::Conversation(id, _) => format!("chat:{id}"),
+            Tab::BrowserPage(id) => format!("browser:{id}"),
             other => other.title(),
         }
     }
@@ -74,6 +91,7 @@ impl Tab {
             (Tab::Terminal(_), _) => false,
             (Tab::File(a), Tab::File(b)) | (Tab::Image(a), Tab::Image(b)) => a == b,
             (Tab::Conversation(a, _), Tab::Conversation(b, _)) => a == b,
+            (Tab::BrowserPage(a), Tab::BrowserPage(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -96,6 +114,7 @@ pub struct Tabs {
     recency: Vec<String>,
     /// Orca's Tab Color, `#rrggbb` by who the tab is.
     pub colors: std::collections::BTreeMap<String, String>,
+    pub(crate) browser_pages: crate::browser::Pages,
     /// Orca's second tab group, when the workbench is split in two.
     pub group: Option<Group>,
 }
@@ -188,6 +207,11 @@ impl Tabs {
     /// same folder by the order they were started, `ruca`, `ruca · 2`, while more than one
     /// is open.
     pub fn title(&self, index: usize) -> String {
+        if let Some(Tab::BrowserPage(id)) = self.list.get(index)
+            && let Some(title) = self.browser_pages.title(*id)
+        {
+            return title;
+        }
         let named = |tab: &Tab| match tab {
             Tab::Terminal(split) => Some(split.name()),
             _ => None,
@@ -582,6 +606,9 @@ impl Tabs {
         self.recency.retain(|k| k != &key);
         if matches!(&closed, Tab::File(path) if self.preview.as_ref() == Some(path)) {
             self.preview = None;
+        }
+        if let Tab::BrowserPage(id) = &closed {
+            self.browser_pages.close(*id);
         }
         let shift = |i: usize| if i > index { i - 1 } else { i };
         self.side = self.side.filter(|side| *side != index).map(shift);

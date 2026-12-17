@@ -2,12 +2,14 @@
 //! elsewhere.
 
 use eframe::egui;
+use ruca_sessions::Uuid;
 use std::{
     borrow::Cow,
+    collections::HashMap,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, mpsc},
+    sync::mpsc,
 };
 use tao::{
     event::{Event, WindowEvent},
@@ -36,10 +38,6 @@ fn address(input: &str) -> io::Result<Url> {
 /// a page gets less than a browser gives one opened from a file: only the kinds of file a page
 /// is made of, from the workspace it was opened in, and no way to the network.
 const LOCAL: &str = "ruca-file";
-
-/// The workspace whose pages the local scheme serves, while the page in view was opened from
-/// it; none while the page is a web one, so no site can ask for them.
-static LOCAL_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Where Windows shows the local scheme's pages. It has no schemes of its own, so wry serves
 /// `ruca-file://workspace/a` there as `https://ruca-file.workspace/a`, which the webview hands
@@ -209,8 +207,8 @@ fn may_visit(target: &str, local: bool) -> bool {
 /// share a view, since a view keeps the rules it was made with. Going to a web address also
 /// ends the serving of local files.
 #[cfg(target_os = "macos")]
-fn turns(url: &Url, root: &Mutex<Option<PathBuf>>) -> bool {
-    url.scheme() == LOCAL || root.lock().is_ok_and(|mut root| root.take().is_some())
+fn turns(url: &Url, root: &mut Option<PathBuf>) -> bool {
+    url.scheme() == LOCAL || root.take().is_some()
 }
 
 /// What a user typed, read as Orca's address bar does: an address, with HTTP for a local
@@ -250,15 +248,20 @@ fn typed(input: &str, engine: &str) -> io::Result<Url> {
     if !spaced && dotted {
         return address(&format!("https://{input}"));
     }
+    Ok(search_address(input, engine))
+}
+
+/// Searches from the + menu and from the address bar share the same engine and encoding.
+pub(crate) fn search_address(input: &str, engine: &str) -> Url {
     let base = match engine {
         "duckduckgo" => "https://duckduckgo.com/",
         "bing" => "https://www.bing.com/search",
         "kagi" => "https://kagi.com/search",
         _ => "https://www.google.com/search",
     };
-    let mut url = Url::parse(base).map_err(io::Error::other)?;
+    let mut url = Url::parse(base).expect("a built-in search address");
     url.query_pairs_mut().append_pair("q", input);
-    Ok(url)
+    url
 }
 
 /// The address in the bar, read for a load. A local page shows its own there, which nobody
@@ -294,7 +297,7 @@ pub(crate) const ENGINES: [(&str, &str); 4] = [
 
 /// A private page that saves nothing to disk, in a view that keeps to the kind of page it is
 /// made for: web addresses for a web page, and its workspace's files for a local one.
-fn private<'a>(url: &Url) -> WebViewBuilder<'a> {
+fn private<'a>(url: &Url, root: Option<PathBuf>) -> WebViewBuilder<'a> {
     let local = url.scheme() == LOCAL;
     #[cfg(windows)]
     use wry::WebViewBuilderExtWindows;
@@ -308,9 +311,8 @@ fn private<'a>(url: &Url) -> WebViewBuilder<'a> {
         .with_navigation_handler(move |s| may_visit(&s, local))
         .with_custom_protocol(LOCAL.to_owned(), move |_, request| {
             // A web page gets none of it, even one still running beside a local page.
-            let root = LOCAL_ROOT.lock().ok().and_then(|root| root.clone());
             serve(
-                root.filter(|_| local).as_deref(),
+                root.as_deref().filter(|_| local),
                 &request.uri().to_string(),
             )
         })
@@ -345,8 +347,7 @@ fn without_peers(view: &wry::WebView) {
 }
 
 /// The page shown inside the window, over the space the browser tab draws for it.
-// shortcut: macOS only and one page for the whole window; do the same on Windows once it is
-// tried there, and give each workspace's tab a page of its own when two are wanted.
+// shortcut: macOS only, other hosts still use separate private windows.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(crate) struct Page {
@@ -392,6 +393,7 @@ impl Page {
         ctx: &egui::Context,
         window: &eframe::Frame,
         place: Option<egui::Rect>,
+        root: &mut Option<PathBuf>,
     ) -> wry::Result<()> {
         // The window's own points are egui's scaled by the zoom.
         let zoom = f64::from(ctx.zoom_factor());
@@ -409,7 +411,7 @@ impl Page {
         };
         if let Some(url) = self.wanted.take() {
             // Asked for by the user or the app, never by the page in view.
-            if turns(&url, &LOCAL_ROOT) {
+            if turns(&url, root) {
                 (self.view, self.told, self.shown) = (None, None, None);
             }
             let local = url.scheme() == LOCAL;
@@ -419,7 +421,7 @@ impl Page {
                 (None, Some(rect)) => {
                     let (at, asked) = mpsc::channel();
                     let (loaded, wakes, woken) = (at.clone(), ctx.clone(), ctx.clone());
-                    let view = private(&url)
+                    let view = private(&url, root.clone())
                         .with_bounds(bounds(rect))
                         .with_new_window_req_handler(move |url, _| {
                             // A local page may not send the window to the web, whatever is
@@ -467,9 +469,89 @@ impl Page {
     }
 }
 
+/// User-created pages belong to their workspace. Closing drops the native view,
+/// callbacks and in-memory draft. Reopen can bring back the last web address.
+#[derive(Default)]
+pub(crate) struct Pages {
+    open: HashMap<Uuid, Browser>,
+    closed: HashMap<Uuid, String>,
+}
+
+impl Pages {
+    pub fn open(&mut self, id: Uuid) -> &mut Browser {
+        self.open.entry(id).or_insert_with(|| {
+            let mut browser = Browser::default();
+            if let Some(url) = self.closed.remove(&id) {
+                browser.restore(&url);
+            } else {
+                browser.focus_address = true;
+            }
+            browser
+        })
+    }
+
+    /// Opening a URL from the + menu creates a new page in its invoking group.
+    pub fn create(&mut self, input: &str, engine: &str, ctx: &egui::Context) -> io::Result<Uuid> {
+        let mut browser = Browser::default();
+        browser.go(typed(input, engine)?, ctx)?;
+        let id = Uuid::new_v4();
+        self.open.insert(id, browser);
+        Ok(id)
+    }
+
+    pub fn restore(&mut self, id: Uuid, url: Option<&str>) -> Uuid {
+        // Even duplicate IDs in a saved strip must not share a view.
+        let id = if self.open.contains_key(&id) {
+            Uuid::new_v4()
+        } else {
+            id
+        };
+        let mut browser = Browser::default();
+        if let Some(url) = url {
+            browser.restore(url);
+        }
+        self.open.insert(id, browser);
+        id
+    }
+
+    pub fn saved_address(&self, id: Uuid) -> Option<&str> {
+        self.open
+            .get(&id)
+            .and_then(Browser::saved_address)
+            .or_else(|| self.closed.get(&id).map(String::as_str))
+    }
+
+    pub fn title(&self, id: Uuid) -> Option<String> {
+        let url = self.open.get(&id)?.committed.as_ref()?;
+        (url.scheme() != LOCAL)
+            .then(|| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
+    }
+
+    pub fn close(&mut self, id: Uuid) {
+        if let Some(browser) = self.open.remove(&id)
+            && let Some(url) = browser.saved_address()
+        {
+            self.closed.insert(id, url.to_owned());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn embed(&mut self, ctx: &egui::Context, window: &eframe::Frame) {
+        for browser in self.open.values_mut() {
+            browser.embed(ctx, window, true);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Browser {
+    /// Address bar text can differ from what the user actually opened.
     url: String,
+    committed: Option<Url>,
+    focus_address: bool,
+    /// A local file grant belongs to one browser only. Each native view captures
+    /// its own copy, so later navigation cannot grant it another workspace.
+    local_root: Option<PathBuf>,
     error: Option<String>,
     windows: Vec<mpsc::Receiver<io::Result<()>>>,
     /// An address opened from elsewhere waits in the tab, which has to come to the front.
@@ -499,14 +581,18 @@ impl Browser {
             .stdin(Stdio::piped())
             .spawn()?;
         // A local page's folder goes with it, on a line of its own.
-        let root = LOCAL_ROOT.lock().ok().and_then(|root| root.clone());
-        let folder = root.filter(|_| url.scheme() == LOCAL);
+        let folder = self.local_root.as_ref().filter(|_| url.scheme() == LOCAL);
         let folder = folder.map_or_else(String::new, |root| root.display().to_string());
         let result = writeln!(child.stdin.take().unwrap(), "{url}\n{folder}");
         if let Err(err) = result {
             let _ = child.kill();
             let _ = child.wait();
             return Err(err);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.url = url.to_string();
+            self.committed = Some(url);
         }
         let (tx, rx) = mpsc::channel();
         self.windows.push(rx);
@@ -535,9 +621,7 @@ impl Browser {
     /// must lie in the workspace at `root`, served with the files beside it and no others.
     pub fn open_file(&mut self, root: &Path, file: &Path, ctx: &egui::Context) -> io::Result<()> {
         let url = local_url(root, file)?;
-        if let Ok(mut served) = LOCAL_ROOT.lock() {
-            *served = Some(root.canonicalize()?);
-        }
+        self.local_root = Some(root.canonicalize()?);
         self.go(url, ctx)
     }
 
@@ -545,8 +629,7 @@ impl Browser {
         #[cfg(target_os = "macos")]
         {
             let _ = ctx;
-            self.url = url.to_string();
-            self.page.wanted = Some(url);
+            self.navigate(url);
             self.reveal = true;
             Ok(())
         }
@@ -554,18 +637,28 @@ impl Browser {
         self.launch(url, ctx.clone())
     }
 
-    /// The address the tab is at, as kept for the next launch.
+    /// Only a submitted web address can be restored. Local pages require a new grant.
+    pub fn saved_address(&self) -> Option<&str> {
+        self.address().filter(|url| address(url).is_ok())
+    }
+
     pub fn address(&self) -> Option<&str> {
-        (!self.url.trim().is_empty()).then_some(self.url.as_str())
+        self.committed.as_ref().map(Url::as_str)
+    }
+
+    fn navigate(&mut self, url: Url) {
+        self.url = url.to_string();
+        #[cfg(target_os = "macos")]
+        {
+            self.page.wanted = Some(url.clone());
+        }
+        self.committed = Some(url);
     }
 
     /// Brings back the address of the last launch, loaded when the tab shows.
     pub fn restore(&mut self, url: &str) {
-        let Ok(url) = address(url) else { return };
-        self.url = url.to_string();
-        #[cfg(target_os = "macos")]
-        {
-            self.page.wanted = Some(url);
+        if let Ok(url) = address(url) {
+            self.navigate(url);
         }
     }
 
@@ -592,7 +685,17 @@ impl Browser {
     pub fn embed(&mut self, ctx: &egui::Context, window: &eframe::Frame, open: bool) {
         if !open {
             // A closed tab ends its page, sound and all.
-            (self.page.view, self.page.told, self.page.shown) = (None, None, None);
+            // A link opened late in this frame can still be waiting to reveal
+            // the workspace browser on the next frame.
+            if !self.reveal {
+                self.local_root = None;
+                self.page.wanted = None;
+            }
+            self.page = Page {
+                wanted: self.page.wanted.take(),
+                ..Page::default()
+            };
+            self.loading = false;
             return;
         }
         let drawn = self.page.place.take();
@@ -601,7 +704,7 @@ impl Browser {
             // Nothing else may draw the frame in which what covers the page is gone.
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        if let Err(e) = self.page.settle(ctx, window, place) {
+        if let Err(e) = self.page.settle(ctx, window, place, &mut self.local_root) {
             self.error = Some(e.to_string());
         }
     }
@@ -785,6 +888,9 @@ impl Browser {
                         )
                     })
                     .inner;
+                if std::mem::take(&mut self.focus_address) {
+                    field.request_focus();
+                }
                 go = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 editing = field.has_focus();
             });
@@ -806,18 +912,21 @@ impl Browser {
                 // A link that asks for a window of its own opens here instead.
                 // Not for a local page, which may not send the window to the web.
                 Told::Window(url) => {
-                    let local = LOCAL_ROOT.lock().is_ok_and(|root| root.is_some());
-                    if !local {
-                        self.page.wanted = address(&url).ok().or(self.page.wanted.take());
+                    if self.local_root.is_none()
+                        && let Ok(url) = address(&url)
+                    {
+                        self.navigate(url);
                     }
                 }
                 Told::Started(url) => {
+                    self.committed = address(&url).ok();
                     self.loading = true;
                     if !editing {
                         self.url = url;
                     }
                 }
                 Told::Finished(url) => {
+                    self.committed = address(&url).ok();
                     self.loading = false;
                     // Each site keeps the zoom it was given.
                     let site = Url::parse(&url)
@@ -839,11 +948,11 @@ impl Browser {
             self.error = Some(e.to_string());
         }
         if go || window {
-            let served = LOCAL_ROOT.lock().is_ok_and(|root| root.is_some());
+            let served = self.local_root.is_some();
             self.error = match entered(&self.url, &self.engine, served) {
                 Ok(url) if window => self.launch(url, ui.ctx().clone()).err(),
                 Ok(url) => {
-                    self.page.wanted = Some(url);
+                    self.navigate(url);
                     None
                 }
                 Err(e) => Some(e),
@@ -889,9 +998,11 @@ impl Browser {
                     ui.label(egui::RichText::new("Dev servers").size(12.0).weak());
                     for port in &self.servers {
                         let at = format!("localhost:{port}");
-                        if ui.link(&at).clicked() {
-                            self.url = format!("http://{at}");
-                            self.page.wanted = address(&self.url).ok();
+                        if ui.link(&at).clicked()
+                            && let Ok(url) = address(&format!("http://{at}"))
+                        {
+                            self.navigate(url);
+                            break;
                         }
                     }
                 }
@@ -922,6 +1033,9 @@ impl Browser {
                         .desired_width(f32::INFINITY),
                 )
                 .labelled_by(label.id);
+            if std::mem::take(&mut self.focus_address) {
+                field.request_focus();
+            }
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let open = crate::controls::primary_button(ui, true, "Open browser window").clicked();
             if enter || open {
@@ -947,12 +1061,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let first = lines.next().unwrap_or_default();
     // A local page comes with the folder it is served from.
     let folder = lines.next().filter(|folder| !folder.is_empty());
-    let url = match (Url::parse(first), folder) {
-        (Ok(url), Some(folder)) if url.scheme() == LOCAL => {
-            *LOCAL_ROOT.lock().map_err(|e| e.to_string())? = Some(PathBuf::from(folder));
-            url
-        }
-        _ => address(first)?,
+    let (url, root) = match (Url::parse(first), folder) {
+        (Ok(url), Some(folder)) if url.scheme() == LOCAL => (url, Some(PathBuf::from(folder))),
+        _ => (address(first)?, None),
     };
     let events = EventLoopBuilder::<String>::with_user_event().build();
     let window = WindowBuilder::new()
@@ -962,7 +1073,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .build(&events)?;
     let proxy = events.create_proxy();
-    let builder = private(&url)
+    let builder = private(&url, root)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_on_page_load_handler(move |_, s| {
             if let Ok(u) = address(&s) {
@@ -994,6 +1105,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 }
+
+#[cfg(test)]
+mod tab_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1154,18 +1268,18 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_page_of_one_kind_makes_way_for_a_page_of_the_other() {
-        let served = Mutex::new(Some(PathBuf::from("/workspace")));
+        let mut served = Some(PathBuf::from("/workspace"));
         let local = Url::parse("ruca-file://workspace/a.html").unwrap();
         let web = Url::parse("https://example.org/").unwrap();
         // A local page always gets a view of its own, and its workspace goes on being served.
-        assert!(turns(&local, &served));
-        assert!(served.lock().unwrap().is_some());
+        assert!(turns(&local, &mut served));
+        assert!(served.is_some());
         // So does the first web page after it, and that ends the serving.
-        assert!(turns(&web, &served));
-        assert!(served.lock().unwrap().is_none());
+        assert!(turns(&web, &mut served));
+        assert!(served.is_none());
         // From one web page to the next the view stays.
-        assert!(!turns(&web, &served));
-        assert!(turns(&local, &served));
+        assert!(!turns(&web, &mut served));
+        assert!(turns(&local, &mut served));
     }
 
     #[test]
