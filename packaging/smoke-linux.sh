@@ -4,7 +4,7 @@ set -eu
 bin=$(realpath "${1:?pass path to the release bin directory}")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir "$tmp/work"
+mkdir -m 700 "$tmp/work" "$tmp/runtime"
 RUCA_HOME="$tmp/profile" "$bin/ruca" repo add --kind folder --path "$tmp/work" >/dev/null
 cat > "$tmp/serve.py" <<'PY'
 import http.server
@@ -28,8 +28,11 @@ PY
 # The display belongs to Xvfb. Keep GTK and WebKit on the same software
 # renderer even if the runner advertises a Wayland session or a render node.
 unset WAYLAND_DISPLAY
-export RUCA_HOME="$tmp/profile" GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
-xvfb-run -a -s '-screen 0 1280x800x24' sh -eu -c '
+export XDG_RUNTIME_DIR="$tmp/runtime" RUCA_HOME="$tmp/profile"
+export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
+# Give GTK its own bus instead of waiting on the runner's desktop session.
+# shellcheck disable=SC2016
+xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- sh -eu -c '
     bin=$1
     work=$2
     "$bin/ruca-desktop" >"$work/desktop.log" 2>&1 &
@@ -66,9 +69,10 @@ xvfb-run -a -s '-screen 0 1280x800x24' sh -eu -c '
     port=$(cat "$work/port")
     [ -n "$port" ]
     stage="loading /preview in the browser"
-    printf "http://127.0.0.1:%s/preview\n" "$port" | "$bin/ruca-desktop" --workspace-browser >"$work/browser.log" 2>&1 &
+    printf "http://127.0.0.1:%s/preview\n" "$port" >"$work/url"
+    "$bin/ruca-desktop" --workspace-browser <"$work/url" >"$work/browser.log" 2>&1 &
     browser=$!
-    for tick in $(seq 1 120); do
+    for tick in $(seq 1 360); do
         if [ -f "$work/loaded" ]; then exit 0; fi
         kill -0 "$server" 2>/dev/null && kill -0 "$browser" 2>/dev/null || break
         sleep .25
