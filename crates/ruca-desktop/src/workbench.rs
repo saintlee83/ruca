@@ -1,5 +1,8 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
+#[cfg(test)]
+mod editor_tests;
+mod editor_view;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
@@ -540,7 +543,7 @@ impl Desktop {
                 tabs.list.push(Tab::File(document.path.clone()));
             }
         }
-        // The one editor follows the file tab in view: the front one, or else the one beside.
+        // Explorer actions follow the front file, or the visible file beside another kind of tab.
         let beside = tabs.beside().and_then(|side| tabs.list.get(side));
         let shown = [tabs.front(), beside].into_iter().flatten();
         let file = shown.filter_map(|tab| match tab {
@@ -2339,12 +2342,10 @@ impl Desktop {
             .filter(|terminal| !terminal.ended)
             .map(|terminal| (terminal.id(), terminal.label().to_owned()))
             .collect();
-        // One editor serves the workspace: a second file in view waits for its turn.
-        let active = self
-            .explorer
-            .as_ref()
-            .and_then(|e| e.documents.get(e.active));
-        let active = active.map(|document| document.path.clone());
+        let focused = self
+            .benches
+            .get(&path)
+            .is_some_and(|tabs| tabs.front == index);
         let quick = self.quick_commands_here();
         let details = self.composer_details(&path);
         let front = self
@@ -2355,10 +2356,6 @@ impl Desktop {
         let mut resume = None;
         let here = path.clone();
         match front {
-            // shortcut: one file is edited at a time, give each file tab its own editor state to show two.
-            Some(Tab::File(file)) if Some(&*file) != active.as_ref() => {
-                controls::empty_state(ui, "The other file in view is the one being edited.");
-            }
             Some(Tab::Terminal(split)) => match split.show(ui, &quick, groups) {
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
@@ -2538,7 +2535,10 @@ impl Desktop {
                     None => {}
                 }
             }
-            Some(Tab::File(_)) => self.editor(ui),
+            Some(Tab::File(file)) => {
+                let file = file.clone();
+                self.file_editor(ui, &path, &file, focused);
+            }
             Some(Tab::Image(file)) => {
                 let file = file.clone();
                 self.picture(ui, &path, &file);
@@ -2552,7 +2552,14 @@ impl Desktop {
         }
     }
 
-    fn editor(&mut self, ui: &mut Ui) {
+    fn editor(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        id: egui::Id,
+        focused: bool,
+        view: &mut editor_view::View,
+    ) {
         let p = theme::palette(ui.ctx());
         // Orca's editor font, for the code and its highlighting alike.
         let size = egui::TextStyle::Monospace.resolve(ui.style()).size;
@@ -2563,7 +2570,7 @@ impl Desktop {
         let Some(explorer) = &mut self.explorer else {
             return;
         };
-        let Some(doc) = explorer.documents.get_mut(explorer.active) else {
+        let Some(doc) = explorer.documents.get_mut(index) else {
             return;
         };
         let mut save = false;
@@ -2573,7 +2580,8 @@ impl Desktop {
             .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
         let mut preview = markdown && self.previews.contains(&doc.path);
         // `editor.markdownPreview`, read here so a terminal keeps the same keys for paste.
-        let mut toggle = markdown
+        let mut toggle = focused
+            && markdown
             && ui.input_mut(|i| {
                 i.consume_key(
                     egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -2589,7 +2597,7 @@ impl Desktop {
         let title = controls::toolbar(ui, p.card, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = controls::primary_button(ui, doc.dirty(), "Save").clicked();
-                if controls::ghost_button(ui, true, "Reload").clicked() {
+                if controls::ghost_button(ui, true, "Reload").clicked() && focused {
                     self.next = Some(Navigation::Reload);
                 }
                 let label = if preview { "Source" } else { "Preview" };
@@ -2604,7 +2612,7 @@ impl Desktop {
                         ui.selectable_value(view, "preview".to_owned(), "Preview");
                     });
                     if controls::small_icon_button(ui, Icon::List, "Table of Contents").clicked() {
-                        self.md_toc = !self.md_toc;
+                        view.md_toc = !view.md_toc;
                     }
                 }
                 // Orca's More actions.
@@ -2627,7 +2635,7 @@ impl Desktop {
                     });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     // Orca's path: a click renames the file there, its menu copies it.
-                    if let Some(typed) = &mut self.header_rename {
+                    if focused && let Some(typed) = &mut self.header_rename {
                         let field = ui.add(
                             egui::TextEdit::singleline(typed)
                                 .font(theme::mono(12.0))
@@ -2699,7 +2707,7 @@ impl Desktop {
             })
             .inner
         });
-        if header_rename.is_some() {
+        if focused && header_rename.is_some() {
             self.header_rename = header_rename;
         }
         // Orca's banner for edits over a file that changed on disk.
@@ -2732,7 +2740,7 @@ impl Desktop {
                 });
             });
         }
-        if let Some(disk) = disk {
+        if focused && let Some(disk) = disk {
             let Some(explorer) = &mut self.explorer else {
                 return;
             };
@@ -2776,17 +2784,17 @@ impl Desktop {
         // Orca's HorizontalCollapse: the contents fold in and out sideways, easing out fast,
         // and fade over 160ms in, 180ms out. Both run every frame, so each starts from where
         // it rests rather than at its end.
-        let toc_id = egui::Id::new(("md-toc", &doc.path));
+        let toc_id = id.with("md-toc");
         let toc = controls::fold(
             ui.ctx(),
             toc_id.with("fold"),
-            self.md_toc,
+            view.md_toc,
             easing::exponential_out,
         );
         let fade = ui.ctx().animate_bool_with_time_and_easing(
             toc_id.with("fade"),
-            self.md_toc,
-            if self.md_toc { 0.16 } else { 0.18 },
+            view.md_toc,
+            if view.md_toc { 0.16 } else { 0.18 },
             easing::quadratic_out,
         );
         if markdown && (preview || side || toc > 0.0) {
@@ -2812,7 +2820,7 @@ impl Desktop {
                                     ui.add_space(12.0 * (section.level - 1) as f32);
                                     if ui.link(&section.title).clicked() {
                                         if preview {
-                                            self.md_scroll_to = Some(index);
+                                            view.md_scroll_to = Some(index);
                                         } else {
                                             self.reveal_line = Some((path.clone(), section.line));
                                         }
@@ -2865,13 +2873,14 @@ impl Desktop {
                     &mut self.md_images,
                     |picture| explorer?.picture(picture).ok(),
                 );
-                let scroll_to = self.md_scroll_to.take();
+                let scroll_to = view.md_scroll_to.take();
                 let cache = &mut self.markdown;
                 let mut draw = |ui: &mut Ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("preview", &path))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                    editor_view::scroll(
+                        ui,
+                        id.with("preview-scroll"),
+                        egui::ScrollArea::vertical(),
+                        |ui| {
                             Frame::new()
                                 .inner_margin(Margin::symmetric(24, 16))
                                 .show(ui, |ui| {
@@ -2885,19 +2894,23 @@ impl Desktop {
                                         scroll_to,
                                     );
                                 });
-                        });
+                        },
+                    );
                 };
                 if preview {
                     draw(ui);
-                    if save
-                        | ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+                    if focused
+                        && (save
+                            | ui.input_mut(|i| {
+                                i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
+                            }))
                     {
                         self.save_file();
                     }
                     return;
                 }
                 // Orca's Preview to the Side: the source stays, the preview beside it.
-                egui::SidePanel::right(egui::Id::new(("md-side", &path)))
+                egui::SidePanel::right(id.with("md-side"))
                     .default_width(ui.available_width() / 2.0)
                     .resizable(true)
                     .frame(Frame::new())
@@ -2907,7 +2920,7 @@ impl Desktop {
         let Some(explorer) = &mut self.explorer else {
             return;
         };
-        let Some(doc) = explorer.documents.get_mut(explorer.active) else {
+        let Some(doc) = explorer.documents.get_mut(index) else {
             return;
         };
         // The find bar changes the text before it is laid out, and names what to show.
@@ -2915,9 +2928,9 @@ impl Desktop {
         let mut found = vec![];
         let mut reveal = None;
         let mut closed = false;
-        if let Some(find) = &mut self.find {
+        if let Some(find) = &mut view.find {
             let now = find.found(&doc.text);
-            let step = find.bar(ui, &now);
+            let step = find.bar(ui, &now, focused);
             match step {
                 Some(Step::Next | Step::Previous) => {
                     reveal = match find::line_query(&find.query) {
@@ -2941,17 +2954,18 @@ impl Desktop {
             }
             found = find.found(&doc.text);
         }
-        let current = self.find.as_ref().and_then(|find| find.current.clone());
+        let current = view.find.as_ref().and_then(|find| find.current.clone());
         if closed {
-            self.find = None;
+            view.find = None;
         }
         // Closing the bar gives the editor the keyboard back.
         let mut focus = closed;
         // A line asked for from a search result, once its file is the one shown.
-        if self
-            .reveal_line
-            .as_ref()
-            .is_some_and(|(path, _)| path == &doc.path)
+        if focused
+            && self
+                .reveal_line
+                .as_ref()
+                .is_some_and(|(path, _)| path == &doc.path)
             && let Some((_, line)) = self.reveal_line.take()
         {
             let at = find::line_start(&doc.text, line);
@@ -3016,15 +3030,25 @@ impl Desktop {
         let mut added_to_chat = None::<String>;
         let gutter_width = gutter;
         let show_whitespace = self.settings.show_whitespace;
-        let cursor = egui::ScrollArea::both()
-            .id_salt((&self.workspace, &doc.path))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        let cursor = editor_view::scroll(
+            ui,
+            id.with("source-scroll"),
+            egui::ScrollArea::both(),
+            |ui| {
                 // Matches are painted under the text, once the text says where they are.
                 let marks = ui.painter().add(egui::Shape::Noop);
 
-                let output = egui::TextEdit::multiline(&mut doc.text)
-                    .id_salt((&self.workspace, &doc.path))
+                // Keep the hit target registered in both groups so the very first
+                // press can place the caret. Only the front document can mutate.
+                let mut background;
+                let text: &mut dyn egui::TextBuffer = if focused {
+                    &mut doc.text
+                } else {
+                    background = doc.text.as_str();
+                    &mut background
+                };
+                let output = egui::TextEdit::multiline(text)
+                    .id(id.with("source"))
                     .code_editor()
                     .frame(false)
                     .margin(Margin {
@@ -3038,10 +3062,10 @@ impl Desktop {
                     .layouter(&mut layouter)
                     .show(ui);
                 let response = output.response.labelled_by(title);
-                if response.changed() {
+                if focused && response.changed() {
                     edited = true;
                     // The matches were found in the text this edit replaced.
-                    found = match &self.find {
+                    found = match &view.find {
                         Some(find) => find.found(&doc.text),
                         None => vec![],
                     };
@@ -3208,7 +3232,7 @@ impl Desktop {
                 let mut selected = output.state.cursor.char_range();
                 let chars = text.chars().count();
                 if right
-                    && let Some(kept) = self.kept_selection.filter(|r| {
+                    && let Some(kept) = view.kept_selection.filter(|r| {
                         !r.is_empty() && r.primary.index.max(r.secondary.index) <= chars
                     })
                 {
@@ -3217,7 +3241,7 @@ impl Desktop {
                     state.store(ui.ctx(), response.id);
                     selected = Some(kept);
                 } else if !right {
-                    self.kept_selection = selected;
+                    view.kept_selection = selected;
                 }
                 // A selection's menu: Orca's Add to chat, and on Markdown its review note,
                 // both from the selection's lines.
@@ -3253,7 +3277,7 @@ impl Desktop {
                             return;
                         }
                         ui.separator();
-                        let typed = &mut self.selection_note;
+                        let typed = &mut view.selection_note;
                         ui.set_width(280.0);
                         ui.label(
                             RichText::new(format!("{}:{line}", doc.path.display()))
@@ -3284,13 +3308,16 @@ impl Desktop {
                         .nth(range.primary.index)
                         .map_or(text.len(), |(byte, _)| byte)
                 })
-            })
-            .inner;
-        if let (Some(find), Some(cursor)) = (&mut self.find, cursor) {
+            },
+        );
+        if let (Some(find), Some(cursor)) = (&mut view.find, cursor) {
             find.cursor = cursor;
         }
         if edited {
             self.edited_at = Some(std::time::Instant::now());
+        }
+        if !focused {
+            return;
         }
         // Lines of a file with edits no longer match the ones Git would blame.
         self.caret = cursor.filter(|_| !doc.dirty()).map(|byte| {
@@ -3876,7 +3903,9 @@ impl Desktop {
                 self.start_session(ctx, workspace, vec![], Some((pane, down)));
             }
             (Command::Find, None) => match tabs.front() {
-                Some(Tab::File(_)) => {
+                Some(Tab::File(file)) => {
+                    let id = editor_view::id(&workspace, file);
+                    self.activate_editor(ctx, id);
                     // Opening takes the keyboard from the editor so the bar can claim it.
                     self.find.get_or_insert_default();
                     ui_focus_release(ctx);
