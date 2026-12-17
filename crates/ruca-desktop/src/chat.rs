@@ -15,6 +15,8 @@ use std::{
 
 mod find;
 mod hidden;
+mod reply;
+use ruca_sessions::chat::reply::Quote;
 
 /// `--chat-content-max-width`.
 const CONTENT_WIDTH: f32 = 736.0;
@@ -45,6 +47,13 @@ pub(crate) fn provider_of(agent: &str) -> Option<Provider> {
     }
 }
 
+struct Pending {
+    conversation: Option<Uuid>,
+    typed: bool,
+    reply: Option<Uuid>,
+    request: Job<Uuid>,
+}
+
 pub(super) struct Chat {
     /// The providers a new conversation can be held with, read when the pane first shows.
     providers: Option<Vec<Provider>>,
@@ -59,8 +68,11 @@ pub(super) struct Chat {
     /// A queued prompt could not be sent, so the rest wait for the user.
     stalled: bool,
     prompt: String,
-    /// The conversation a turn was sent to, and whether the prompt was the composer's.
-    pending: Option<Job<(Uuid, bool)>>,
+    pending: Option<Pending>,
+    replies: reply::Replies,
+    /// Only a live reply selection enables the composer on an older page.
+    /// Check the latest turn separately before deciding to queue or send.
+    older_active: Option<bool>,
     updated: Option<Instant>,
     loaded: bool,
     before: Option<u64>,
@@ -95,7 +107,7 @@ pub(super) struct Chat {
     /// thumbnails of the pictures picked, whether the options changed since the last
     /// message, and each conversation's draft.
     error_details: bool,
-    editing: Option<(usize, String)>,
+    editing: Option<reply::Edit>,
     thumbs: std::collections::HashMap<PathBuf, Option<String>>,
     restarts: bool,
     // shortcut: drafts last as long as the window, keep them in the state file if that annoys.
@@ -106,6 +118,7 @@ pub(super) struct Chat {
     /// The @ picker: whether a mention is being written, the file chosen in its list, and
     /// the workspace's files as Git lists them.
     mentioning: bool,
+    dismissed_picker: Option<String>,
     mention_at: usize,
     files: Option<FileList>,
     /// What the model picker is searched for.
@@ -170,7 +183,11 @@ impl Chat {
             return;
         }
         self.find = Default::default();
-        self.current = None;
+        let previous = self.current.take();
+        self.switch_draft(previous);
+        self.before = None;
+        self.turns.clear();
+        self.updated = None;
         self.bot = Some(bot);
         // A first read would otherwise open the newest conversation instead.
         self.loaded = true;
@@ -191,7 +208,8 @@ impl Chat {
         self.find = Default::default();
         self.provider = provider;
         self.bot = None;
-        self.current = None;
+        let previous = self.current.take();
+        self.switch_draft(previous);
         // A first read would otherwise open the newest conversation instead.
         self.loaded = true;
         self.model = model;
@@ -282,6 +300,8 @@ impl Default for Chat {
             stalled: false,
             prompt: String::new(),
             pending: None,
+            replies: Default::default(),
+            older_active: None,
             updated: None,
             loaded: false,
             before: None,
@@ -310,6 +330,7 @@ impl Default for Chat {
             goal: None,
             goal_mode: false,
             mentioning: false,
+            dismissed_picker: None,
             mention_at: 0,
             files: None,
             model_query: String::new(),
@@ -328,7 +349,8 @@ impl Chat {
     /// Shows conversation `id` on the pane's next frame.
     pub(super) fn open(&mut self, id: Uuid) {
         self.find = Default::default();
-        self.current = Some(id);
+        let previous = self.current.replace(id);
+        self.switch_draft(previous);
         self.loaded = true;
         self.turns.clear();
         self.before = None;
@@ -337,7 +359,45 @@ impl Chat {
         self.error = None;
     }
 
+    fn switch_draft(&mut self, previous: Option<Uuid>) {
+        if previous == self.current {
+            return;
+        }
+        let draft = std::mem::take(&mut self.prompt);
+        if !draft.trim().is_empty() {
+            self.drafts.insert(previous, draft);
+        }
+        self.prompt = self.drafts.remove(&self.current).unwrap_or_default();
+        self.replies.leave();
+        self.dismissed_picker = None;
+        self.older_active = None;
+        self.editing = None;
+        self.hidden = None;
+    }
+
+    fn pick_reply(&mut self, number: u64, agent: Option<Provider>) {
+        let Some(id) = self.current else { return };
+        let Some(turn) = self.turns.iter().find(|t| t.number == number) else {
+            return;
+        };
+        let text = if agent.is_some() {
+            turn.answer.clone()
+        } else {
+            turn.prompt.clone()
+        };
+        let clean = self.strip_added(&text, None, None);
+        if let Some(quote) = Quote::from_message(&clean, agent) {
+            self.replies.select(id, number, quote);
+            if self.before.is_some() {
+                self.updated = None;
+            }
+        } else {
+            self.error = Some("This message has no text to quote.".to_owned());
+        }
+    }
+
     fn load(&mut self, sessions: &Store, cwd: &Path) -> io::Result<()> {
+        self.older_active = None;
         let chats = sessions.chats()?;
         let path = cwd.canonicalize()?;
         self.list = chats
@@ -361,8 +421,24 @@ impl Chat {
             ),
             None => (vec![], vec![]),
         };
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|edit| !self.queued.iter().any(|q| q.id == edit.id))
+        {
+            self.editing = None;
+        }
         if let Some(id) = self.current {
-            let latest = self.turns.last().filter(|_| self.before.is_none());
+            let newest;
+            let latest = if self.before.is_none() {
+                self.turns.last()
+            } else if self.replies.selected(self.current) {
+                newest = chats.history(id, None, 1)?.pop();
+                self.older_active = Some(newest.as_ref().is_some_and(is_active));
+                newest.as_ref()
+            } else {
+                None
+            };
             self.find.refresh(&chats, id, latest)?;
             let options = chats.options(id, None, None)?;
             self.model = options.model;
@@ -376,22 +452,39 @@ impl Chat {
         Ok(())
     }
 
+    fn outgoing(&self) -> (String, Option<Uuid>) {
+        // A reply belongs to a message. A goal or provider command must
+        // still reach the agent verbatim and leave the selected reply ready.
+        let provider = self
+            .list
+            .iter()
+            .find(|c| Some(c.id) == self.current)
+            .map_or(self.provider, |c| c.provider);
+        let skills = self
+            .skill_names
+            .as_ref()
+            .map_or(&[][..], |(_, _, names)| names.as_slice());
+        if self.goal_mode || reply::command(provider, &self.prompt, skills) {
+            (self.prompt.clone(), None)
+        } else {
+            self.replies.compose(self.current, &self.prompt)
+        }
+    }
+
     /// Keeps the composer's prompt for after the turn that is running.
     fn enqueue(&mut self, sessions: &Store) -> io::Result<()> {
         let chat = self
             .current
             .ok_or_else(|| io::Error::other("no conversation is open"))?;
-        let prompt = std::mem::take(&mut self.prompt);
-        match sessions
-            .chats()
-            .and_then(|c| c.queue_add(chat, prompt.clone()))
-        {
-            Ok(queued) => self.queued.push(queued),
-            Err(e) => {
-                // What was written is not lost to a prompt that could not be kept.
-                self.prompt = prompt;
-                return Err(e);
-            }
+        // Consume the draft and its quote only after the queue has accepted both.
+        let (prompt, token) = self.outgoing();
+        let queued = sessions.chats()?.queue_add(chat, prompt)?;
+        self.queued.push(queued);
+        self.replies.sent(token);
+        self.prompt.clear();
+        if self.before.take().is_some() {
+            self.jump_latest = true;
+            self.updated = None;
         }
         self.stalled = false;
         Ok(())
@@ -425,31 +518,34 @@ impl Chat {
             "full" => f32::INFINITY,
             _ => CONTENT_WIDTH,
         };
-        if let Some(job) = &self.pending
-            && let Some(result) = job.poll()
-        {
-            self.pending = None;
+        if let Some(result) = self.pending.as_ref().and_then(|p| p.request.poll()) {
+            let sent = self.pending.take().unwrap();
             self.updated = None;
             match result {
-                Ok((id, typed)) => {
-                    if self.current != Some(id) {
-                        self.find = Default::default();
+                Ok(id) => {
+                    self.replies.sent(sent.reply);
+                    if self.current == sent.conversation {
+                        if self.current != Some(id) {
+                            self.find = Default::default();
+                        }
+                        self.current = Some(id);
+                        self.restarts = false;
+                        if sent.typed {
+                            self.goal_mode = false;
+                            self.prompt.clear();
+                            self.images.clear();
+                        }
+                        self.error = None;
+                        if self.before.take().is_some() {
+                            self.jump_latest = true;
+                        }
+                    } else if sent.typed {
+                        self.drafts.remove(&sent.conversation);
                     }
-                    self.current = Some(id);
-                    self.restarts = false;
-                    if typed {
-                        self.goal_mode = false;
-                    }
-                    if typed {
-                        self.prompt.clear();
-                        self.images.clear();
-                    }
-                    self.error = None;
-                    self.before = None;
                 }
                 Err(e) => {
-                    // Whichever prompt failed, the queue waits rather than try it again.
-                    self.stalled = true;
+                    // A rejected send keeps its draft and its current reply selection.
+                    self.stalled = sent.conversation == self.current;
                     self.error = Some(e.to_string());
                 }
             }
@@ -463,11 +559,15 @@ impl Chat {
                 self.error = Some(e.to_string());
             }
         }
-        let active = self
-            .turns
-            .last()
-            .is_some_and(|t| matches!(t.state.as_str(), "running" | "queued"));
+        let replying_on_older_page = self.before.is_some() && self.replies.selected(self.current);
+        let active = if replying_on_older_page {
+            self.older_active.unwrap_or(false)
+        } else {
+            self.turns.last().is_some_and(is_active)
+        };
         let selected = self.list.iter().find(|c| Some(c.id) == self.current);
+        let replyable = selected
+            .is_some_and(|c| c.imported.is_none() && c.account.as_ref().is_none_or(|a| a.active));
         let label = |c: &Conversation| {
             let short = &c.id.to_string()[..8];
             match &c.title {
@@ -596,16 +696,8 @@ impl Chat {
         }
         if previous != self.current {
             self.find = Default::default();
-            // Orca keeps each chat's draft.
-            let draft = std::mem::take(&mut self.prompt);
-            if !draft.trim().is_empty() {
-                self.drafts.insert(previous, draft);
-            }
-            self.prompt = self.drafts.remove(&self.current).unwrap_or_default();
-            self.editing = None;
+            self.switch_draft(previous);
             self.restarts = false;
-            // Orca's hidden-character warning goes with the draft it was about.
-            self.hidden = None;
             // The next conversation's own settings are read with it; a new one starts on the
             // defaults, Full access among them as in Orca.
             self.model = None;
@@ -621,10 +713,14 @@ impl Chat {
 
         // While a turn runs the composer stays open: what is written waits in the queue.
         let queues = active && self.current.is_some();
-        let editable = self.pending.is_none() && (!active || queues) && self.before.is_none();
+        let editable = self.pending.is_none()
+            && (!active || queues)
+            && (self.before.is_none() || (replying_on_older_page && self.older_active.is_some()));
         let mut send = false;
         let mut continue_turn = false;
         let mut open_find = false;
+        let mut reply_to = None;
+        let mut jump_to_reply = None;
         let mut viewing = None;
         let scroll_target = self.scroll_target;
         let mut removed = None;
@@ -632,8 +728,8 @@ impl Chat {
         let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =
             (false, false, false, false, false);
         let mut exit_goal = false;
-        let mut edit: Option<(usize, String)> = None;
-        let mut saved: Option<(usize, String)> = None;
+        let mut edit = None;
+        let mut save_edit = false;
         // Orca takes pictures dropped on the chat into the composer.
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
@@ -744,23 +840,13 @@ impl Chat {
                         });
                     }
                     for (index, queued) in self.queued.iter().enumerate() {
-                        if let Some((at, text)) = &mut self.editing
-                            && *at == index
-                        {
-                            ui.add(
-                                egui::TextEdit::multiline(text)
-                                    .desired_rows(2)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            ui.horizontal(|ui| {
-                                if ui.small_button("Save").clicked() {
-                                    saved = Some((index, text.clone()));
-                                }
-                                if ui.small_button("Cancel").clicked() {
-                                    cancel_edit = true;
-                                }
-                            });
+                        if let Some(editing) = &mut self.editing && editing.id == queued.id {
+                            (save_edit, cancel_edit) = editing.show(ui);
                             continue;
+                        }
+                        let (quote, body) = Quote::split(&queued.prompt);
+                        if let Some(quote) = quote {
+                            reply::summary(ui, &quote);
                         }
                         ui.horizontal(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -771,7 +857,7 @@ impl Chat {
                                 if controls::small_icon_button(ui, Icon::Pencil, "Edit message")
                                     .clicked()
                                 {
-                                    edit = Some((index, queued.prompt.clone()));
+                                    edit = Some(reply::Edit::new(queued));
                                 }
                                 // The first waits for the running turn: stopping it sends this one.
                                 if index == 0
@@ -786,7 +872,7 @@ impl Chat {
                                 {
                                     send_now = true;
                                 }
-                                let line = queued.prompt.split_whitespace().collect::<Vec<_>>();
+                                let line = body.split_whitespace().collect::<Vec<_>>();
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add(
                                         egui::Label::new(
@@ -847,6 +933,10 @@ impl Chat {
                             bottom: 8,
                         })
                         .show(ui, |ui| {
+                            jump_to_reply = self.replies.composer(ui, self.current);
+                            if editable && std::mem::take(&mut self.replies.focus) {
+                                ui.memory_mut(|m| m.request_focus(field_id));
+                            }
                             // Orca's @ picker: the workspace's files matching what follows the @.
                             let mention = mention_query(&self.prompt).map(str::to_lowercase);
                             if mention.is_some() && !self.mentioning {
@@ -857,7 +947,7 @@ impl Chat {
                             // Orca's / picker: the skills found for this workspace, while the
                             // prompt is a command being typed.
                             let slash = slash_query(&self.prompt).map(str::to_lowercase);
-                            let picks: Vec<String> = match (&slash, &mention) {
+                            let mut picks: Vec<String> = match (&slash, &mention) {
                                 (Some(query), _) => self
                                     .skills(cwd)
                                     .iter()
@@ -876,6 +966,19 @@ impl Chat {
                             };
                             if slash.is_some() && picks.is_empty() {
                                 ui.label(RichText::new("No matching skills").size(12.5).weak());
+                            }
+                            if self.dismissed_picker.as_ref() != Some(&self.prompt) {
+                                self.dismissed_picker = None;
+                            }
+                            if !picks.is_empty() && !self.find.open
+                                && ui.memory(|m| m.has_focus(field_id))
+                                && !egui::Popup::is_any_open(ui.ctx())
+                                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                            {
+                                self.dismissed_picker = Some(self.prompt.clone());
+                            }
+                            if self.dismissed_picker.is_some() {
+                                picks.clear();
                             }
                             let mut picked = None;
                             if !picks.is_empty() && ui.memory(|m| m.has_focus(field_id)) {
@@ -932,7 +1035,7 @@ impl Chat {
                                 i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
                             });
                             send = ready
-                                && (!self.find.open || focused)
+                                && (focused || (!self.find.open && self.editing.is_none()))
                                 && ((focused
                                     && !composing
                                     && ui.input_mut(|i| {
@@ -945,16 +1048,16 @@ impl Chat {
                                     || ui.input_mut(|i| {
                                         i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
                                     }));
-                            // Orca's Esc stops the agent while a turn runs.
-                            if active
-                                && !self.find.open
+                            // Cancel a reply before Esc can interrupt a running turn.
+                            if (active || self.replies.selected(self.current))
+                                && !composing && !self.find.open
                                 && (focused || ui.memory(|m| m.focused().is_none()))
                                 && !egui::Popup::is_any_open(ui.ctx())
                                 && ui.input_mut(|i| {
                                     i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
                                 })
                             {
-                                stop = true;
+                                stop = !self.replies.cancel(self.current) && active;
                             }
                             let mut unpicked = None;
                             if !self.images.is_empty() {
@@ -1222,6 +1325,13 @@ impl Chat {
                 });
             });
 
+        if let Some(number) = jump_to_reply
+            && !self.turns.iter().any(|t| t.number == number)
+        {
+            self.before = Some(number.saturating_add(1));
+            self.updated = None;
+            ui.ctx().request_repaint();
+        }
         if self.find.open {
             let anchor = self.turns.first().map_or(0, |turn| turn.number);
             self.find.bar(ui, sessions, self.current, anchor, field_id);
@@ -1253,15 +1363,16 @@ impl Chat {
                         .id_salt("your-messages-list")
                         .show(ui, |ui| {
                             for t in &self.turns {
-                                if !t.prompt.to_lowercase().contains(&wanted) {
+                                let (_, body) = Quote::split(&t.prompt);
+                                if !body.to_lowercase().contains(&wanted) {
                                     continue;
                                 }
                                 any = true;
-                                let first = t.prompt.lines().next().unwrap_or_default();
+                                let first = body.lines().next().unwrap_or_default();
                                 let short: String = first.chars().take(60).collect();
                                 if ui
                                     .selectable_label(false, short)
-                                    .on_hover_text(&t.prompt)
+                                    .on_hover_text(body)
                                     .clicked()
                                 {
                                     self.scroll_target = Some(t.number);
@@ -1278,7 +1389,7 @@ impl Chat {
             .show_inside(ui, |ui| {
                 let jump = std::mem::take(&mut self.jump_latest);
                 // An explicit Find jump must win over following new output.
-                let finding = self.find.destination().is_some();
+                let finding = self.find.destination().is_some() || self.replies.jumping();
                 let mut area = egui::ScrollArea::vertical()
                     .id_salt(("conversation-history", self.current, self.before))
                     .auto_shrink([false, false])
@@ -1331,16 +1442,22 @@ impl Chat {
                                 }
                                 // The prompt sits in a bubble at the trailing edge; the answer is plain text.
                                 // Orca folds a long prompt to its start.
-                                let long = t.prompt.lines().count() > 12 || t.prompt.len() > 1200;
                                 let searching = self.find.expand(t.number);
+                                // Find can select words inside the saved quote itself.
+                                let (quote, body) = if searching {
+                                    (None, t.prompt.as_str())
+                                } else {
+                                    Quote::split(&t.prompt)
+                                };
+                                let long = body.lines().count() > 12 || body.len() > 1200;
                                 let unfolded = searching || self.long_prompts.contains(&t.number);
                                 let shown_prompt = if long && !unfolded {
                                     let cut: String =
-                                        t.prompt.lines().take(8).collect::<Vec<_>>().join("\n");
+                                        body.lines().take(8).collect::<Vec<_>>().join("\n");
                                     let cut: String = cut.chars().take(600).collect();
                                     format!("{cut}…")
                                 } else {
-                                    t.prompt.clone()
+                                    body.to_owned()
                                 };
                                 let mut toggle_prompt = false;
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -1391,12 +1508,30 @@ impl Chat {
                                                         }
                                                     });
                                                 }
-                                                self.find.message(
+                                                if let Some(quote) = &quote {
+                                                    reply::summary(ui, quote);
+                                                }
+                                                let message = self.find.message(
                                                     ui,
                                                     t.number,
                                                     find::Body::Prompt(&shown_prompt),
                                                     |ui| ui.label(&shown_prompt),
                                                 );
+                                                self.replies.reveal(
+                                                    ui,
+                                                    t.number,
+                                                    false,
+                                                    message.rect,
+                                                );
+                                                let can_reply = replyable
+                                                    && t.state != "queued"
+                                                    && !body.trim().is_empty();
+                                                let (reply, find) =
+                                                    reply::menu(ui, &message, body, can_reply);
+                                                open_find |= find;
+                                                if reply {
+                                                    reply_to = Some((t.number, None));
+                                                }
                                                 if long && !searching {
                                                     let label = if unfolded {
                                                         "Show less"
@@ -1411,7 +1546,34 @@ impl Chat {
                                                 } else {
                                                     clock(t.created_ms)
                                                 };
-                                                ui.label(RichText::new(when).size(11.0).weak());
+                                                // Keep the hover affordance reachable even for a one-letter prompt.
+                                                let area = message
+                                                    .rect
+                                                    .union(egui::Rect::from_min_size(
+                                                        ui.cursor().min,
+                                                        egui::vec2(80.0, 26.0),
+                                                    ))
+                                                    .expand(6.0);
+                                                let show = last == Some(t.number)
+                                                    || ui.rect_contains_pointer(area);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(RichText::new(when).size(11.0).weak());
+                                                    if can_reply && !show {
+                                                        ui.allocate_space(egui::vec2(20.0, 20.0));
+                                                    }
+                                                    if can_reply
+                                                        && show
+                                                        && controls::small_icon_button_tip(
+                                                            ui,
+                                                            Icon::Reply,
+                                                            "Reply to your message",
+                                                            "Reply",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        reply_to = Some((t.number, None));
+                                                    }
+                                                });
                                             });
                                         });
                                 });
@@ -1463,39 +1625,33 @@ impl Chat {
                                             .response
                                         },
                                     );
-                                    // Orca's right-click menu on a reply; opened by hand, as the reply's
-                                    // links and selection keep their clicks.
-                                    let asked = ui.input(|i| i.pointer.secondary_clicked())
-                                        && ui.rect_contains_pointer(answer.rect);
-                                    egui::Popup::menu(&answer)
-                                        .open_memory(
-                                            asked.then_some(egui::SetOpenCommand::Bool(true)),
-                                        )
-                                        .at_pointer_fixed()
-                                        .close_behavior(
-                                            egui::PopupCloseBehavior::CloseOnClickOutside,
-                                        )
-                                        .show(|ui| {
-                                            if ui.button("Copy message").clicked() {
-                                                crate::toast::copy(
-                                                    ui.ctx(),
-                                                    t.answer.clone(),
-                                                    "message",
-                                                );
-                                                ui.close();
-                                            }
-                                            if ui.button("Find in chat").clicked() {
-                                                open_find = true;
-                                                ui.close();
-                                            }
-                                        });
+                                    self.replies.reveal(ui, t.number, true, answer.rect);
+                                    let can_reply =
+                                        replyable && !running && !t.answer.trim().is_empty();
+                                    let (reply, find) =
+                                        reply::menu(ui, &answer, &t.answer, can_reply);
+                                    open_find |= find;
+                                    if reply {
+                                        reply_to = Some((t.number, Some(agent)));
+                                    }
                                     // Orca's hover actions on a reply.
                                     let area = answer.rect.union(egui::Rect::from_min_size(
                                         answer.rect.left_bottom(),
-                                        egui::vec2(1.0, 26.0),
+                                        egui::vec2(84.0, 36.0),
                                     ));
                                     if ui.rect_contains_pointer(area) || last == Some(t.number) {
                                         ui.horizontal(|ui| {
+                                            if can_reply
+                                                && controls::small_icon_button_tip(
+                                                    ui,
+                                                    Icon::Reply,
+                                                    &format!("Reply to {agent:?}"),
+                                                    "Reply",
+                                                )
+                                                .clicked()
+                                            {
+                                                reply_to = Some((t.number, Some(agent)));
+                                            }
                                             if controls::small_icon_button(
                                                 ui,
                                                 Icon::Copy,
@@ -1637,12 +1793,17 @@ impl Chat {
         {
             self.error = Some(e.to_string());
         }
-        // Send now stops the running turn; the queue then sends its first.
-        if send_now
-            && let Some(id) = self.current
-            && let Err(e) = sessions.chats().and_then(|c| c.cancel(id))
-        {
-            self.error = Some(e.to_string());
+        // Send now stops the live turn. Return from a reply on an earlier page
+        // so the refreshed queue can send its first prompt.
+        if send_now && let Some(id) = self.current {
+            match sessions.chats().and_then(|c| c.cancel(id)) {
+                Ok(()) if self.before.take().is_some() => {
+                    self.updated = None;
+                    self.jump_latest = true;
+                }
+                Ok(()) => {}
+                Err(e) => self.error = Some(e.to_string()),
+            }
         }
         if retry {
             self.stalled = false;
@@ -1657,17 +1818,19 @@ impl Chat {
         if cancel_edit {
             self.editing = None;
         }
-        if let Some((index, text)) = saved {
-            self.editing = None;
-            if let (Some(chat), Some(queued)) = (self.current, self.queued.get(index)) {
-                let edited = sessions
-                    .chats()
-                    .and_then(|c| c.queue_edit(chat, queued.id, queued.revision, Some(text)));
-                self.updated = None;
-                if let Err(e) = edited {
-                    self.error = Some(e.to_string());
-                }
+        if save_edit && let (Some(chat), Some(edited)) = (self.current, self.editing.as_ref()) {
+            let result = sessions.chats().and_then(|c| {
+                c.queue_edit(chat, edited.id, edited.revision, Some(edited.message()))
+            });
+            self.updated = None;
+            match result {
+                Ok(()) => self.editing = None,
+                Err(e) => self.error = Some(e.to_string()),
             }
+        }
+        if let Some((number, agent)) = reply_to {
+            self.pick_reply(number, agent);
+            ui.ctx().request_repaint();
         }
         if clear_queue {
             self.editing = None;
@@ -1727,6 +1890,7 @@ impl Chat {
         } else if !active
             && !send
             && !self.stalled
+            && self.editing.is_none()
             && self.pending.is_none()
             && self.before.is_none()
             // Find or Jump to latest can change the cursor after this frame's
@@ -1737,13 +1901,22 @@ impl Chat {
             // shortcut: the queue moves only while its chat is on screen, send from the store's side once chats run without a window.
             let (id, revision) = (next.id, next.revision);
             let sessions = sessions.clone();
-            self.pending = Some(Job::start(ui.ctx(), move || {
-                let worker = std::env::current_exe()?;
-                sessions.chats()?.queue_send(chat, id, revision, &worker)?;
-                Ok((chat, false))
-            }));
+            self.pending = Some(Pending {
+                conversation: Some(chat),
+                typed: false,
+                reply: None,
+                request: Job::start(ui.ctx(), move || {
+                    let worker = std::env::current_exe()?;
+                    sessions.chats()?.queue_send(chat, id, revision, &worker)?;
+                    Ok(chat)
+                }),
+            });
         } else if send {
-            let prompt = self.prompt.clone();
+            let (prompt, reply) = if continue_turn {
+                (self.prompt.clone(), None)
+            } else {
+                self.outgoing()
+            };
             let provider = self.provider;
             let model = self.model.clone();
             let permission = self.permission.clone();
@@ -1754,44 +1927,53 @@ impl Chat {
             let as_goal = self.goal_mode;
             let cwd = cwd.to_owned();
             let sessions = sessions.clone();
-            self.pending = Some(Job::start(ui.ctx(), move || {
-                let chats = sessions.chats()?;
-                if current.is_none()
-                    && let Some(id) = bot
-                {
-                    let work = chats.run_task(id, &prompt, false, &std::env::current_exe()?)?;
-                    return Ok((work.0, true));
-                }
-                if current.is_none() {
-                    provider.executable()?;
-                }
-                let id = match current {
-                    Some(id) => id,
-                    None => {
-                        let id = chats.create(&cwd, provider)?;
-                        if model.is_some() {
-                            chats.options(id, Some(model), None)?;
-                        }
-                        if permission.is_some() {
-                            chats.set_permission(id, permission.as_deref())?;
-                        }
-                        id
+            self.pending = Some(Pending {
+                conversation: current,
+                typed: true,
+                reply,
+                request: Job::start(ui.ctx(), move || {
+                    let chats = sessions.chats()?;
+                    if current.is_none()
+                        && let Some(id) = bot
+                    {
+                        let work = chats.run_task(id, &prompt, false, &std::env::current_exe()?)?;
+                        return Ok(work.0);
                     }
-                };
-                // Orca's Sent as goal: the message is kept as the conversation's goal too.
-                if as_goal {
-                    chats.options(id, None, Some(Some(prompt.clone())))?;
-                }
-                let mut attached = vec![];
-                for path in &images {
-                    attached.push(upload(&chats, id, path)?);
-                }
-                chats.send_with_images(id, &prompt, &std::env::current_exe()?, &attached)?;
-                Ok((id, true))
-            }));
+                    if current.is_none() {
+                        provider.executable()?;
+                    }
+                    let id = match current {
+                        Some(id) => id,
+                        None => {
+                            let id = chats.create(&cwd, provider)?;
+                            if model.is_some() {
+                                chats.options(id, Some(model), None)?;
+                            }
+                            if permission.is_some() {
+                                chats.set_permission(id, permission.as_deref())?;
+                            }
+                            id
+                        }
+                    };
+                    // Orca's Sent as goal: the message is kept as the conversation's goal too.
+                    if as_goal {
+                        chats.options(id, None, Some(Some(prompt.clone())))?;
+                    }
+                    let mut attached = vec![];
+                    for path in &images {
+                        attached.push(upload(&chats, id, path)?);
+                    }
+                    chats.send_with_images(id, &prompt, &std::env::current_exe()?, &attached)?;
+                    Ok(id)
+                }),
+            });
         }
         ui.ctx().request_repaint_after(Duration::from_millis(700));
     }
+}
+
+fn is_active(turn: &Turn) -> bool {
+    matches!(turn.state.as_str(), "running" | "queued")
 }
 
 /// Orca's round composer button: filled while it can act.
