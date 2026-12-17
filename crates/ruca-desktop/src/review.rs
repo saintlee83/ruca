@@ -1039,6 +1039,47 @@ impl Review {
         }
     }
 
+    /// Refresh the details once for each successful status read. A job wakes the window
+    /// when it finishes, so starting one on every frame of an error would keep it awake.
+    fn poll_status_details(&mut self, ctx: &egui::Context, worktree: &Path) {
+        let Some(Ok(data)) = &self.status.result else {
+            self.parsed = None;
+            self.sequence = None;
+            self.stopped = None;
+            self.abort_armed = None;
+            self.counts_job = None;
+            self.counts_for = None;
+            self.counts.clear();
+            return;
+        };
+        let generation = self.status.generation;
+        if self.parsed.as_ref().map(|(at, _)| *at) != Some(generation) {
+            self.parsed = Some((generation, parse_status(&data.text)));
+            // A status that changed may mean a merge or a rebase stopped, or went on.
+            let path = worktree.to_owned();
+            self.sequence = Some(Job::start(ctx, move || {
+                ruca_workspace::index::activity::conflict_operation(&path)
+            }));
+        }
+        if let Some(result) = self.sequence.as_ref().and_then(Job::poll) {
+            self.sequence = None;
+            self.stopped = result.ok().and_then(sequence);
+        }
+        // Leave at most one line count read in flight. If it finishes after a newer
+        // status arrived, request that generation now instead of waiting for a repaint.
+        if let Some(result) = self.counts_job.as_ref().and_then(Job::poll) {
+            self.counts_job = None;
+            if self.counts_for == Some(generation) {
+                self.counts = result.unwrap_or_default();
+            }
+        }
+        if self.counts_for != Some(generation) && self.counts_job.is_none() {
+            self.counts_for = Some(generation);
+            let path = worktree.to_owned();
+            self.counts_job = Some(Job::start(ctx, move || Ok(line_counts(&path))));
+        }
+    }
+
     pub fn panel(
         &mut self,
         ui: &mut Ui,
@@ -1129,31 +1170,7 @@ impl Review {
         }
         self.status
             .poll(ui.ctx(), worktree, ChangeView::Summary, false);
-        if self.parsed.as_ref().map(|(at, _)| *at) != Some(self.status.generation) {
-            self.parsed = match &self.status.result {
-                Some(Ok(data)) => Some((self.status.generation, parse_status(&data.text))),
-                _ => None,
-            };
-            // A status that changed may mean a merge or a rebase stopped, or went on.
-            let path = worktree.to_owned();
-            self.sequence = Some(Job::start(ui.ctx(), move || {
-                ruca_workspace::index::activity::conflict_operation(&path)
-            }));
-        }
-        // Orca's line counts, read with the status.
-        if self.counts_for != Some(self.status.generation) && self.counts_job.is_none() {
-            self.counts_for = Some(self.status.generation);
-            let path = worktree.to_owned();
-            self.counts_job = Some(Job::start(ui.ctx(), move || Ok(line_counts(&path))));
-        }
-        if let Some(Ok(counts)) = self.counts_job.as_ref().and_then(Job::poll) {
-            self.counts_job = None;
-            self.counts = counts;
-        }
-        if let Some(result) = self.sequence.as_ref().and_then(|job| job.poll()) {
-            self.sequence = None;
-            self.stopped = result.ok().and_then(sequence);
-        }
+        self.poll_status_details(ui.ctx(), worktree);
 
         // Committing and syncing sit above the list, where they stay in view.
         let staged = self
@@ -2680,6 +2697,54 @@ mod commit_message_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_control_only_refreshes_details_for_a_new_successful_status() -> io::Result<()> {
+        let ctx = egui::Context::default();
+        let root = tempfile::tempdir()?;
+        let path = root.path();
+        let mut review = Review::default();
+
+        // The first read is pending. Repainting cannot produce more background work.
+        for _ in 0..4 {
+            review.poll_status_details(&ctx, path);
+            assert!(review.sequence.is_none() && review.counts_job.is_none());
+        }
+
+        let init = std::process::Command::new("git")
+            .current_dir(path)
+            .args(["init", "-q", "-b", "main"])
+            .output()?;
+        assert!(init.status.success());
+        std::fs::write(path.join(".git/MERGE_HEAD"), "pending")?;
+        review.status.generation = 1;
+        review.status.result = Some(Ok(Changes {
+            text: "## main\0".into(),
+            truncated: false,
+        }));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            review.poll_status_details(&ctx, path);
+            if review.sequence.is_none() && review.counts_job.is_none() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(review.stopped.map(|(name, _)| name), Some("Merge"));
+        review.poll_status_details(&ctx, path);
+        assert!(review.sequence.is_none() && review.counts_job.is_none());
+
+        // An error must hide the old merge actions and settle until a retry.
+        review.status.generation += 1;
+        review.status.result = Some(Err(io::Error::other("status unavailable")));
+        for _ in 0..4 {
+            review.poll_status_details(&ctx, path);
+            assert!(review.sequence.is_none() && review.counts_job.is_none());
+            assert!(review.parsed.is_none() && review.stopped.is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_read_for_another_worktree_or_view_drops_what_is_shown_and_what_is_running() {

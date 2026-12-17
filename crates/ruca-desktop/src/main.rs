@@ -2997,13 +2997,19 @@ impl Desktop {
     /// With the setting on, saves every edited file once the editor has been still for the
     /// delay the settings give. A file that cannot be saved keeps its edits and says why.
     fn autosave(&mut self, ctx: &egui::Context) {
+        self.autosave_at(ctx, std::time::Instant::now());
+    }
+
+    fn autosave_at(&mut self, ctx: &egui::Context, now: std::time::Instant) {
         let delay = u64::from(self.settings.autosave_delay_ms.clamp(200, 10_000));
         let still = std::time::Duration::from_millis(delay);
         let Some(edited) = self.edited_at.filter(|_| self.settings.autosave) else {
             return;
         };
-        if edited.elapsed() < still {
-            ctx.request_repaint_after(still - edited.elapsed());
+        // Sample the clock once. The deadline can pass between a comparison and a second read.
+        let wait = still.saturating_sub(now.saturating_duration_since(edited));
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
             return;
         }
         self.edited_at = None;
@@ -6259,6 +6265,27 @@ mod tests {
         harness.run_steps(2);
         assert!(!shown(&harness, "Reveal current"));
         assert!(!shown(&harness, "Close workspace board"));
+        Ok(())
+    }
+
+    #[test]
+    fn autosave_waits_until_the_deadline_and_accepts_a_late_frame() -> io::Result<()> {
+        use std::time::{Duration, Instant};
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(Store::new(root.path().join("state")))?;
+        let ctx = egui::Context::default();
+        app.settings.autosave = true;
+        app.settings.autosave_delay_ms = 500;
+        let edited = Instant::now();
+        let due = edited + Duration::from_millis(500);
+        app.edited_at = Some(edited);
+        app.autosave_at(&ctx, due - Duration::from_nanos(1));
+        assert_eq!(app.edited_at, Some(edited));
+        app.autosave_at(&ctx, due);
+        assert!(app.edited_at.is_none());
+        app.edited_at = Some(edited);
+        app.autosave_at(&ctx, due + Duration::from_secs(30));
+        assert!(app.edited_at.is_none());
         Ok(())
     }
 
