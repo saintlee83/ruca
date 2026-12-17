@@ -94,6 +94,58 @@ fn an_open_pr_wins_and_an_old_branch_name_cannot_borrow_a_merged_pr() {
 }
 
 #[test]
+fn a_fork_pull_uses_the_exact_card_number_and_rejects_stale_branches() {
+    let mut target = branch();
+    target.card_pull = Some(23);
+    let mut fork = item();
+    fork["head"]["label"] = json!("contributor:topic");
+    fork["base"]["label"] = json!("example:main");
+    let selected = resolve_pull(
+        &target,
+        |number| {
+            assert_eq!(number, 23);
+            Ok(fork.clone())
+        },
+        || panic!("the origin owner does not own this fork branch"),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(selected.number, 23);
+    assert_eq!(selected.sha, HEAD);
+
+    fork["head"]["ref"] = json!("another");
+    let mut replacement = item();
+    replacement["number"] = json!(37);
+    let selected = resolve_pull(
+        &target,
+        |_| Ok(fork.clone()),
+        || Ok(json!({"items":[replacement]})),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(selected.number, 37);
+    fork["number"] = json!(99);
+    assert!(resolve_pull(&target, |_| Ok(fork), || unreachable!()).is_err());
+}
+
+#[test]
+fn refreshing_an_unfinished_check_requests_fresh_steps_even_when_status_is_unchanged() {
+    for state in ["in_progress", "queued", "pending"] {
+        let mut panel = Checks::default();
+        let mut old = failure();
+        old.status = state;
+        old.details = Some(Details::Ready(
+            json!({"jobs":[{"steps":[{"status":"queued"}]}]}),
+        ));
+        panel.accept(failed_view(old));
+        let mut refreshed = failure();
+        refreshed.status = state;
+        panel.accept(failed_view(refreshed));
+        assert!(matches!(current(&panel).details, Some(Details::Requested)));
+    }
+}
+
+#[test]
 fn checks_count_each_outcome_once_and_only_color_a_known_status() {
     let mut summary = checks::Summary {
         total: 8,

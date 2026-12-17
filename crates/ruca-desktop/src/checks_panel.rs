@@ -11,7 +11,7 @@ use crate::job::Job;
 use crate::right_sidebar::Activity;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Ui};
-use ruca_workspace::github::{checks, lookup};
+use ruca_workspace::github::{PullAction, checks, lookup, pull_action};
 use serde_json::Value;
 use std::io;
 use std::path::PathBuf;
@@ -178,19 +178,54 @@ impl From<checks::Report> for Report {
     }
 }
 
+/// A fork PR's head owner can differ from the origin owner. The workspace
+/// card knows its number, so verify that exact PR before trying the branch
+/// query. A stale card must not substitute another branch's checks.
+fn resolve_pull(
+    branch: &Branch,
+    by_number: impl FnOnce(u64) -> io::Result<Value>,
+    by_branch: impl FnOnce() -> io::Result<Value>,
+) -> io::Result<Option<Pull>> {
+    let mut closed = None;
+    if let Some(number) = branch.card_pull {
+        let pr = by_number(number)?;
+        if pr["number"] != number {
+            return Err(io::Error::other(
+                "GitHub returned a different pull request.",
+            ));
+        }
+        if pr["head"]["ref"] == branch.name && pr["base"]["ref"] != branch.name {
+            let open = pr["state"] == "open";
+            let mut page = Value::default();
+            page["items"] = Value::Array(vec![pr]);
+            let card = pull_for(branch, &page)?;
+            if open {
+                return Ok(card);
+            }
+            closed = card;
+        }
+    }
+    // A missing card can also mean the sidebar lookup failed or is in flight.
+    Ok(pull_for(branch, &by_branch()?)?.or(closed))
+}
+
 fn read(branch: &Branch) -> io::Result<View> {
-    // The workspace card cache contains only open PRs and treats a failed
-    // lookup as an empty list. The panel needs an authoritative answer.
-    let page = lookup::run(
-        &branch.root,
-        lookup::Lookup::Branch {
-            branch: &branch.name,
-            owner: None,
-            page: 1,
-            limit: 100,
+    let pull = resolve_pull(
+        branch,
+        |number| pull_action(&branch.root, PullAction::Show(number)),
+        || {
+            lookup::run(
+                &branch.root,
+                lookup::Lookup::Branch {
+                    branch: &branch.name,
+                    owner: None,
+                    page: 1,
+                    limit: 100,
+                },
+            )
         },
     )?;
-    let Some(pull) = pull_for(branch, &page)? else {
+    let Some(pull) = pull else {
         return Ok(View::NoPull);
     };
     let report = checks::read(&branch.root, pull.number, Some(&pull.sha)).map(Report::from);
@@ -338,7 +373,7 @@ impl Checks {
 
     fn accept(&mut self, mut view: View) {
         // Expanded rows survive a refresh only on the same review and head.
-        // A job that just finished needs new step and log data.
+        // Steps can change while an entire run still says "in progress".
         if let Some((_, View::Pull(old, Ok(previous)))) = &mut self.observed
             && let View::Pull(pull, Ok(current)) = &mut view
             && (old.number, &old.sha) == (pull.number, &pull.sha)
@@ -347,10 +382,17 @@ impl Checks {
                 if let Some(next) = current.rows.iter_mut().find(|next| {
                     (next.kind, next.id, next.workflow) == (row.kind, row.id, row.workflow)
                 }) {
-                    next.details = if row.status == next.status && row.completed == next.completed {
-                        row.details.take()
-                    } else {
+                    let unfinished = matches!(
+                        next.status,
+                        "queued" | "pending" | "in_progress" | "waiting" | "requested"
+                    );
+                    next.details = if unfinished
+                        || row.status != next.status
+                        || row.completed != next.completed
+                    {
                         Some(details::Details::Requested)
+                    } else {
+                        row.details.take()
                     };
                 }
             }
