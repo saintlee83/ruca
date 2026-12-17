@@ -845,7 +845,7 @@ struct Desktop {
     tree_undo: Option<(PathBuf, PathBuf, PathBuf)>,
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
     /// anyway ask what next.
-    open_failed: Option<(PathBuf, String)>,
+    open_failed: Option<navigation::FailedOpen>,
     /// Orca's Markdown: the table of contents shown, the section to scroll the preview to,
     /// the files previewed to the side, and the pictures given to egui.
     md_toc: bool,
@@ -1464,9 +1464,20 @@ impl Desktop {
     /// app's look, or the app's own colors with Ghostty's, then the overrides over it.
     /// Orca's choices for a file the editor refused.
     fn open_failed_dialog(&mut self, ctx: &egui::Context) {
-        let Some((path, why)) = self.open_failed.clone() else {
+        let Some(navigation::FailedOpen {
+            workspace,
+            path,
+            second,
+            previews,
+            why,
+        }) = self.open_failed.clone()
+        else {
             return;
         };
+        if self.workspace.as_ref() != Some(&workspace) {
+            self.open_failed = None;
+            return;
+        }
         let mut chosen = None;
         let modal = egui::Modal::new("open-failed".into())
             .frame(controls::dialog_frame(ctx))
@@ -1493,25 +1504,19 @@ impl Desktop {
         let Some(chosen) = chosen else { return };
         self.open_failed = None;
         match chosen {
-            "Open anyway" => {
-                let opened = self.explorer.as_mut().map(|e| e.open_anyway(path.clone()));
-                match opened {
-                    Some(Ok(())) => {
-                        if let Some(workspace) = &self.workspace {
-                            self.benches.entry(workspace.clone()).or_default();
-                        }
-                        self.front_active_document();
-                    }
-                    Some(Err(e)) => self.error = Some(e.to_string()),
-                    None => {}
+            "Open anyway" | "Retry" => {
+                self.open_document_in_group(
+                    path.clone(),
+                    second,
+                    previews,
+                    chosen == "Open anyway",
+                );
+                if !previews {
+                    self.focus_opened_file(ctx, &workspace, &path);
                 }
+                ctx.request_repaint();
             }
-            "Open with default app" => {
-                if let Some(workspace) = &self.workspace {
-                    open_with_default_app(&workspace.join(&path));
-                }
-            }
-            "Retry" => self.next = Some(navigation::Navigation::File(path)),
+            "Open with default app" => open_with_default_app(&workspace.join(&path)),
             _ => {}
         }
     }

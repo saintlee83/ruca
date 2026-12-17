@@ -192,3 +192,118 @@ fn markdown_command_and_plus_append_in_their_own_group_and_restore_the_previous_
     assert!(!path.join("untitled.md").exists());
     Ok(())
 }
+
+#[test]
+fn preview_reuses_a_clean_slot_at_capacity_only_after_a_successful_read() -> io::Result<()> {
+    use crate::explorer::MAX_DOCUMENTS;
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = split(root.path(), false, false)?;
+    let app = h.state_mut();
+    let explorer = app.explorer.as_mut().unwrap();
+    let tabs = app.benches.get_mut(&path).unwrap();
+    for i in explorer.documents.len()..MAX_DOCUMENTS {
+        let file = PathBuf::from(format!("filler-{i}.txt"));
+        std::fs::write(path.join(&file), "body")?;
+        explorer.preview(file.clone())?;
+        tabs.reveal_in_group(Tab::File(file), false);
+    }
+    tabs.focus(3);
+    tabs.preview = Some("four.txt".into());
+    explorer.active = 3;
+    std::fs::write(path.join("replacement.txt"), b"binary\0text")?;
+    app.open_document_in_group("replacement.txt".into(), true, true, false);
+    assert!(app.open_failed.is_some());
+    assert_eq!(app.explorer.as_ref().unwrap().active, 3);
+    assert_eq!(
+        app.benches[&path].preview.as_deref(),
+        Some(Path::new("four.txt"))
+    );
+    assert_eq!(app.benches[&path].title(3), "four.txt");
+    std::fs::write(path.join("replacement.txt"), "repaired")?;
+    app.open_failed = None;
+    app.open_document_in_group("replacement.txt".into(), true, true, false);
+    assert_eq!(app.error, None);
+    let tabs = &app.benches[&path];
+    assert_eq!(tabs.front, 3);
+    assert!(tabs.in_group(3));
+    assert_eq!(tabs.title(3), "replacement.txt");
+    assert_eq!(tabs.list.len(), MAX_DOCUMENTS);
+    let explorer = app.explorer.as_mut().unwrap();
+    assert_eq!(explorer.documents.len(), MAX_DOCUMENTS);
+    assert_eq!(explorer.documents[3].text, "repaired");
+    explorer.documents[3].text.push('!');
+    app.open_document_in_group("four.txt".into(), true, true, false);
+    assert!(
+        app.error
+            .as_deref()
+            .is_some_and(|why| why.contains("Close an editor tab"))
+    );
+    assert_eq!(
+        app.explorer.as_ref().unwrap().documents[3].text,
+        "repaired!"
+    );
+    assert_eq!(app.benches[&path].title(3), "replacement.txt");
+    Ok(())
+}
+
+#[test]
+fn retry_and_open_anyway_remember_the_invoking_strip_and_keep_the_file_permanent() -> io::Result<()>
+{
+    for retry in [true, false] {
+        let root = tempfile::tempdir()?;
+        let (mut h, path) = split(root.path(), false, false)?;
+        let file = path.join("sample.bin");
+        std::fs::write(&file, b"binary\0text")?;
+        h.state_mut().settings.preview_tabs = true;
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        tabs.preview = Some("two.txt".into());
+        menu(&mut h, false);
+        type_query(&mut h, "sample.bin");
+        send(&mut h, Modifiers::NONE, Key::Enter);
+        h.get_by_label("This file contains binary data.");
+        assert_eq!(shown(&h).2, "four.txt");
+        if retry {
+            std::fs::write(&file, "repaired")?;
+        }
+        h.get_by_label(if retry { "Retry" } else { "Open anyway" })
+            .click();
+        h.run_steps(5);
+        assert!(h.state().open_failed.is_none());
+        let tabs = &h.state().benches[&path];
+        assert_eq!(tabs.group_fronts(), Some((5, 3)));
+        assert_eq!(tabs.active_indices(), [0, 1, 5]);
+        assert_eq!(tabs.preview.as_deref(), Some(Path::new("two.txt")));
+        assert_eq!(shown(&h).2, "sample.bin");
+        let explorer = h.state().explorer.as_ref().unwrap();
+        let doc = &explorer.documents[explorer.active];
+        assert_eq!(doc.read_only, !retry);
+        if retry {
+            assert_eq!(doc.text, "repaired");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn file_recovery_never_opens_the_same_relative_path_in_another_workspace() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = split(root.path(), false, false)?;
+    std::fs::write(path.join("blob.bin"), b"binary\0text")?;
+    h.state_mut().next = Some(Navigation::FileInGroup {
+        workspace: path,
+        path: "blob.bin".into(),
+        second: false,
+    });
+    h.run_steps(4);
+    assert!(h.state().open_failed.is_some());
+    let other = root.path().join("other");
+    std::fs::create_dir(&other)?;
+    std::fs::write(other.join("blob.bin"), "other")?;
+    let app = h.state_mut();
+    let project = app.store.add(&other)?;
+    app.select_project(Some(project), None);
+    h.run_steps(3);
+    assert!(h.state().open_failed.is_none());
+    assert!(h.state().explorer.as_ref().unwrap().documents.is_empty());
+    Ok(())
+}

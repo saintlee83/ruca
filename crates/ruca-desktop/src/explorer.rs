@@ -521,30 +521,46 @@ impl Explorer {
         }
     }
 
-    /// Whether any open folder lists only part of its entries.
     pub fn preview(&mut self, path: PathBuf) -> io::Result<()> {
+        self.open_in_slot(path, None, false).map(drop)
+    }
+
+    /// A clean preview can be replaced even at the document limit. Keep the
+    /// old buffer and selection intact until the new document is fully read.
+    /// Returns true only when the requested preview slot was reused.
+    pub(crate) fn open_in_slot(
+        &mut self,
+        path: PathBuf,
+        replace: Option<&Path>,
+        read_only: bool,
+    ) -> io::Result<bool> {
         if let Some(i) = self.documents.iter().position(|d| d.path == path) {
             self.active = i;
-            return Ok(());
+            return Ok(false);
         }
-        if self.documents.len() >= MAX_DOCUMENTS {
+        let slot = replace.and_then(|old| {
+            self.documents
+                .iter()
+                .position(|d| d.path == old && !d.dirty())
+        });
+        if slot.is_none() && self.documents.len() >= MAX_DOCUMENTS {
             return Err(io::Error::other(
                 "Close an editor tab before opening another file.",
             ));
         }
-        let doc = Document::open(&self.root, path)?;
-        self.documents.push(doc);
-        self.active = self.documents.len() - 1;
-        Ok(())
-    }
-
-    /// Orca's Open anyway for a file the editor refused.
-    pub fn open_anyway(&mut self, path: PathBuf) -> io::Result<()> {
-        self.documents.retain(|d| d.path != path);
-        let doc = Document::open_anyway(&self.root, path)?;
-        self.documents.push(doc);
-        self.active = self.documents.len() - 1;
-        Ok(())
+        let doc = if read_only {
+            Document::open_anyway(&self.root, path)?
+        } else {
+            Document::open(&self.root, path)?
+        };
+        if let Some(index) = slot {
+            self.documents[index] = doc;
+            self.active = index;
+        } else {
+            self.documents.push(doc);
+            self.active = self.documents.len() - 1;
+        }
+        Ok(slot.is_some())
     }
 
     /// A picture's bytes, read through the same sandbox as the documents.

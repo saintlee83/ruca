@@ -1,6 +1,15 @@
 use super::{Desktop, Project, Tab, controls, egui};
 use std::path::PathBuf;
 
+#[derive(Clone)]
+pub(crate) struct FailedOpen {
+    pub workspace: PathBuf,
+    pub path: PathBuf,
+    pub second: bool,
+    pub previews: bool,
+    pub why: String,
+}
+
 pub enum Navigation {
     Refresh,
     AddProject(PathBuf),
@@ -121,7 +130,13 @@ impl Desktop {
         }
     }
 
-    fn open_document_in_group(&mut self, path: PathBuf, second: bool, previews: bool) {
+    pub(crate) fn open_document_in_group(
+        &mut self,
+        path: PathBuf,
+        second: bool,
+        previews: bool,
+        read_only: bool,
+    ) {
         self.page = crate::Page::Workbench;
         let Some(workspace) = &self.workspace else {
             return;
@@ -135,13 +150,25 @@ impl Desktop {
             return;
         };
         let fresh = !e.documents.iter().any(|d| d.path == path);
-        self.error = e.preview(path.clone()).err().map(|e| e.to_string());
-        // Orca's choices for a file the editor refuses to show as text.
-        if let Some(why) = self
-            .error
+        let slot = tabs
+            .preview
             .as_ref()
-            .filter(|why| why.contains("binary") || why.contains("UTF-8") || why.contains("limit"))
-        {
+            .filter(|_| previews && fresh)
+            .and_then(|old| {
+                let index = tabs
+                    .list
+                    .iter()
+                    .position(|tab| matches!(tab, Tab::File(p) if p == old))?;
+                (tabs.in_group(index) == second && index >= tabs.pinned).then_some((index, old))
+            });
+        let opened = e.open_in_slot(path.clone(), slot.map(|(_, old)| old.as_path()), read_only);
+        let replaced = matches!(opened, Ok(true));
+        let slot = slot.map(|(index, _)| index);
+        self.error = opened.err().map(|error| error.to_string());
+        // Orca's choices for a file the editor refuses to show as text.
+        if let Some(why) = self.error.as_ref().filter(|why| {
+            !read_only && (why.contains("binary") || why.contains("UTF-8") || why.contains("limit"))
+        }) {
             // Orca's word for audio and video: played by the default app.
             let media = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                 [
@@ -155,7 +182,13 @@ impl Desktop {
             } else {
                 why.clone()
             };
-            self.open_failed = Some((path.clone(), why));
+            self.open_failed = Some(FailedOpen {
+                workspace: workspace.clone(),
+                path,
+                second,
+                previews,
+                why,
+            });
             self.error = None;
         } else if self.error.is_none() {
             // Orca's Default Markdown view, for a Markdown file opened afresh.
@@ -166,18 +199,9 @@ impl Desktop {
                 self.previews.insert(path.clone());
             }
 
-            // Open first. Failed reads must not remove a previous preview, and
-            // replacing the only tab in a group must not collapse the group.
+            // Reuse the tab in place, even if it is the only tab in the strip.
             if previews && fresh {
-                if let Some(old) = tabs.preview.take()
-                    && let Some(at) = tabs
-                        .list
-                        .iter()
-                        .position(|t| matches!(t,Tab::File(p) if p == &old))
-                    && tabs.in_group(at) == second
-                    && at >= tabs.pinned
-                    && e.close_saved(&old)
-                {
+                if replaced && let Some(at) = slot {
                     tabs.replace_tab(at, Tab::File(path.clone()));
                     tabs.focus(at);
                     tabs.preview = Some(path);
@@ -290,7 +314,7 @@ impl Desktop {
             Navigation::File(path) => {
                 if let Some(workspace) = &self.workspace {
                     let second = self.active_group(workspace);
-                    self.open_document_in_group(path, second, self.settings.preview_tabs);
+                    self.open_document_in_group(path, second, self.settings.preview_tabs, false);
                 }
             }
             Navigation::FileInGroup {
@@ -299,7 +323,7 @@ impl Desktop {
                 second,
             } => {
                 if self.workspace.as_ref() == Some(&workspace) {
-                    self.open_document_in_group(path.clone(), second, false);
+                    self.open_document_in_group(path.clone(), second, false, false);
                     self.focus_opened_file(ctx, &workspace, &path);
                 }
             }
