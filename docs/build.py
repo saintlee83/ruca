@@ -15,6 +15,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = [
     Path("README.md"),
+    Path("docs/readme/README.ko.md"),
+    Path("docs/usage.md"),
     Path("BUILD.md"),
     Path("docs/orca-ui-plan.md"),
     Path("docs/remaining-features.md"),
@@ -26,7 +28,10 @@ PAGES = [
 ]
 ASSETS = (
     "Cargo.toml", "LICENSE", ".cargo/config.toml", "packaging/smoke-backend.py", "crates/ruca-desktop/assets/Geist-OFL.txt",
-    "crates/ruca-desktop/assets/Geist.ttf", "docs/guide.css", "packaging/ruca-logo.png",
+    "crates/ruca-desktop/assets/Geist.ttf", "docs/guide.css", "crates/ruca-desktop/assets/ruca.png",
+    *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "docs/assets/readme").glob("*")
+            if p.suffix in {".png", ".svg", ".webp"}),
+    *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "crates/ruca-desktop/assets/agents").glob("*.png")),
     *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / ".github/workflows").glob("*.yml")),
 )
 
@@ -53,22 +58,24 @@ def main():
             dest = site / page_path(source)
             dest.parent.mkdir(parents=True, exist_ok=True)
             markdown = source.read_text(encoding="utf-8")
-            title, body = markdown.split("\n", 1)
-            title = title.removeprefix("# ").strip()
 
             def link(match):
-                url = urlsplit(match[1])
+                url = urlsplit(match[2])
                 if url.scheme or url.netloc or not url.path:
                     return match[0]
                 path = (source.parent / url.path).resolve().relative_to(ROOT)
                 if path in PAGES:
                     href = os.path.relpath(site / page_path(path), dest.parent)
-                    return "](" + url._replace(path=Path(href).as_posix()).geturl() + ")"
+                    return match[1] + url._replace(path=Path(href).as_posix()).geturl()
                 if path.as_posix() not in ASSETS:
                     raise ValueError(f"Missing offline link in {source}: {url.path}")
                 return match[0]
 
-            body = re.sub(r"\]\(([^)\s]+)\)", link, body)
+            # Check the HTML links and pictures in the feature table as well as Markdown.
+            markdown = re.sub(r'(\]\(|\b(?:href|src|srcset)=")([^)\s"]+)(?=[)"])', link, markdown)
+            title, body = markdown.split("\n", 1)
+            # Rustdoc expects plain text even when the README starts with an HTML heading.
+            title = re.sub(r"<[^>]+>", "", title.removeprefix("# ")).strip()
             input_file = scratch / dest.with_suffix(".md").name
             input_file.write_text(f"% {title}\n{body}", encoding="utf-8")
             home = Path(os.path.relpath(site, dest.parent)).as_posix()

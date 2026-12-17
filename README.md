@@ -1,140 +1,198 @@
-# Ruca
+<h1 align="center"><img src="crates/ruca-desktop/assets/ruca.png" alt="" width="64" valign="middle" /> Ruca</h1>
 
-<img src="packaging/ruca-logo.png" alt="Ruca logo, a white crab on a black background" width="160">
+<p align="center">
+  <a href="BUILD.md"><img src="docs/assets/readme/rust.svg" alt="Rust 1.95.0" /></a>
+  <a href="LICENSE"><img src="docs/assets/readme/license.svg" alt="MIT license" /></a>
+  <a href="BUILD.md#desktop-prerequisites"><img src="docs/assets/readme/platforms.svg" alt="macOS, Windows, Linux" /></a>
+</p>
 
-Ruca is an unofficial, independently maintained Rust port of the Orca IDE. The desktop app and CLI share Git worktrees, terminal sessions, and agent chats. Pair a phone or another computer to browse a host and the workspaces it shares.
+<p align="center">
+  <sub><strong>English</strong> · <a href="docs/readme/README.ko.md">한국어</a></sub>
+</p>
 
-Ruca has its own Git history and Cargo workspace. Its source and protocol baseline is Orca 1.4.214 (`5340578`). A fresh clone builds and tests on its own. [Upstream source](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015) · [MIT license](LICENSE)
+<h2 align="center">Run coding agents in parallel Git worktrees.</h2>
 
-## Desktop UI progress
+<p align="center">
+  Ruca is an unofficial, independently maintained Rust port of the <a href="https://github.com/stablyai/orca">Orca</a> IDE.<br />Review code beside your agent’s chat. Reconnect to the same terminal from the desktop or CLI.
+</p>
 
-On December 17, 2026, **197 of 463 planned desktop UI tasks were complete (42.5%)**. Another 145 were partially implemented and 121 had yet to start. Each task counts once, regardless of size. [Desktop UI implementation plan](docs/orca-ui-plan.md)
+<h3 align="center"><a href="#quick-start"><ins>Run Ruca</ins></a> &nbsp;·&nbsp; <a href="docs/usage.md"><ins>Read the guide →</ins></a></h3>
 
-Phase 37 covers recent changes to Orca’s desktop UI. It defers upstream changes to mobile, the `orcad` daemon, WSL, accounts and usage, pairing and relays, orchestration, and MCP. The feature audit covers current desktop, CLI, and remote capabilities. [Feature audit](docs/remaining-features.md)
+<p align="center">
+  <a href="docs/assets/readme/hero.png"><img src="docs/assets/readme/hero.png" alt="Ruca desktop with worktrees in the sidebar, Rust code in the editor, and Claude’s file edits and test results in Chat" width="960" /></a>
+</p>
 
-## Run Ruca
+## Features
 
-From the repository root, use Rust 1.95, Cargo, and a system linker. Git worktrees also require Git. On macOS, install the Xcode Command Line Tools. [Build guide and platform prerequisites](BUILD.md)
+<table>
+<tr>
+<td width="50%" valign="middle">
+
+### Parallel worktrees
+
+Give each task a branch and a working directory. Switch between agents without stashing your edits.
+
+[Workspaces →](docs/usage.md#workspaces)
+
+</td>
+<td width="50%" valign="middle">
+  <a href="docs/assets/readme/worktrees.png"><img src="docs/assets/readme/worktrees.png" alt="Creating a worktree from main with a first prompt for Codex" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Chat or terminal
+
+Expand a chat turn to see files and commands, or run the agent’s CLI in a terminal.
+
+[Chat](docs/usage.md#agent-chat) · [Terminal →](crates/ruca-terminal/README.md)
+
+</td>
+<td width="50%" valign="middle">
+  <a href="docs/assets/readme/agents.png"><picture>
+    <source media="(prefers-reduced-motion: no-preference)" type="image/webp" srcset="docs/assets/readme/agents.webp" />
+    <img src="docs/assets/readme/agents.png" alt="Choosing Claude and setting its model, permissions, and launch mode" width="100%" />
+  </picture></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### GitHub issues
+
+Choose **Start** on an issue in **Tasks**. Review the prefilled prompt before launching an agent in a new worktree.
+
+[Tasks](docs/usage.md#tasks-and-automations) · [GitLab, Linear, and Jira →](docs/orca-ui-plan.md#tasks)
+
+</td>
+<td width="50%" valign="middle">
+  <a href="docs/assets/readme/issues.png"><picture>
+    <source media="(prefers-reduced-motion: no-preference)" type="image/webp" srcset="docs/assets/readme/issues.webp" />
+    <img src="docs/assets/readme/issues.png" alt="Starting a workspace from GitHub issue 48 about highlighting search results" width="100%" />
+  </picture></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Review changes
+
+Compare edits inline or side by side. Right-click a changed line to send a note to a terminal agent.
+
+[Review workflow →](docs/usage.md#review-changes)
+
+</td>
+<td width="50%" valign="middle">
+  <a href="docs/assets/readme/review.png"><picture>
+    <source media="(prefers-reduced-motion: no-preference)" type="image/webp" srcset="docs/assets/readme/review.webp" />
+    <img src="docs/assets/readme/review.png" alt="The same Rust change in unified and side-by-side diff views" width="100%" />
+  </picture></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Git history
+
+Follow branches through the commit graph. Open a commit to inspect its diff, then stage and push your own changes.
+
+[Git commands →](crates/ruca-cli/README.md#git-index-and-commit)
+
+</td>
+<td width="50%" valign="middle">
+  <a href="docs/assets/readme/history.png"><img src="docs/assets/readme/history.png" alt="Commit graph showing the main branch and three branches with new commits" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Workspace bots
+
+Choose a folder and an agent for recurring work. Start with a code review template or write your own instructions.
+
+[Bots and schedules →](crates/ruca-sessions/README.md)
+
+</td>
+<td width="50%" valign="middle">
+  <a href="docs/assets/readme/bots.png"><img src="docs/assets/readme/bots.png" alt="Configuring a code reviewer bot to use Codex in the smart-case worktree" width="100%" /></a>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Mobile companion
+
+Pair an iPhone or Android device to browse projects and worktrees. Enable activity sharing on the host to check terminal status.
+
+[Host](crates/ruca-host/README.md) · [iOS and Android](crates/ruca-mobile/README.md) · [Web →](crates/ruca-web/README.md)
+
+</td>
+<td width="50%" valign="middle">
+  <a href="docs/assets/readme/mobile.png"><img src="docs/assets/readme/mobile.png" alt="Projects and worktrees on a paired host in Ruca’s mobile app" width="100%" /></a>
+</td>
+</tr>
+</table>
+
+## Supported agents
+
+Once installed, these agents work in **Chat** and in the **terminal**.
+
+<p>
+  <kbd>Claude Code</kbd> &nbsp;
+  <kbd>Codex</kbd> &nbsp;
+  <kbd>Gemini CLI</kbd> &nbsp;
+  <kbd>OpenCode</kbd>
+</p>
+
+Run `cargo run --locked -- agent installed` to see which [terminal agents](crates/ruca-terminal/README.md) Ruca finds on your `PATH`.
+
+<p>
+  <kbd><img src="crates/ruca-desktop/assets/agents/copilot.png" alt="" width="16" valign="middle" /> GitHub Copilot</kbd> &nbsp;
+  <kbd><img src="crates/ruca-desktop/assets/agents/cursor.png" alt="" width="16" valign="middle" /> Cursor</kbd> &nbsp;
+  <kbd><img src="crates/ruca-desktop/assets/agents/amp.png" alt="" width="16" valign="middle" /> Amp</kbd> &nbsp;
+  <kbd><img src="crates/ruca-desktop/assets/agents/cline.png" alt="" width="16" valign="middle" /> Cline</kbd> &nbsp;
+  <kbd><img src="crates/ruca-desktop/assets/agents/goose.png" alt="" width="16" valign="middle" /> Goose</kbd> &nbsp;
+  <kbd><img src="crates/ruca-desktop/assets/agents/kiro.png" alt="" width="16" valign="middle" /> Kiro</kbd> &nbsp;
+  <kbd><img src="crates/ruca-desktop/assets/agents/kimi.png" alt="" width="16" valign="middle" /> Kimi</kbd> &nbsp;
+  <kbd><img src="crates/ruca-desktop/assets/agents/mistral-vibe.png" alt="" width="16" valign="middle" /> Mistral Vibe</kbd> &nbsp;
+  <kbd><img src="crates/ruca-desktop/assets/agents/qwen-code.png" alt="" width="16" valign="middle" /> Qwen Code</kbd>
+</p>
+
+## Quick start
+
+Install Git, Rustup, and the [desktop prerequisites for your platform](BUILD.md#desktop-prerequisites). Run this from the Ruca repository root. Rustup selects Rust 1.95.0.
 
 ```sh
-cargo run --locked -p ruca-desktop
+cargo app
 ```
 
-1. Choose **Add project** to open a folder, clone a Git repository, or initialize a repository at a new path. You can also drop a folder onto the sidebar.
-2. Select a workspace in the left sidebar. Open a file from **Explorer** on the right, or choose **New worktree** to work on a separate branch.
-3. Use **+** on the tab strip to open a terminal, an installed agent, a chat, or a browser tab. Ruca restores your last workspace, tabs, panes, and open files when you return.
+1. Choose **Add project** to open a folder, clone a repository, or initialize one.
+2. Choose **New workspace** for a separate Git worktree. Pick a base branch and an optional agent.
+3. Use <kbd>+</kbd> on the tab strip to open a terminal or chat. Open **Changes** to review the diff.
 
-### Use the CLI
+### Try the CLI
 
-The CLI uses the same project list. These commands create a branch and checkout in the current repository and inspect its changes. Use a path such as `../ruca-demo` that does not exist yet. If you omit `--path`, Ruca creates the checkout in its data directory.
+The desktop app and CLI share a project list. Run these commands from the repository root with an unused branch name and destination.
 
 ```sh
 cargo run --locked -- repo add --path .
 cargo run --locked -- worktree create --repo . --name feature/demo --path ../ruca-demo
 cargo run --locked -- worktree list --json
-cargo run --locked -- changes --worktree ../ruca-demo --diff
-cargo run --locked -- exec --worktree ../ruca-demo -- git branch --show-current
-cargo run --locked -- agent installed
 ```
 
-For headless development, `cargo backend-test` runs the tests and `cargo backend-release` builds the CLI, host, session tools, and cloud services. [Rust build guide](BUILD.md) · [CLI commands](crates/ruca-cli/README.md)
+[CLI reference](crates/ruca-cli/README.md) · [Profiles and migration](docs/usage.md#profiles-and-migration) · [Headless builds](BUILD.md#build-targets)
 
-Register a plain directory with `repo add --kind folder --path <path>`. Run `worktree current` to find the innermost workspace that contains the current directory. The `repo remove --repo <path>` command unregisters a project and preserves its files and branches. Launch an installed agent in the terminal with a command such as `agent launch --agent codex --worktree <path>`. See `cargo run -- --help` for CLI options.
+## Development
 
-Ruca stores registrations in `ruca/projects.json` under the operating system's user data directory. Set `RUCA_HOME` to an absolute path to use a separate profile. When the legacy `orca-rust` profile is the only existing profile, Ruca continues to use it. Ruca accepts the legacy `ORCA_RUST_HOME` variable and gives `RUCA_HOME` precedence. To import local project paths and display names, save the output of `orca repo list --environment local --json` and run `cargo run -- repo import --file <file>`. The importer skips remote entries and deduplicates repeat imports. If validation of a local path fails, it preserves the full registration list.
+Ruca builds from its own Cargo workspace. Its source and protocol baseline is [Orca 1.4.214 (`5340578`)](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015).
 
-To migrate from orcad v1, run `ruca migration verify` on the exported RPC requests before importing them with `ruca migration apply`. [Offline catalog migration](docs/legacy-migration.md)
+As of December 17, 2026, **197 of 463 [desktop UI tasks](docs/orca-ui-plan.md) were complete (42.5%)**. Another 145 were partially implemented and 121 had yet to start. Each task counts once, regardless of size.
 
-The relay, push gateway, connector wake service, and terminal use `RUCA_RELAY_*`, `RUCA_PUSH_*`, `RUCA_WAKE_*`, `RUCA_TERMINAL_WINDOWS_SHELL`, and `RUCA_OMP_FRESH_CONFIG`. Ruca reads each legacy `ORCA_` setting when its corresponding `RUCA_` setting is absent.
+- [Build and test Ruca](BUILD.md#verification) or [build the offline guide](BUILD.md#build-targets).
+- Try the [latest desktop features](docs/orca-ui-plan.md#using-the-latest-desktop-features) or check the [feature audit](docs/remaining-features.md) for remaining gaps.
+- Explore [themes and plugins](docs/usage.md#themes-and-plugins), [cloud services](docs/usage.md#cloud-services-and-packages), and [signed updates](crates/ruca-update/README.md).
 
-## Projects and editor
+## License
 
-**Workspaces.** Use a project’s menu to set its name, default branch, and format-on-save rules. Filter or sort workspace cards by name, agent activity, or manual order. Pinned cards stay first. Cards show the open PR number and active terminal agents. Use **Parent & Children** to nest worktrees or **Board** to drag workspaces between status columns. **New worktree** lets you choose its first program and run the project’s setup script.
-
-**Navigation.** The sidebar’s **Search** opens the jump palette. **Go to File** searches filenames, and Explorer can search file contents. Explorer follows the active file and handles creation, renaming, moving, duplication, and deletion. Right-click a file, project, or workspace to open it in VS Code, Cursor, or Zed if its launcher is installed.
-
-Open multiple UTF-8 files from **Explorer** and edit them in separate tabs. Buffers remain open when you switch folders or tabs. When you leave the workspace or close the app, you can save or discard each modified file. The editor colors code by file type up to 64 KiB and supports up to 1 MiB per file and 512 entries per directory. It detects file replacement and external edits during save and preserves the buffer on conflict. A process that ignores the operating system lock can still write between the final check and replacement.
-
-The editor supports find and replace, line numbers, Markdown previews, and PNG and JPEG viewing. The status bar identifies the last author of the current line. **Source control** handles staging, commits, branches, merges, rebases, and remote operations. When a merge or rebase stops, resolve individual files, then continue or abort. In **Changes**, view diffs inline or side by side, use F7 and Shift+F7 to step through changes, or open the branch history and commit graph. Right-click a changed line to add a review note for a running terminal.
-
-**Changes** shows local diffs, unstaged, staged, or all of a branch's changes since it left its base, open PRs from a GitHub.com origin, and each PR's diff, checks, reviews, and line comments. **New pull request** offers the checked-out branch as it is on GitHub, which needs a token with write access. Public repositories are available without signing in, within the 60 requests an hour GitHub allows an address that does not; a pull request with its checks and reviews takes several. Reading private repositories requires `GH_TOKEN` or `GITHUB_TOKEN` with read access.
-
-On macOS, **Browser** shows an HTTP(S) address as a page inside the tab, with back, forward, and reload, and links from a terminal, the ports list, or a pull request open there; the page hides while a menu or a dialog lies over it, and it takes the keyboard until the window is clicked again. **Open in a window** and the other platforms launch a separate native WebView window. Either way the page is private and saves nothing.
-
-In **Chat**, a turn shows how long the agent worked and, unfolded, the files it read and edited and the commands it ran; the composer picks the model for Claude and Codex and attaches up to four PNG or JPEG pictures. The right sidebar's **Agents** lists the workspace's conversations and searches inside them. A chat can be given Orca's permission modes, Ask for approval, Accept edits or Full access, which become each agent's own switches.
-
-On macOS the status bar's coffee cup keeps the computer awake always or while an agent works. A project's settings hold its sparse checkout presets, which Create worktree offers, and show the setup and archive scripts of its `orca.yaml`; projects can be put in groups, and **Import repositories from folder…** adds every repository under a folder as a group. Linux builds require the WebKitGTK 4.1 development packages. Windows requires the WebView2 Runtime.
-
-```sh
-ruca pr list --worktree .
-ruca pr diff 42 --worktree .
-ruca worktree archive --worktree ../ruca-demo
-ruca worktree list --archived
-ruca worktree restore --worktree ../ruca-demo
-ruca profile import --file /path/to/orca-data.json
-```
-
-Archiving a worktree hides it from the active list and preserves its files, branch, and sessions. The CLI, desktop app, and remote host reflect the same state. The upstream profile importer transfers local project and folder names and the archive state of linked worktrees still on disk. It reports remote entries, missing paths, and the number of archived folders. Upstream account credentials are excluded from the import.
-
-In **Settings**, choose **Install theme pack…** to select a theme pack directory in the upstream `orca-plugin.json` v2 format, then apply a theme from **Theme**. Ruca stores installed packs and the selection in its profile. The CLI commands are `ruca plugin install --path <directory>`, `ruca theme list`, and `ruca theme use --id <pack>/<theme>`. Install executable v2 plugins from the CLI to run their commands and events and give them private storage. [Plugin commands and permissions](crates/ruca-cli/README.md)
-
-## Terminal, chat, and bots
-
-**Panes and tabs.** Use **Split right**, **Split down**, or **Show beside** to keep a file or diff visible alongside a terminal. Drag tabs to reorder them or use the tab menu to move, rename, close several, or reopen a tab. The pane menu can expand a pane, equalize pane sizes, clear the terminal, or rename it. Terminal panes also support copy, paste, select all, and split.
-
-**Terminal activity.** Search terminal output or Command-click a path or URL to open it. A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. The status bar shows CPU and memory use, **Ports** lists listening processes, and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, a pane going quiet can trigger a desktop notification while the app is in the background.
-
-**Tasks and automations.** Search the open issues for a GitHub.com project in **Tasks**. Choose **Start** to create a worktree with the issue as the agent’s first prompt. **Automations** can run a saved prompt on a schedule while the app is open.
-
-**Settings.** Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`.
-
-Terminals run as background PTYs for each workspace. Reopen the desktop app or attach from another CLI to reconnect to the same session. Recent output and the last screen remain in a local, user-private SQLite store. **Chat** submits turns to an installed Codex, Claude, Gemini, or OpenCode CLI and stores the response and provider session ID. A message written while a turn runs is queued, listed above the composer until it is sent or removed, and sent when its turn comes while the chat is on screen. Bots support manual runs, fixed intervals, time zone-aware schedules, and event triggers. The `ruca-session scheduler` command claims and runs saved jobs. [Session, chat, and bot commands and retention](crates/ruca-sessions/README.md)
-
-## Remote hosts and mobile
-
-`ruca-host` exposes status, projects, and worktrees and exchanges mobile invitations. In an explicitly shared workspace, the remote CLI can read files and terminal output. It can save UTF-8 files with edit access after checking the signature captured at read time. Creation grants let it add files and folders while preserving existing entries. For a direct connection, use `ruca-remote status --pairing-file <link-file>` or select the link in **Remote runtime**. OpenSSH connections use a loopback link issued by the host and an existing SSH alias. Saved environments verify the original host key. Install or update signed headless tools on registered Linux guests. Add `--start --pairing-out ./private/new.link` to `ssh-prepare` to run the verified host for the SSH session and capture a new pairing link. [Host setup and device revocation](crates/ruca-host/README.md)
-
-```sh
-ruca environment add work --pairing-file /private/work.link --ssh my-work-host
-ruca environment inspect work repositories
-ruca-remote --environment work ssh-prepare --feed ./signed-feed.json --public-key ./publisher.pub
-ruca-remote worktrees --ssh my-work-host --pairing-file /private/work.link
-```
-
-The Android and iOS apps share Rust code for pairing and queries. Java and Swift connect that code to each platform’s WebView, secure storage, and deep links. Save up to 32 hosts and switch between, rename, or remove them. An invitation link connects directly to the host or through its assigned relay cell. When the host enables `--share-activity`, phones can see terminal status and chat providers for registered workspaces. Android stores credentials in Android Keystore, and iOS uses Keychain. [Mobile build and usage](crates/ruca-mobile/README.md)
-
-Enter the runtime link in **ruca Web** to view host status, projects, worktrees, and shared activity. Browse worktree files and save UTF-8 files when you have edit access. The connected tab keeps credentials in memory. [Build and run the web client](crates/ruca-web/README.md)
-
-## Cloud services and packages
-
-Relay ingress terminates TLS and forwards signed requests. The relay director stores cell assignments for each host, and each cell relays host control connections and mobile data connections. The connector wake service verifies signed notifications and delivers them to authenticated subscribers over WebSocket. The push gateway registers devices, validates requests, queues sends in SQLite, and delivers through APNs and FCM. [Relay ingress](crates/ruca-relay-ingress/README.md) · [Relay edge](crates/ruca-relay-edge/README.md) · [Push gateway](crates/ruca-push-gateway/README.md) · [Connector wake service](crates/ruca-connector-wake/README.md)
-
-Run `./packaging/package.sh` on macOS or a Debian-based system to build packages. Installers and headless tool archives go to `target/dist/`. The macOS app includes the CLI at `ruca.app/Contents/MacOS/ruca`. On Debian and RPM installations the command is `ruca`. Windows CI bundles the same native x64 executables in MSI and NSIS installers. [Platform packages and verification](BUILD.md)
-
-After an administrator configures a release feed and public key, the desktop app and `ruca-update` can check for signed releases and download installers. [Release signing and updates](crates/ruca-update/README.md)
-
-## Compatibility
-
-See the [feature audit](docs/remaining-features.md) for known gaps, counting criteria, and the status of headless, shared, and app workflows.
-
-The generated parameter catalog for the upstream baseline defines 1,159 runtime RPC names. The workflow audit counts which upstream names the Rust host dispatches and lists names unique to the fork. With an upstream checkout, run `python3 docs/runtime-coverage.py /path/to/orca` to report recognized and missing names by namespace as JSON. The table describes compatibility by user workflow. The local CLI and paired remote clients expose different sets of operations. [Upstream RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host permissions and commands](crates/ruca-host/README.md)
-
-| Area | Available in Rust | Examples of upstream gaps |
-| --- | --- | --- |
-| Git and issues | Create and clone repositories, manage groups, worktrees, sparse presets and linked issues, sync Git remotes, stage and commit, switch branches, merge, rebase and recover from conflicts, review GitHub PRs and checks, merge at a specific commit, view GitLab MR discussions, pipelines and job results, manage GitHub, GitLab, Linear and Jira issues, choose default provider accounts or repository-specific accounts, plan GitHub and GitLab review stacks, and use the Google Workspace CLI | OAuth and Keychain sign-in, merge queues and stacked PRs, and the full range of hosting-provider operations |
-| Sessions and bots | Reconnect to PTYs, chat with Codex, Claude, Gemini and OpenCode, import Orca and OpenCode SQLite and provider text history, preserve OpenCode 2 branch points and parent sessions, schedule jobs, verify and deduplicate GitHub, Slack and Linear webhooks, search and export chat handoffs, manage group discussions, task boards and bot memory, approve tasks, run workers explicitly, and hand off work to a selected bot | Replay full provider history and tool calls, multi-stage delegation and bot-to-bot queries, and event intake from providers such as Gmail |
-| Remote hosts | Direct, SSH, WSL guest, and relay connections, catalog queries, invitations and revocation, file and folder creation, content and path search, binary chunk reads, conditional text saves, Git status, refs, history, branch or commit comparisons and blame, comparisons between HEAD, index, and working files, versioned artifact publication and withdrawal, and live JSON output, input, and resize for a selected PTY | Binary terminal multiplexing for mobile, automatic host startup on first SSH connection, native Windows WSL service validation, and guest lifecycle management |
-| Plugins | v2 data themes, commands and events from ES modules in a package, installation snapshots, project reads and plugin storage, manifest defaults, and CLI or worker access to read, change, and reset settings | Full SDK permissions, Node.js modules, and UI panels |
-| Cloud | Ingress, per-host drains, shared PostgreSQL assignments across directors, SQLite fencing and migration, push and wake services, and single-cell deployment on GCE | Live transfer of sessions and credentials across cells, automatic regional failover, and production cloud verification |
-| Apps | Native desktop, mobile host switching, editing shared files with save-conflict handling in the web app, and attaching to and typing in existing PTYs | Upstream multi-window layouts, mobile editor and terminal, and web terminal creation and tab sync |
-
-## Verification
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-cargo build --locked --workspace
-```
-
-Tests use temporary Git repositories, isolated profiles, real PTYs, OpenSSH, WebSocket and local TLS servers, and isolated provider test processes. Ingress integration tests require the OpenSSL CLI. The tests can run without live agent accounts, push credentials, or production cloud access. Transport and push tests use the pinned upstream gzip fixtures, TweetNaCl ciphertext, and push host authentication vectors. [Geist font license](crates/ruca-desktop/assets/Geist-OFL.txt)
+Ruca is available under the [MIT License](LICENSE).
