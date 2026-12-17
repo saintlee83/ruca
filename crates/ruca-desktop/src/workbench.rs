@@ -676,17 +676,7 @@ impl Desktop {
     }
 
     /// Orca's Open Markdown...: a Markdown file of the workspace, picked from disk.
-    fn open_markdown(&mut self, workspace: &Path, second: bool) {
-        if cfg!(test) {
-            return;
-        }
-        let picked = rfd::FileDialog::new()
-            .set_directory(workspace)
-            .add_filter("Markdown", &["md", "markdown"])
-            .pick_file();
-        let Some(picked) = picked else {
-            return;
-        };
+    pub(crate) fn open_picked_markdown(&mut self, workspace: &Path, second: bool, picked: PathBuf) {
         // The editor opens files of the workspace, by their place in it.
         let inside = workspace.canonicalize().ok().and_then(|root| {
             Some(
@@ -3693,7 +3683,7 @@ impl Desktop {
             }
             (Command::OpenMarkdown, _) => {
                 let second = tabs.in_group(front);
-                self.open_markdown(&workspace, second);
+                crate::picker::markdown(ctx, &workspace, second);
             }
             // Orca's Send Review Notes to Agent opens where they are sent from, the changes
             // tab, when some are not sent yet; the choice of agent stays with the user.

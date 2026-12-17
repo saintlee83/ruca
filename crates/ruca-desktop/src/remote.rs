@@ -114,9 +114,8 @@ impl Remote {
                 } else {
                     "Choose access-link file…"
                 };
-                if ui.button(label).clicked()
-                    && let Some(path) = rfd::FileDialog::new().pick_file()
-                {
+                let choose = ui.button(label).clicked();
+                if let Some(path) = crate::picker::file(ctx, "remote-runtime-link", choose, None) {
                     self.file = Some(path);
                     self.host_key = None;
                     self.pending = None;

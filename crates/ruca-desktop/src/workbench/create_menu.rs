@@ -376,7 +376,7 @@ impl Desktop {
                 return;
             }
             Action::Item("markdown-open") => {
-                self.open_markdown(workspace, second);
+                crate::picker::markdown(ctx, workspace, second);
                 return;
             }
             Action::Item("settings") => {

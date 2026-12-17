@@ -261,7 +261,7 @@ impl Desktop {
                     } => picker(ui, templates, search, selected, focus)
                         .map(|path| self.create_markdown(&dialog.workspace, *second, path)),
                     Kind::Name { path, name, folder } => {
-                        save_as(ui, &dialog.workspace, name, folder, focus)
+                        save_as(ui, &dialog.workspace, path, name, folder, focus)
                             .then(|| self.name_markdown(&dialog.workspace, path, folder, name))
                     }
                 };
@@ -382,6 +382,7 @@ fn picker<'a>(
 fn save_as(
     ui: &mut egui::Ui,
     workspace: &Path,
+    path: &Path,
     name: &mut String,
     folder: &mut String,
     focus: bool,
@@ -409,11 +410,11 @@ fn save_as(
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(folder).desired_width(272.0))
             .labelled_by(label.id);
-        if ui.button("Browse…").clicked()
-            && let Some(dir) = rfd::FileDialog::new()
-                .set_directory(workspace)
-                .pick_folder()
-        {
+        if let Some(dir) = crate::picker::folder(
+            &ui.button("Browse…"),
+            ("save-note", workspace, path),
+            Some(workspace),
+        ) {
             *folder = dir.display().to_string();
         }
     });

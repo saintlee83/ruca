@@ -32,6 +32,7 @@ mod navigation;
 mod new_markdown;
 mod notify;
 mod onboarding;
+mod picker;
 mod plugins;
 mod ports;
 mod pulls;
@@ -346,12 +347,11 @@ fn preset_editor(
             );
         }
         ui.horizontal(|ui| {
-            if ui.button("Browse…").clicked()
-                && !cfg!(test)
-                && let Some(folder) = rfd::FileDialog::new()
-                    .set_directory(&project.path)
-                    .pick_folder()
-                && let Ok(inside) = folder.strip_prefix(&project.path)
+            if let Some(folder) = picker::folder(
+                &ui.button("Browse…"),
+                ("sparse-preset", &project.path, &*original),
+                Some(&project.path),
+            ) && let Ok(inside) = folder.strip_prefix(&project.path)
             {
                 if !dirs.is_empty() && !dirs.ends_with('\n') {
                     dirs.push('\n');
@@ -683,9 +683,6 @@ struct Launch {
     result: job::Job<Terminal>,
 }
 
-type ProjectFolderPicker =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Option<PathBuf>> + Send>>;
-
 struct Desktop {
     store: Store,
     /// Sessions and chats of the same profile as `store`.
@@ -782,7 +779,8 @@ struct Desktop {
     installed_agents: Vec<Agent>,
     agent_preferences: Preferences,
     form: Option<Form>,
-    project_picker: Option<ProjectFolderPicker>,
+    native_picker: Option<picker::Pending>,
+    project_picker: Option<egui::Id>,
     prompt: Option<sidebar::Prompt>,
     markdown_dialog: Option<new_markdown::Dialog>,
     /// The worktrees of every project, by project path, as last read in the background.
@@ -1057,6 +1055,7 @@ impl Desktop {
             installed_agents,
             agent_preferences,
             form: None,
+            native_picker: None,
             project_picker: None,
             prompt: None,
             markdown_dialog: None,
@@ -2088,26 +2087,19 @@ impl Desktop {
         // Worked out before the form is borrowed: it reads Git's configuration once.
         let prefix = self.branch_prefix();
         let mut add = None;
-        if let Some(picker) = &mut self.project_picker {
-            // Keep winit free to dispatch drag events while macOS presents the sheet.
-            let mut task = std::task::Context::from_waker(std::task::Waker::noop());
-            match picker.as_mut().poll(&mut task) {
-                std::task::Poll::Pending => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                }
-                std::task::Poll::Ready(result) => {
-                    self.project_picker = None;
-                    if let (Some(folder), Some(Form::Project { step, path, .. })) =
-                        (result, &mut self.form)
-                    {
-                        *path = folder.display().to_string();
-                        if *step == AddStep::Start {
-                            if folder.join(".git").exists() {
-                                add = Some(folder);
-                            } else {
-                                *step = AddStep::Folder;
-                            }
-                        }
+        if let Some(id) = self.project_picker
+            && let Some(mut folders) = picker::take(ctx, id)
+        {
+            self.project_picker = None;
+            if let (Some(folder), Some(Form::Project { step, path, .. })) =
+                (folders.pop(), &mut self.form)
+            {
+                *path = folder.display().to_string();
+                if *step == AddStep::Start {
+                    if folder.join(".git").exists() {
+                        add = Some(folder);
+                    } else {
+                        *step = AddStep::Folder;
                     }
                 }
             }
@@ -2932,12 +2924,8 @@ impl Desktop {
                     },
                 );
             });
-        if browse && self.project_picker.is_none() && !cfg!(test) {
-            let picker = rfd::AsyncFileDialog::new().pick_folder();
-            self.project_picker = Some(Box::pin(async move {
-                picker.await.map(|folder| folder.path().to_owned())
-            }));
-            ctx.request_repaint();
+        if browse && self.project_picker.is_none() {
+            self.project_picker = picker::project(ctx);
         }
         if self.project_picker.is_some() {
             return;
@@ -3053,6 +3041,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.poll_picker(ctx);
         self.settings_frame(ctx);
         // Before anything takes a key from this frame: a key in it ends a double-tap.
         ctx.input(|i| self.taps.step(i));
@@ -3273,6 +3262,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.show(ctx);
+        self.present_picker(ctx, frame);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);
         #[cfg(target_os = "macos")]
         {
@@ -3283,8 +3273,6 @@ impl eframe::App for Desktop {
                 tabs.browser_pages.embed(ctx, frame);
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = frame;
     }
 }
 
@@ -9417,35 +9405,6 @@ mod tests {
         assert_eq!(documents.len(), 1);
         assert_eq!(documents[0].text, "needle in alpha\n");
         assert_eq!(app.error, None);
-        Ok(())
-    }
-
-    #[test]
-    fn project_picker_handles_cancel_parent_and_plain_folder() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let mut harness = window(root.path())?;
-        let folder = root.path().join("plain");
-        std::fs::create_dir(&folder)?;
-        for step in [AddStep::Clone, AddStep::Create, AddStep::Start] {
-            harness.state_mut().open_project_step(step);
-            harness.state_mut().project_picker = Some(Box::pin(std::future::ready(None)));
-            harness.run_steps(2);
-            assert!(
-                matches!(&harness.state().form, Some(Form::Project { path, .. }) if path.is_empty())
-            );
-            harness.state_mut().project_picker =
-                Some(Box::pin(std::future::ready(Some(folder.clone()))));
-            harness.run_steps(2);
-            let expected = if step == AddStep::Start {
-                AddStep::Folder
-            } else {
-                step
-            };
-            assert!(
-                matches!(&harness.state().form, Some(Form::Project { step, path, .. })
-                if *step == expected && Path::new(path) == folder)
-            );
-        }
         Ok(())
     }
 

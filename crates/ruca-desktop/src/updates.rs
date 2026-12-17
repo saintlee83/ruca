@@ -83,9 +83,11 @@ impl Updates {
                         return;
                     }
                     ui.label(format!("Version {} · {}", u.version(), u.artifact().file));
-                    if ui.button("Save verified installer…").clicked()
-                        && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                    {
+                    if let Some(dir) = crate::picker::folder(
+                        &ui.button("Save verified installer…"),
+                        ("verified-installer", u.version(), &u.artifact().file),
+                        None,
+                    ) {
                         let u = self.checked.take().unwrap();
                         self.start(ctx, move || {
                             u.download(&dir)
