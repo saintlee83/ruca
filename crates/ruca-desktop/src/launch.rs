@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 pub(crate) struct AgentLaunch {
     workspace: PathBuf,
+    second: Option<bool>,
     query: String,
     /// The agent being set up; none while the list of agents shows.
     chosen: Option<&'static str>,
@@ -21,6 +22,7 @@ impl AgentLaunch {
     pub(crate) fn new(workspace: PathBuf) -> Self {
         Self {
             workspace,
+            second: None,
             query: String::new(),
             chosen: None,
             model_query: String::new(),
@@ -49,9 +51,11 @@ fn permission_arguments(agent: &str, mode: &str) -> &'static str {
 }
 
 impl Desktop {
-    /// Opens Orca's agent launch picker for the workspace.
-    pub(crate) fn open_agent_launch(&mut self, workspace: PathBuf) {
-        self.agent_launch = Some(AgentLaunch::new(workspace));
+    /// Preserve the strip that opened the picker while the user configures an agent.
+    pub(crate) fn open_agent_launch_in_group(&mut self, workspace: PathBuf, second: bool) {
+        let mut launch = AgentLaunch::new(workspace);
+        launch.second = Some(second);
+        self.agent_launch = Some(launch);
     }
 
     /// Orca's launch dialog for a Source Control AI action: the picker on the default agent's
@@ -275,14 +279,17 @@ impl Desktop {
             return;
         };
         let workspace = launch.workspace.clone();
+        let second = launch
+            .second
+            .unwrap_or_else(|| self.active_group(&workspace));
         match go {
-            Go::Blank => self.start_terminal(ctx, workspace, vec![], None),
+            Go::Blank => self.start_terminal_in_group(ctx, workspace, vec![], None, second),
             Go::Agent(id) if launch.chat => {
                 let Some(provider) = chat::provider_of(id) else {
                     self.error = Some(format!("No chat for {id}"));
                     return;
                 };
-                self.open_chat_draft(workspace).start_with(
+                self.open_chat_draft_in_group(workspace, second).start_with(
                     provider,
                     launch.model,
                     Some(launch.permission.to_owned()),
@@ -307,7 +314,7 @@ impl Desktop {
                     .insert(id.to_owned(), words.join(" "));
                 let prompt = launch.prompt.trim();
                 match crate::agent_argv(agent, &settings, (!prompt.is_empty()).then_some(prompt)) {
-                    Ok(argv) => self.start_terminal(ctx, workspace, argv, None),
+                    Ok(argv) => self.start_terminal_in_group(ctx, workspace, argv, None, second),
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }

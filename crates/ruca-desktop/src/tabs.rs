@@ -831,10 +831,6 @@ impl Tabs {
         removed
     }
 
-    pub fn open_terminal(&mut self, terminal: Terminal) {
-        self.open_terminal_in_group(terminal, self.in_group(self.front));
-    }
-
     pub fn open_terminal_in_group(&mut self, terminal: Terminal, second: bool) -> usize {
         let tab = Tab::Terminal(Split::Leaf(terminal));
         let second = second && self.group.is_some();

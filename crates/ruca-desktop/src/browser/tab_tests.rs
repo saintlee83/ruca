@@ -201,6 +201,27 @@ fn plus_urls_and_searches_queue_separate_pages_without_replacing_a_local_link() 
             .events
             .push(egui::Event::Text(input.into()));
         harness.run_steps(2);
+        // An unqualified address may be a local file. Wait until the menu
+        // offers network navigation before submitting that selected result.
+        for _ in 0..150 {
+            if harness
+                .state()
+                .plus_files
+                .as_ref()
+                .is_some_and(|f| !f.loading())
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.step();
+        }
+        assert!(
+            harness
+                .state()
+                .plus_files
+                .as_ref()
+                .is_some_and(|f| !f.loading())
+        );
         harness.key_press(egui::Key::Enter);
         harness.run_steps(3);
         let app = harness.state();

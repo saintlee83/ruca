@@ -1,5 +1,6 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
+mod create_menu;
 #[cfg(test)]
 mod editor_tests;
 mod editor_view;
@@ -54,17 +55,6 @@ enum Landing {
     Browser,
     Markdown,
     File(PathBuf),
-}
-
-/// What a row of the + menu's search does.
-enum PlusAction {
-    Launch(Vec<std::ffi::OsString>),
-    /// The open tab at this place.
-    Switch(usize),
-    Open(PathBuf),
-    Url(String),
-    /// A file of the workspace to make, by its path in it.
-    Create(PathBuf),
 }
 
 /// An item of the + menu's row: its id in the settings, name, icon and command.
@@ -654,7 +644,13 @@ impl Desktop {
         };
         match tabs.closed.pop() {
             // The explorer has to read the file again, which can fail and then says why.
-            Some(Tab::File(path)) => self.next = Some(Navigation::File(path)),
+            Some(Tab::File(path)) => {
+                self.next = Some(Navigation::FileInGroup {
+                    workspace: workspace.to_owned(),
+                    path,
+                    second: tabs.in_group(tabs.front),
+                })
+            }
             Some(tab) => tabs.reveal(tab),
             None => {}
         }
@@ -682,146 +678,8 @@ impl Desktop {
         items
     }
 
-    fn new_tab_menu(&mut self, ui: &mut Ui, workspace: &Path) {
-        ui.set_min_width(240.0);
-        let mut launch = None;
-        let mut reveal = None;
-        // Orca's search over the open tabs, files, addresses and agents.
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut self.plus_query)
-                .hint_text("Search open tabs, history, files, URLs, agents…")
-                .desired_width(f32::INFINITY),
-        );
-        if ui.memory(|m| m.focused().is_none()) {
-            field.request_focus();
-        }
-        let query = self.plus_query.trim().to_owned();
-        if !query.is_empty() {
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            match self.plus_search(ui, workspace, &query, enter) {
-                Some(PlusAction::Launch(argv)) => launch = Some(argv),
-                Some(PlusAction::Switch(index)) => {
-                    if let Some(tabs) = self.benches.get_mut(workspace) {
-                        tabs.focus(index);
-                    }
-                    ui.close();
-                }
-                Some(PlusAction::Open(path)) => {
-                    self.next = Some(Navigation::File(path));
-                    ui.close();
-                }
-                Some(PlusAction::Url(url)) => {
-                    let tabs = self.benches.entry(workspace.to_owned()).or_default();
-                    match tabs
-                        .browser_pages
-                        .create(&url, &self.settings.search_engine, ui.ctx())
-                    {
-                        Ok(id) => reveal = Some(Tab::BrowserPage(id)),
-                        Err(e) => {
-                            self.error = Some(e.to_string());
-                            ui.close();
-                        }
-                    }
-                }
-                Some(PlusAction::Create(path)) => {
-                    let parent = path.parent().map(Path::to_owned).unwrap_or_default();
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    self.prompt = Some(crate::sidebar::Prompt::Create {
-                        directory: parent,
-                        folder: false,
-                        name: name.into_owned(),
-                    });
-                    ui.close();
-                }
-                None => {}
-            }
-            ui.separator();
-        }
-        let customizing_id = ui.id().with("plus-customize");
-        let customizing: bool = ui.data(|d| d.get_temp(customizing_id)).unwrap_or(false);
-        // Orca's row of icons, then Customize at its end.
-        let mut chosen = None;
-        ui.horizontal(|ui| {
-            for item in self.plus_items(false) {
-                let keys = item.command.and_then(|command| {
-                    shortcuts::keys(ui.ctx(), &self.settings.shortcuts, command)
-                });
-                let tip = match keys {
-                    Some(keys) => format!("{}  {keys}", item.label),
-                    None => item.label.to_owned(),
-                };
-                if controls::icon_button_tip(ui, item.icon, item.label, &tip).clicked() {
-                    chosen = Some(item.id);
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if controls::small_icon_button(ui, Icon::Ellipsis, "Customize").clicked() {
-                    ui.data_mut(|d| d.insert_temp(customizing_id, !customizing));
-                }
-            });
-        });
-        if customizing {
-            self.plus_customize(ui);
-        }
-        match chosen {
-            Some("terminal") => launch = Some(vec![]),
-            Some("browser") => reveal = Some(Tab::new_browser()),
-            Some("chat") => reveal = Some(Tab::new_chat()),
-            Some("changes") => reveal = Some(Tab::Changes),
-            Some("markdown-new") => {
-                self.new_markdown_in_group(workspace, false);
-                ui.close();
-            }
-            Some("markdown-open") => {
-                ui.close();
-                self.open_markdown(workspace);
-            }
-            _ => {}
-        }
-        ui.separator();
-        // The agents, each by its mark, then where they are set up.
-        ui.scope(|ui| {
-            let ink = ui.visuals().widgets.inactive.fg_stroke.color;
-            for agent in &self.agents {
-                let mark = icons::agent_widget(agent.id, 14.0, ink)
-                    .unwrap_or_else(|| icons::widget(Icon::Terminal, 14.0, ink));
-                if ui
-                    .add(egui::Button::image_and_text(mark, agent.id))
-                    .clicked()
-                {
-                    launch = crate::agent_argv(agent, &self.settings, None).ok();
-                }
-            }
-        });
-        // Orca's agent launch picker.
-        if controls::menu_item(ui, Icon::Search, "Select agent…").clicked() {
-            self.open_agent_launch(workspace.to_owned());
-            ui.close();
-        }
-        if controls::menu_item(ui, Icon::Settings, "Agent settings").clicked() {
-            self.open_settings(ui.ctx(), Some(crate::settings::Pane::Agents));
-            ui.close();
-        }
-        ui.separator();
-        if controls::menu_item(ui, Icon::History, "Session history…").clicked() {
-            self.history_open = true;
-            ui.close();
-        }
-        if let Some(argv) = launch {
-            self.start_session(ui.ctx(), workspace.to_owned(), argv, None);
-            ui.close();
-        }
-        if let Some(tab) = reveal {
-            self.benches
-                .entry(workspace.to_owned())
-                .or_default()
-                .reveal(tab);
-            ui.close();
-        }
-    }
-
     /// Orca's Open Markdown...: a Markdown file of the workspace, picked from disk.
-    fn open_markdown(&mut self, workspace: &Path) {
+    fn open_markdown(&mut self, workspace: &Path, second: bool) {
         if cfg!(test) {
             return;
         }
@@ -844,97 +702,15 @@ impl Desktop {
             )
         });
         match inside {
-            Some(path) => self.next = Some(Navigation::File(path)),
+            Some(path) => {
+                self.next = Some(Navigation::FileInGroup {
+                    workspace: workspace.to_owned(),
+                    path,
+                    second,
+                })
+            }
             None => self.error = Some("Choose a Markdown file inside this workspace.".to_owned()),
         }
-    }
-
-    /// The + menu search's rows for `query`, best first; Enter takes the first.
-    fn plus_search(
-        &mut self,
-        ui: &mut Ui,
-        workspace: &Path,
-        query: &str,
-        enter: bool,
-    ) -> Option<PlusAction> {
-        if self.plus_files.as_ref().map(|f| f.root.as_path()) != Some(workspace) {
-            self.plus_files = Some(crate::search::FileList::start(
-                ui.ctx(),
-                workspace.to_owned(),
-            ));
-        }
-        let files = self.plus_files.as_mut()?;
-        files.poll();
-        let wanted = query.to_lowercase();
-        let mut rows: Vec<(String, &str, PlusAction)> = vec![];
-        for agent in &self.agents {
-            if agent.id.contains(&wanted)
-                && let Ok(argv) = crate::agent_argv(agent, &self.settings, None)
-            {
-                rows.push((
-                    agent.id.to_owned(),
-                    "Launch agent",
-                    PlusAction::Launch(argv),
-                ));
-            }
-        }
-        if let Some(tabs) = self.benches.get(workspace) {
-            let open = (0..tabs.list.len()).map(|index| (index, tabs.title(index)));
-            let matching = open.filter(|(_, title)| title.to_lowercase().contains(&wanted));
-            for (index, title) in matching.take(3) {
-                rows.push((title, "Switch to tab", PlusAction::Switch(index)));
-            }
-        }
-        for path in crate::search::matches(&files.files, query, 5) {
-            rows.push((
-                path.display().to_string(),
-                "Open file",
-                PlusAction::Open(path),
-            ));
-        }
-        // A URL or a search from the + menu opens a new browser page.
-        let spaced = query.contains(char::is_whitespace);
-        let address = query.contains("://")
-            || query.starts_with("www.")
-            || query.starts_with("localhost")
-            || (!spaced
-                && query.contains('.')
-                && !Path::new(query)
-                    .extension()
-                    .is_some_and(|e| files.files.iter().any(|f| f.extension() == Some(e))));
-        if address {
-            rows.push((
-                query.to_owned(),
-                "Open URL",
-                PlusAction::Url(query.to_owned()),
-            ));
-        } else {
-            let engine = &self.settings.search_engine;
-            let name = crate::browser::ENGINES
-                .iter()
-                .find(|(key, _)| key == engine)
-                .map_or("Google", |(_, name)| *name);
-            let url = crate::browser::search_address(query, engine);
-            rows.push((
-                format!("Search {name} for “{query}”"),
-                "Open page",
-                PlusAction::Url(url.into()),
-            ));
-        }
-        // A file name that is not there yet can be made.
-        let named = Path::new(query);
-        if !spaced && named.extension().is_some() && !workspace.join(named).exists() {
-            let label = format!("Create file {query}");
-            rows.push((label, "Create file", PlusAction::Create(named.to_owned())));
-        }
-        let mut chosen = None;
-        for (index, (title, detail, action)) in rows.into_iter().enumerate() {
-            let row = ui.add(egui::Button::new(title).shortcut_text(detail));
-            if row.clicked() || (enter && index == 0) {
-                chosen = Some(action);
-            }
-        }
-        chosen
     }
 
     /// The quick commands for the open project: the global ones and its own.
@@ -1085,6 +861,7 @@ impl Desktop {
     pub(crate) fn workbench(&mut self, ctx: &egui::Context) {
         let p = theme::palette(ctx);
         self.finish_session_start();
+        self.check_create_menu(ctx);
         self.shortcuts(ctx);
         // An address opened from a link shows in the browser tab.
         if self.browser.wants_front()
@@ -1119,11 +896,18 @@ impl Desktop {
             return;
         }
         // Orca's E′: the strip and the work area sit on the shell frame; the tabs are cards on it.
-        egui::TopBottomPanel::top("tab-strip")
-            .frame(controls::surface(p.frame()))
-            .show_separator_line(false)
-            .exact_height(HEADER_HEIGHT)
-            .show(ctx, |ui| self.tab_strip(ui));
+        let split = self
+            .workspace
+            .as_ref()
+            .and_then(|path| self.benches.get(path))
+            .is_some_and(|tabs| tabs.group_fronts().is_some());
+        if !split {
+            egui::TopBottomPanel::top("tab-strip")
+                .frame(controls::surface(p.frame()))
+                .show_separator_line(false)
+                .exact_height(HEADER_HEIGHT)
+                .show(ctx, |ui| self.tab_strip(ui, false));
+        }
         egui::CentralPanel::default()
             .frame(controls::surface(p.frame()))
             .show(ctx, |ui| {
@@ -1300,8 +1084,18 @@ impl Desktop {
         });
     }
 
-    fn tab_strip(&mut self, ui: &mut Ui) {
-        controls::window_drag(ui);
+    fn tab_strip(&mut self, ui: &mut Ui, second: bool) {
+        // Side-by-side strips share the title row. In a vertical split only
+        // the upper strip owns the window controls, whichever group is first.
+        let group = self
+            .workspace
+            .as_ref()
+            .and_then(|path| self.benches.get(path)?.group.as_ref());
+        let left = group.is_none_or(|g| second == g.before);
+        let right = group.is_none_or(|g| if g.down { left } else { !left });
+        if left || right {
+            controls::window_drag(ui);
+        }
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Orca's Collapse pane, while a pane of the front tab takes the whole tab.
@@ -1311,6 +1105,9 @@ impl Desktop {
                 .and_then(|w| self.benches.get_mut(w));
             if let Some(Tab::Terminal(split)) = expanded.and_then(|tabs| {
                 let front = tabs.front;
+                if tabs.in_group(front) != second {
+                    return None;
+                }
                 tabs.list.get_mut(front)
             }) && split.leaves().iter().any(|t| t.expanded)
             {
@@ -1327,7 +1124,7 @@ impl Desktop {
                     }
                 }
             }
-            if !self.right_sidebar_open && self.workspace.is_some() {
+            if right && !self.right_sidebar_open && self.workspace.is_some() {
                 ui.add_space(6.0);
                 let tip = shortcuts::tip(
                     ui.ctx(),
@@ -1343,7 +1140,7 @@ impl Desktop {
                 ui.add_space(6.0);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                if !self.sidebar_open {
+                if left && !self.sidebar_open {
                     ui.add_space((theme::TRAFFIC_LIGHTS - self.rail_width()).max(0.0) + 8.0);
                     let tip = shortcuts::tip(
                         ui.ctx(),
@@ -1358,19 +1155,23 @@ impl Desktop {
                     }
                     ui.add_space(8.0);
                 }
-                if self.workspace.is_none() {
+                let Some(workspace) = self.workspace.clone() else {
                     return;
-                }
+                };
+                // Leave the trigger outside the scrolling area, beside short
+                // strips and always reachable on a completely full strip.
+                let slot = if second { 36.0 } else { 68.0 };
+                let room = (ui.available_width() - slot).max(0.0);
                 let strip = egui::ScrollArea::horizontal()
-                    .id_salt("tabs")
+                    .id_salt(("tabs", &workspace, second))
+                    .max_width(room)
+                    .min_scrolled_width(0.0)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
-                        // A fixed-height row: `horizontal` would center tabs on a shorter one.
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), HEADER_HEIGHT),
-                            Layout::left_to_right(Align::Min),
-                            |ui| self.tab_buttons(ui, false),
-                        );
+                        ui.set_height(HEADER_HEIGHT);
+                        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+                            self.tab_buttons(ui, second, room)
+                        });
                     });
                 // A pane dropped on the strip gets a tab of its own.
                 let area = strip.inner_rect;
@@ -1386,13 +1187,52 @@ impl Desktop {
                     self.detach_pane(&workspace, *pane);
                 }
                 strip_overflow(ui, strip);
+                self.strip_actions(ui, &workspace, second);
             });
         });
     }
 
-    /// The tabs of one group: the first, whose strip is the title bar's, or the second, whose
-    /// strip heads its half of a split workbench.
-    fn tab_buttons(&mut self, ui: &mut Ui, second: bool) {
+    fn strip_actions(&mut self, ui: &mut Ui, workspace: &Path, second: bool) {
+        let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
+        let mut button = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("new-tab", workspace, second))
+                .max_rect(rect)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        let trigger = controls::icon_button(&mut button, Icon::Plus, "New tab");
+        self.create_menu(&trigger, workspace, second);
+        if !second {
+            // Orca's Command button: the quick commands, run in the front terminal. With none
+            // saved it is hidden, and the slot holds Orca's Pane Actions to add one.
+            let empty = self.quick_commands_here().is_empty();
+            let (rect, _) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::hover());
+            let mut button = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("command-slot", empty))
+                    .max_rect(rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            if empty {
+                let actions = controls::icon_button(&mut button, Icon::Ellipsis, "Pane Actions");
+                egui::Popup::menu(&actions)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        if controls::menu_item(ui, Icon::Plus, "Add command…").clicked() {
+                            self.quick_edit = Some((None, crate::state::QuickCommand::default()));
+                            ui.close();
+                        }
+                    });
+            } else {
+                let commands = controls::icon_button(&mut button, Icon::Play, "Command");
+                egui::Popup::menu(&commands)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.quick_commands_menu(ui, workspace));
+            }
+        }
+    }
+
+    fn tab_buttons(&mut self, ui: &mut Ui, second: bool, room: f32) {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
@@ -1417,7 +1257,6 @@ impl Desktop {
         let mut naturals = Vec::with_capacity(count);
         let cap_id = ui.id().with(("tab-cap", second));
         let cap: f32 = ui.data(|d| d.get_temp(cap_id)).unwrap_or(220.0);
-        let room = ui.max_rect().width() - if second { 0.0 } else { 68.0 };
         let mut dragged = None;
         let mut dropped = false;
         // A tab to show beside the front one, or `None` to stop showing one there.
@@ -1808,49 +1647,6 @@ impl Desktop {
         }
         let target = target.map(|(from_at, to_at)| (visible[from_at], visible[to_at]));
 
-        // The + menu and the Command button belong to the first strip.
-        if !second {
-            let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
-            let mut button = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(rect)
-                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-            );
-            let new_tab = controls::icon_button(&mut button, Icon::Plus, "New tab");
-            // Customize works inside the menu; its other items close it themselves.
-            let menu = egui::Popup::menu(&new_tab)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| self.new_tab_menu(ui, &workspace));
-            if menu.is_none() {
-                self.plus_query.clear();
-            }
-            // Orca's Command button: the quick commands, run in the front terminal. With none
-            // saved it is hidden, and the slot holds Orca's Pane Actions to add one.
-            let empty = self.quick_commands_here().is_empty();
-            let (rect, _) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::hover());
-            let mut button = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("command-slot", empty))
-                    .max_rect(rect)
-                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-            );
-            if empty {
-                let actions = controls::icon_button(&mut button, Icon::Ellipsis, "Pane Actions");
-                egui::Popup::menu(&actions)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        if controls::menu_item(ui, Icon::Plus, "Add command…").clicked() {
-                            self.quick_edit = Some((None, crate::state::QuickCommand::default()));
-                            ui.close();
-                        }
-                    });
-            } else {
-                let commands = controls::icon_button(&mut button, Icon::Play, "Command");
-                egui::Popup::menu(&commands)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| self.quick_commands_menu(ui, &workspace));
-            }
-        }
         if let Some(tabs) = self.benches.get(&workspace)
             && tabs.in_group(tabs.front) == second
         {
@@ -2163,30 +1959,20 @@ impl Desktop {
         }
     }
 
-    /// The workbench split in two groups: the second, below or beside, before or after the
-    /// first, heads its half with its own strip. A press in a half gives its group the keyboard.
+    /// Each half owns its strip, popup and content. Pressing a body activates that group.
     fn split_contents(&mut self, ui: &mut Ui, path: PathBuf, down: bool, before: bool) {
         let p = theme::palette(ui.ctx());
         let id = egui::Id::new("tab-group");
         let mut second_half = |ui: &mut Ui| {
             let rect = ui.max_rect();
+            // A nested CentralPanel does not allocate space in its parent. The
+            // resizable panel must measure its body as well as its header.
+            ui.set_min_size(ui.available_size());
             egui::TopBottomPanel::top("tab-group-strip")
                 .frame(controls::surface(p.frame()))
                 .show_separator_line(false)
                 .exact_height(HEADER_HEIGHT)
-                .show_inside(ui, |ui| {
-                    egui::ScrollArea::horizontal()
-                        .id_salt("tab-group-tabs")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.allocate_ui_with_layout(
-                                vec2(ui.available_width(), HEADER_HEIGHT),
-                                Layout::left_to_right(Align::Min),
-                                |ui| self.tab_buttons(ui, true),
-                            );
-                        });
-                });
+                .show_inside(ui, |ui| self.tab_strip(ui, true));
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| self.group_body(ui, &path, true, down && before));
@@ -2232,14 +2018,17 @@ impl Desktop {
                     .inner
             }
         });
-        let main = egui::CentralPanel::default()
+        let main = ui.available_rect_before_wrap();
+        egui::TopBottomPanel::top("main-group-strip")
+            .frame(controls::surface(p.frame()))
+            .show_separator_line(false)
+            .exact_height(HEADER_HEIGHT)
+            .show_inside(ui, |ui| self.tab_strip(ui, false));
+        egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
-                let rect = ui.max_rect();
                 self.group_body(ui, &path, false, down && !before);
-                rect
-            })
-            .inner;
+            });
         // The gutter is the last 6pt of the group before it, over both cards' edges.
         let earlier = if before { other } else { main };
         let gutter = if down {
@@ -3545,6 +3334,7 @@ impl Desktop {
             || self.palette.is_some()
             || self.quick_open.is_some()
             || self.closing.is_some()
+            || self.plus_target.is_some()
             || matches!(self.next, Some(Navigation::CloseFile { .. }))
             || ctx.memory(|m| m.top_modal_layer().is_some())
             // The keys pressed next are a command's new ones, not a command.
@@ -3904,7 +3694,10 @@ impl Desktop {
                 let second = tabs.in_group(front);
                 self.new_markdown_in_group(&workspace, second);
             }
-            (Command::OpenMarkdown, _) => self.open_markdown(&workspace),
+            (Command::OpenMarkdown, _) => {
+                let second = tabs.in_group(front);
+                self.open_markdown(&workspace, second);
+            }
             // Orca's Send Review Notes to Agent opens where they are sent from, the changes
             // tab, when some are not sent yet; the choice of agent stays with the user.
             (Command::SendReviewNotes, _)
@@ -4108,7 +3901,7 @@ impl Desktop {
     }
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
-    fn attach_session(&mut self, workspace: PathBuf, id: Uuid) {
+    fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
         let tabs = self.benches.entry(workspace).or_default();
         if let Some(open) = tabs.list.iter().position(|tab| tab.has_session(id)) {
             tabs.focus(open);
@@ -4116,14 +3909,14 @@ impl Desktop {
         }
         match self.sessions.open(id).and_then(Terminal::attach) {
             Ok(terminal) => {
-                tabs.open_terminal(terminal);
+                tabs.open_terminal_in_group(terminal, second);
                 self.error = None;
             }
             Err(e) => self.error = Some(e.to_string()),
         }
     }
 
-    fn terminal_launcher(&mut self, ui: &mut Ui, path: PathBuf) {
+    fn terminal_launcher(&mut self, ui: &mut Ui, path: PathBuf, second: bool) {
         let mut launch = None;
         ui.horizontal_wrapped(|ui| {
             if controls::primary_button(ui, true, "Shell").clicked() {
@@ -4144,35 +3937,35 @@ impl Desktop {
             }
         });
         if let Some(argv) = launch {
-            self.start_session(ui.ctx(), path, argv, None);
+            self.start_session_in_group(ui.ctx(), path, argv, second);
+            self.history_open = None;
         }
     }
 
     /// The session history over the window, opened from the plus menu.
     pub(crate) fn history_dialog(&mut self, ctx: &egui::Context) {
-        if !self.history_open {
-            return;
-        }
-        let Some(path) = self.workspace.clone() else {
-            self.history_open = false;
+        let Some((path, second)) = self.history_open.clone() else {
             return;
         };
-        let starting = self.session_starts.len();
+        if self.workspace.as_ref() != Some(&path) {
+            self.history_open = None;
+            return;
+        }
         let modal = egui::Modal::new("session-history".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(560.0);
                 ui.label(RichText::new("Sessions").size(16.0).strong());
                 ui.add_space(4.0);
-                self.terminal_launcher(ui, path.clone());
+                self.terminal_launcher(ui, path.clone(), second);
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| {
                         match self.history.show(ui, &self.sessions, &path) {
                             Ok(Some(id)) => {
-                                self.attach_session(path.clone(), id);
-                                self.history_open = false;
+                                self.attach_session(path.clone(), id, second);
+                                self.history_open = None;
                             }
                             Ok(None) => {}
                             Err(e) => self.error = Some(e.to_string()),
@@ -4181,13 +3974,13 @@ impl Desktop {
                 ui.add_space(6.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if controls::ghost_button(ui, true, "Close").clicked() {
-                        self.history_open = false;
+                        self.history_open = None;
                     }
                 });
             });
         // A session started from the launcher closes the history too.
-        if modal.should_close() || self.session_starts.len() > starting {
-            self.history_open = false;
+        if modal.should_close() {
+            self.history_open = None;
         }
     }
 }

@@ -845,7 +845,7 @@ struct Desktop {
     tree_undo: Option<(PathBuf, PathBuf, PathBuf)>,
     /// A file the editor refused, and why: Orca's Retry, Open with default app and Open
     /// anyway ask what next.
-    open_failed: Option<(PathBuf, String)>,
+    open_failed: Option<navigation::FailedOpen>,
     /// Orca's Markdown: the table of contents shown, the section to scroll the preview to,
     /// the files previewed to the side, and the pictures given to egui.
     md_toc: bool,
@@ -882,13 +882,14 @@ struct Desktop {
     landing_query: String,
     /// What the + menu's search holds, and the files it matches against.
     plus_query: String,
+    plus_target: Option<(PathBuf, bool)>,
     plus_files: Option<search::FileList>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
     scroll_to_current: bool,
     /// The page the window shows beside the sidebars.
     page: Page,
     /// The session history shows over the window.
-    history_open: bool,
+    history_open: Option<(PathBuf, bool)>,
     /// The section the settings page shows.
     settings_pane: settings::Pane,
     settings_visit: settings::Visit,
@@ -1107,11 +1108,12 @@ impl Desktop {
             zoom_note: None,
             landing_query: String::new(),
             plus_query: String::new(),
+            plus_target: None,
             plus_files: None,
             palette: None,
             scroll_to_current: false,
             page: Page::Workbench,
-            history_open: false,
+            history_open: None,
             settings_pane: Default::default(),
             settings_visit: Default::default(),
             integrations: Default::default(),
@@ -1462,9 +1464,20 @@ impl Desktop {
     /// app's look, or the app's own colors with Ghostty's, then the overrides over it.
     /// Orca's choices for a file the editor refused.
     fn open_failed_dialog(&mut self, ctx: &egui::Context) {
-        let Some((path, why)) = self.open_failed.clone() else {
+        let Some(navigation::FailedOpen {
+            workspace,
+            path,
+            second,
+            previews,
+            why,
+        }) = self.open_failed.clone()
+        else {
             return;
         };
+        if self.workspace.as_ref() != Some(&workspace) {
+            self.open_failed = None;
+            return;
+        }
         let mut chosen = None;
         let modal = egui::Modal::new("open-failed".into())
             .frame(controls::dialog_frame(ctx))
@@ -1491,25 +1504,19 @@ impl Desktop {
         let Some(chosen) = chosen else { return };
         self.open_failed = None;
         match chosen {
-            "Open anyway" => {
-                let opened = self.explorer.as_mut().map(|e| e.open_anyway(path.clone()));
-                match opened {
-                    Some(Ok(())) => {
-                        if let Some(workspace) = &self.workspace {
-                            self.benches.entry(workspace.clone()).or_default();
-                        }
-                        self.front_active_document();
-                    }
-                    Some(Err(e)) => self.error = Some(e.to_string()),
-                    None => {}
+            "Open anyway" | "Retry" => {
+                self.open_document_in_group(
+                    path.clone(),
+                    second,
+                    previews,
+                    chosen == "Open anyway",
+                );
+                if !previews {
+                    self.focus_opened_file(ctx, &workspace, &path);
                 }
+                ctx.request_repaint();
             }
-            "Open with default app" => {
-                if let Some(workspace) = &self.workspace {
-                    open_with_default_app(&workspace.join(&path));
-                }
-            }
-            "Retry" => self.next = Some(navigation::Navigation::File(path)),
+            "Open with default app" => open_with_default_app(&workspace.join(&path)),
             _ => {}
         }
     }
@@ -4675,8 +4682,21 @@ mod tests {
         app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         app.agents = offered(&app.installed_agents, &app.agent_preferences);
         let workspace = app.workspace.clone().unwrap();
-        app.open_agent_launch(workspace);
-        harness.run_steps(2);
+        let mut tabs = tabs::Tabs::new(vec![Tab::Chat, Tab::Browser], 0);
+        tabs.move_to_group(1, true, false, false);
+        tabs.focus(0);
+        app.benches.insert(workspace.clone(), tabs);
+        harness.run_steps(3);
+        // Open the picker from the inactive strip. Configuring an agent must
+        // not silently change its destination to the globally focused strip.
+        harness
+            .get_all_by_label("New tab")
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .unwrap()
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label("Select agent…").click();
+        harness.run_steps(3);
         harness.get_by_label("Blank Terminal");
         // The search narrows the agents.
         // The search field has the keyboard as the picker opens.
@@ -4697,6 +4717,9 @@ mod tests {
         let app = harness.state();
         assert!(app.agent_launch.is_none());
         assert!(matches!(app.front_tab(), Some(Tab::Draft(_))));
+        let tabs = &app.benches[&workspace];
+        assert_eq!(tabs.group_fronts(), Some((0, 2)));
+        assert_eq!(tabs.front, 2);
         assert!(app.session_starts.is_empty());
         Ok(())
     }

@@ -304,6 +304,10 @@ impl FileList {
         }
     }
 
+    pub(crate) fn loading(&self) -> bool {
+        self.job.is_some()
+    }
+
     /// Takes the listing in once it is done; a failed one leaves no files to match.
     pub fn poll(&mut self) {
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
