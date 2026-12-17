@@ -282,7 +282,9 @@ impl Pane {
             Self::Integrations => {
                 "task sources github gitlab gh glab linear jira api rate limits budget cli accounts pr check frequency"
             }
-            Self::Shortcuts => "keyboard keys bindings",
+            Self::Shortcuts => {
+                "keyboard shortcuts keys bindings hotkeys keybinds keybindings keymaps hot keys key bindings key maps"
+            }
             Self::Stats => "activity usage agents started time",
             Self::Advanced => "diagnostics doctor git token disk",
             Self::Plugins => "plugin extension worker theme pack install",

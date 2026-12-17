@@ -8867,6 +8867,31 @@ mod tests {
     }
 
     #[test]
+    fn settings_search_opens_shortcuts_by_its_other_names() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        h.state_mut().page = Page::Settings;
+        for text in [
+            "hotkey",
+            "hotkeys",
+            "KEYBIND",
+            "keybindings",
+            "keymaps",
+            " keyboard shortcuts ",
+        ] {
+            h.state_mut().settings_search = text.into();
+            h.run_steps(2);
+            h.get_by_label("Shortcuts");
+            assert!(h.query_by_label("Git & Source Control").is_none());
+        }
+        h.get_by_label("Shortcuts").click();
+        h.run_steps(3);
+        assert_eq!(h.state().settings_pane, settings::Pane::Shortcuts);
+        h.get_by_label("Shortcuts in terminal");
+        Ok(())
+    }
+
+    #[test]
     fn a_settings_search_lands_on_the_single_setting_and_esc_clears_it() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let store = Store::new(root.path().join("state"));
