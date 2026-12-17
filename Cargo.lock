@@ -5105,6 +5105,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "sysinfo",
  "tao",
  "tempfile",
  "tokio",
