@@ -292,6 +292,9 @@ fn preview_navigation_notes_and_queue_use_the_same_selected_images() -> io::Resu
             .2,
         bytes
     );
+    // The queue replaces the draft thumbnails on the receipt frame. The bottom panel
+    // positions the new row using that measured height on the following frame.
+    h.run_steps(1);
     h.get_by_label("Open image 2").click();
     h.run_steps(4);
     h.get_by_label("Image 2 of 2");
