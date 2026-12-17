@@ -286,7 +286,7 @@ impl Command {
             Self::PreviousTerminal => "Previous terminal tab",
             Self::FocusWorkspaces => "Focus worktree list",
             Self::CloseTab => "Close pane or tab",
-            Self::CloseAllTabs => "Close all tabs",
+            Self::CloseAllTabs => "Close all editor tabs",
             Self::ReopenClosedTab => "Reopen closed tab",
             Self::NextTab => "Next tab",
             Self::PreviousTab => "Previous tab",

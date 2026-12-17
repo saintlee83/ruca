@@ -508,6 +508,9 @@ pub struct SavedTabs {
     /// The second tab group of a split workbench: its tabs by who they are, and its side.
     #[serde(default)]
     pub group: Vec<String>,
+    /// The visible tab of whichever group does not have the keyboard.
+    #[serde(default)]
+    pub group_shown: Option<String>,
     #[serde(default)]
     pub group_down: bool,
     #[serde(default)]
@@ -693,6 +696,7 @@ mod tests {
                     pinned: 1,
                     colors: BTreeMap::from([(pane.to_string(), "#3b82f6".to_owned())]),
                     group: vec!["file:src/한글.rs".to_owned()],
+                    group_shown: Some(pane.to_string()),
                     group_down: true,
                     group_before: false,
                 },

@@ -801,18 +801,15 @@ struct Desktop {
     /// The jump palette shows every workspace match, after its See more.
     palette_more: bool,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
-    switcher: Option<usize>,
+    switcher: Option<workbench::TabSwitcher>,
     /// Orca's workspace board drawer, what its search holds, and the cards selected on it.
     board_open: bool,
     board_search: String,
     board_selected: std::collections::BTreeSet<PathBuf>,
     /// The status a worktree asked for from a board lane's New workspace gets once made.
     create_status: Option<String>,
-    /// A pinned tab whose close waits for Orca's Close pinned tab? answer.
-    closing_pinned: Option<usize>,
-    /// A terminal tab with a program at work, waiting for Stop the running command?; whether
-    /// the program is an agent.
-    closing_busy: Option<(usize, bool)>,
+    /// Stable targets while a close waits for a pin, busy terminal or dirty editor.
+    closing: Option<workbench::ClosingTabs>,
     /// A tab dragged out of the strip, and whether it was let go this frame.
     tab_dragging: Option<(usize, bool)>,
     /// Orca's link actions, open at the place a link was clicked; and a link waiting for the
@@ -1070,8 +1067,7 @@ impl Desktop {
             board_search: String::new(),
             board_selected: Default::default(),
             create_status: None,
-            closing_pinned: None,
-            closing_busy: None,
+            closing: None,
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
@@ -1422,7 +1418,7 @@ impl Desktop {
         if !saved_group.is_empty() {
             strip.group = Some(tabs::Group {
                 members: saved_group,
-                shown: None,
+                shown: saved.group_shown,
                 down: saved_group_down,
                 before: saved_group_before,
             });
@@ -1602,6 +1598,7 @@ impl Desktop {
                     .as_ref()
                     .map(|g| g.members.clone())
                     .unwrap_or_default(),
+                group_shown: tabs.group.as_ref().and_then(|g| g.shown.clone()),
                 group_down: tabs.group.as_ref().is_some_and(|g| g.down),
                 group_before: tabs.group.as_ref().is_some_and(|g| g.before),
                 ..Default::default()
@@ -8936,12 +8933,14 @@ mod tests {
             .unwrap();
         assert!(tabs.in_group(browser));
         assert_eq!(tabs.group_fronts().map(|(_, second)| second), Some(browser));
-        // The tab is in the second strip alone; Close split pane puts it back.
+        // Closing the split closes its lone tab and leaves the other strip.
         harness.get_by_label("Browser").click_secondary();
         harness.run_steps(2);
         harness.get_by_label("Close split pane").click();
         harness.run_steps(2);
-        assert!(harness.state().benches[&workspace].group.is_none());
+        let tabs = &harness.state().benches[&workspace];
+        assert!(tabs.group.is_none());
+        assert!(!tabs.list.iter().any(|tab| matches!(tab, Tab::Browser)));
         Ok(())
     }
 

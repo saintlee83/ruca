@@ -11,7 +11,10 @@ pub enum Navigation {
     Directory(PathBuf),
     File(PathBuf),
     Reload,
-    CloseTab,
+    CloseFile {
+        workspace: PathBuf,
+        path: PathBuf,
+    },
     Close,
 }
 
@@ -86,9 +89,20 @@ impl Desktop {
         let Some(nav) = self.next.as_ref() else {
             return;
         };
+        if let Navigation::CloseFile { workspace, .. } = nav
+            && Some(workspace) != self.workspace.as_ref()
+        {
+            self.next = None;
+            self.closing = None;
+            return;
+        }
         let discard_index = self.explorer.as_ref().and_then(|e| match nav {
             Navigation::File(_) | Navigation::Directory(_) => None,
-            Navigation::Reload | Navigation::CloseTab => e
+            Navigation::CloseFile { path, .. } => e
+                .documents
+                .iter()
+                .position(|d| &d.path == path && d.dirty()),
+            Navigation::Reload => e
                 .documents
                 .get(e.active)
                 .filter(|d| d.dirty())
@@ -96,9 +110,12 @@ impl Desktop {
             _ => e.documents.iter().position(|d| d.dirty()),
         });
         if let Some(i) = discard_index {
-            self.explorer.as_mut().unwrap().active = i;
-            // The document in question comes to the front behind the prompt.
-            self.front_active_document();
+            // Closing a background editor must not activate its group. A general
+            // navigation prompt still reveals the affected document as before.
+            if !matches!(nav, Navigation::CloseFile { .. }) {
+                self.explorer.as_mut().unwrap().active = i;
+                self.front_active_document();
+            }
             let modal = egui::Modal::new("unsaved-changes".into())
                 .frame(controls::dialog_frame(ctx))
                 .show(ctx, |ui| {
@@ -117,7 +134,10 @@ impl Desktop {
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
                             if controls::primary_button(ui, true, "Save").clicked() {
+                                let active = self.explorer.as_ref().unwrap().active;
+                                self.explorer.as_mut().unwrap().active = i;
                                 self.save_file();
+                                self.explorer.as_mut().unwrap().active = active;
                             }
                             if ui.button("Don't Save").clicked() {
                                 self.explorer.as_mut().unwrap().documents[i].discard();
@@ -129,6 +149,7 @@ impl Desktop {
                     );
                 });
             if modal.should_close() {
+                self.closing = None;
                 self.next = None;
                 return;
             }
@@ -216,15 +237,18 @@ impl Desktop {
                     self.error = e.reload().err().map(|e| e.to_string());
                 }
             }
-            Navigation::CloseTab => {
-                if let Some(e) = &mut self.explorer {
-                    let closed = e.documents.get(e.active).map(|d| d.path.clone());
-                    e.close_active();
-                    if let (Some(path), Some(workspace)) = (closed, &self.workspace)
-                        && let Some(tabs) = self.benches.get_mut(workspace)
-                    {
-                        tabs.closed.push(Tab::File(path));
-                    }
+            Navigation::CloseFile { workspace, path } => {
+                if let Some(tabs) = self.benches.get(&workspace)
+                    && let Some(index) = tabs
+                        .list
+                        .iter()
+                        .position(|t| matches!(t, Tab::File(p) if *p == path))
+                    && self
+                        .explorer
+                        .as_ref()
+                        .is_some_and(|e| e.documents.iter().any(|d| d.path == path))
+                {
+                    self.close_tab(&workspace, index);
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

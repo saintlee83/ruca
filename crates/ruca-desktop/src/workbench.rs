@@ -1,5 +1,12 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
+mod tab_closing;
+#[cfg(test)]
+mod tab_flow_tests;
+mod tab_switcher;
+pub(crate) use tab_closing::ClosingTabs;
+pub(crate) use tab_switcher::TabSwitcher;
+
 use crate::Page;
 use crate::controls;
 use crate::find::{self, Step};
@@ -562,20 +569,21 @@ impl Desktop {
     }
 
     /// Closes a tab the way its kind requires: sessions stop, files pass the unsaved prompt.
-    fn close_tab(&mut self, workspace: &Path, index: usize) {
+    pub(crate) fn close_tab(&mut self, workspace: &Path, index: usize) {
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
         };
         match tabs.list.get(index) {
             Some(Tab::File(path)) => {
-                // Navigation closes the explorer's active document, so point it at this one.
-                if let Some(explorer) = &mut self.explorer
-                    && let Some(active) = explorer.documents.iter().position(|d| &d.path == path)
-                {
-                    explorer.active = active;
+                if self.explorer.as_mut().is_some_and(|e| e.close_saved(path)) {
+                    let closed = tabs.close(index);
+                    tabs.closed.push(closed);
+                } else {
+                    self.next = Some(Navigation::CloseFile {
+                        workspace: workspace.to_owned(),
+                        path: path.clone(),
+                    });
                 }
-                tabs.focus(index);
-                self.next = Some(Navigation::CloseTab);
             }
             Some(Tab::Terminal(_)) => {
                 if let Tab::Terminal(split) = tabs.close(index) {
@@ -612,206 +620,6 @@ impl Desktop {
                 self.close_tab(workspace, index);
             }
         }
-    }
-
-    /// Orca's Switch Tab: lists the open workspace's tabs while Ctrl is held after Ctrl+Tab,
-    /// and shows the one marked when Ctrl is let go. Escape leaves the front tab as it is.
-    pub(crate) fn tab_switcher(&mut self, ctx: &egui::Context) {
-        if self.page != Page::Workbench {
-            self.switcher = None;
-            return;
-        }
-        let tabs = self
-            .workspace
-            .as_ref()
-            .and_then(|w| self.benches.get_mut(w));
-        let Some(tabs) = tabs else {
-            self.switcher = None;
-            return;
-        };
-        tabs.settle_groups();
-        tabs.seen();
-        let Some(marked) = self.switcher else {
-            return;
-        };
-        let order: Vec<usize> = if self.settings.tab_order_recent {
-            tabs.by_recency()
-        } else {
-            (0..tabs.list.len()).collect()
-        };
-        if order.len() < 2 {
-            self.switcher = None;
-            return;
-        }
-        let back = ctx.input_mut(|i| {
-            i.consume_key(
-                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
-                egui::Key::Tab,
-            )
-        });
-        let marked = (marked + if back { order.len() - 1 } else { 0 }) % order.len();
-        self.switcher = Some(marked);
-        let (held, escape) = ctx.input(|i| (i.modifiers.ctrl, i.key_pressed(egui::Key::Escape)));
-        if escape {
-            self.switcher = None;
-            return;
-        }
-        if !held {
-            tabs.focus(order[marked]);
-            self.switcher = None;
-            return;
-        }
-        let p = theme::palette(ctx);
-        let mut picked = None;
-        egui::Area::new(egui::Id::new("switch-tab"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 96.0))
-            .show(ctx, |ui| {
-                controls::dialog_frame(ctx).inner_margin(8).show(ui, |ui| {
-                    ui.set_width(360.0);
-                    ui.label(
-                        RichText::new("Switch Tab")
-                            .size(11.0)
-                            .color(p.muted_foreground),
-                    );
-                    for (row, index) in order.iter().enumerate() {
-                        let title = tabs.title(*index);
-                        if ui.selectable_label(row == marked, title).clicked() {
-                            picked = Some(*index);
-                        }
-                    }
-                });
-            });
-        if let Some(index) = picked {
-            tabs.focus(index);
-            self.switcher = None;
-        }
-    }
-
-    /// Closes a tab, unless it is pinned: then Orca's Close pinned tab? asks first, as long
-    /// as Don't ask again was not ticked.
-    pub(crate) fn close_or_ask(&mut self, workspace: &Path, index: usize) {
-        let pinned = self
-            .benches
-            .get(workspace)
-            .is_some_and(|tabs| index < tabs.pinned);
-        let skipped = self
-            .settings
-            .skipped_confirmations
-            .iter()
-            .any(|key| key == CLOSE_PINNED_KEY);
-        // Orca's Stop the running command? for a terminal with a program at work.
-        let busy = self
-            .benches
-            .get(workspace)
-            .and_then(|tabs| match tabs.list.get(index) {
-                Some(Tab::Terminal(split)) => split
-                    .leaves()
-                    .iter()
-                    .find(|t| t.working && !t.ended)
-                    .map(|t| t.agent().is_some()),
-                _ => None,
-            });
-        let ask_busy = !self
-            .settings
-            .skipped_confirmations
-            .iter()
-            .any(|key| key == CLOSE_BUSY_KEY);
-        if pinned && !skipped {
-            self.closing_pinned = Some(index);
-        } else if let Some(agent) = busy.filter(|_| ask_busy) {
-            self.closing_busy = Some((index, agent));
-        } else {
-            self.close_tab(workspace, index);
-        }
-    }
-
-    fn busy_close_dialog(&mut self, ctx: &egui::Context, workspace: &Path) {
-        let Some((index, agent)) = self.closing_busy else {
-            return;
-        };
-        let (title, body, action) = if agent {
-            (
-                "Stop this agent?",
-                "Its current work stops and won’t resume.",
-                "Stop agent",
-            )
-        } else {
-            ("Stop the running command?", "", "Stop and close")
-        };
-        match controls::confirm(ctx, CLOSE_BUSY_KEY, title, body, action) {
-            Some(controls::Answer::Confirm { remember }) => {
-                if remember {
-                    self.settings
-                        .skipped_confirmations
-                        .push(CLOSE_BUSY_KEY.to_owned());
-                }
-                self.closing_busy = None;
-                self.close_tab(workspace, index);
-            }
-            Some(controls::Answer::Cancel) => self.closing_busy = None,
-            None => {}
-        }
-    }
-
-    fn pinned_close_dialog(&mut self, ctx: &egui::Context, workspace: &Path) {
-        let Some(index) = self.closing_pinned else {
-            return;
-        };
-        let body = "This tab is pinned. Are you sure you want to close it?";
-        match controls::confirm(ctx, CLOSE_PINNED_KEY, "Close pinned tab?", body, "Close") {
-            Some(controls::Answer::Confirm { remember }) => {
-                if remember {
-                    let key = CLOSE_PINNED_KEY.to_owned();
-                    self.settings.skipped_confirmations.push(key);
-                }
-                self.closing_pinned = None;
-                self.close_tab(workspace, index);
-            }
-            Some(controls::Answer::Cancel) => self.closing_pinned = None,
-            None => {}
-        }
-    }
-
-    /// Closes every tab `keep` does not spare. A file with unsaved edits stays open: several
-    /// prompts in a row would hide which file each one is about.
-    fn close_tabs(&mut self, workspace: &Path, keep: impl Fn(usize) -> bool) {
-        let count = self
-            .benches
-            .get(workspace)
-            .map_or(0, |tabs| tabs.list.len());
-        // From the end, so the positions `keep` is asked about are the ones on screen.
-        for index in (0..count).rev() {
-            if keep(index) {
-                continue;
-            }
-            let unsaved = match self.benches.get(workspace).and_then(|t| t.list.get(index)) {
-                Some(Tab::File(path)) => !self
-                    .explorer
-                    .as_mut()
-                    .is_some_and(|explorer| explorer.close_saved(path)),
-                _ => false,
-            };
-            if unsaved {
-                continue;
-            }
-            let Some(tabs) = self.benches.get_mut(workspace) else {
-                return;
-            };
-            match tabs.close(index) {
-                Tab::Terminal(split) => {
-                    for terminal in split.leaves() {
-                        if !terminal.ended
-                            && let Err(e) = terminal.stop()
-                        {
-                            self.error = Some(e.to_string());
-                        }
-                    }
-                }
-                closed => tabs.closed.push(closed),
-            }
-        }
-        self.history.refresh();
     }
 
     /// Brings back the tab closed last.
@@ -1305,6 +1113,7 @@ impl Desktop {
             .show(ctx, |ui| {
                 self.guarded(ui, "workbench", |app, ui| app.contents(ui))
             });
+        self.advance_tab_closes(ctx);
     }
 
     /// The selected task source for the open workspace.
@@ -1581,7 +1390,8 @@ impl Desktop {
         let count = tabs.list.len();
         let mut select = None;
         let mut close = None;
-        let mut spare: Option<Box<dyn Fn(usize) -> bool>> = None;
+        let mut close_scope = None;
+        let strip = tabs.group_indices(second);
         let mut pin: Option<(usize, bool)> = None;
         let mut rects = Vec::with_capacity(count);
         // Selected or under the pointer: no divider stands beside such a tab.
@@ -1606,15 +1416,12 @@ impl Desktop {
         let mut recolor: Option<(String, Option<String>)> = None;
         // A tab to move into or out of the second group: where, by down and before.
         let mut to_group: Option<(usize, bool, bool, bool)> = None;
-        let mut close_group = false;
+
         let fronts = tabs.group_fronts();
         // The places of the tabs this strip shows, in its order.
-        let mut visible = vec![];
-        for (i, tab) in tabs.list.iter().enumerate() {
-            if tabs.in_group(i) != second {
-                continue;
-            }
-            visible.push(i);
+        let visible = &strip;
+        for (place, &i) in strip.iter().enumerate() {
+            let tab = &tabs.list[i];
             let title = tabs.title(i);
             let (icon, close_hint) = match tab {
                 Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
@@ -1770,7 +1577,7 @@ impl Desktop {
                     }
                 });
                 if tabs.group.is_some() && ui.button("Close split pane").clicked() {
-                    close_group = true;
+                    close_scope = Some(tab_closing::Scope::Group);
                     ui.close();
                 }
                 ui.separator();
@@ -1790,33 +1597,20 @@ impl Desktop {
                     close = Some(i);
                     ui.close();
                 }
-                if ui
-                    .add_enabled(count > 1, egui::Button::new("Close Others"))
-                    .clicked()
-                {
-                    // Pinned tabs stay through the bulk closes, as in Orca.
-                    let pins = tabs.pinned;
-                    spare = Some(Box::new(move |other| other == i || other < pins));
-                    ui.close();
+                for (label, scope) in [
+                    ("Close Others", tab_closing::Scope::Others(i)),
+                    ("Close to the Right", tab_closing::Scope::Right(i)),
+                    ("Close to the Left", tab_closing::Scope::Left(i)),
+                ] {
+                    let enabled = strip.iter().any(|at| scope.includes(tabs, *at));
+                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                        close_scope = Some(scope);
+                        ui.close();
+                    }
                 }
-                if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Close to the Right"))
-                    .clicked()
-                {
-                    let pins = tabs.pinned;
-                    spare = Some(Box::new(move |other| other <= i || other < pins));
-                    ui.close();
-                }
-                // Orca's editor tab items: all editor tabs, then the file's own.
                 if let Some(path) = file {
                     if ui.button("Close All Editor Tabs").clicked() {
-                        let pins = tabs.pinned;
-                        let editors: Vec<bool> = tabs
-                            .list
-                            .iter()
-                            .map(|t| matches!(t, Tab::File(_) | Tab::Image(_)))
-                            .collect();
-                        spare = Some(Box::new(move |other| !editors[other] || other < pins));
+                        close_scope = Some(tab_closing::Scope::Editors);
                         ui.close();
                     }
                     ui.separator();
@@ -1881,17 +1675,23 @@ impl Desktop {
                 }
                 // `tab.moveLeft` and `tab.moveRight`: what dragging does, one place at a time.
                 if ui
-                    .add_enabled(i > 0, egui::Button::new("Move Left"))
+                    .add_enabled(
+                        place > 0 && (strip[place - 1] < tabs.pinned) == pinned,
+                        egui::Button::new("Move Left"),
+                    )
                     .clicked()
                 {
-                    moved = Some((i, i - 1));
+                    moved = Some((i, strip[place - 1]));
                     ui.close();
                 }
                 if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Move Right"))
+                    .add_enabled(
+                        place + 1 < strip.len() && (strip[place + 1] < tabs.pinned) == pinned,
+                        egui::Button::new("Move Right"),
+                    )
                     .clicked()
                 {
-                    moved = Some((i, i + 1));
+                    moved = Some((i, strip[place + 1]));
                     ui.close();
                 }
                 // Orca's Tab Color swatches: none, then its nine colors.
@@ -2027,7 +1827,11 @@ impl Desktop {
                     .show(|ui| self.quick_commands_menu(ui, &workspace));
             }
         }
-        self.revealed = Some(shown);
+        if let Some(tabs) = self.benches.get(&workspace)
+            && tabs.in_group(tabs.front) == second
+        {
+            self.revealed = Some(shown);
+        }
 
         // The work area learns of a tab dragged out of the strip, to split there.
         if let Some(index) = dragged {
@@ -2037,9 +1841,6 @@ impl Desktop {
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
             tabs.move_to_group(index, into_second, down, before);
-        }
-        if close_group && let Some(tabs) = self.benches.get_mut(&workspace) {
-            tabs.group = None;
         }
         if let Some(index) = select
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -2099,8 +1900,6 @@ impl Desktop {
         if let Some(index) = close {
             self.close_or_ask(&workspace, index);
         }
-        self.pinned_close_dialog(ui.ctx(), &workspace);
-        self.busy_close_dialog(ui.ctx(), &workspace);
         if let Some((index, on)) = pin
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
@@ -2110,8 +1909,8 @@ impl Desktop {
                 tabs.unpin(index);
             }
         }
-        if let Some(spare) = spare {
-            self.close_tabs(&workspace, spare);
+        if let Some(scope) = close_scope {
+            self.close_scope(&workspace, scope, strip);
         }
     }
 
@@ -2124,12 +1923,12 @@ impl Desktop {
         let shown = self.benches.get(&path);
         // Orca's split workbench: the second group, with a strip of its own, on its side.
         let split = shown.and_then(|tabs| {
-            let (first, second) = tabs.group_fronts()?;
+            tabs.group_fronts()?;
             let group = tabs.group.as_ref()?;
-            Some((first, second, group.down, group.before))
+            Some((group.down, group.before))
         });
-        if let Some((first, second, down, before)) = split {
-            self.split_contents(ui, path, first, second, down, before);
+        if let Some((down, before)) = split {
+            self.split_contents(ui, path, down, before);
             return;
         }
         let (front, beside) = shown.map_or((0, None), |tabs| (tabs.front, tabs.beside()));
@@ -2337,22 +2136,8 @@ impl Desktop {
 
     /// The workbench split in two groups: the second, below or beside, before or after the
     /// first, heads its half with its own strip. A press in a half gives its group the keyboard.
-    fn split_contents(
-        &mut self,
-        ui: &mut Ui,
-        path: PathBuf,
-        first: usize,
-        second: usize,
-        down: bool,
-        before: bool,
-    ) {
+    fn split_contents(&mut self, ui: &mut Ui, path: PathBuf, down: bool, before: bool) {
         let p = theme::palette(ui.ctx());
-        let pressed = ui.input(|i| {
-            i.pointer
-                .any_pressed()
-                .then(|| i.pointer.interact_pos())
-                .flatten()
-        });
         let id = egui::Id::new("tab-group");
         let mut second_half = |ui: &mut Ui| {
             let rect = ui.max_rect();
@@ -2375,9 +2160,7 @@ impl Desktop {
                 });
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show_inside(ui, |ui| {
-                    self.tab_contents(ui, path.clone(), second, true, down && before)
-                });
+                .show_inside(ui, |ui| self.group_body(ui, &path, true, down && before));
             rect
         };
         // Orca's gutter between groups draws its own handle: egui's line stays off.
@@ -2424,7 +2207,7 @@ impl Desktop {
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
                 let rect = ui.max_rect();
-                self.tab_contents(ui, path.clone(), first, true, down && !before);
+                self.group_body(ui, &path, false, down && !before);
                 rect
             })
             .inner;
@@ -2438,22 +2221,32 @@ impl Desktop {
         if let Some(handle) = controls::panel_handle(ui.ctx(), id) {
             controls::gutter_handle(ui, &handle, gutter, down);
         }
-        // The half pressed in has the keyboard: its tab comes to the front.
-        let wanted = pressed.and_then(|at| {
-            if other.contains(at) {
-                Some(second)
-            } else if main.contains(at) {
-                Some(first)
-            } else {
-                None
+    }
+
+    /// Read the selection after its strip handled this frame. A popup overlaps
+    /// the body, but belongs to another layer and must not activate the tab below.
+    fn group_body(&mut self, ui: &mut Ui, path: &Path, second: bool, above: bool) {
+        let Some(tabs) = self.benches.get_mut(path) else {
+            return;
+        };
+        let index = match tabs.group_fronts() {
+            Some((a, b)) => {
+                if second {
+                    b
+                } else {
+                    a
+                }
             }
-        });
-        if let Some(index) = wanted
-            && let Some(tabs) = self.benches.get_mut(&path)
-            && tabs.front != index
+            None if second => return,
+            None => tabs.front,
+        };
+        if tabs.front != index
+            && ui.input(|i| i.pointer.any_pressed())
+            && ui.rect_contains_pointer(ui.max_rect())
         {
             tabs.focus(index);
         }
+        self.tab_contents(ui, path.to_owned(), index, true, above);
     }
 
     /// Draws the tab at `index` of the workspace's strip as Orca's E′ lays it on the frame: a
@@ -3777,6 +3570,10 @@ impl Desktop {
         let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
             return;
         };
+        if single(tabs.list.get(index)) {
+            self.close_or_ask(workspace, index);
+            return;
+        }
         let removed = tabs.remove_pane(index, pane);
         if let Some(terminal) = removed
             && !terminal.ended
@@ -3800,6 +3597,9 @@ impl Desktop {
             || self.prompt.is_some()
             || self.palette.is_some()
             || self.quick_open.is_some()
+            || self.closing.is_some()
+            || matches!(self.next, Some(Navigation::CloseFile { .. }))
+            || ctx.memory(|m| m.top_modal_layer().is_some())
             // The keys pressed next are a command's new ones, not a command.
             || self.rebinding.is_some()
         {
@@ -4129,13 +3929,15 @@ impl Desktop {
                 self.start_session(ctx, workspace, vec![], None);
             }
             (Command::NewBrowser, _) => tabs.reveal(Tab::new_browser()),
-            // Closing a pinned tab's last pane closes the tab, which Orca asks about first.
-            (Command::CloseTab, Some(_)) if front < tabs.pinned && single(tabs.front()) => {
-                self.close_or_ask(&workspace, front);
+            (Command::CloseTab, Some(pane)) if !single(tabs.front()) => {
+                self.close_pane(&workspace, pane);
             }
-            (Command::CloseTab, Some(pane)) => self.close_pane(&workspace, pane),
-            (Command::CloseTab, None) => self.close_or_ask(&workspace, front),
-            (Command::CloseAllTabs, _) => self.close_tabs(&workspace, |_| false),
+            (Command::CloseTab, _) => self.close_or_ask(&workspace, front),
+            // The shortcut covers the workspace. The tab's menu covers its strip.
+            (Command::CloseAllTabs, _) => {
+                let all = 0..tabs.list.len();
+                self.close_scope(&workspace, tab_closing::Scope::Editors, all);
+            }
             (Command::ReopenClosedTab, _) => self.reopen_closed(&workspace),
             (Command::NextSameType | Command::PreviousSameType, _) => {
                 let forward = command == Command::NextSameType;
@@ -4145,7 +3947,9 @@ impl Desktop {
             }
             (Command::NextTerminal | Command::PreviousTerminal, _) => {
                 let forward = command == Command::NextTerminal;
-                tabs.step_where(forward, |tab| matches!(tab, Tab::Terminal(_)));
+                tabs.step_where(forward, |tab| {
+                    matches!(tab, Tab::Terminal(_)) || tab.kind() == Tab::Chat.kind()
+                });
             }
             (Command::NewMarkdown, _) => {
                 self.prompt = Some(crate::sidebar::Prompt::Create {
@@ -4172,9 +3976,18 @@ impl Desktop {
             }
             (Command::NextTab, _) => tabs.step(true),
             (Command::PreviousTab, _) => tabs.step(false),
-            // Orca's Switch Tab: the first press marks the tab before, each next one the one after.
-            (Command::RecentTab, _) => self.switcher = Some(self.switcher.map_or(1, |m| m + 1)),
-            (Command::SelectTab(number), _) => tabs.focus(number - 1),
+            (Command::RecentTab, _) => {
+                let backward = ctx.input(|i| i.modifiers.shift);
+                self.mark_switch_tab(backward);
+            }
+            (Command::SelectTab(number), _) => {
+                if let Some(at) = number
+                    .checked_sub(1)
+                    .and_then(|i| tabs.active_indices().get(i).copied())
+                {
+                    tabs.focus(at);
+                }
+            }
             (Command::SplitRight | Command::SplitDown, Some(pane)) => {
                 let down = command == Command::SplitDown;
                 self.start_session(ctx, workspace, vec![], Some((pane, down)));
