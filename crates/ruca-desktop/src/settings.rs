@@ -1,6 +1,7 @@
 //! The settings tab.
 
 mod integrations;
+mod visit;
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -10,6 +11,7 @@ use crate::updates::Updates;
 use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
 pub(crate) use integrations::Integrations;
 use std::path::Path;
+pub(crate) use visit::Visit;
 
 /// One line of the diagnostics: `pass`, `warn` or `fail`, and what was found.
 pub(crate) type Check = (String, String);
@@ -442,7 +444,7 @@ impl Desktop {
                                     )
                                     .clicked()
                                     {
-                                        self.page = crate::Page::Workbench;
+                                        self.close_settings(ui.ctx());
                                     }
                                 },
                             );
@@ -815,13 +817,10 @@ impl Desktop {
                 theme::sans(13.0),
                 p.muted_foreground,
             );
-            // Back to app, or Escape when no key change waits for its keys.
-            // Orca's Esc clears a search before it leaves.
-            let escape = self.rebinding.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-            if escape && !self.settings_search.is_empty() {
-                self.settings_search.clear();
-            } else if back.1.clicked() || escape {
-                self.page = crate::Page::Workbench;
+            if back.1.clicked() {
+                self.close_settings(ui.ctx());
+            } else {
+                self.settings_escape(ui);
             }
         });
         ui.painter()
@@ -832,10 +831,9 @@ impl Desktop {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let clear = !self.settings_search.is_empty();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings_search)
-                            .hint_text("Search settings")
-                            .desired_width(ui.available_width() - if clear { 40.0 } else { 0.0 }),
+                    self.settings_search_field(
+                        ui,
+                        ui.available_width() - if clear { 40.0 } else { 0.0 },
                     );
                     if clear
                         && controls::small_icon_button(ui, Icon::Close, "Clear search").clicked()

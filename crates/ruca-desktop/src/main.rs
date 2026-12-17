@@ -891,6 +891,7 @@ struct Desktop {
     history_open: bool,
     /// The section the settings page shows.
     settings_pane: settings::Pane,
+    settings_visit: settings::Visit,
     integrations: settings::Integrations,
     /// The text the settings sections are narrowed to.
     settings_search: String,
@@ -1112,6 +1113,7 @@ impl Desktop {
             page: Page::Workbench,
             history_open: false,
             settings_pane: Default::default(),
+            settings_visit: Default::default(),
             integrations: Default::default(),
             settings_search: String::new(),
             awake: None,
@@ -2882,8 +2884,7 @@ impl Desktop {
         }
         if configure_agents {
             self.form = None;
-            self.settings_pane = settings::Pane::Agents;
-            self.page = Page::Settings;
+            self.open_settings(ctx, Some(settings::Pane::Agents));
         }
         // Another project: the dialog is made again for it, keeping what was typed.
         if let Some(project) = switch_project
@@ -2982,6 +2983,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.settings_frame(ctx);
         // Before anything takes a key from this frame: a key in it ends a double-tap.
         ctx.input(|i| self.taps.step(i));
         self.autosave(ctx);
@@ -2995,11 +2997,8 @@ impl Desktop {
         );
         // Orca's Settings link of the suggestion's confirmation: the switch, in Settings › Git.
         if toast::acted(ctx, local_base::SETTINGS) {
-            self.settings_pane = settings::Pane::Git;
-            self.settings_project = None;
-            self.settings_sub = None;
+            self.open_settings(ctx, Some(settings::Pane::Git));
             self.settings_target = Some(("Keep local main up to date".to_owned(), None));
-            self.page = Page::Settings;
         }
         self.finish_provision();
         self.load_appearance();
@@ -3139,12 +3138,10 @@ impl Desktop {
         shortcuts::share(ctx, &self.settings.shortcuts);
         let customize = egui::Id::new(sidebar::CUSTOMIZE_APPS);
         if ctx.data_mut(|d| d.remove_temp::<bool>(customize)).is_some() {
-            self.settings_pane = settings::Pane::General;
-            self.page = Page::Settings;
+            self.open_settings(ctx, Some(settings::Pane::General));
         }
-        // Settings covers the sidebars and the rail as Orca's does. With the rail, the other
-        // pages hide the workspace list; without it they keep it.
-        if self.page != Page::Settings && self.settings.app_rail {
+        // Orca keeps the app rail beside Settings and replaces the workspace list.
+        if self.settings.app_rail {
             self.app_rail(ctx);
         }
         let list_hidden = self.settings.app_rail && self.page != Page::Workbench;

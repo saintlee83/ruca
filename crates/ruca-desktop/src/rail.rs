@@ -330,7 +330,8 @@ impl Desktop {
             let shown = egui::Popup::menu(&account).show(|ui| {
                 ui.set_min_width(200.0);
                 if ui.button("Settings").clicked() {
-                    self.page = Page::Settings;
+                    self.open_settings(ui.ctx(), None);
+                    ui.close();
                 }
                 ui.separator();
                 self.help_items(ui);
