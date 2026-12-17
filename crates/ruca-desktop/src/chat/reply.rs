@@ -271,11 +271,15 @@ impl Edit {
         {
             self.quote = None;
         }
-        ui.add(
-            egui::TextEdit::multiline(&mut self.words)
-                .id_salt(self.id)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY),
+        let id = ui.id().with(("queued-draft", self.id));
+        let ime = super::composer::composing(ui, id);
+        super::composer::show(
+            ui,
+            id,
+            &mut self.words,
+            true,
+            super::composer::Field::QueueEdit,
+            ime,
         );
         ui.horizontal(|ui| {
             let save = ui
