@@ -616,6 +616,10 @@ impl Desktop {
     /// Orca's Switch Tab: lists the open workspace's tabs while Ctrl is held after Ctrl+Tab,
     /// and shows the one marked when Ctrl is let go. Escape leaves the front tab as it is.
     pub(crate) fn tab_switcher(&mut self, ctx: &egui::Context) {
+        if self.page != Page::Workbench {
+            self.switcher = None;
+            return;
+        }
         let tabs = self
             .workspace
             .as_ref()
@@ -963,8 +967,7 @@ impl Desktop {
             ui.close();
         }
         if controls::menu_item(ui, Icon::Settings, "Agent settings").clicked() {
-            self.settings_pane = crate::settings::Pane::Agents;
-            self.page = Page::Settings;
+            self.open_settings(ui.ctx(), Some(crate::settings::Pane::Agents));
             ui.close();
         }
         ui.separator();
@@ -2618,8 +2621,7 @@ impl Desktop {
                 self.browser.servers = self.ports.live(&path).iter().map(|l| l.port).collect();
                 self.browser.show(ui);
                 if std::mem::take(&mut self.browser.wants_settings) {
-                    self.page = crate::Page::Settings;
-                    self.settings_pane = crate::settings::Pane::General;
+                    self.open_settings(ui.ctx(), Some(crate::settings::Pane::General));
                 }
             }
             Some(Tab::Conflicts) => {
@@ -3783,7 +3785,8 @@ impl Desktop {
         }
         // Orca's Terminal first: a terminal in focus keeps the keys of commands that do not
         // run there.
-        let terminal_first = self.settings.terminal_first && terminal;
+        let terminal_first =
+            self.page == Page::Workbench && self.settings.terminal_first && terminal;
         let chords = &self.settings.shortcuts;
         let Some(command) = shortcuts::pressed(ctx, chords, terminal_first, self.taps.tapped)
         else {
@@ -3869,6 +3872,9 @@ impl Desktop {
 
     /// Whether a terminal pane of the tab in front has the keyboard.
     pub(crate) fn terminal_has_keyboard(&self) -> bool {
+        if self.page != Page::Workbench {
+            return false;
+        }
         self.workspace
             .as_ref()
             .and_then(|w| self.benches.get(w))
@@ -3945,6 +3951,31 @@ impl Desktop {
 
     /// Carries out a command, pressed or picked from Orca's palette.
     pub(crate) fn run_command(&mut self, ctx: &egui::Context, command: Command) {
+        if command == Command::Settings {
+            self.open_settings(ctx, None);
+            return;
+        }
+        if self.page == Page::Settings && command != Command::ToggleSidebar {
+            if command == Command::Find && !egui::Popup::is_any_open(ctx) {
+                self.find_settings();
+            }
+            return;
+        }
+        if self.page != Page::Workbench
+            && !matches!(
+                command,
+                Command::ToggleSidebar
+                    | Command::OpenTasks
+                    | Command::ToggleBoard
+                    | Command::NewWorkspace
+                    | Command::HistoryBack
+                    | Command::HistoryForward
+                    | Command::JumpPalette
+                    | Command::FocusWorkspaces
+            )
+        {
+            return;
+        }
         let git = self.is_git();
         match command {
             // On a rail page the list is hidden: the toggle goes back to the workspaces, open.
@@ -4070,7 +4101,6 @@ impl Desktop {
                 self.start_session(ctx, workspace, vec![], None);
             }
             (Command::NewBrowser, _) => tabs.reveal(Tab::Browser),
-            (Command::Settings, _) => self.page = Page::Settings,
             // Closing a pinned tab's last pane closes the tab, which Orca asks about first.
             (Command::CloseTab, Some(_)) if front < tabs.pinned && single(tabs.front()) => {
                 self.close_or_ask(&workspace, front);

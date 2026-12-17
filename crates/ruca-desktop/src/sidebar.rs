@@ -1701,8 +1701,8 @@ impl Desktop {
     /// The help menu's items, in the sidebar's foot or the rail's account menu.
     pub(crate) fn help_items(&mut self, ui: &mut Ui) {
         if ui.button("Keyboard Shortcuts").clicked() {
-            self.settings_pane = crate::settings::Pane::Shortcuts;
-            self.page = crate::Page::Settings;
+            self.open_settings(ui.ctx(), Some(crate::settings::Pane::Shortcuts));
+            ui.close();
         }
         ui.separator();
         // Orca's links, to Ruca's own pages.
@@ -1739,7 +1739,7 @@ impl Desktop {
             ui.spacing_mut().item_spacing.x = 4.0;
             if !rail {
                 if controls::small_icon_button(ui, Icon::Settings, "Settings").clicked() {
-                    self.page = crate::Page::Settings;
+                    self.open_settings(ui.ctx(), None);
                 }
                 let help = controls::small_icon_button(ui, Icon::Help, "Help");
                 egui::Popup::menu(&help).show(|ui| self.help_items(ui));
@@ -3182,8 +3182,8 @@ impl Desktop {
             }
             Some(Request::Settings(project)) => {
                 self.error = None;
+                self.open_settings(ui.ctx(), None);
                 self.settings_project = Some(self.project_page(project));
-                self.page = crate::Page::Settings;
             }
             None => {}
         }
@@ -3700,8 +3700,7 @@ impl Desktop {
             }
             Some(Jump::Command(command)) => self.run_command(ctx, command),
             Some(Jump::Settings(pane)) => {
-                self.settings_pane = pane;
-                self.page = crate::Page::Settings;
+                self.open_settings(ctx, Some(pane));
             }
             Some(Jump::Project(project)) => {
                 let path = project.path.clone();
