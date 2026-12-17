@@ -45,76 +45,11 @@ impl Drop for Process {
     }
 }
 
+#[path = "../../../tests/support/loopback_tls.rs"]
+mod loopback_tls;
+
 fn certificates(dir: &Path) -> Result<(TlsConnector, TlsAcceptor)> {
-    fs::write(
-        dir.join("extensions"),
-        "subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n",
-    )?;
-    for args in [
-        vec![
-            "req",
-            "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=Orca Test CA",
-            "-addext",
-            "basicConstraints=critical,CA:TRUE",
-            "-out",
-            "ca.pem",
-            "-keyout",
-            "ca.key",
-        ],
-        vec![
-            "req",
-            "-new",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-nodes",
-            "-subj",
-            "/CN=localhost",
-            "-out",
-            "leaf.csr",
-            "-keyout",
-            "leaf.key",
-        ],
-        vec![
-            "x509",
-            "-req",
-            "-in",
-            "leaf.csr",
-            "-CA",
-            "ca.pem",
-            "-CAkey",
-            "ca.key",
-            "-set_serial",
-            "2",
-            "-days",
-            "1",
-            "-extfile",
-            "extensions",
-            "-out",
-            "leaf.pem",
-        ],
-    ] {
-        let out = Command::new("openssl")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .context("OpenSSL is required for the TLS integration test")?;
-        ensure!(
-            out.status.success(),
-            "OpenSSL failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
+    loopback_tls::certificates(dir)?;
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from_pem_file(dir.join("ca.pem"))?)?;
     let client = ClientConfig::builder()
@@ -123,8 +58,8 @@ fn certificates(dir: &Path) -> Result<(TlsConnector, TlsAcceptor)> {
     let server = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
-            vec![CertificateDer::from_pem_file(dir.join("leaf.pem"))?],
-            PrivateKeyDer::from_pem_file(dir.join("leaf.key"))?,
+            vec![CertificateDer::from_pem_file(dir.join("server.pem"))?],
+            PrivateKeyDer::from_pem_file(dir.join("server.key"))?,
         )?;
     Ok((
         TlsConnector::from(Arc::new(client)),
@@ -255,8 +190,8 @@ async fn exercise() -> Result<()> {
                 ("INGRESS_ORIGIN", "https://cn.relay.example"),
                 ("INGRESS_SECRET_FILE", "secret"),
                 ("UPSTREAM_CA_FILE", "ca.pem"),
-                ("TLS_CERT_FILE", "leaf.pem"),
-                ("TLS_KEY_FILE", "leaf.key"),
+                ("TLS_CERT_FILE", "server.pem"),
+                ("TLS_KEY_FILE", "server.key"),
                 ("DRAIN_DELAY_MS", "100"),
                 ("DRAIN_MS", "400"),
             ])
@@ -348,7 +283,7 @@ async fn exercise() -> Result<()> {
         line.clear();
         logs.read_line(&mut line)?;
         assert!(line.contains("tls_reloaded"));
-        fs::write(dir.path().join("leaf.pem"), "invalid")?;
+        fs::write(dir.path().join("server.pem"), "invalid")?;
         assert!(signal("-HUP")?.success());
         line.clear();
         logs.read_line(&mut line)?;
