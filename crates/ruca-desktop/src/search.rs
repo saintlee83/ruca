@@ -1083,7 +1083,7 @@ impl Desktop {
                             } else {
                                 "Clear search"
                             };
-                            cleared = field_button(ui, Icon::Close, action, None).clicked();
+                            cleared = field_button(ui, id, Icon::Close, action, None).clicked();
                             ui.add_space(6.0);
                         }
                         let options = &mut search.draft.options;
@@ -1092,7 +1092,7 @@ impl Desktop {
                             (&mut options.word, Icon::WholeWord, "Match Whole Word"),
                             (&mut options.regex, Icon::Regex, "Use Regular Expression"),
                         ] {
-                            if field_button(ui, icon, name, Some(*on)).clicked() {
+                            if field_button(ui, id, icon, name, Some(*on)).clicked() {
                                 *on = !*on;
                             }
                             ui.add_space(2.0);
@@ -1102,7 +1102,7 @@ impl Desktop {
                             filters => format!("Toggle search details ({filters})"),
                         };
                         let open = search.draft.details || !filters.is_empty();
-                        if field_button(ui, Icon::ListFilter, &details, Some(open)).clicked() {
+                        if field_button(ui, id, Icon::ListFilter, &details, Some(open)).clicked() {
                             search.draft.details = !search.draft.details;
                         }
                     }
@@ -1350,8 +1350,19 @@ fn name_menu(
 }
 
 /// Orca's icon button of the search field: a toggle, filled while on, or a plain action.
-fn field_button(ui: &mut Ui, icon: Icon, label: &str, on: Option<bool>) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+fn field_button(
+    ui: &mut Ui,
+    field: egui::Id,
+    icon: Icon,
+    label: &str,
+    on: Option<bool>,
+) -> Response {
+    // The spinner before these controls disappears as a scan completes.
+    // A press and release can straddle that frame. Keep the same hit target.
+    let size = vec2(24.0, 24.0);
+    let (_, bounds) = ui.allocate_space(size);
+    let rect = ui.layout().align_size_within_rect(size, bounds);
+    let response = ui.interact(rect, field.with(label), Sense::click());
     response.widget_info(|| match on {
         Some(on) => WidgetInfo::selected(WidgetType::Button, true, on, label),
         None => WidgetInfo::labeled(WidgetType::Button, true, label),
