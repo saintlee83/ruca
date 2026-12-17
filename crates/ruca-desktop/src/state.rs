@@ -59,6 +59,8 @@ pub struct Settings {
     pub sort_by_activity: bool,
     /// Diffs show the old and the new side in two columns.
     pub split_diff: bool,
+    /// Group changed files by folder in Source Control across all workspaces.
+    pub source_control_tree: bool,
     /// The setup script a new worktree runs first, by project path: the script as it was
     /// when the user chose to run it, so that a changed one is asked about again.
     pub setup_scripts: BTreeMap<String, String>,
@@ -367,6 +369,7 @@ impl Default for Settings {
             sort_by_name: false,
             sort_by_activity: false,
             split_diff: false,
+            source_control_tree: false,
             setup_scripts: BTreeMap::new(),
             autosave: false,
             word_wrap: false,
@@ -838,6 +841,22 @@ mod tests {
         assert_eq!(maximized.inner_size, window.inner_size);
         assert_eq!(maximized.position, window.position);
         assert_eq!(maximized.fullscreen, None);
+    }
+
+    #[test]
+    fn new_and_older_profiles_list_source_control_files_by_default() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        assert!(!Saved::load(profile.path()).0.settings.source_control_tree);
+        // Older profiles could remember which sidebar tab was active and the diff
+        // layout. Neither setting determines how Source Control groups files.
+        std::fs::write(
+            profile.path().join(FILE),
+            r#"{"source_control":true,"settings":{"split_diff":true}}"#,
+        )?;
+        let (old, unreadable) = Saved::load(profile.path());
+        assert!(!unreadable && old.source_control && old.settings.split_diff);
+        assert!(!old.settings.source_control_tree);
+        Ok(())
     }
 
     #[test]

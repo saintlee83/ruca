@@ -6626,9 +6626,16 @@ mod tests {
         git(&repo, &["add", "."])?;
         git(&repo, &["commit", "-q", "-m", "init"])?;
         std::fs::write(repo.join("src/lib.rs"), "two\n")?;
+        let other = root.path().join("other");
+        std::fs::create_dir_all(other.join("docs"))?;
+        git(&other, &["init", "-q", "-b", "main"])?;
+        git(&other, &["commit", "--allow-empty", "-q", "-m", "init"])?;
+        std::fs::write(other.join("docs/plan.md"), "# Plan")?;
+        git(&other, &["add", "docs/plan.md"])?;
         let store = Store::new(root.path().join("state"));
         store.add(&repo)?;
-        let mut app = Desktop::new(store)?;
+        store.add(&other)?;
+        let mut app = Desktop::new(store.clone())?;
         app.activity = right_sidebar::Activity::SourceControl;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
@@ -6648,9 +6655,23 @@ mod tests {
         switch(&mut harness, "View as tree");
         harness.get_by_label("src");
         assert!(harness.query_by_label("View as tree").is_none());
+        // The preference survives both an in-memory worktree change and a new Desktop.
+        visit(&mut harness, 1);
+        wait_for(&mut harness, "docs");
+        let ctx = harness.ctx.clone();
+        harness.state_mut().save_state(&ctx);
+        *harness.state_mut() = Desktop::new(store.clone())?;
+        wait_for(&mut harness, "docs");
+        harness.get_by_label("View as list");
+        visit(&mut harness, 0);
+        wait_for(&mut harness, "src");
         switch(&mut harness, "View as list");
         assert!(harness.query_by_label("src").is_none());
         assert!(harness.query_by_label("View as list").is_none());
+        harness.state_mut().save_state(&ctx);
+        *harness.state_mut() = Desktop::new(store)?;
+        wait_for(&mut harness, "src/lib.rs");
+        assert!(harness.query_by_label("src").is_none());
 
         // The menu no longer has the entry: the header button is the only one.
         harness.get_by_label("More source control actions").click();
