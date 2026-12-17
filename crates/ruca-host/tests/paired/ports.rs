@@ -3,22 +3,29 @@ use ruca_transport::offer::ParsedOffer;
 use serde_json::json;
 use std::{net::TcpListener, path::PathBuf};
 
+/// The parent treats the file's existence as a ready signal. Publish it
+/// only once both port numbers have been written, including on Windows.
+pub(super) fn publish_ports(ready: &Path, sockets: &[TcpListener; 2]) -> Result<()> {
+    let ports = [
+        sockets[0].local_addr()?.port(),
+        sockets[1].local_addr()?.port(),
+    ];
+    let pending = ready.with_extension("pending");
+    fs::write(&pending, serde_json::to_vec(&ports)?)?;
+    fs::rename(pending, ready)?;
+    Ok(())
+}
+
 #[test]
 fn workspace_ports_listener_fixture() {
     let Some(file) = std::env::var_os("RUCA_TEST_PORT_PUBLICATION") else {
         return;
     };
-    let v4 = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let v6 = TcpListener::bind(("::1", 0)).unwrap();
-    fs::write(
-        file,
-        json!([
-            v4.local_addr().unwrap().port(),
-            v6.local_addr().unwrap().port()
-        ])
-        .to_string(),
-    )
-    .unwrap();
+    let sockets = [
+        TcpListener::bind(("127.0.0.1", 0)).unwrap(),
+        TcpListener::bind(("::1", 0)).unwrap(),
+    ];
+    publish_ports(Path::new(&file), &sockets).unwrap();
     std::thread::sleep(Duration::from_secs(45));
 }
 fn listen(cwd: &Path, home: &Path) -> Result<(Host, Vec<u16>)> {
