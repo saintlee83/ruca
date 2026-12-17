@@ -1426,6 +1426,7 @@ impl Desktop {
         let (mut moved, mut rename) = (None, None);
         // A terminal tab to split, down or not; a tab's new color, by who it is.
         let mut split_tab: Option<(usize, bool)> = None;
+        let mut duplicate_browser = None;
         let mut keep_preview = false;
         let mut renaming_file: Option<(PathBuf, String)> = None;
         let mut markdown_preview: Option<(usize, PathBuf)> = None;
@@ -1604,6 +1605,12 @@ impl Desktop {
                     .clicked()
                 {
                     pin = Some((i, !pinned));
+                    ui.close();
+                }
+                if matches!(tab, Tab::Browser | Tab::BrowserPage(_))
+                    && ui.button("Duplicate").clicked()
+                {
+                    duplicate_browser = Some(tab.key());
                     ui.close();
                 }
                 ui.separator();
@@ -1902,6 +1909,11 @@ impl Desktop {
                 Some(color) => tabs.colors.insert(key, color),
                 None => tabs.colors.remove(&key),
             };
+        }
+        if let Some(source) = duplicate_browser
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            tabs.duplicate_browser(&source, &self.browser);
         }
         if let Some((index, down)) = split_tab
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -3864,6 +3876,7 @@ impl Desktop {
                 self.start_session(ctx, workspace, vec![], None);
             }
             (Command::NewBrowser, _) => tabs.reveal(Tab::new_browser()),
+            (Command::NewBrowserSplitRight, _) => tabs.new_browser_split_right(),
             (Command::CloseTab, Some(pane)) if !single(tabs.front()) => {
                 self.close_pane(&workspace, pane);
             }

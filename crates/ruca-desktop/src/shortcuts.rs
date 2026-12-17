@@ -130,6 +130,8 @@ pub enum Command {
     NewTerminal,
     /// `tab.newBrowser`
     NewBrowser,
+    /// `tab.newBrowserSplitRight`
+    NewBrowserSplitRight,
     /// `tab.newAgent`: the first agent offered, in a new tab
     NewAgent,
     /// `tab.newMarkdown` and `tab.openMarkdown`
@@ -217,11 +219,14 @@ pub enum Command {
 }
 
 /// Orca's commands with no keys until the user gives them some.
-const UNBOUND: [Command; 4] = [
+const UNBOUND: &[Command] = &[
     Command::ToggleBoard,
     Command::OpenTasks,
     Command::SendReviewNotes,
     Command::SwitchInputSource,
+    // Ctrl+Alt+letter can be AltGr text input on Windows and Linux.
+    #[cfg(not(target_os = "macos"))]
+    Command::NewBrowserSplitRight,
 ];
 
 impl Command {
@@ -231,6 +236,7 @@ impl Command {
         match self {
             Self::NewTerminal
             | Self::NewBrowser
+            | Self::NewBrowserSplitRight
             | Self::NewAgent
             | Self::NewMarkdown
             | Self::OpenMarkdown
@@ -277,6 +283,7 @@ impl Command {
         match self {
             Self::NewTerminal => "New terminal",
             Self::NewBrowser => "New browser tab",
+            Self::NewBrowserSplitRight => "New browser tab in right split",
             Self::NewAgent => "New agent tab (default agent)",
             Self::NewMarkdown => "New markdown tab",
             Self::OpenMarkdown => "Open markdown tab",
@@ -373,7 +380,11 @@ pub fn tip(ctx: &egui::Context, chords: &Chords, label: &str, command: Command) 
 pub fn listed(chords: &Chords) -> Vec<(Command, Vec<Chord>)> {
     let all = bindings(chords);
     let mut listed: Vec<(Command, Vec<Chord>)> = vec![];
-    for command in defaults().into_iter().map(|(c, ..)| c).chain(UNBOUND) {
+    for command in defaults()
+        .into_iter()
+        .map(|(c, ..)| c)
+        .chain(UNBOUND.iter().copied())
+    {
         let shared = matches!(
             command,
             Command::SelectTab(number) | Command::SelectWorkspace(number) if number > 1
@@ -487,7 +498,7 @@ fn bindings(chords: &Chords) -> Vec<(Command, Modifiers, Option<Key>)> {
     let mut bindings = vec![];
     let usual = defaults().into_iter().map(|(c, m, k)| (c, Some((m, k))));
     // A name this build does not know, or a key it cannot read, changes nothing.
-    for (command, usual) in usual.chain(UNBOUND.map(|c| (c, None))) {
+    for (command, usual) in usual.chain(UNBOUND.iter().map(|&c| (c, None))) {
         let usual = usual.map(|(modifiers, key)| (command, modifiers, Some(key)));
         let Some(bound) = chords.get(&name(command)) else {
             bindings.extend(usual);
@@ -574,6 +585,7 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
     if mac {
         // Orca binds a new agent tab on macOS alone.
         bindings.push((Command::NewAgent, command | alt, Key::T));
+        bindings.push((Command::NewBrowserSplitRight, command | alt, Key::B));
         bindings.push((Command::Settings, command, Key::Comma));
         // Upstream binds these on macOS alone: the other platforms have no free chord.
         bindings.push((Command::RenameWorkspace, command | alt, Key::R));
@@ -610,10 +622,18 @@ pub fn pressed(
             .map(|(command, ..)| command);
     }
     ctx.input_mut(|input| {
+        // egui accepts extra Alt for a plain B binding. When the split chord
+        // is unbound, AltGr+B must reach text input instead of toggling the sidebar.
+        let alt_b = input.events.iter().any(|event| {
+            matches!(event, Event::Key { key: Key::B, pressed: true, modifiers, .. } if modifiers.alt)
+        });
         bindings
             .filter(|(command, ..)| !terminal_first || command.in_terminal())
             .find_map(|(command, modifiers, key)| {
                 let key = key?;
+                if alt_b && key == Key::B && !modifiers.alt {
+                    return None;
+                }
                 // A held shortcut must not keep starting shells or closing tabs.
                 // Consume the repeat too, so a less-specific binding cannot take it.
                 let once = matches!(
@@ -621,6 +641,7 @@ pub fn pressed(
                     Command::NewTerminal
                         | Command::NewAgent
                         | Command::NewBrowser
+                        | Command::NewBrowserSplitRight
                         | Command::NewMarkdown
                         | Command::OpenMarkdown
                         | Command::CloseTab
@@ -785,6 +806,27 @@ mod tests {
     }
 
     #[test]
+    fn browser_split_is_a_non_repeating_mac_shortcut_and_an_unbound_action_elsewhere() {
+        let action = Command::NewBrowserSplitRight;
+        let modifiers = Modifiers::COMMAND | Modifiers::ALT;
+        let chords = Chords::new();
+        assert_eq!(action.group(), "Tabs");
+        assert_eq!(
+            current(&chords, action).len(),
+            usize::from(cfg!(target_os = "macos"))
+        );
+        let key = || frame(modifiers, Some(Key::B));
+        let ctx = egui::Context::default();
+        for expected in [cfg!(target_os = "macos").then_some(action), None] {
+            let _ = ctx.run(key(), |ctx| {
+                assert_eq!(pressed(ctx, &chords, false, None), expected)
+            });
+        }
+        let disabled = Chords::from([(name(action), Bound::Many(vec![]))]);
+        assert_eq!(press(&disabled, key(), false, None), None);
+    }
+
+    #[test]
     fn chosen_keys_replace_a_command_s_own_and_are_not_given_twice() {
         let (command, shift, alt) = (Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT);
         let right = Command::ToggleRightSidebar;
@@ -796,7 +838,11 @@ mod tests {
         // The right sidebar moves to the left sidebar's key with Alt added: a narrower
         // binding than the one it now shares a key with, and still its own.
         let chord = Chord::of(right, command | alt, Key::B).unwrap();
-        let chords = Chords::from([(name(right), chord.into())]);
+        let chords = Chords::from([
+            (name(right), chord.into()),
+            // On macOS this exact chord belongs to the browser split until unbound.
+            (name(Command::NewBrowserSplitRight), Bound::Many(vec![])),
+        ]);
         each_reaches_its_own(&chords);
         let keys = |wanted| {
             let found = listed(&chords).into_iter().find(|(c, _)| *c == wanted);
@@ -883,7 +929,7 @@ mod tests {
             .map(|(command, _)| command)
             .collect();
         assert_eq!(unbound, UNBOUND);
-        let titles = UNBOUND.map(Command::title);
+        let titles: Vec<_> = UNBOUND.iter().map(|c| c.title()).collect();
         assert_eq!(
             titles,
             [
@@ -891,6 +937,8 @@ mod tests {
                 "Open tasks",
                 "Send review notes to agent",
                 "Switch input source / language (native)",
+                #[cfg(not(target_os = "macos"))]
+                "New browser tab in right split",
             ]
         );
         assert_eq!(Command::SwitchInputSource.group(), "Terminal Panes");
