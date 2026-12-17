@@ -2357,10 +2357,25 @@ impl Desktop {
             .is_some_and(|tabs| tabs.front == index);
         let quick = self.quick_commands_here();
         let details = self.composer_details(&path);
-        let front = self
+        // Show Beside allows a secondary terminal to receive input without
+        // selecting its tab. Only an actual split has separate active groups.
+        let inactive_group = !focused
+            && self
+                .benches
+                .get(&path)
+                .is_some_and(|tabs| tabs.group.is_some());
+        let mut front = self
             .benches
             .get_mut(&path)
             .and_then(|tabs| tabs.list.get_mut(index));
+        if inactive_group && let Some(Tab::Terminal(split)) = &mut front {
+            // Restored panes can both request focus on first paint. Only the
+            // selected group may deliver input, regardless of panel draw order.
+            for terminal in split.leaves_mut() {
+                terminal.defer_focus();
+                ui.memory_mut(|m| m.surrender_focus(terminal.input_id()));
+            }
+        }
         // Orca's Continue in CLI from a chat, started once the tab is drawn.
         let mut resume = None;
         let here = path.clone();

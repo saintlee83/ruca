@@ -387,6 +387,7 @@ impl Tabs {
         self.side = None;
         self.relocate(index, end);
         self.front = end;
+        self.focus_terminal();
         self.settle_groups();
         self.seen();
     }
@@ -477,8 +478,9 @@ impl Tabs {
                 }
             }
             self.front = index;
-            self.focus_terminal();
         }
+        // Clicking the highlighted tab can also return from a popup or sidebar.
+        self.focus_terminal();
         if self.side == Some(self.front) {
             self.side = None;
         }

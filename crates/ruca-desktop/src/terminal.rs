@@ -213,6 +213,11 @@ impl Terminal {
     pub(super) fn stop(&self) -> io::Result<()> {
         self.session.session.stop()
     }
+    /// A session keeps its input widget as the surrounding panel moves or collapses.
+    pub(crate) fn input_id(&self) -> egui::Id {
+        egui::Id::new(("terminal-input", self.id()))
+    }
+
     /// An inactive strip can also be visible while its terminal finishes starting.
     pub(crate) fn defer_focus(&mut self) {
         self.focus = false;
@@ -524,8 +529,8 @@ impl Terminal {
         let line_height = theme::terminal_prefs(ui.ctx()).line_height.max(0.8);
         let cell =
             ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font) * line_height));
-        let (rect, response) =
-            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        let (_, rect) = ui.allocate_space(ui.available_size());
+        let response = ui.interact(rect, self.input_id(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, colors.background);
         let area = rect.shrink(4.0);
