@@ -1294,7 +1294,7 @@ impl Desktop {
             });
     }
 
-    /// Orca's Tasks page for the open workspace's repository.
+    /// The selected task source for the open workspace.
     fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
         let (start, page) = self.tasks.show(ui, &path, &mut self.markdown);
         if let Some(url) = page

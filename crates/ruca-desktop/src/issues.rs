@@ -1,4 +1,6 @@
-//! Tasks shows the open pull requests and issues of the active workspace's GitHub repository.
+//! Tasks keeps each provider's lists separate and discards them on workspace changes.
+
+mod gitlab;
 
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -97,7 +99,52 @@ pub(crate) enum View {
     PRs,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Source {
+    GitLab,
+    #[default]
+    #[serde(other)]
+    GitHub,
+}
+
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::GitLab => "GitLab",
+        }
+    }
+
+    fn picker(&mut self, ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+        let color = theme::palette(ui.ctx()).foreground;
+        match self {
+            Self::GitHub => icons::paint_brand(ui.painter(), rect, "github", color),
+            Self::GitLab => icons::paint(ui.painter(), rect, Icon::Gitlab, color),
+        }
+        egui::ComboBox::from_id_salt("task_source")
+            .selected_text(self.name())
+            .width(86.0)
+            .show_ui(ui, |ui| {
+                for source in [Self::GitHub, Self::GitLab] {
+                    ui.selectable_value(self, source, source.name());
+                }
+            })
+            .response
+            .on_hover_text("Task source")
+            .widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::ComboBox,
+                    true,
+                    format!("Task source: {}", self.name()),
+                )
+            });
+    }
+}
+
 pub(super) struct Tasks {
+    pub source: Source,
+    gitlab: gitlab::Tasks,
     pub view: View,
     path: PathBuf,
     issues: Option<Issues>,
@@ -105,8 +152,10 @@ pub(super) struct Tasks {
 }
 
 impl Tasks {
-    pub fn new(view: View) -> Self {
+    pub fn new(view: View, source: Source) -> Self {
         Self {
+            source,
+            gitlab: Default::default(),
             view,
             path: PathBuf::new(),
             issues: None,
@@ -124,14 +173,17 @@ impl Tasks {
     ) -> (Option<Start>, Option<String>) {
         if self.path != path {
             self.path = path.to_owned();
+            self.gitlab = Default::default();
             self.issues = None;
             self.pulls = None;
         }
         let p = theme::palette(ui.ctx());
         controls::toolbar(ui, p.card, |ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-            icons::paint_brand(ui.painter(), rect, "github", p.foreground);
-            ui.label(egui::RichText::new("GitHub").size(12.0));
+            self.source.picker(ui);
+            if self.source == Source::GitLab {
+                self.gitlab.toolbar(ui, path);
+                return;
+            }
             let views = [(View::PRs, "PRs"), (View::Issues, "Issues")];
             if let Some(view) = controls::segmented(ui, self.view, &views) {
                 self.view = view;
@@ -161,6 +213,9 @@ impl Tasks {
                 }
             }
         });
+        if self.source == Source::GitLab {
+            return self.gitlab.show(ui, path, markdown);
+        }
         match self.view {
             View::PRs => (None, self.pulls.as_mut().unwrap().show(ui, false)),
             View::Issues => (self.issues.as_mut().unwrap().show(ui, path, markdown), None),
@@ -481,7 +536,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().to_owned();
         let mut markdown = egui_commonmark::CommonMarkCache::default();
-        let mut tasks = Tasks::new(View::Issues);
+        let mut tasks = Tasks::new(View::Issues, Source::GitHub);
         tasks.path = path.clone();
         tasks.issues = Some(Issues::default());
         let mut harness = egui_kittest::Harness::builder()
