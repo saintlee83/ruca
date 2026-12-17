@@ -699,8 +699,8 @@ struct Desktop {
     zoom_pending: bool,
     activity: right_sidebar::Activity,
     review: review::Review,
-    /// The issues pane, read for the workspace it was last shown in.
-    issues: Option<issues::Issues>,
+    /// The two GitHub lists for the workspace last shown in Tasks.
+    tasks: issues::Tasks,
     /// The editor's find bar while it is open.
     find: Option<find::Find>,
     quick_open: Option<search::QuickOpen>,
@@ -974,6 +974,7 @@ impl Desktop {
                 right_sidebar::Activity::Explorer
             },
             settings: saved.settings.clone(),
+            tasks: issues::Tasks::new(saved.task_view),
             // Orca's onboarding opens by itself once, on the first launch.
             onboarding: (!cfg!(test) && !saved.settings.onboarded)
                 .then(onboarding::Onboarding::new),
@@ -987,7 +988,6 @@ impl Desktop {
                 review.notes = notes;
                 review
             },
-            issues: None,
             find: None,
             quick_open: None,
             search: search::Search::default(),
@@ -1615,6 +1615,7 @@ impl Desktop {
             zoom: Some(zoom),
             window: ctx.input(|i| self.saved.window.seen(i.viewport(), zoom)),
             page: self.page,
+            task_view: self.tasks.view,
             collapsed: self
                 .collapsed
                 .iter()
@@ -4024,6 +4025,33 @@ mod tests {
             &mut harness,
             "This project needs a GitHub.com origin remote",
         );
+        assert_eq!(harness.state().tasks.view, issues::View::PRs);
+        assert!(
+            harness.get_by_label("PRs").rect().right()
+                < harness.get_by_label("Issues").rect().left()
+        );
+        harness.get_by_label("Retry").click();
+        wait_for(
+            &mut harness,
+            "This project needs a GitHub.com origin remote",
+        );
+
+        // A draft is local. Switching lists must neither submit it nor drop it.
+        harness.get_by_label("New pull request").click();
+        wait_for(&mut harness, "Create pull request");
+        harness.get_by_label("Issues").click();
+        harness.run_steps(2);
+        wait_for(&mut harness, "Retry");
+        assert!(harness.query_by_label("Create pull request").is_none());
+        assert_eq!(harness.state().tasks.view, issues::View::Issues);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().save_state(&ctx);
+        let reopened = Desktop::new(Store::new(root.path().join("state")))?;
+        assert_eq!(reopened.page, Page::Tasks);
+        assert_eq!(reopened.tasks.view, issues::View::Issues);
+        harness.get_by_label("PRs").click();
+        harness.run_steps(2);
+        harness.get_by_label("Create pull request");
         // With Orca's app rail the page hides the workspace list; Close goes back to it.
         assert!(
             harness

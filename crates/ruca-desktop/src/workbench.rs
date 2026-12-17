@@ -1296,12 +1296,7 @@ impl Desktop {
 
     /// Orca's Tasks page for the open workspace's repository.
     fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
-        // What was read for another workspace is not this one's.
-        if self.issues.as_ref().is_none_or(|pane| pane.path != path) {
-            self.issues = Some(crate::issues::Issues::open(&path, ui.ctx()));
-        }
-        let pane = self.issues.as_mut().unwrap();
-        let (start, page) = pane.show(ui, &mut self.markdown);
+        let (start, page) = self.tasks.show(ui, &path, &mut self.markdown);
         if let Some(url) = page
             && let Err(e) = self.browser.open(&url, ui.ctx())
         {
