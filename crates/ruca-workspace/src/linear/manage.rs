@@ -137,6 +137,24 @@ impl ViewModel {
 }
 
 impl Linear {
+    /// Verify the path-selected account on the same client that will read
+    /// teams or create an item. Keep credentials out of the returned identity.
+    pub fn for_creation(path: &std::path::Path) -> io::Result<(Self, Value)> {
+        let selection =
+            || crate::accounts::selected_with_name(crate::accounts::Service::Linear, path);
+        let owner = selection()?;
+        let client = Self::for_path(path)?;
+        let mut identity = client.test_connection()?;
+        if owner != selection()? || client.authorization != Self::for_path(path)?.authorization {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The selected Linear account changed during verification.",
+            ));
+        }
+        identity["accountName"] = owner.map(|(name, _)| name).into();
+        Ok((client, identity))
+    }
+
     pub fn test_connection(&self) -> io::Result<Value> {
         let v = self.query("Connection", json!({}), "viewer")?;
         if v["id"].as_str().is_none_or(|s| !uuid(s))

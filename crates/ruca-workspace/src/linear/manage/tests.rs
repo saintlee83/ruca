@@ -218,3 +218,56 @@ fn connection_returns_only_the_selected_viewer_and_workspace() {
     );
     assert_eq!(req[0].payload["operationName"], "Connection");
 }
+
+#[test]
+fn issue_and_project_creation_confirm_the_team_and_reconcile_one_uuid_without_resending() {
+    let viewer = json!({"id":A,"displayName":"Lee","organization":{"id":B,"name":"Orbit"}});
+    let issue = json!({"id":WRITE,"title":"Prepare demo","team":{"id":TEAM},"priority":2,
+        "assignee":{"id":A},"dueDate":"2027-01-03","identifier":"ENG-9"});
+    let (result, requests) = local(
+        vec![
+            json!({"data":{"viewer":viewer}}),
+            json!({"data":{"issueCreate":{"success":true,"issue":issue}}}),
+        ],
+        |client| {
+            let actor = client.test_connection()?;
+            let fields = IssueFields {
+                title: Some("Prepare demo".into()),
+                priority: Some(2),
+                assignee: Some(Some(actor["id"].as_str().unwrap().into())),
+                due_date: Some(Some("2027-01-03".into())),
+                ..Default::default()
+            };
+            client.create_issue(TEAM, &fields, Some(WRITE))
+        },
+    );
+    assert_eq!(result.unwrap()["identifier"], "ENG-9");
+    assert_eq!(requests[0].payload["operationName"], "Connection");
+    assert_eq!(
+        requests[1].payload["variables"]["input"],
+        json!({
+            "id":WRITE,"teamId":TEAM,"title":"Prepare demo","priority":2,"assigneeId":A,"dueDate":"2027-01-03"
+        })
+    );
+
+    let project = json!({"id":WRITE,"name":"Release","description":"December",
+        "teams":{"nodes":[{"id":TEAM}],"pageInfo":{"hasNextPage":false}}});
+    let (result, requests) = local(
+        vec![
+            json!({"errors":[{"message":"Inconclusive response"}]}),
+            json!({"data":{"project":project}}),
+        ],
+        |client| {
+            client.create_project("Release", &[TEAM.to_owned()], Some("December"), Some(WRITE))
+        },
+    );
+    assert_eq!(result.unwrap()["id"], WRITE);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].payload["operationName"], "CreateProject");
+    assert_eq!(
+        requests[0].payload["variables"]["input"],
+        json!({"id":WRITE,"teamIds":[TEAM],"name":"Release","description":"December"})
+    );
+    assert_eq!(requests[1].payload["operationName"], "ProjectById");
+    assert_eq!(requests[1].payload["variables"]["id"], WRITE);
+}
