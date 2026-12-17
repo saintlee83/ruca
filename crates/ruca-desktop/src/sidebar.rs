@@ -3370,6 +3370,10 @@ impl Desktop {
 
     /// Asks for a new worktree of `project`, which has to be a Git repository.
     pub(crate) fn open_worktree_form_in(&mut self, project: Option<Project>) {
+        self.open_worktree_form_with_shell(project, cfg!(unix));
+    }
+
+    pub(crate) fn open_worktree_form_with_shell(&mut self, project: Option<Project>, has_sh: bool) {
         self.create_status = None;
         // One worktree is created at a time.
         let Some(target) = project.filter(|p| p.kind == ProjectKind::Git) else {
@@ -3387,7 +3391,7 @@ impl Desktop {
             .first()
             .filter(|agent| Some(agent.id) == default);
         // A setup script is a shell script, read here so that what runs is what was shown.
-        let project = cfg!(unix).then_some(&target);
+        let project = has_sh.then_some(&target);
         let hooks = project.and_then(|project| self.store.repo_hooks(project, None).ok());
         let setup = hooks.and_then(|hooks| hooks.setup).map(|script| {
             let key = project.and_then(|project| project.path.to_str());

@@ -826,10 +826,10 @@ mod tests {
         e.preview("one".into())?;
         e.documents[e.active].text.push('!');
         e.toggle("sub".into())?;
-        let tree: Vec<(String, usize)> = e
+        let tree: Vec<(PathBuf, usize)> = e
             .rows()
             .iter()
-            .map(|row| (row.path.display().to_string(), row.depth))
+            .map(|row| (row.path.clone(), row.depth))
             .collect();
         // Folders come first, and an open folder's entries sit one level under it.
         assert_eq!(

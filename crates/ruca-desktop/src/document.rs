@@ -8,6 +8,37 @@ use std::path::{Path, PathBuf};
 // Laying out a megabyte again after an edit takes about 50 ms in a debug build.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
+#[cfg(unix)]
+type FileIdentity = Handle;
+
+// Windows cannot move a folder containing an open file, even when the file itself
+// permits renames. Snapshot the file ID from the opened file between edits. Saving
+// still pins the current file, checks its contents and rechecks the final path.
+#[cfg(windows)]
+#[derive(PartialEq)]
+struct FileIdentity {
+    volume: u64,
+    index: u64,
+    created: cap_std::time::SystemTime,
+}
+
+#[cfg(windows)]
+impl FileIdentity {
+    fn from_file(file: std::fs::File) -> io::Result<Self> {
+        Self::read(&file)
+    }
+
+    fn read(file: &std::fs::File) -> io::Result<Self> {
+        use cap_fs_ext::MetadataExt;
+        let metadata = cap_std::fs::Metadata::from_file(file)?;
+        Ok(Self {
+            volume: metadata.dev(),
+            index: metadata.ino(),
+            created: metadata.created()?,
+        })
+    }
+}
+
 pub struct Document {
     pub path: PathBuf,
     pub text: String,
@@ -16,7 +47,7 @@ pub struct Document {
     /// what the edits started from is compared in those.
     crlf: bool,
     disk_crlf: bool,
-    identity: Handle,
+    identity: FileIdentity,
     /// The file on disk is no longer the one the edits started from: Orca's banner asks.
     pub stale: bool,
     /// Orca's Open anyway: text read past what it could decode, so never written back.
@@ -76,7 +107,7 @@ impl Document {
         let raw = read_text(&file)?;
         let crlf = raw.contains("\r\n") && !raw.replace("\r\n", "").contains('\n');
         let text = if crlf { raw.replace("\r\n", "\n") } else { raw };
-        let identity = Handle::from_file(file.into_std())?;
+        let identity = FileIdentity::from_file(file.into_std())?;
         Ok(Self {
             path,
             saved: text.clone(),
@@ -101,7 +132,7 @@ impl Document {
             text,
             crlf: false,
             disk_crlf: false,
-            identity: Handle::from_file(file.into_std())?,
+            identity: FileIdentity::from_file(file.into_std())?,
             stale: false,
             read_only: true,
         })
@@ -116,7 +147,7 @@ impl Document {
         let Ok(disk) = read_text(&file) else {
             return true;
         };
-        Handle::from_file(file.into_std()).map_or(true, |handle| {
+        FileIdentity::from_file(file.into_std()).map_or(true, |handle| {
             handle != self.identity || disk != encode(&self.saved, self.disk_crlf)
         })
     }
@@ -133,7 +164,7 @@ impl Document {
         } else {
             raw
         };
-        self.identity = Handle::from_file(file.into_std())?;
+        self.identity = FileIdentity::from_file(file.into_std())?;
         self.saved = text;
         self.stale = false;
         Ok(())
@@ -200,7 +231,11 @@ impl Document {
                 "The file changed on disk. Your edits are still open; reload the file to use the disk version.",
             )
         };
-        if current != self.identity {
+        #[cfg(windows)]
+        let same = FileIdentity::read(current.as_file())? == self.identity;
+        #[cfg(unix)]
+        let same = current == self.identity;
+        if !same {
             return Err(conflict());
         }
         // A lock can outlive its holder for a moment: a process spawned elsewhere in the app
@@ -220,7 +255,7 @@ impl Document {
         crate::file_metadata::preserve(current.as_file(), replacement.as_file())?;
         replacement.write_all(bytes.as_bytes())?;
         replacement.as_file().sync_all()?;
-        let identity = Handle::from_file(replacement.as_file().try_clone()?.into_std())?;
+        let identity = FileIdentity::from_file(replacement.as_file().try_clone()?.into_std())?;
         if read_text(current.as_file())? != encode(&self.saved, self.disk_crlf) {
             return Err(conflict());
         }
@@ -266,6 +301,23 @@ mod tests {
         assert!(doc.dirty() && !doc.stale);
         doc.save(&root)?;
         assert_eq!(fs::read_to_string(tmp.path().join("file"))?, "mine\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_replacement_with_the_same_contents_is_still_a_different_file() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        let path = tmp.path().join("file");
+        fs::write(&path, "same")?;
+        let mut doc = Document::open(&root, "file".into())?;
+        doc.text.push('!');
+        fs::rename(&path, tmp.path().join("old"))?;
+        fs::write(&path, "same")?;
+        assert!(doc.changed_on_disk(&root));
+        assert!(doc.save(&root).is_err());
+        assert_eq!(fs::read_to_string(&path)?, "same");
+        assert!(doc.dirty());
         Ok(())
     }
 

@@ -499,7 +499,7 @@ fn workspace_destination(
     }
     // Orca's relative workspace directory is a folder inside each project.
     let mut place = project.path.join(root);
-    if settings.folder_per_project && Path::new(root).is_absolute() {
+    if settings.folder_per_project && Path::new(root).has_root() {
         place.push(&project.name);
     }
     let name: String = branch
@@ -526,9 +526,23 @@ fn after_setup(script: &str, argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsS
     command
 }
 
+/// Address and search syntax use slashes even when the filesystem uses backslashes.
+fn slash_path(path: &Path) -> std::borrow::Cow<'_, str> {
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    if path.contains('\\') {
+        return std::borrow::Cow::Owned(path.replace('\\', "/"));
+    }
+    path
+}
+
 /// The directory a clone of `url` is named after: its last segment without `.git`.
 fn clone_name(url: &str) -> Option<&str> {
-    let name = url.trim().trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let name = url
+        .trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\', ':'])
+        .next()?;
     let name = name.strip_suffix(".git").unwrap_or(name);
     (!name.is_empty() && name != "." && name != "..").then_some(name)
 }
@@ -3743,6 +3757,7 @@ mod tests {
         let file = repo.join("file");
         std::fs::write(&file, "base\n")?;
         git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["config", "--local", "core.autocrlf", "false"])?;
         // The window's own merge and rebase commit as the repository's user.
         git(&repo, &["config", "user.name", "t"])?;
         git(&repo, &["config", "user.email", "t@example.invalid"])?;
@@ -5604,7 +5619,7 @@ mod tests {
         assert!(text(&after_setup(script, vec![]))[2].ends_with("exec \"${SHELL:-/bin/sh}\""));
 
         let root = tempfile::tempdir()?;
-        let repo = root.path().join("repo");
+        let repo = ruca_workspace::canonical_path(root.path())?.join("repo");
         std::fs::create_dir(&repo)?;
         std::fs::write(
             repo.join("orca.yaml"),
@@ -5625,10 +5640,21 @@ mod tests {
         harness.run_steps(2);
         let key = harness.state().project.as_ref().unwrap().path.clone();
         let key = key.to_str().unwrap().to_owned();
+        // Only hosts with the command's POSIX shell offer setup by default. Exercise
+        // both the native policy and the full opt-in flow without starting that shell.
+        harness.state_mut().open_worktree_form();
+        assert_eq!(
+            matches!(
+                harness.state().form,
+                Some(Form::Worktree { setup: Some(_), .. })
+            ),
+            cfg!(unix)
+        );
+        let open = |app: &mut Desktop| app.open_worktree_form_with_shell(app.project.clone(), true);
         // One frame after the click: the creation is taken before its worktree can open a
         // terminal, which a test must never start.
         let create = |harness: &mut egui_kittest::Harness<'_, Desktop>, branch: &str, run: bool| {
-            harness.state_mut().open_worktree_form();
+            open(harness.state_mut());
             if let Some(Form::Worktree { branch: name, .. }) = &mut harness.state_mut().form {
                 *name = branch.to_owned();
             }
@@ -5658,7 +5684,7 @@ mod tests {
         // The choice is remembered for the project's next worktree.
         let kept = &harness.state().settings.setup_scripts;
         assert!(kept[&key].starts_with("echo ready > marker"));
-        harness.state_mut().open_worktree_form();
+        open(harness.state_mut());
         let form = harness.state().form.as_ref();
         assert!(matches!(
             form,
@@ -5672,7 +5698,7 @@ mod tests {
             repo.join("orca.yaml"),
             "scripts:\n  setup: |\n    echo other > marker\n",
         )?;
-        harness.state_mut().open_worktree_form();
+        open(harness.state_mut());
         let form = harness.state().form.as_ref();
         assert!(matches!(
             form,
@@ -6254,7 +6280,7 @@ mod tests {
         let chat = harness.get_by_label("Send").rect();
         assert!(editor.right() < chat.left(), "{editor:?} {chat:?}");
         assert!(matches!(harness.state().front_tab(), Some(Tab::File(_))));
-        let workspace = root.path().join("project").canonicalize()?;
+        let workspace = ruca_workspace::canonical_path(&root.path().join("project"))?;
         let saved = harness.state().snapshot(&harness.ctx);
         let strip = &saved.workspaces[workspace.to_str().unwrap()];
         assert!(matches!(
@@ -6365,6 +6391,7 @@ mod tests {
         std::fs::create_dir(&repo)?;
         std::fs::write(repo.join("file"), "base\n")?;
         git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["config", "--local", "core.autocrlf", "false"])?;
         git(&repo, &["add", "."])?;
         git(&repo, &["commit", "-q", "-m", "base"])?;
         git(&repo, &["checkout", "-q", "-b", "feature"])?;
@@ -6640,6 +6667,7 @@ mod tests {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         };
         git(&["init", "-q", "-b", "main"])?;
+        git(&["config", "--local", "core.autocrlf", "false"])?;
         // The commit made from the panel needs an identity of its own.
         git(&["config", "user.name", "t"])?;
         git(&["config", "user.email", "t@example.invalid"])?;
@@ -7584,18 +7612,21 @@ mod tests {
         assert_eq!(clone_name("https://host/owner/name.git"), Some("name"));
         assert_eq!(clone_name("git@host:owner/name"), Some("name"));
         assert_eq!(clone_name("git@host:name.git/"), Some("name"));
+        assert_eq!(clone_name(r"C:\dev\app.git\"), Some("app"));
+        assert_eq!(clone_name(r"\\server\share\app"), Some("app"));
         assert_eq!(clone_name(" "), None);
         assert_eq!(clone_name("https://host/.."), None);
 
         let root = tempfile::tempdir()?;
-        let source = root.path().join("source");
+        let base = ruca_workspace::canonical_path(root.path())?;
+        let source = base.join("source");
         std::fs::create_dir(&source)?;
         std::fs::write(source.join("readme"), "hi")?;
         git(&source, &["init", "-q", "-b", "main"])?;
         git(&source, &["add", "."])?;
         git(&source, &["commit", "-qm", "first"])?;
-        let mut harness = window(root.path())?;
-        let parent = root.path().join("clones");
+        let mut harness = window(&base)?;
+        let parent = base.join("clones");
         std::fs::create_dir(&parent)?;
         let finished = |harness: &mut egui_kittest::Harness<'_, Desktop>, count: usize| {
             for _ in 0..400 {
@@ -7618,7 +7649,7 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("Clone").click();
         finished(&mut harness, 2);
-        let clone = parent.canonicalize()?.join("source");
+        let clone = parent.join("source");
         assert_eq!(std::fs::read_to_string(clone.join("readme"))?, "hi");
         let app = harness.state();
         assert_eq!(app.project.as_ref().map(|p| p.path.clone()), Some(clone));
@@ -7754,7 +7785,7 @@ mod tests {
         harness.state_mut().next = Some(Navigation::File("dot.PNG".into()));
         harness.run_steps(3);
         let saved = harness.state().snapshot(&harness.ctx);
-        let strip = &saved.workspaces[folder.canonicalize()?.to_str().unwrap()];
+        let strip = &saved.workspaces[ruca_workspace::canonical_path(&folder)?.to_str().unwrap()];
         let pictures = |tab: &&state::SavedTab| matches!(tab, state::SavedTab::Image(_));
         assert_eq!(strip.tabs.iter().filter(pictures).count(), 1);
 

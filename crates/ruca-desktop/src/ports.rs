@@ -20,6 +20,8 @@ const EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Ports {
+    /// Windows permits a scan only under one local worktree.
+    root: PathBuf,
     /// When the list was last read.
     read: Option<Instant>,
     job: Option<Job<Scan>>,
@@ -33,6 +35,21 @@ pub struct Ports {
 }
 
 impl Ports {
+    fn select_root(&mut self, workspace: &Path) {
+        let root = if cfg!(windows) {
+            workspace
+        } else {
+            Path::new("/")
+        };
+        if self.root != root {
+            // Discard old jobs and dialogs as well as rows on a change of scan scope.
+            *self = Self {
+                root: root.to_owned(),
+                ..Self::default()
+            };
+        }
+    }
+
     /// What was last read listening from inside `workspace`.
     pub(crate) fn live(&self, workspace: &Path) -> Vec<&Listener> {
         self.listed
@@ -42,7 +59,32 @@ impl Ports {
     }
 }
 
-/// The names of processes by id, as `ps` gives them; none for one it does not know.
+/// Query only the listener PIDs returned by the workspace scan.
+#[cfg(windows)]
+fn process_names(pids: &[u32]) -> BTreeMap<u32, String> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+    if pids.is_empty() {
+        return BTreeMap::new();
+    }
+    let Ok(mut system) = System::new() else {
+        return BTreeMap::new();
+    };
+    let ids: Vec<_> = pids.iter().copied().map(Pid::from_u32).collect();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&ids),
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    ids.into_iter()
+        .filter_map(|id| {
+            let name = system.process(id)?.name();
+            (!name.is_empty()).then(|| (id.as_u32(), name.to_string_lossy().into_owned()))
+        })
+        .collect()
+}
+
+#[cfg(unix)]
 fn process_names(pids: &[u32]) -> BTreeMap<u32, String> {
     if pids.is_empty() {
         return BTreeMap::new();
@@ -111,6 +153,7 @@ impl Desktop {
             .filter(|w| *w != workspace)
             .collect();
         let ports = &mut self.ports;
+        ports.select_root(&workspace);
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
             controls::category(ui, "Ports");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -135,12 +178,10 @@ impl Desktop {
         if ports.job.is_none() && (refresh || due) {
             ports.read = Some(Instant::now());
             let store = self.store.clone();
+            let root = ports.root.clone();
             ports.job = Some(Job::start(ui.ctx(), move || {
-                // Every listener of the user's, sorted into sections when drawn.
                 let deadline = Some(Instant::now() + Duration::from_secs(3));
-                let listeners: Vec<Listener> = list(&store, Path::new("/"), deadline)?
-                    .into_iter()
-                    .collect();
+                let listeners: Vec<Listener> = list(&store, &root, deadline)?.into_iter().collect();
                 let mut pids: Vec<u32> = listeners.iter().map(|l| l.pid).collect();
                 pids.dedup();
                 Ok((listeners, process_names(&pids)))
@@ -359,6 +400,24 @@ mod tests {
         assert_eq!(open.iter().map(|l| l.port).collect::<Vec<_>>(), [3000]);
         assert_eq!(others.iter().map(|l| l.port).collect::<Vec<_>>(), [4000]);
         assert_eq!(external.iter().map(|l| l.port).collect::<Vec<_>>(), [5000]);
-        assert_eq!(process_names(&[std::process::id()]).len(), 1);
+        assert!(process_names(&[]).is_empty());
+        let pid = std::process::id();
+        let names = process_names(&[pid]);
+        assert_eq!(names.len(), 1);
+        assert!(!names[&pid].is_empty());
+
+        let mut ports = Ports::default();
+        ports.select_root(Path::new("/w/app"));
+        ports.listed = listed.to_vec();
+        ports.select_root(Path::new("/w/app"));
+        assert_eq!(ports.listed.len(), 3);
+        ports.select_root(Path::new("/w/other"));
+        if cfg!(windows) {
+            assert_eq!(ports.root, Path::new("/w/other"));
+            assert!(ports.listed.is_empty());
+        } else {
+            assert_eq!(ports.root, Path::new("/"));
+            assert_eq!(ports.listed.len(), 3);
+        }
     }
 }

@@ -45,6 +45,9 @@ unicode-normalization = "0.1"
 unicode-segmentation = "1"
 base64 = "0.22"
 
+[target.'cfg(windows)'.dependencies]
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
