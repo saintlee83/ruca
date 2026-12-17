@@ -207,6 +207,15 @@ impl Desktop {
                     Some(keys) => format!("{}  {keys}", item.label),
                     None => item.label.to_owned(),
                 };
+                #[cfg(target_os = "macos")]
+                let tip = if item.id == "terminal"
+                    && let Some(app) =
+                        super::terminal_app::name(&self.settings.terminal_application)
+                {
+                    format!("{tip} · {app}")
+                } else {
+                    tip
+                };
                 let button = controls::icon_button_tip(ui, item.icon, item.label, &tip);
                 let active = state.row == 1 && state.column == column;
                 if button.clicked() || (active && (enter || space)) {
@@ -365,7 +374,7 @@ impl Desktop {
     ) {
         let reveal = match action {
             Action::Item("terminal") => {
-                self.start_session_in_group(ctx, workspace.to_owned(), vec![], second);
+                self.new_terminal_in_group(ctx, workspace.to_owned(), second);
                 return;
             }
             Action::Item("browser") => Tab::new_browser(),

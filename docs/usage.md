@@ -98,9 +98,15 @@ In **Settings**, choose **Install theme pack…** to select a theme pack directo
 
 ## Terminal, chat, and bots
 
+### Terminal application on macOS
+
+In **Settings → Terminal → Terminal application**, choose **Ruca (built-in)** or an installed app. The picker recognizes Terminal.app, iTerm2, Ghostty, WezTerm, Warp, kitty, and Alacritty. Ruca uses its built-in terminal by default. If an app becomes unavailable, choose another app here.
+
+Command+T, **New Terminal** in the **+** menu, and blank shells from the workspace landing page, agent picker and session history open the selected app at the workspace folder. **Open in Terminal** in Explorer uses the folder you clicked. External apps manage their own windows, shell settings, and history. Startup shells, split panes, agents and restored sessions stay inside Ruca. **Terminal shell** and **Shell arguments** configure Ruca's own shells.
+
 ### Panes and tabs
 
-Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. Press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
+Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. With the built-in terminal, press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
 
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
 

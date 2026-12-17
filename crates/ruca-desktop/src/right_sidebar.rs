@@ -1178,6 +1178,10 @@ impl Desktop {
             RowAsk::DeleteMany(paths) => self.prompt = Some(Prompt::TrashMany(paths)),
             RowAsk::AddProject(path) => self.next = Some(Navigation::AddProject(path)),
             RowAsk::Terminal(folder) => {
+                #[cfg(target_os = "macos")]
+                if self.open_external_terminal(ctx, &folder) {
+                    return;
+                }
                 // A shell that starts in the folder: a session starts in its workspace.
                 let argv = [
                     "/bin/sh",

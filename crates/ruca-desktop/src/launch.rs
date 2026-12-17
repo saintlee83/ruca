@@ -283,7 +283,7 @@ impl Desktop {
             .second
             .unwrap_or_else(|| self.active_group(&workspace));
         match go {
-            Go::Blank => self.start_terminal_in_group(ctx, workspace, vec![], None, second),
+            Go::Blank => self.new_terminal_in_group(ctx, workspace, second),
             Go::Agent(id) if launch.chat => {
                 let Some(provider) = chat::provider_of(id) else {
                     self.error = Some(format!("No chat for {id}"));

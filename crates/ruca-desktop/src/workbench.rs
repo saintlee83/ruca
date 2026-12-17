@@ -8,6 +8,8 @@ mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
 mod tab_switcher;
+#[cfg(target_os = "macos")]
+pub(crate) mod terminal_app;
 mod terminal_launch;
 mod terminal_reopen;
 pub(crate) use tab_closing::ClosingTabs;
@@ -3660,7 +3662,8 @@ impl Desktop {
         match (command, pane) {
             // Orca's New Terminal starts a shell at once.
             (Command::NewTerminal, _) => {
-                self.start_session(ctx, workspace, vec![], None);
+                let second = tabs.in_group(front);
+                self.new_terminal_in_group(ctx, workspace, second);
             }
             (Command::NewBrowser, _) => tabs.reveal(Tab::new_browser()),
             (Command::NewBrowserSplitRight, _) => tabs.new_browser_split_right(),
@@ -3885,7 +3888,7 @@ impl Desktop {
                 .entry(path)
                 .or_default()
                 .reveal(Tab::new_chat()),
-            Some(Landing::Terminal) => self.start_session(ui.ctx(), path, vec![], None),
+            Some(Landing::Terminal) => self.new_terminal_in_group(ui.ctx(), path, false),
             Some(Landing::Browser) => self
                 .benches
                 .entry(path)
@@ -3934,7 +3937,11 @@ impl Desktop {
             }
         });
         if let Some(argv) = launch {
-            self.start_session_in_group(ui.ctx(), path, argv, second);
+            if argv.is_empty() {
+                self.new_terminal_in_group(ui.ctx(), path, second);
+            } else {
+                self.start_session_in_group(ui.ctx(), path, argv, second);
+            }
             self.history_open = None;
         }
     }
