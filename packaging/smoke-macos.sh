@@ -25,6 +25,9 @@ assert ET.parse(sys.argv[1]).getroot().get("identifier") == "app.ruca.desktop.pk
 PYMETA
 for directory in "$tmp/mount" "$tmp/zip" "$tmp/pkg/Payload/Applications"; do
     codesign --verify --deep --strict "$directory/$app"
+    for file in Geist-OFL.txt JetBrainsMono-OFL.txt SymbolsNerdFontMono-OFL.txt FONT-NOTICES.txt; do
+        cmp "$tmp/mount/$app/Contents/Resources/$file" "$directory/$app/Contents/Resources/$file"
+    done
     plist="$directory/$app/Contents/Info.plist"
     [ "$(plutil -extract CFBundleName raw -o - "$plist")" = ruca ]
     [ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = app.ruca.desktop ]

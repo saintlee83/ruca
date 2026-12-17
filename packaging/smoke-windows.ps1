@@ -7,6 +7,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $exe = (Get-Item -LiteralPath $DesktopPath).FullName
+foreach ($file in 'Geist-OFL.txt', 'JetBrainsMono-OFL.txt', 'SymbolsNerdFontMono-OFL.txt', 'FONT-NOTICES.txt') {
+    $notice = Get-Item -LiteralPath (Join-Path (Split-Path -Parent $exe) $file)
+    if ($notice.Length -eq 0) { throw "Empty font notice $file" }
+}
 $id = [Guid]::NewGuid().ToString('N')
 $profile = Join-Path ([IO.Path]::GetTempPath()) "ruca-webview-$id"
 $server = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
