@@ -1,120 +1,608 @@
-//! The right sidebar's checks panel: the checks of the pull request that offers the branch
-//! checked out in the open workspace.
+//! Checks for the GitHub pull request offering the active workspace's branch.
+
+mod details;
+#[cfg(test)]
+mod tests;
 
 use crate::Desktop;
-use crate::controls::{self, RowFill};
-use crate::icons::Icon;
+use crate::controls;
+use crate::icons::{self, Icon};
 use crate::job::Job;
-use crate::theme;
-use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Ui};
-use ruca_workspace::github::checks;
+use crate::right_sidebar::Activity;
+use crate::theme::{self, Palette};
+use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Ui};
+use ruca_workspace::github::{PullAction, checks, lookup, pull_action};
+use serde_json::Value;
+use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// How often the checks are read again while the panel is open: they change as they run.
-const EVERY: Duration = Duration::from_secs(30);
+const ACTIVE: Duration = Duration::from_secs(30);
+// An idle badge is refreshed far less often than the open panel. Even a
+// small report may require six GitHub reads.
+const BACKGROUND: Duration = Duration::from_secs(600);
+const PAGE: usize = 100;
+
+#[derive(Clone, PartialEq, Eq)]
+struct Branch {
+    root: PathBuf,
+    name: String,
+    head: Option<String>,
+    /// A different open review on the card invalidates cached data immediately.
+    card_pull: Option<u64>,
+}
+
+struct Pull {
+    number: u64,
+    title: String,
+    state: &'static str,
+    base: String,
+    sha: String,
+    url: Option<String>,
+}
+
+struct Report {
+    summary: checks::Summary,
+    rows: Vec<Row>,
+}
+
+struct Row {
+    kind: &'static str,
+    id: u64,
+    workflow: Option<u64>,
+    name: String,
+    status: &'static str,
+    url: Option<String>,
+    started: Option<String>,
+    completed: Option<String>,
+    details: Option<details::Details>,
+}
+
+enum View {
+    NoPull,
+    Failed(io::Error),
+    Pull(Box<Pull>, io::Result<Report>),
+}
 
 #[derive(Default)]
 pub struct Checks {
-    /// The workspace and the pull request the report was read for, and when.
-    read: Option<(PathBuf, u64, Instant)>,
-    job: Option<Job<checks::Report>>,
-    report: Option<checks::Report>,
-    error: Option<String>,
+    branch: Option<Branch>,
+    job: Option<Job<View>>,
+    observed: Option<(Instant, View)>,
+}
+
+/// Only HTTP(S) links without credentials can be opened. Navigation goes
+/// through Ruca's browser, never through an authenticated API request.
+fn web_link(raw: &str) -> Option<String> {
+    if raw.len() > 8192 || raw.contains(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.to_string())
+}
+
+fn link(value: &Value) -> Option<String> {
+    value.as_str().and_then(web_link)
+}
+
+/// Prefer an open review. A closed or merged one only belongs to this
+/// checkout if its commit still matches, since branch names can be reused.
+fn pull_for(branch: &Branch, response: &Value) -> io::Result<Option<Pull>> {
+    let missing = || io::Error::other("GitHub returned incomplete pull request information.");
+    let rows = response["items"].as_array().ok_or_else(missing)?;
+    if rows.iter().any(|row| {
+        row["head"]["ref"] != branch.name
+            || !matches!(row["state"].as_str(), Some("open" | "closed"))
+    }) {
+        return Err(missing());
+    }
+    let open = rows.iter().find(|row| row["state"] == "open");
+    if open.is_none() && response["nextPage"].is_number() {
+        return Err(io::Error::other(
+            "Too many pull requests for this branch to confirm a match.",
+        ));
+    }
+    let closed = || {
+        rows.iter().find(|row| {
+            branch
+                .head
+                .as_deref()
+                .is_some_and(|sha| row["head"]["sha"] == sha)
+        })
+    };
+    let Some(pr) = open.or_else(closed) else {
+        return Ok(None);
+    };
+    let state = if pr["merged_at"].is_string() {
+        "Merged"
+    } else if pr["state"] == "closed" {
+        "Closed"
+    } else if pr["draft"] == true {
+        "Draft"
+    } else {
+        "Open"
+    };
+    let sha = pr["head"]["sha"]
+        .as_str()
+        .filter(|sha| checks::valid_check_head(sha))
+        .ok_or_else(missing)?;
+    Ok(Some(Pull {
+        number: pr["number"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(missing)?,
+        title: pr["title"].as_str().ok_or_else(missing)?.to_owned(),
+        state,
+        base: pr["base"]["ref"].as_str().ok_or_else(missing)?.to_owned(),
+        sha: sha.to_owned(),
+        url: link(&pr["html_url"]),
+    }))
+}
+
+impl From<checks::Report> for Report {
+    fn from(report: checks::Report) -> Self {
+        let mut rows: Vec<_> = report
+            .checks
+            .into_iter()
+            .map(|check| Row {
+                kind: check.kind,
+                id: check.id,
+                workflow: check.workflow_run_id,
+                name: check.name,
+                status: match check.conclusion {
+                    Some("pending") | None if check.status != "completed" => check.status,
+                    Some(state) => state,
+                    None => "neutral",
+                },
+                url: check.url.as_deref().and_then(web_link),
+                started: check.started_at,
+                completed: check.completed_at,
+                details: None,
+            })
+            .collect();
+        rows.sort_by_key(|row| match row.status {
+            "failure" | "timed_out" => 0,
+            "action_required" => 1,
+            "queued" | "in_progress" | "pending" => 2,
+            "cancelled" => 3,
+            _ => 4,
+        });
+        Self {
+            summary: report.summary,
+            rows,
+        }
+    }
+}
+
+/// A fork PR's head owner can differ from the origin owner. The workspace
+/// card knows its number, so verify that exact PR before trying the branch
+/// query. A stale card must not substitute another branch's checks.
+fn resolve_pull(
+    branch: &Branch,
+    by_number: impl FnOnce(u64) -> io::Result<Value>,
+    by_branch: impl FnOnce() -> io::Result<Value>,
+) -> io::Result<Option<Pull>> {
+    let mut closed = None;
+    if let Some(number) = branch.card_pull {
+        let pr = by_number(number)?;
+        if pr["number"] != number {
+            return Err(io::Error::other(
+                "GitHub returned a different pull request.",
+            ));
+        }
+        if pr["head"]["ref"] == branch.name && pr["base"]["ref"] != branch.name {
+            let open = pr["state"] == "open";
+            let mut page = Value::default();
+            page["items"] = Value::Array(vec![pr]);
+            let card = pull_for(branch, &page)?;
+            if open {
+                return Ok(card);
+            }
+            closed = card;
+        }
+    }
+    // A missing card can also mean the sidebar lookup failed or is in flight.
+    Ok(pull_for(branch, &by_branch()?)?.or(closed))
+}
+
+fn read(branch: &Branch) -> io::Result<View> {
+    let pull = resolve_pull(
+        branch,
+        |number| pull_action(&branch.root, PullAction::Show(number)),
+        || {
+            lookup::run(
+                &branch.root,
+                lookup::Lookup::Branch {
+                    branch: &branch.name,
+                    owner: None,
+                    page: 1,
+                    limit: 100,
+                },
+            )
+        },
+    )?;
+    let Some(pull) = pull else {
+        return Ok(View::NoPull);
+    };
+    let report = checks::read(&branch.root, pull.number, Some(&pull.sha)).map(Report::from);
+    Ok(View::Pull(Box::new(pull), report))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Status {
+    Failing,
+    Action,
+    Pending,
+    Cancelled,
+    Passing,
+}
+
+impl Status {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Failing => "Checks — failing",
+            Self::Action => "Checks — action required",
+            Self::Pending => "Checks — pending",
+            Self::Cancelled => "Checks — cancelled",
+            Self::Passing => "Checks — passing",
+        }
+    }
+
+    fn color(self, p: &Palette) -> Color32 {
+        match self {
+            Self::Failing => p.destructive,
+            Self::Action | Self::Pending => p.status_warning,
+            Self::Cancelled => p.muted_foreground,
+            Self::Passing => p.status_success,
+        }
+    }
+
+    pub(super) fn paint(self, ui: &Ui, rect: egui::Rect, active: bool) {
+        let p = theme::palette(ui.ctx());
+        let center = rect.right_top() + egui::vec2(-8.5, 11.5);
+        ui.painter().circle(
+            center,
+            3.5,
+            self.color(&p),
+            (1.0, if active { p.tab_active } else { p.frame() }),
+        );
+    }
+}
+
+fn status(summary: &checks::Summary) -> Option<Status> {
+    if summary.failed > summary.cancelled {
+        Some(Status::Failing)
+    } else if summary.action_required > 0 {
+        Some(Status::Action)
+    } else if summary.pending > 0 {
+        Some(Status::Pending)
+    } else if summary.cancelled > 0 {
+        Some(Status::Cancelled)
+    } else if summary.passed > 0 {
+        Some(Status::Passing)
+    } else {
+        None
+    }
+}
+
+/// A cancellation is included in failed, and a check awaiting approval in pending.
+fn breakdown(summary: &checks::Summary) -> String {
+    [
+        (summary.passed, "passing"),
+        (summary.failed.saturating_sub(summary.cancelled), "failing"),
+        (summary.cancelled, "cancelled"),
+        (summary.action_required, "action required"),
+        (
+            summary.pending.saturating_sub(summary.action_required),
+            "pending",
+        ),
+        (summary.neutral, "unresolved"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, label)| format!("{count} {label}"))
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+fn headline(summary: &checks::Summary) -> String {
+    let counted = |n, one, many| format!("{n} {}", if n == 1 { one } else { many });
+    match status(summary) {
+        Some(Status::Failing) => counted(
+            summary.failed - summary.cancelled,
+            "check failing",
+            "checks failing",
+        ),
+        Some(Status::Action) => counted(
+            summary.action_required,
+            "check needs action",
+            "checks need action",
+        ),
+        Some(Status::Pending) => counted(summary.pending, "check pending", "checks pending"),
+        Some(Status::Cancelled) => "Cancelled".into(),
+        Some(Status::Passing) if summary.passed == summary.total => "All checks passing".into(),
+        _ if summary.total == 0 => "No checks configured".into(),
+        _ if summary.total == 1 => "1 unresolved check".into(),
+        _ => format!("{} of {} checks passing", summary.passed, summary.total),
+    }
+}
+
+impl Checks {
+    fn start(&mut self, ctx: &egui::Context) {
+        if self.job.is_none()
+            && let Some(branch) = self.branch.clone()
+        {
+            self.job = Some(Job::start(ctx, move || read(&branch)));
+        }
+    }
+
+    /// Switching branches drops the old worker's receiver before it can
+    /// publish. Only a known open PR can trigger a read from another tab.
+    fn update(&mut self, ctx: &egui::Context, branch: Option<Branch>, active: bool) {
+        if self.branch != branch {
+            *self = Self {
+                branch,
+                ..Self::default()
+            };
+        }
+        let Some(target) = &self.branch else {
+            return;
+        };
+        let known = target.card_pull.is_some();
+        if let Some(result) = self.job.as_ref().and_then(Job::poll) {
+            self.job = None;
+            self.accept(result.unwrap_or_else(View::Failed));
+        }
+        if active || known {
+            let every = if active { ACTIVE } else { BACKGROUND };
+            let wait = self
+                .observed
+                .as_ref()
+                .map_or(Duration::ZERO, |(at, _)| every.saturating_sub(at.elapsed()));
+            if wait.is_zero() {
+                self.start(ctx);
+            } else {
+                ctx.request_repaint_after(wait);
+            }
+        }
+    }
+
+    fn accept(&mut self, mut view: View) {
+        // Expanded rows survive a refresh only on the same review and head.
+        // Steps can change while an entire run still says "in progress".
+        if let Some((_, View::Pull(old, Ok(previous)))) = &mut self.observed
+            && let View::Pull(pull, Ok(current)) = &mut view
+            && (old.number, &old.sha) == (pull.number, &pull.sha)
+        {
+            for row in previous.rows.iter_mut().filter(|r| r.details.is_some()) {
+                if let Some(next) = current.rows.iter_mut().find(|next| {
+                    (next.kind, next.id, next.workflow) == (row.kind, row.id, row.workflow)
+                }) {
+                    let unfinished = matches!(
+                        next.status,
+                        "queued" | "pending" | "in_progress" | "waiting" | "requested"
+                    );
+                    next.details = if unfinished
+                        || row.status != next.status
+                        || row.completed != next.completed
+                    {
+                        Some(details::Details::Requested)
+                    } else {
+                        row.details.take()
+                    };
+                }
+            }
+        }
+        self.observed = Some((Instant::now(), view));
+    }
+
+    fn indicator(&self) -> Option<Status> {
+        match &self.observed {
+            Some((_, View::Pull(_, Ok(report)))) => status(&report.summary),
+            _ => None,
+        }
+    }
 }
 
 impl Desktop {
-    pub(crate) fn checks_panel(&mut self, ui: &mut Ui) {
-        let p = theme::palette(ui.ctx());
-        let Some(workspace) = self.workspace.clone() else {
-            return;
-        };
-        let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
-            controls::category(ui, "Checks");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                controls::small_icon_button(ui, Icon::Refresh, "Refresh checks").clicked()
-            })
-            .inner
-        });
-        // The pull request that offers the branch checked out here, as the cards know it.
-        let open = self.workspaces.iter().find(|w| w.path == workspace);
-        let branch = open.and_then(|w| w.branch.as_deref());
-        let project = self.project.as_ref();
-        let listing = project.and_then(|project| self.listings.get(&project.path));
-        let pull = listing.and_then(|listing| crate::sidebar::pull_for(&listing.pulls, branch));
-        let Some((number, title)) = pull.map(|pull| (pull.number, pull.title.clone())) else {
-            self.checks = Checks::default();
-            controls::empty_state(ui, "No open pull request offers this branch.");
-            return;
-        };
-        let checks = &mut self.checks;
-        if let Some(job) = &checks.job
-            && let Some(result) = job.poll()
+    pub(super) fn checks_status(&mut self, ctx: &egui::Context) -> Option<Status> {
+        let active = self.activity == Activity::Checks;
+        if !self.is_git()
+            || (!active
+                && self
+                    .settings
+                    .activity_hidden
+                    .iter()
+                    .any(|id| id == "checks"))
         {
-            checks.job = None;
-            match result {
-                Ok(report) => {
-                    checks.report = Some(report);
-                    checks.error = None;
-                }
-                Err(e) => checks.error = Some(e.to_string()),
-            }
+            self.checks = Checks::default();
+            return None;
         }
-        // Another workspace's checks, or another pull request's, are not these: what was
-        // read for them goes, and so does a reading still under way.
-        let current = checks
-            .read
-            .as_ref()
-            .is_some_and(|(root, read, _)| *root == workspace && *read == number);
-        if !current {
-            (checks.report, checks.error, checks.job) = (None, None, None);
-        }
-        let due = checks
-            .read
-            .as_ref()
-            .is_none_or(|(.., at)| at.elapsed() >= EVERY);
-        if checks.job.is_none() && (refresh || due || !current) {
-            checks.read = Some((workspace.clone(), number, Instant::now()));
-            checks.job = Some(Job::start(ui.ctx(), move || {
-                checks::read(&workspace, number, None)
-            }));
-        }
-        ui.ctx().request_repaint_after(EVERY);
-        Frame::new()
-            .inner_margin(Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.label(RichText::new(format!("#{number} {title}")).size(13.0));
-                match (&checks.report, &checks.error) {
-                    (_, Some(error)) => drop(ui.colored_label(p.destructive, error)),
-                    (Some(report), _) => {
-                        let failed = report.summary.failed > 0;
-                        let color = if failed {
-                            p.destructive
-                        } else {
-                            p.muted_foreground
-                        };
-                        let summary = crate::pulls::summarize(&report.summary);
-                        ui.label(RichText::new(summary).size(12.5).color(color));
-                    }
-                    (None, None) => drop(ui.spinner()),
-                }
-            });
-        let Some(report) = &checks.report else {
-            return;
-        };
-        let fill = RowFill {
-            hover: p.hover(p.sidebar),
-            current: p.sidebar_accent,
-        };
-        let page = egui::ScrollArea::vertical()
-            .id_salt("checks-panel")
-            .auto_shrink([false, false])
-            .show(ui, |ui| crate::pulls::check_rows(ui, report, fill))
-            .inner;
-        if let Some(url) = page
+        let workspace = self.workspace.as_ref()?;
+        let current = self.workspaces.iter().find(|w| w.path == *workspace);
+        let branch = current.and_then(|w| {
+            let name = w.branch.as_deref().filter(|name| !name.is_empty())?;
+            let card_pull = self
+                .project
+                .as_ref()
+                .and_then(|p| self.listings.get(&p.path))
+                .and_then(|listing| crate::sidebar::pull_for(&listing.pulls, Some(name)))
+                .map(|pull| pull.number);
+            Some(Branch {
+                root: workspace.clone(),
+                name: name.to_owned(),
+                head: w.head.clone(),
+                card_pull,
+            })
+        });
+        self.checks.update(ctx, branch, active);
+        self.checks.indicator()
+    }
+
+    pub(crate) fn checks_panel(&mut self, ui: &mut Ui) {
+        if let Some(url) = self.checks.show(ui)
             && let Err(e) = self.browser.open(&url, ui.ctx())
         {
             self.error = Some(e.to_string());
+        }
+    }
+}
+
+impl Checks {
+    fn show(&mut self, ui: &mut Ui) -> Option<String> {
+        let p = theme::palette(ui.ctx());
+        let loading = self.job.is_some();
+        let mut refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
+            controls::category(ui, "Checks");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if loading {
+                    ui.add(egui::Spinner::new().size(13.0));
+                }
+                ui.add_enabled_ui(!loading && self.branch.is_some(), |ui| {
+                    controls::small_icon_button(ui, Icon::Refresh, "Refresh checks").clicked()
+                })
+                .inner
+            })
+            .inner
+        });
+        let Some(branch) = &self.branch else {
+            controls::empty_state(ui, "Check out a branch to see pull request checks.");
+            return None;
+        };
+        let mut open = None;
+        egui::ScrollArea::vertical()
+            .id_salt(("checks-panel", &branch.root, &branch.name))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        match &mut self.observed {
+                            None => controls::empty_state(ui, "Checking pull request status…"),
+                            Some((_, View::NoPull)) => {
+                                controls::empty_state(ui, "No pull request found for this branch.")
+                            }
+                            Some((_, View::Failed(error))) => {
+                                refresh |= error_state(ui, error, loading)
+                            }
+                            Some((_, View::Pull(pull, result))) => {
+                                pull_header(ui, branch, pull, &mut open);
+                                match result {
+                                    Err(error) => refresh |= error_state(ui, error, loading),
+                                    Ok(report) => report.show(ui, branch, pull, &mut open),
+                                }
+                            }
+                        }
+                    });
+            });
+        if refresh {
+            self.start(ui.ctx());
+        }
+        open
+    }
+}
+
+fn error_state(ui: &mut Ui, error: &io::Error, loading: bool) -> bool {
+    let title = match error.kind() {
+        io::ErrorKind::PermissionDenied => "GitHub access required",
+        io::ErrorKind::InvalidInput => "Checks unavailable",
+        _ => "Could not load checks",
+    };
+    let p = theme::palette(ui.ctx());
+    ui.label(RichText::new(title).size(13.0).strong());
+    ui.label(
+        RichText::new(error.to_string())
+            .size(12.0)
+            .color(p.muted_foreground),
+    );
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        ui.small("Check the selected GitHub account and its repository access.");
+    }
+    controls::ghost_button(ui, !loading, "Retry").clicked()
+}
+
+fn pull_header(ui: &mut Ui, branch: &Branch, pull: &Pull, open: &mut Option<String>) {
+    let p = theme::palette(ui.ctx());
+    let ink = match pull.state {
+        "Open" => p.status_success,
+        "Closed" => p.destructive,
+        "Merged" => {
+            if p.dark {
+                Color32::from_rgb(192, 132, 252)
+            } else {
+                Color32::from_rgb(126, 34, 206)
+            }
+        }
+        _ => p.muted_foreground,
+    };
+    ui.horizontal(|ui| {
+        ui.add(icons::widget(
+            Icon::GitPullRequest,
+            14.0,
+            p.muted_foreground,
+        ));
+        let number = format!("#{}", pull.number);
+        if let Some(url) = &pull.url {
+            if ui.link(number).on_hover_text("Open on GitHub").clicked() {
+                *open = Some(url.clone());
+            }
+        } else {
+            ui.label(number);
+        }
+        controls::card(
+            theme::mix(ink, 0.10, p.sidebar),
+            theme::mix(ink, 0.26, p.sidebar),
+        )
+        .inner_margin(Margin::symmetric(5, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(pull.state).size(10.5).strong().color(ink))
+        });
+    });
+    ui.label(RichText::new(&pull.title).size(13.0).strong());
+    let refs = format!("{} → {} · {}", branch.name, pull.base, &pull.sha[..7]);
+    ui.add(egui::Label::new(RichText::new(&refs).size(11.0).weak()).truncate())
+        .on_hover_text(refs);
+    if branch.head.as_deref().is_some_and(|sha| sha != pull.sha) {
+        ui.small("These checks are for a different commit than your local HEAD.");
+    }
+}
+
+impl Report {
+    fn show(&mut self, ui: &mut Ui, branch: &Branch, pull: &Pull, open: &mut Option<String>) {
+        let p = theme::palette(ui.ctx());
+        let color = status(&self.summary).map_or(p.muted_foreground, |s| s.color(&p));
+        ui.add_space(3.0);
+        ui.label(
+            RichText::new(headline(&self.summary))
+                .size(12.5)
+                .color(color)
+                .strong(),
+        );
+        if self.rows.is_empty() {
+            return;
+        }
+        ui.label(RichText::new(breakdown(&self.summary)).size(11.5).weak());
+        ui.separator();
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let id = ui
+            .id()
+            .with(("visible-checks", &branch.root, pull.number, &pull.sha));
+        let visible = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(PAGE);
+        for row in self.rows.iter_mut().take(visible) {
+            ui.push_id((pull.number, &pull.sha, row.kind, row.id), |ui| {
+                row.show(ui, branch, pull, open);
+            });
+        }
+        if visible < self.rows.len() {
+            let more = PAGE.min(self.rows.len() - visible);
+            if ui.button(format!("Show {more} more")).clicked() {
+                ui.data_mut(|d| d.insert_temp(id, visible + more));
+            }
         }
     }
 }
