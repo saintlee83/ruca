@@ -373,7 +373,14 @@ impl Row {
 
 fn compare(a: &Row, b: &Row, sort: &Sort) -> Ordering {
     let field = &sort.field;
-    let (left, right) = (a.cell(field), b.cell(field));
+    // The displayed title includes an issue or PR number. Sort the actual
+    // title together with unnumbered drafts and leave hidden titles last.
+    let key = |row: &Row| match field.data_type.as_str() {
+        "TITLE" if row.restricted() => String::new(),
+        "TITLE" => text(&row.content["title"]).to_owned(),
+        _ => row.cell(field),
+    };
+    let (left, right) = (key(a), key(b));
     if left.is_empty() || right.is_empty() {
         return left.is_empty().cmp(&right.is_empty());
     }

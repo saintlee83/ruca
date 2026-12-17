@@ -81,6 +81,34 @@ fn table_order_columns_and_board_buckets_share_the_same_items() {
 }
 
 #[test]
+fn title_sort_ignores_display_numbers_and_orders_drafts_with_issues_and_prs() {
+    let mut data = reply();
+    let rows = &mut data["data"]["rows"];
+    rows[0]["content"]["number"] = json!(10);
+    rows[0]["content"]["title"] = json!("Zebra");
+    rows[1]["content"]["number"] = json!(20);
+    rows[1]["content"]["title"] = json!("alpha");
+    for (direction, expected) in [
+        (
+            "ASC",
+            ["#20  alpha", "Next steps", "#10  Zebra", "Restricted item"],
+        ),
+        (
+            "DESC",
+            ["#10  Zebra", "Next steps", "#20  alpha", "Restricted item"],
+        ),
+    ] {
+        let config = &mut data["data"]["selectedView"];
+        config["sortByFields"] = json!([{"direction":direction,"field":config["fields"][0]}]);
+        let table = Table::from_reply(&project(), &view(), data.clone()).unwrap();
+        assert_eq!(
+            table.rows.iter().map(|row| row.title()).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn board_uses_the_saved_iteration_or_the_status_fallback() {
     let mut data = reply();
     let iteration = json!({"id":"I","name":"Sprint","kind":"iteration","dataType":"ITERATION",
