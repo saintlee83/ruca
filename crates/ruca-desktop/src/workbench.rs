@@ -3652,6 +3652,9 @@ impl Desktop {
         if self.session_start.is_some() {
             return;
         }
+        if let Some(tabs) = self.benches.get_mut(&workspace) {
+            tabs.initial_shell = false;
+        }
         // A shell asked for without a program is the one the settings choose, if any.
         let shell = self.settings.terminal_shell.trim();
         let argv = if argv.is_empty() && !shell.is_empty() {
@@ -4241,6 +4244,10 @@ impl Desktop {
     /// Orca's landing in an empty workbench: search, a new agent, Terminal, Browser, Markdown
     /// and, while searching, the files that match.
     fn session_page(&mut self, ui: &mut Ui, path: PathBuf) {
+        if self.opening_terminal(&path) {
+            controls::empty_state(ui, "Starting terminal…");
+            return;
+        }
         let mut chosen: Option<Landing> = None;
         ui.add_space((ui.available_height() * 0.2).max(16.0));
         ui.vertical_centered(|ui| {

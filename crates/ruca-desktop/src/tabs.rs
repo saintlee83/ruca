@@ -110,6 +110,8 @@ impl Tab {
 #[derive(Default)]
 pub struct Tabs {
     pub list: Vec<Tab>,
+    /// A first visit awaiting its default terminal, independent of the active workspace.
+    pub initial_shell: bool,
     pub front: usize,
     /// A tab shown beside the front one, on the right.
     pub side: Option<usize>,
@@ -546,6 +548,7 @@ impl Tabs {
     }
 
     fn insert_at(&mut self, tab: Tab, index: usize, second: bool, pinned: bool) -> usize {
+        self.initial_shell = false;
         self.closed.removed = None;
         if !self.list.is_empty() && self.front >= index {
             self.front += 1;
@@ -614,6 +617,7 @@ impl Tabs {
     /// Closing an inactive tab never steals focus. Each group independently
     /// chooses its MRU successor, then a neighbouring tab in the same strip.
     pub fn close(&mut self, index: usize) -> Tab {
+        self.initial_shell = false;
         let key = self.list[index].key();
         let second = self.in_group(index);
         let fronts = self.group_fronts();
