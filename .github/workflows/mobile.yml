@@ -81,7 +81,10 @@ jobs:
         run: |
           image="system-images;android-35;google_apis;x86_64"
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
-          "$sdk/sdkmanager" emulator "$image" < /dev/null
+          "$sdk/sdkmanager" platform-tools emulator "$image" < /dev/null
+          # Both timeout and its nested boot/UI polling shells need this SDK's adb.
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
           echo no | "$sdk/avdmanager" create avd --name ruca --package "$image" --force
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           "$ANDROID_HOME/emulator/emulator" -avd ruca -no-window -no-audio -no-snapshot -gpu software > "$RUNNER_TEMP/emulator.log" 2>&1 &
