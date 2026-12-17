@@ -9694,9 +9694,34 @@ mod tests {
 
         // The suspended text search resumes in alpha. Beta keeps its name-only filter.
         visit(&mut harness, 0);
-        wait_for(&mut harness, "Line 1: needle in alpha");
+        // Act on the very first result frame, while the field still showed
+        // its loading indicator. The next frame removes that indicator.
+        for _ in 0..250 {
+            harness.step();
+            if harness.query_by_label("Line 1: needle in alpha").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        harness.get_by_label("Line 1: needle in alpha");
         assert!(harness.query_by_label_contains("needle in beta").is_none());
-        harness.get_by_label("Clear search").click();
+        let at = harness.get_by_label("Clear search").rect().center();
+        for pressed in [true, false] {
+            harness.input_mut().events.extend([
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            harness.step();
+        }
+        assert!(
+            harness.state().search.draft.query.is_empty(),
+            "Clear did not take effect"
+        );
         wait_for(&mut harness, "Explorer background");
         visit(&mut harness, 1);
         wait_for(&mut harness, "Search text for \"notes\"");
