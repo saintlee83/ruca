@@ -4016,6 +4016,19 @@ impl Desktop {
                 self.sidebar_open = true;
                 self.board_open = !self.board_open;
             }
+            Command::Find
+                if self.page == Page::Workbench
+                    && self.right_sidebar_open
+                    && self.activity == Activity::Explorer
+                    && self.explorer.is_some()
+                    && self.search.owns_focus(ctx) =>
+            {
+                if !self.explorer_find_blocked(ctx) {
+                    self.search.focus_query();
+                    ctx.request_repaint();
+                }
+                return;
+            }
             Command::Search => {
                 // Orca's Find: the Explorer's field takes the keyboard, and the text of what
                 // it holds is searched.

@@ -9293,6 +9293,173 @@ mod tests {
     }
 
     #[test]
+    fn the_explorer_toggle_shows_both_keyboard_shortcuts_on_hover() -> io::Result<()> {
+        use shortcuts::Command;
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let bindings = &h.state().settings.shortcuts;
+        let local = shortcuts::keys(&h.ctx, bindings, Command::Find).unwrap();
+        let global = shortcuts::keys(&h.ctx, bindings, Command::Search).unwrap();
+        h.ctx.style_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        h.get_by_label("Search files").hover();
+        h.run_steps(8);
+        let tooltip = format!("Search files ({local} / {global})");
+        assert!(
+            h.output().shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == tooltip)
+            }),
+            "missing {tooltip}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn explorer_search_is_a_disclosure_and_local_find_selects_without_scanning() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let visible = |h: &egui_kittest::Harness<'_, Desktop>| {
+            h.query_all_by_role(egui::accesskit::Role::TextInput)
+                .any(|field| field.rect().left() > 900.0)
+        };
+        assert!(!visible(&h));
+        h.get_by_label("Search files").click();
+        h.run_steps(3);
+        assert!(visible(&h));
+        h.get_by_label("Close search");
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("가나다".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().search.draft.query, "가나다");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.run_steps(3);
+        h.input_mut().events.push(egui::Event::Text("local".into()));
+        wait_for(&mut h, "Search text for \"local\"");
+        assert_eq!(h.state().search.draft.query, "local");
+        assert!(h.query_by_label("Line 1: local-only").is_none());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        h.get_by_label("Close search");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(!visible(&h));
+        assert!(h.state().search.owns_focus(&h.ctx));
+        assert!(h.get_by_label("Search files").is_focused());
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.run_steps(3);
+        h.get_by_label("Close search").click();
+        h.run_steps(2);
+        assert!(!visible(&h));
+        Ok(())
+    }
+
+    #[test]
+    fn explorer_focus_handles_slash_and_text_but_leaves_find_to_the_editor_on_click()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        h.get_by_label("Explorer background").click();
+        h.run_steps(2);
+        assert!(h.state().search.tree_focused(&h.ctx));
+        h.key_press(egui::Key::Slash);
+        h.run_steps(2);
+        h.get_by_label("Close search");
+        assert!(h.state().search.draft.query.is_empty());
+        h.get_by_label("Search files").click();
+        h.run_steps(2);
+
+        h.get_by_label("notes").click();
+        h.run_steps(3);
+        h.input_mut().events.push(egui::Event::Text("no".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().search.draft.query, "no");
+        h.input_mut().events.push(egui::Event::Text("tes".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().search.draft.query, "notes");
+        h.get_by_label("Search files").click();
+        h.run_steps(2);
+        assert!(h.state().search.draft.query.is_empty());
+
+        h.get_by_label("Explorer background").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.run_steps(2);
+        h.get_by_label("Close search");
+        assert!(h.state().find.is_none());
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.run_steps(2);
+        assert!(h.state().find.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn an_open_explorer_search_does_not_take_find_from_a_chat() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        let workspace = h.state().workspace.clone().unwrap();
+        h.state_mut()
+            .benches
+            .entry(workspace)
+            .or_default()
+            .reveal(Tab::Chat);
+        h.run_steps(3);
+        h.get_by_label("Search files").click();
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Text("notes".into()));
+        wait_for(&mut h, "Search text for \"notes\"");
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.run_steps(3);
+        h.get_by_label("Close find");
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("missing".into()));
+        wait_for(&mut h, "No results");
+        assert_eq!(h.state().search.draft.query, "notes");
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_explorer_find_uses_remapped_keys_and_skips_filter_fields() -> io::Result<()> {
+        use shortcuts::{Bound, Chord, Command};
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        h.state_mut().settings.shortcuts.insert(
+            shortcuts::name(Command::Find),
+            Bound::One(Chord::of(Command::Find, egui::Modifiers::NONE, egui::Key::F6).unwrap()),
+        );
+        h.get_by_label("Explorer background").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.run_steps(3);
+        assert!(h.query_by_label("Close search").is_none());
+        h.key_press(egui::Key::F6);
+        h.run_steps(3);
+        h.get_by_label("Toggle search details").click();
+        h.run_steps(2);
+        let filter = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .filter(|node| node.rect().left() > 900.0)
+            .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .unwrap();
+        filter.click();
+        h.run_steps(2);
+        assert!(h.state().search.editing_filter(&h.ctx));
+        h.key_press(egui::Key::F6);
+        h.run_steps(2);
+        assert!(h.state().search.editing_filter(&h.ctx));
+        Ok(())
+    }
+
+    #[test]
     fn explorer_drafts_restore_each_workspaces_query_and_text_intent() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = pair(root.path())?;

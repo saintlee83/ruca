@@ -248,6 +248,9 @@ impl Desktop {
                 .width_range(220.0..=520.0)
                 .show(ctx, |ui| {
                     own(ui);
+                    if self.activity == Activity::Explorer && self.explorer.is_some() {
+                        self.search.register_panel(ui);
+                    }
                     egui::TopBottomPanel::top("activity-bar")
                         .frame(Frame::NONE)
                         .show_separator_line(false)
@@ -589,7 +592,7 @@ impl Desktop {
     /// renames; Space opens; Delete moves the selection to the trash; Command-Z undoes the
     /// last rename or move; Escape lets go of the selection.
     fn tree_keys(&mut self, ui: &mut Ui, order: &[(PathBuf, bool, bool)]) {
-        let busy = ui.memory(|m| m.focused().is_some())
+        let busy = (ui.memory(|m| m.focused().is_some()) && !self.search.tree_focused(ui.ctx()))
             || self.renaming_entry.is_some()
             || self.prompt.is_some()
             || self.terminal_has_keyboard();
@@ -727,7 +730,7 @@ impl Desktop {
     /// Shows `activity`. Orca's Explorer tab goes back to the tree: its search is cleared.
     pub(crate) fn show_activity(&mut self, activity: Activity) {
         if activity == Activity::Explorer {
-            self.search.clear();
+            self.search.dismiss();
         }
         self.activity = activity;
     }
@@ -745,9 +748,9 @@ impl Desktop {
             .and_then(|w| w.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| ".".into());
+        self.type_in_explorer(ui.ctx());
         let settings = &mut self.settings;
-        let (refresh, collapse) = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
-            controls::category(ui, &location);
+        let (refresh, collapse, toggle) = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // Orca's toolbar: More Explorer Actions, refresh, collapse, and its search.
                 let more = controls::small_icon_button(ui, Icon::Ellipsis, "More Explorer Actions");
@@ -761,7 +764,20 @@ impl Desktop {
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh Explorer").clicked();
                 let collapse =
                     controls::small_icon_button(ui, Icon::ChevronsDownUp, "Collapse All").clicked();
-                (refresh, collapse)
+                let toggle = self.search.toggle_button(ui, &settings.shortcuts);
+                // Reserve the actions first, even for a long workspace name.
+                let title = ui.available_rect_before_wrap();
+                controls::text(
+                    ui,
+                    title.left_center(),
+                    title.width(),
+                    &location,
+                    theme::sans(12.0),
+                    p.muted_foreground,
+                );
+                ui.interact(title, ui.id().with("workspace-title"), Sense::hover())
+                    .on_hover_text(&location);
+                (refresh, collapse, toggle)
             })
             .inner
         });
@@ -774,7 +790,7 @@ impl Desktop {
             }
         }
         // Orca's one search field: while it holds a query, file names and text cover the tree.
-        if self.explorer_search(ui, &workspace) {
+        if self.explorer_search(ui, &workspace, &toggle) {
             return;
         }
         let Some(explorer) = &mut self.explorer else {
