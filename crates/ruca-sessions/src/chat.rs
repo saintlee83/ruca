@@ -17,6 +17,7 @@ mod opencode;
 pub mod options;
 pub mod queued;
 mod references;
+pub mod reply;
 pub mod webhooks;
 pub use references::ReferenceWorkers;
 pub mod runs;
