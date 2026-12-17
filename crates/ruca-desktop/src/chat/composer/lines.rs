@@ -104,10 +104,28 @@ impl<'a> Item<'a> {
     }
 }
 
+/// Consume at most the opening quote's depth. A further `>` on a code
+/// line is source, even if that line otherwise looks like a closing fence.
+fn quotes(line: &str, limit: usize) -> (&str, usize) {
+    let mut remaining = line;
+    let mut depth = 0;
+    while depth < limit {
+        let Some(after) = remaining.trim_start_matches([' ', '\t']).strip_prefix('>') else {
+            break;
+        };
+        remaining = after.strip_prefix([' ', '\t']).unwrap_or(after);
+        depth += 1;
+    }
+    (&line[..line.len() - remaining.len()], depth)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Fence<'a> {
     pub open: usize,
     marker: &'a str,
+    quote: &'a str,
+    depth: usize,
+    outer: usize,
     column: usize,
     container: usize,
 }
@@ -119,6 +137,22 @@ impl<'a> Fence<'a> {
         item: Option<Item<'_>>,
         container: usize,
     ) -> Option<Self> {
+        let base = item
+            .filter(|item| item.task.is_none())
+            .map_or(0, |item| item.content);
+        let (quote, depth) = quotes(&text[base..], usize::MAX);
+        let (text, item, outer, container) = if depth > 0 {
+            let rest = &text[base + quote.len()..];
+            let nested = Item::parse(rest);
+            (
+                rest,
+                nested,
+                columns(&text[..base]),
+                nested.map_or(0, |item| item.column),
+            )
+        } else {
+            (text, item, 0, container)
+        };
         let pos = item
             .filter(|item| item.task.is_none())
             .map_or_else(|| leading(text).len(), |item| item.content);
@@ -146,12 +180,31 @@ impl<'a> Fence<'a> {
         Some(Self {
             open: index,
             marker: &info[..length],
+            quote,
+            depth,
+            outer,
             column,
             container,
         })
     }
 
+    fn body(self, line: &str) -> Option<&str> {
+        let (prefix, depth) = quotes(line, self.depth);
+        if depth != self.depth || columns(leading(line)) < self.outer {
+            return None;
+        }
+        let body = &line[prefix.len()..];
+        (body.trim().is_empty() || columns(leading(body)) >= self.container).then_some(body)
+    }
+
+    fn continuation(self) -> String {
+        format!("{}{}", " ".repeat(self.outer), self.quote)
+    }
+
     fn closes(self, line: &str) -> bool {
+        let Some(line) = self.body(line) else {
+            return false;
+        };
         let fence = line.trim_matches([' ', '\t']);
         columns(leading(line)) <= self.column.max(self.container + 3)
             && fence.len() >= self.marker.len()
@@ -187,7 +240,7 @@ pub(super) fn scan(text: &str) -> Vec<Line<'_>> {
     for (index, text) in text.split('\n').enumerate() {
         let blank = text.trim().is_empty();
         let indent = columns(leading(text));
-        if !blank && block.is_some_and(|b| indent < b.container) {
+        if block.is_some_and(|b| b.body(text).is_none()) {
             block = None;
         }
         let mut item = None;
@@ -399,21 +452,28 @@ fn code_break(
     block: Fence<'_>,
 ) -> Edit {
     let line = &lines[i];
-    let indent = " ".repeat(block.column);
+    let quote = block.continuation();
+    let fence = format!("{quote}{}", " ".repeat(block.column));
     if caret.is_empty()
         && i > block.open + 1
-        && lines[i - 1].text.trim().is_empty()
-        && text[line.at..].trim().is_empty()
+        && lines[i - 1..].iter().all(|l| {
+            block
+                .body(l.text)
+                .is_some_and(|text| text.trim().is_empty())
+        })
     {
         return Edit::single(
             lines[i - 1].at - 1..text.len(),
-            format!("\n{indent}{}\n", block.marker),
+            format!("\n{fence}{}\n{quote}", block.marker),
         );
     }
     let indent = if block.open == i {
-        &indent
+        &fence
     } else {
-        leading(&text[line.at..caret.start])
+        let (prefix, _) = quotes(line.text, block.depth);
+        let after = line.at + prefix.len();
+        let whitespace = leading(&text[after..caret.start.max(after)]);
+        &line.text[..prefix.len() + whitespace.len()]
     };
     Edit::single(caret, format!("\n{indent}"))
 }
@@ -441,14 +501,16 @@ fn indent_code(
     }
     let mut edit = Edit::default();
     for line in &lines[i..=last] {
+        let content = block.body(line.text)?;
+        let start = line.end() - content.len();
         if !outdent {
-            if !line.text.is_empty() {
-                edit.0.push((line.at..line.at, "  ".into()));
+            if !content.is_empty() {
+                edit.0.push((start..start, "  ".into()));
             }
             continue;
         }
-        // Keep the enclosing list's columns when outdenting code.
-        let space = leading(line.text);
+        // Keep the enclosing quote and list columns when outdenting code.
+        let space = leading(content);
         let mut kept = 0;
         let mut col = 0;
         for c in space.bytes() {
@@ -463,7 +525,7 @@ fn indent_code(
             [_, ..] => 1,
             [] => continue,
         };
-        let at = line.at + kept;
+        let at = start + kept;
         edit.0.push((at..at + cut, String::new()));
     }
     (!edit.0.is_empty()).then_some(edit)
@@ -564,8 +626,16 @@ pub(super) fn key(text: &str, selection: Range<usize>, key: Key, shift: bool) ->
         };
     }
     if key == Key::Enter {
-        if let Some(block) = line.fence.filter(|_| !line.closing) {
-            return Some(code_break(text, &lines, i, selection, block));
+        if let Some(block) = line.fence {
+            if !line.closing {
+                return Some(code_break(text, &lines, i, selection, block));
+            }
+            if shift && block.depth > 0 {
+                return Some(Edit::single(
+                    selection,
+                    format!("\n{}", block.continuation()),
+                ));
+            }
         }
         if shift && selection.is_empty() {
             return list_break(&lines, i, selection.start);
@@ -579,7 +649,11 @@ pub(super) fn key(text: &str, selection: Range<usize>, key: Key, shift: bool) ->
     {
         return Some(Edit::single(
             selection.start..text.len(),
-            format!("{}\n", &text[selection.start..]),
+            format!(
+                "{}\n{}",
+                &text[selection.start..],
+                line.fence.map_or_else(String::new, Fence::continuation)
+            ),
         ));
     }
     None
@@ -637,6 +711,47 @@ mod tests {
         assert_eq!(
             apply("~~~\nx\n~|~~", Key::ArrowDown, false).as_deref(),
             Some("~~~\nx\n~~~\n|")
+        );
+    }
+
+    #[test]
+    fn quoted_fences_preserve_the_container_and_end_at_the_matching_closer() {
+        for (input, expected) in [
+            ("> ```rust|", "> ```rust\n> |"),
+            ("> ```rust\n> let x = 1;|", "> ```rust\n> let x = 1;\n> |"),
+            ("> > ~~~\n> >   코드|", "> > ~~~\n> >   코드\n> >   |"),
+            (">> ```\n>> a|\n>> ```", ">> ```\n>> a\n>> |\n>> ```"),
+            ("> ```\n> > ```|", "> ```\n> > ```\n> |"),
+            ("> ```\n> code\n> \n> |", "> ```\n> code\n> ```\n> |"),
+            ("- > ```js|", "- > ```js\n  > |"),
+            ("> - ```js|", "> - ```js\n>   |"),
+        ] {
+            for shift in [false, true] {
+                assert_eq!(
+                    apply(input, Key::Enter, shift).as_deref(),
+                    Some(expected),
+                    "{input}"
+                );
+            }
+        }
+        assert_eq!(
+            apply("> > ~~~\n> > x\n> > ~~~|", Key::Enter, true).as_deref(),
+            Some("> > ~~~\n> > x\n> > ~~~\n> > |")
+        );
+        assert_eq!(
+            apply("> ```\n> x\n> ```|", Key::ArrowDown, false).as_deref(),
+            Some("> ```\n> x\n> ```\n> |")
+        );
+        for input in [
+            "> ```\n> x\n> ```|",
+            ">> ~~~\n>> x\n>> ~~~|",
+            "> ```\n> x\nnormal|",
+        ] {
+            assert_eq!(apply(input, Key::Enter, false), None);
+        }
+        assert_eq!(
+            apply("> ```\n>   code|", Key::Tab, true).as_deref(),
+            Some("> ```\n> code|")
         );
     }
 

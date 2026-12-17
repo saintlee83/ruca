@@ -350,6 +350,20 @@ mod tests {
     }
 
     #[test]
+    fn enter_in_quoted_fenced_code_never_submits_the_draft() {
+        let mut h = editor("> ```rust\n> let x = 1;");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().sent.is_empty());
+        assert_eq!(h.state().text, "> ```rust\n> let x = 1;\n> ");
+        h.input_mut().events.push(egui::Event::Text("```".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().sent, ["> ```rust\n> let x = 1;\n> ```"]);
+    }
+
+    #[test]
     fn a_just_typed_fence_governs_enter_in_the_same_frame() {
         let mut h = editor("intro\n");
         h.input_mut().events.extend([
