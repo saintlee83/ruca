@@ -1,5 +1,7 @@
 //! Create one exact destination under its owner's captured parent directory.
 use super::{Grants, Scope, discovery};
+#[cfg(any(windows, test))]
+use crate::files::edit::bytes;
 use crate::{
     files,
     shares::{DENIED, Fault, INVALID},
@@ -23,6 +25,37 @@ struct Checkout {
     dir: Handle,
     git: Option<Handle>,
 }
+
+// Windows forbids renaming a directory with an open descendant, even a
+// metadata-only handle sharing deletion. Keep the project pin live and
+// bridge just the rename with the marker's volume, file ID and birth time.
+#[cfg(any(windows, test))]
+impl Checkout {
+    fn release_marker(&mut self) -> io::Result<Option<bytes::Key>> {
+        self.git
+            .take()
+            .map(|git| bytes::key(git.as_file()))
+            .transpose()
+    }
+
+    fn repin_marker(
+        &mut self,
+        dir: &Dir,
+        private: &[Handle],
+        expected: bytes::Key,
+    ) -> io::Result<()> {
+        if identity(dir)? != self.dir {
+            return Err(denied());
+        }
+        let git = discovery::primary_marker(dir, private).map_err(|_| denied())?;
+        if bytes::key(git.as_file())? != expected {
+            return Err(denied());
+        }
+        self.git = Some(git);
+        Ok(())
+    }
+}
+
 enum State {
     Missing,
     Existing(Handle),
@@ -308,9 +341,16 @@ impl Selected {
                 return Err(fail("prepareDirectoryFailed"));
             }
         } else {
+            #[cfg(windows)]
+            let marker = pin.release_marker()?;
             let actual = Handle::from_file(prepared.publish(&parent, name, false)?)?;
             if pin.dir != actual {
                 return Err(fail("prepareDirectoryFailed"));
+            }
+            #[cfg(windows)]
+            if let Some(expected) = marker {
+                let published = child(&root(scope)?, name)?.ok_or_else(denied)?;
+                pin.repin_marker(&published, private, expected)?;
             }
         }
         // Registration persistence can fail after exclusive publication. A live retry still owns these pins.
@@ -322,6 +362,50 @@ impl Selected {
         };
         if !verify().unwrap_or(false) {
             return Err(fail("prepareDirectoryFailed"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn marker(dir: &Dir) -> io::Result<()> {
+        dir.create_dir_all(".git/objects")?;
+        dir.create_dir(".git/refs")?;
+        dir.write(".git/HEAD", "ref: refs/heads/main\n")
+    }
+
+    #[test]
+    fn project_rename_repins_only_the_original_marker_under_the_original_project() -> io::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let parent = Dir::open_ambient_dir(temp.path(), cap_std::ambient_authority())?;
+        parent.create_dir("staged")?;
+        let staged = parent.open_dir_nofollow("staged")?;
+        marker(&staged)?;
+        let mut pin = checkout(&staged, ProjectKind::Git, &[])?;
+        drop(staged);
+        let expected = pin.release_marker()?.unwrap();
+        assert!(pin.git.is_none());
+        parent.rename("staged", &parent, "published")?;
+        let published = parent.open_dir_nofollow("published")?;
+        pin.repin_marker(&published, &[], expected)?;
+        assert!(pin == checkout(&published, ProjectKind::Git, &[])?);
+
+        // A valid Git layout alone is insufficient, even if only the marker moved.
+        let expected = pin.release_marker()?.unwrap();
+        parent.create_dir("other")?;
+        let other = parent.open_dir_nofollow("other")?;
+        published.rename(".git", &other, ".git")?;
+        marker(&published)?;
+        for dir in [&published, &other] {
+            assert_eq!(
+                pin.repin_marker(dir, &[], expected).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert!(pin.git.is_none());
         }
         Ok(())
     }
