@@ -9,6 +9,8 @@ use ruca_workspace::jira::{self, Filter, Jira};
 use serde_json::Value;
 use std::{io, path::Path};
 
+mod create;
+
 const SIZE: u32 = 36;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -213,6 +215,7 @@ pub(super) struct Tasks {
     pages: Pages,
     filters: Option<io::Result<Saved>>,
     loading: Option<Job<Saved>>,
+    creation: create::Dialog,
 }
 
 impl Tasks {
@@ -327,8 +330,10 @@ impl Tasks {
         path: &Path,
         markdown: &mut egui_commonmark::CommonMarkCache,
     ) -> (Option<Start>, Option<String>) {
+        let mut created_url = None;
         if !self.pages.reading() {
             controls::toolbar(ui, theme::palette(ui.ctx()).card, |ui| {
+                created_url = self.creation.button(ui, path, &self.applied);
                 self.saved_menu(ui, path);
                 let custom = self.draft.mode == Preset::Custom;
                 let input = if custom {
@@ -363,15 +368,19 @@ impl Tasks {
                 ui.weak("Showing previous results until you apply the new query.");
             }
         }
+        if self.creation.show(ui.ctx(), path, &self.applied) {
+            self.pages.reset();
+        }
         let query = self.applied.clone();
-        self.pages.show(
+        let (start, url) = self.pages.show(
             ui,
             path,
             markdown,
             "Jira",
             move |path, after| query.run(path, after),
             detail,
-        )
+        );
+        (start, created_url.or(url))
     }
 }
 
