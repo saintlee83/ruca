@@ -304,7 +304,8 @@ fn paginated_projects_bound_all_issue_search_and_queries_use_encoded_parameters(
         "project",
         "priority",
         "labels",
-        "issuetype"
+        "issuetype",
+        "duedate"
     ]);
     let request = json!({"jql":"project in (101,102) AND statusCategory != Done ORDER BY updated DESC","maxResults":7,"fields":fields,"nextPageToken":"token"});
     let (api, job) = fake(
@@ -460,7 +461,8 @@ fn server_pat_pins_context_uses_offset_pages_and_classic_mutation_fields() {
         "project",
         "priority",
         "labels",
-        "issuetype"
+        "issuetype",
+        "duedate"
     ]);
     let (api, server) = fixture(
         None,
