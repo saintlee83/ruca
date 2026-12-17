@@ -298,7 +298,12 @@ impl Desktop {
                                 Activity::Checks => self.checks_panel(ui),
                                 Activity::Agents => self.agents_panel(ui, &path),
                                 Activity::SourceControl => {
-                                    match self.review.panel(ui, &path, &self.store) {
+                                    match self.review.panel(
+                                        ui,
+                                        &path,
+                                        &self.store,
+                                        &mut self.settings.source_control_tree,
+                                    ) {
                                         Some(Activation::Changes) => self
                                             .benches
                                             .entry(path.clone())
