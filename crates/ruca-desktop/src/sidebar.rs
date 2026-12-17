@@ -2075,6 +2075,7 @@ impl Desktop {
 
     /// Orca's add project dialog, at one of its steps.
     pub(crate) fn open_project_step(&mut self, step: crate::AddStep) {
+        self.project_picker = None;
         self.error = None;
         self.form = Some(Form::Project {
             step,

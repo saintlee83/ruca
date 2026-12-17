@@ -683,6 +683,9 @@ struct Launch {
     result: job::Job<Terminal>,
 }
 
+type ProjectFolderPicker =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<PathBuf>> + Send>>;
+
 struct Desktop {
     store: Store,
     /// Sessions and chats of the same profile as `store`.
@@ -779,6 +782,7 @@ struct Desktop {
     installed_agents: Vec<Agent>,
     agent_preferences: Preferences,
     form: Option<Form>,
+    project_picker: Option<ProjectFolderPicker>,
     prompt: Option<sidebar::Prompt>,
     markdown_dialog: Option<new_markdown::Dialog>,
     /// The worktrees of every project, by project path, as last read in the background.
@@ -1053,6 +1057,7 @@ impl Desktop {
             installed_agents,
             agent_preferences,
             form: None,
+            project_picker: None,
             prompt: None,
             markdown_dialog: None,
             listings: HashMap::new(),
@@ -2082,8 +2087,33 @@ impl Desktop {
     fn dialog(&mut self, ctx: &egui::Context) {
         // Worked out before the form is borrowed: it reads Git's configuration once.
         let prefix = self.branch_prefix();
-        let Some(form) = &mut self.form else { return };
         let mut add = None;
+        if let Some(picker) = &mut self.project_picker {
+            // Keep winit free to dispatch drag events while macOS presents the sheet.
+            let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+            match picker.as_mut().poll(&mut task) {
+                std::task::Poll::Pending => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                std::task::Poll::Ready(result) => {
+                    self.project_picker = None;
+                    if let (Some(folder), Some(Form::Project { step, path, .. })) =
+                        (result, &mut self.form)
+                    {
+                        *path = folder.display().to_string();
+                        if *step == AddStep::Start {
+                            if folder.join(".git").exists() {
+                                add = Some(folder);
+                            } else {
+                                *step = AddStep::Folder;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let Some(form) = &mut self.form else { return };
+        let mut browse = false;
         let mut provision = None;
         let mut configure_agents = false;
         let mut switch_project: Option<Project> = None;
@@ -2095,6 +2125,9 @@ impl Desktop {
         let modal = egui::Modal::new("project_dialog".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
+                if self.project_picker.is_some() {
+                    ui.disable();
+                }
                 // Orca's dialog width, less the frame's margins.
                 ui.set_width(512.0 - 40.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -2114,7 +2147,7 @@ impl Desktop {
                         ui.label(egui::RichText::new(title).size(16.0).strong());
                         ui.add_space(4.0);
                         // A parent folder, chosen or typed, for a clone or a new project.
-                        let parent = |ui: &mut egui::Ui, path: &mut String| {
+                        let mut parent = |ui: &mut egui::Ui, path: &mut String| {
                             let label = field_label(ui, "Parent folder");
                             ui.horizontal(|ui| {
                                 let field = ui
@@ -2124,11 +2157,7 @@ impl Desktop {
                                             .desired_width(ui.available_width() - 90.0),
                                     )
                                     .labelled_by(label.id);
-                                if ui.button("Choose folder").clicked()
-                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    *path = folder.display().to_string();
-                                }
+                                browse = ui.button("Choose folder").clicked();
                                 field
                             })
                             .inner
@@ -2136,16 +2165,7 @@ impl Desktop {
                         match step {
                             AddStep::Start => {
                                 // Orca's three ways, then a folder typed for Other ways to add.
-                                if ui.button("Browse folder…").clicked()
-                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    *path = folder.display().to_string();
-                                    if folder.join(".git").exists() {
-                                        add = Some(folder);
-                                    } else {
-                                        *step = AddStep::Folder;
-                                    }
-                                }
+                                browse = ui.button("Browse folder…").clicked();
                                 if ui.button("Clone from URL…").clicked() {
                                     *step = AddStep::Clone;
                                 }
@@ -2912,6 +2932,16 @@ impl Desktop {
                     },
                 );
             });
+        if browse && self.project_picker.is_none() && !cfg!(test) {
+            let picker = rfd::AsyncFileDialog::new().pick_folder();
+            self.project_picker = Some(Box::pin(async move {
+                picker.await.map(|folder| folder.path().to_owned())
+            }));
+            ctx.request_repaint();
+        }
+        if self.project_picker.is_some() {
+            return;
+        }
         if modal.should_close() {
             self.form = None;
             self.error = None;
@@ -2938,12 +2968,7 @@ impl Desktop {
             }
         }
         if add_project_form {
-            self.form = Some(Form::Project {
-                step: AddStep::Start,
-                path: String::new(),
-                url: String::new(),
-                name: String::new(),
-            });
+            self.open_project_step(AddStep::Start);
         }
         if let Some(path) = add {
             self.form = None;
@@ -9392,6 +9417,35 @@ mod tests {
         assert_eq!(documents.len(), 1);
         assert_eq!(documents[0].text, "needle in alpha\n");
         assert_eq!(app.error, None);
+        Ok(())
+    }
+
+    #[test]
+    fn project_picker_handles_cancel_parent_and_plain_folder() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("plain");
+        std::fs::create_dir(&folder)?;
+        for step in [AddStep::Clone, AddStep::Create, AddStep::Start] {
+            harness.state_mut().open_project_step(step);
+            harness.state_mut().project_picker = Some(Box::pin(std::future::ready(None)));
+            harness.run_steps(2);
+            assert!(
+                matches!(&harness.state().form, Some(Form::Project { path, .. }) if path.is_empty())
+            );
+            harness.state_mut().project_picker =
+                Some(Box::pin(std::future::ready(Some(folder.clone()))));
+            harness.run_steps(2);
+            let expected = if step == AddStep::Start {
+                AddStep::Folder
+            } else {
+                step
+            };
+            assert!(
+                matches!(&harness.state().form, Some(Form::Project { step, path, .. })
+                if *step == expected && Path::new(path) == folder)
+            );
+        }
         Ok(())
     }
 
