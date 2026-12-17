@@ -2549,9 +2549,14 @@ impl Desktop {
                 }
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
                 Some((pane, Action::Swap(other))) => {
+                    let old = split.leaves()[0].id().to_string();
                     split.swap(&|t: &Terminal| t.id() == pane, &|t: &Terminal| {
                         t.id() == other
                     });
+                    let new = split.leaves()[0].id().to_string();
+                    if let Some(tabs) = self.benches.get_mut(&path) {
+                        tabs.remap_key(&old, &new);
+                    }
                 }
                 Some((pane, Action::Restart)) => {
                     let ended = split.leaves().into_iter().find(|t| t.id() == pane);
@@ -3680,6 +3685,7 @@ impl Desktop {
             && let Some(tab) = tabs.list.iter_mut().find(|tab| tab.has_session(pane))
             && let Tab::Terminal(split) = std::mem::replace(tab, Tab::NewSession)
         {
+            let old = split.leaves()[0].id().to_string();
             let (split, rest) = split.insert(
                 &|t: &Terminal| t.id() == pane,
                 down,
@@ -3698,6 +3704,8 @@ impl Desktop {
                     pane.expanded = false;
                 }
                 *tab = Tab::Terminal(split);
+                let new = tab.key();
+                tabs.remap_key(&old, &new);
             }
         }
         // No pane to split, or it closed while the session started: the session gets a tab.
@@ -3708,8 +3716,7 @@ impl Desktop {
         self.history.refresh();
     }
 
-    /// Stops one terminal pane; its tab goes with the last pane.
-    /// Moves a pane out of its split into a tab of its own, in front.
+    /// Moves a pane out of its split into a tab of its own in the same strip.
     fn detach_pane(&mut self, workspace: &Path, pane: Uuid) {
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
@@ -3717,24 +3724,16 @@ impl Desktop {
         let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
             return;
         };
-        let alone = matches!(&tabs.list[index], Tab::Terminal(split) if split.leaves().len() == 1);
-        if alone {
+        if single(tabs.list.get(index)) {
             return;
         }
-        let Tab::Terminal(split) = std::mem::replace(&mut tabs.list[index], Tab::NewSession) else {
-            return;
-        };
-        let (rest, removed) = split.remove(&|t: &Terminal| t.id() == pane);
-        if let Some(rest) = rest {
-            tabs.list[index] = Tab::Terminal(rest);
-        }
-        if let Some(terminal) = removed {
-            tabs.list
-                .push(Tab::Terminal(crate::split::Split::Leaf(terminal)));
-            tabs.focus(tabs.list.len() - 1);
+        let second = tabs.in_group(index);
+        if let Some(terminal) = tabs.remove_pane(index, pane) {
+            tabs.open_terminal_in_group(terminal, second);
         }
     }
 
+    /// Stops one terminal pane; its tab goes with the last pane.
     fn close_pane(&mut self, workspace: &Path, pane: Uuid) {
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
@@ -3742,14 +3741,7 @@ impl Desktop {
         let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
             return;
         };
-        let Tab::Terminal(split) = std::mem::replace(&mut tabs.list[index], Tab::NewSession) else {
-            return;
-        };
-        let (rest, removed) = split.remove(&|t: &Terminal| t.id() == pane);
-        match rest {
-            Some(rest) => tabs.list[index] = Tab::Terminal(rest),
-            None => drop(tabs.close(index)),
-        }
+        let removed = tabs.remove_pane(index, pane);
         if let Some(terminal) = removed
             && !terminal.ended
             && let Err(e) = terminal.stop()

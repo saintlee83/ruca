@@ -3,6 +3,7 @@
 use crate::split::Split;
 use crate::terminal::Terminal;
 use ruca_sessions::Uuid;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 #[expect(
@@ -82,18 +83,14 @@ impl Tab {
 pub struct Tabs {
     pub list: Vec<Tab>,
     pub front: usize,
-    /// The tab that was in front before this one: the way back.
-    previous: Option<usize>,
     /// A tab shown beside the front one, on the right.
     pub side: Option<usize>,
     /// Closed tabs that can come back, the latest last. A terminal tab cannot: its sessions ended.
-    pub closed: Vec<Tab>,
+    pub closed: ClosedTabs,
     /// Orca's preview tab: the file opened last by browsing, which the next one browsed
     /// replaces until it is edited.
     pub preview: Option<PathBuf>,
     /// How many tabs at the start of the strip are pinned, as Orca's Pin Tab keeps them.
-    // shortcut: pins last while the app runs; save them with the strip once a tab has an id
-    // that survives a restart.
     pub pinned: usize,
     /// The tabs by who they are, the one in front last first: Orca's Most recent order.
     recency: Vec<String>,
@@ -101,6 +98,70 @@ pub struct Tabs {
     pub colors: std::collections::BTreeMap<String, String>,
     /// Orca's second tab group, when the workbench is split in two.
     pub group: Option<Group>,
+}
+
+/// Reopening restores the group's visual position, clamped to the current pin run.
+/// A removed group has no destination. In that case use the active group instead.
+struct Position {
+    key: String,
+    group: Option<bool>,
+    place: usize,
+    pinned: bool,
+    color: Option<String>,
+}
+
+#[derive(Default)]
+pub struct ClosedTabs {
+    entries: Vec<(Tab, Option<Position>)>,
+    removed: Option<Position>,
+    reopening: Option<Position>,
+}
+
+impl ClosedTabs {
+    // A clean editor is removed by reconciliation *after* navigation records
+    // the close. Direct closes remove the tab first. Match by identity in both cases.
+    fn removed(&mut self, position: Position) {
+        if let Some((tab, slot)) = self.entries.last_mut()
+            && slot.is_none()
+            && tab.key() == position.key
+        {
+            *slot = Some(position);
+            self.removed = None;
+        } else {
+            self.removed = Some(position);
+        }
+    }
+
+    pub fn push(&mut self, tab: Tab) {
+        let position = self.removed.take().filter(|p| p.key == tab.key());
+        self.entries.push((tab, position));
+    }
+
+    pub fn pop(&mut self) -> Option<Tab> {
+        let (tab, position) = self.entries.pop()?;
+        self.reopening = position;
+        Some(tab)
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Tab> {
+        self.entries.iter().map(|(tab, _)| tab)
+    }
+
+    fn collapse(&mut self, removed_second: bool) {
+        // A newly opened split must not inherit a closed split's identity.
+        for position in self
+            .entries
+            .iter_mut()
+            .filter_map(|(_, p)| p.as_mut())
+            .chain(&mut self.removed)
+            .chain(&mut self.reopening)
+        {
+            position.group = position
+                .group
+                .filter(|g| *g != removed_second)
+                .map(|_| false);
+        }
+    }
 }
 
 /// The second of two tab groups, by who its tabs are, so that moves and closes keep it.
@@ -117,8 +178,8 @@ pub struct Group {
 impl Tabs {
     pub fn new(list: Vec<Tab>, front: usize) -> Self {
         Self {
+            front: front.min(list.len().saturating_sub(1)),
             list,
-            front,
             ..Default::default()
         }
     }
@@ -151,17 +212,41 @@ impl Tabs {
             .is_some_and(|tab| group.members.contains(&tab.key()))
     }
 
-    /// The tab each group shows, the first group's then the second's; the front tab is the
-    /// one of the group with the keyboard. `None` while the workbench is not split.
+    /// Global indices in the strip order drawn by one group.
+    pub fn group_indices(&self, second: bool) -> Vec<usize> {
+        let Some(group) = &self.group else {
+            return if second {
+                Vec::new()
+            } else {
+                (0..self.list.len()).collect()
+            };
+        };
+        let members: HashSet<_> = group.members.iter().collect();
+        self.list
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (members.contains(&t.key()) == second).then_some(i))
+            .collect()
+    }
+
+    pub fn active_indices(&self) -> Vec<usize> {
+        self.group_indices(self.in_group(self.front))
+    }
+
+    pub fn index_of(&self, key: &str) -> Option<usize> {
+        self.list.iter().position(|tab| tab.key() == key)
+    }
+
+    /// The active tab of each group, regardless of which group has the keyboard.
     pub fn group_fronts(&self) -> Option<(usize, usize)> {
         let group = self.group.as_ref()?;
         let second = self.in_group(self.front);
         let shown = group
             .shown
-            .as_ref()
-            .and_then(|key| self.list.iter().position(|tab| &tab.key() == key))
+            .as_deref()
+            .and_then(|key| self.index_of(key))
             .filter(|at| self.in_group(*at) != second)
-            .or_else(|| (0..self.list.len()).find(|at| self.in_group(*at) != second))?;
+            .or_else(|| self.group_indices(!second).first().copied())?;
         Some(if second {
             (shown, self.front)
         } else {
@@ -169,12 +254,57 @@ impl Tabs {
         })
     }
 
-    /// Orca's Move Tab to Split: the tab goes to the second group, made on that side when
-    /// there is none, or back to the first.
+    /// The next selection in a group whose visible tab is leaving. A restored
+    /// strip with no usable history picks its right neighbour, then its left.
+    fn successor(&self, index: usize) -> Option<usize> {
+        let order = self.group_indices(self.in_group(index));
+        let previous = self.recent_in(&order, index);
+        previous
+            .or_else(|| order.iter().copied().find(|i| *i > index))
+            .or_else(|| order.into_iter().rev().find(|i| *i < index))
+    }
+
+    fn recent_in(&self, order: &[usize], except: usize) -> Option<usize> {
+        let indices: HashMap<_, _> = order
+            .iter()
+            .copied()
+            .filter(|i| *i != except)
+            .map(|i| (self.list[i].key(), i))
+            .collect();
+        self.recency
+            .iter()
+            .find_map(|key| indices.get(key).copied())
+    }
+
+    /// Move the tab to the end of its pin partition in the target group.
+    /// Leaving a group keeps its selection unless the selected tab itself moved.
     pub fn move_to_group(&mut self, index: usize, second: bool, down: bool, before: bool) {
-        let Some(key) = self.list.get(index).map(Tab::key) else {
+        if index >= self.list.len() || self.in_group(index) == second || self.list.len() < 2 {
             return;
+        }
+        let key = self.list[index].key();
+        let fronts = self.group_fronts();
+        let source_front = fronts.map_or(self.front, |(a, b)| if second { a } else { b });
+        let source = if source_front == index {
+            self.successor(index)
+        } else {
+            Some(source_front)
         };
+        let shown = source.map(|i| self.list[i].key());
+        let target = fronts.map(|(a, b)| if second { b } else { a });
+        if let Some(i) = target {
+            self.remember(self.list[i].key());
+        }
+        let end = self
+            .group_indices(second)
+            .into_iter()
+            .rev()
+            .find(|i| (*i < self.pinned) == (index < self.pinned))
+            .unwrap_or(index)
+            .max(index);
+        if self.group.is_none() {
+            self.closed.collapse(true);
+        }
         let group = self.group.get_or_insert_with(|| Group {
             down,
             before,
@@ -184,152 +314,315 @@ impl Tabs {
         if second {
             group.members.push(key);
         }
-        self.focus(index);
+        group.shown = shown;
+        self.side = None;
+        self.relocate(index, end);
+        self.front = end;
         self.settle_groups();
+        self.seen();
     }
 
-    /// Ends the split when a group has no tab left, and forgets tabs that closed.
+    /// Reconcile restored keys with live tabs. The surviving group takes over
+    /// the sole strip if its sibling loses its last tab.
     pub fn settle_groups(&mut self) {
-        let keys: Vec<String> = self.list.iter().map(Tab::key).collect();
-        let Some(group) = &mut self.group else {
-            return;
-        };
-        group.members.retain(|k| keys.contains(k));
-        let second = keys.iter().filter(|k| group.members.contains(k)).count();
-        if second == 0 || second == keys.len() {
+        self.front = self.front.min(self.list.len().saturating_sub(1));
+        self.pinned = self.pinned.min(self.list.len());
+        let Some(group) = &mut self.group else { return };
+        let keys: Vec<_> = self.list.iter().map(Tab::key).collect();
+        let members: HashSet<_> = group.members.iter().collect();
+        let second: Vec<_> = keys
+            .iter()
+            .filter(|key| members.contains(key))
+            .cloned()
+            .collect();
+        if second.is_empty() || second.len() == keys.len() {
+            self.closed.collapse(second.is_empty());
             self.group = None;
+            return;
+        }
+        group.members = second;
+        let front_second = group.members.contains(&keys[self.front]);
+        if !group
+            .shown
+            .as_ref()
+            .is_some_and(|key| keys.contains(key) && group.members.contains(key) != front_second)
+        {
+            let other =
+                |key: &&String| group.members.contains(key) != front_second && keys.contains(key);
+            group.shown = self
+                .recency
+                .iter()
+                .find(other)
+                .or_else(|| keys.iter().find(other))
+                .cloned();
         }
     }
 
-    /// Notes the front tab as the most recent; called each frame, so any way of changing
-    /// the front tab counts.
-    pub fn seen(&mut self) {
-        let Some(key) = self.front().map(Tab::key) else {
-            return;
-        };
+    fn remember(&mut self, key: String) {
         if self.recency.first() != Some(&key) {
             self.recency.retain(|k| *k != key);
             self.recency.insert(0, key);
-            self.recency.truncate(64);
         }
     }
 
-    /// The tabs' places, the most recently in front first; tabs never in front follow in
-    /// the strip's order.
+    pub fn seen(&mut self) {
+        if let Some(key) = self.front().map(Tab::key) {
+            self.remember(key);
+        }
+    }
+
+    /// Ctrl+Tab cycles the active group's history. Tabs that were never
+    /// selected follow in their current visual order.
     pub fn by_recency(&self) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..self.list.len()).collect();
-        let place = |index: &usize| {
-            let key = self.list[*index].key();
-            self.recency
-                .iter()
-                .position(|k| *k == key)
-                .unwrap_or(usize::MAX)
-        };
-        order.sort_by_key(place);
+        let mut order = self.active_indices();
+        let rank: HashMap<_, _> = self
+            .recency
+            .iter()
+            .enumerate()
+            .map(|(i, key)| (key, i))
+            .collect();
+        order.sort_by_cached_key(|i| {
+            if *i == self.front {
+                0
+            } else {
+                rank.get(&self.list[*i].key()).map_or(usize::MAX, |r| r + 1)
+            }
+        });
         order
     }
 
-    /// Brings a tab to the front and remembers the one it replaces. A tab that was shown
-    /// beside the front one leaves the side for the front.
     pub fn focus(&mut self, index: usize) {
-        // Into the other group: the group left keeps showing the tab it had.
-        if index != self.front
-            && index < self.list.len()
-            && self.group.is_some()
-            && self.in_group(index) != self.in_group(self.front)
-            && let Some(key) = self.list.get(self.front).map(Tab::key)
-            && let Some(group) = &mut self.group
-        {
-            group.shown = Some(key);
+        if index >= self.list.len() {
+            return;
         }
-        if index != self.front && index < self.list.len() {
-            self.previous = Some(self.front);
+        if index != self.front {
+            self.seen();
+            let second = self.in_group(index);
+            if second != self.in_group(self.front) {
+                if let Some((a, b)) = self.group_fronts() {
+                    self.remember(self.list[if second { b } else { a }].key());
+                }
+                let key = self.front().map(Tab::key);
+                if let Some(group) = &mut self.group {
+                    group.shown = key;
+                }
+            }
             self.front = index;
         }
         if self.side == Some(self.front) {
             self.side = None;
         }
+        self.seen();
     }
 
-    /// The tab shown beside the front one, when there is one and it is another tab.
     pub fn beside(&self) -> Option<usize> {
         self.side
             .filter(|side| *side != self.front && *side < self.list.len())
     }
 
-    /// Shows a tab beside the front one. The front tab itself gives the front to the tab used
-    /// before it, so that two tabs are in view.
     pub fn show_beside(&mut self, index: usize) {
         if index >= self.list.len() || self.list.len() < 2 {
             return;
         }
         if index == self.front {
             let other = self
-                .previous
-                .filter(|p| *p != index && *p < self.list.len());
-            self.front = other.unwrap_or(if index == 0 { 1 } else { index - 1 });
-            self.previous = None;
+                .recent_in(&self.active_indices(), index)
+                .unwrap_or(if index == 0 { 1 } else { index - 1 });
+            self.focus(other);
         }
         self.side = Some(index);
     }
 
-    /// Brings the tab that is the same as `tab` to the front, adding `tab` at the end when
-    /// there is none.
+    /// Reveal an existing entity in its own group. New entities follow the
+    /// active group unless a recently closed tab still has a live destination.
     pub fn reveal(&mut self, tab: Tab) {
-        let index = self
-            .list
-            .iter()
-            .position(|open| open.same(&tab))
-            .unwrap_or_else(|| {
-                self.list.push(tab);
-                self.list.len() - 1
-            });
-        self.focus(index);
+        self.reveal_in_group(tab, self.in_group(self.front));
     }
 
-    /// Removes a tab. A tab behind the front leaves the front alone. Closing the front tab
-    /// returns to the tab used before it, or else to its right neighbor, or the left one at
-    /// the end of the strip.
+    pub fn reveal_in_group(&mut self, tab: Tab, second: bool) -> usize {
+        let key = tab.key();
+        let position = self.closed.reopening.take().filter(|p| p.key == key);
+        if let Some(position) = position {
+            if let Some(index) = self.index_of(&key) {
+                self.focus(index);
+                return index;
+            }
+            let group = position
+                .group
+                .filter(|group| !*group || self.group.is_some());
+            let second = group.unwrap_or_else(|| self.in_group(self.front));
+            let index = group
+                .and_then(|g| self.group_indices(g).get(position.place).copied())
+                .unwrap_or(self.list.len());
+            let index = if position.pinned {
+                index.min(self.pinned)
+            } else {
+                index.max(self.pinned)
+            };
+            if let Some(color) = position.color {
+                self.colors.insert(key, color);
+            }
+            if self
+                .preview
+                .as_ref()
+                .is_some_and(|p| matches!(&tab, Tab::File(path) if path == p))
+            {
+                self.preview = None;
+            }
+            return self.insert_at(tab, index, second, position.pinned);
+        }
+        self.insert_in_group(tab, second, None)
+    }
+
+    /// Unanchored creation appends. An explicit anchor must belong to the
+    /// destination group. New unpinned tabs never split the pinned prefix.
+    pub fn insert_in_group(&mut self, tab: Tab, second: bool, after: Option<usize>) -> usize {
+        if let Some(index) = self.list.iter().position(|open| open.same(&tab)) {
+            self.focus(index);
+            return index;
+        }
+        let second = second && self.group.is_some();
+        let at = after
+            .filter(|i| *i < self.list.len() && self.in_group(*i) == second)
+            .map_or(self.list.len(), |i| (i + 1).max(self.pinned));
+        self.insert_at(tab, at, second, false)
+    }
+
+    fn insert_at(&mut self, tab: Tab, index: usize, second: bool, pinned: bool) -> usize {
+        self.closed.removed = None;
+        if !self.list.is_empty() && self.front >= index {
+            self.front += 1;
+        }
+        if let Some(side) = &mut self.side
+            && *side >= index
+        {
+            *side += 1;
+        }
+        if second && let Some(group) = &mut self.group {
+            group.members.push(tab.key());
+        }
+        self.list.insert(index, tab);
+        self.pinned += usize::from(pinned);
+        self.focus(index);
+        self.settle_groups();
+        index
+    }
+
+    /// Keep the slot, pin, color, group and focus history when an entity
+    /// acquires its permanent identity. Never create a second copy of a live key.
+    pub fn replace_tab(&mut self, index: usize, tab: Tab) -> Option<Tab> {
+        let old = self.list.get(index)?.key();
+        let key = tab.key();
+        if old != key && self.index_of(&key).is_some() {
+            return None;
+        }
+        let replaced = std::mem::replace(&mut self.list[index], tab);
+        if matches!(&replaced, Tab::File(path) if self.preview.as_ref() == Some(path)) {
+            self.preview = match &self.list[index] {
+                Tab::File(path) => Some(path.clone()),
+                _ => None,
+            };
+        }
+        self.remap_key(&old, &key);
+        Some(replaced)
+    }
+
+    /// A split's key is its first terminal. When that pane leaves, transfer the
+    /// tab metadata to the surviving split before the old pane gets another tab.
+    pub fn remap_key(&mut self, old: &str, new: &str) {
+        if old == new || self.index_of(old).is_some() || self.index_of(new).is_none() {
+            return;
+        }
+        if let Some(group) = &mut self.group {
+            for member in &mut group.members {
+                if member == old {
+                    *member = new.to_owned();
+                }
+            }
+            if group.shown.as_deref() == Some(old) {
+                group.shown = Some(new.to_owned());
+            }
+        }
+        if let Some(color) = self.colors.remove(old) {
+            self.colors.insert(new.to_owned(), color);
+        }
+        self.recency.retain(|k| k != new);
+        for entry in &mut self.recency {
+            if entry == old {
+                *entry = new.to_owned();
+            }
+        }
+    }
+
+    /// Closing an inactive tab never steals focus. Each group independently
+    /// chooses its MRU successor, then a neighbouring tab in the same strip.
     pub fn close(&mut self, index: usize) -> Tab {
+        let key = self.list[index].key();
+        let second = self.in_group(index);
+        let fronts = self.group_fronts();
+        let visible = fronts.map_or(self.front, |(a, b)| if second { b } else { a });
+        let next = (visible == index).then(|| self.successor(index)).flatten();
+        let other = fronts.map(|(a, b)| if second { a } else { b });
+        let position = self
+            .group_indices(second)
+            .iter()
+            .position(|i| *i == index)
+            .unwrap_or(0);
+        self.closed.removed(Position {
+            key: key.clone(),
+            group: Some(second),
+            place: position,
+            pinned: index < self.pinned,
+            color: self.colors.remove(&key),
+        });
         if index < self.pinned {
             self.pinned -= 1;
         }
         let closed = self.list.remove(index);
+        self.recency.retain(|k| k != &key);
+        if matches!(&closed, Tab::File(path) if self.preview.as_ref() == Some(path)) {
+            self.preview = None;
+        }
         let shift = |i: usize| if i > index { i - 1 } else { i };
         self.side = self.side.filter(|side| *side != index).map(shift);
-        let previous = self.previous.take().filter(|p| *p != index).map(shift);
-        if index == self.front {
-            self.front = previous
-                .unwrap_or(index)
-                .min(self.list.len().saturating_sub(1));
+        if self.front == index {
+            self.front = next.or(other).map(shift).unwrap_or(0);
         } else {
             self.front = shift(self.front);
-            self.previous = previous;
+            if visible == index
+                && let Some(group) = &mut self.group
+            {
+                group.shown = next.map(|i| self.list[shift(i)].key());
+            }
         }
-        // The tab the front moved to is no longer beside it.
         if self.side == Some(self.front) {
             self.side = None;
         }
+        self.settle_groups();
+        self.seen();
         closed
     }
 
-    /// Pins the tab at `index`: it moves to the end of the pinned ones at the strip's start.
+    /// Pinning or unpinning deliberately crosses the boundary. Reordering cannot.
     pub fn pin(&mut self, index: usize) {
         if index >= self.pinned && index < self.list.len() {
-            self.move_tab(index, self.pinned);
+            if matches!(&self.list[index], Tab::File(path) if self.preview.as_ref() == Some(path)) {
+                self.preview = None;
+            }
+            self.relocate(index, self.pinned);
             self.pinned += 1;
+            self.settle_groups();
         }
     }
 
-    /// Unpins the tab at `index`: it moves to the first place after the pinned ones.
     pub fn unpin(&mut self, index: usize) {
-        if index < self.pinned {
-            self.move_tab(index, self.pinned - 1);
+        if index < self.pinned && index < self.list.len() {
+            self.relocate(index, self.pinned - 1);
             self.pinned -= 1;
+            self.settle_groups();
         }
     }
 
-    /// Keeps the tabs `keep` accepts, with the same rule for the front as `close`.
     pub fn retain(&mut self, keep: impl Fn(&Tab) -> bool) {
         for index in (0..self.list.len()).rev() {
             if !keep(&self.list[index]) {
@@ -338,69 +631,132 @@ impl Tabs {
         }
     }
 
-    /// Moves to the next or the previous tab, wrapping at the ends.
     pub fn step(&mut self, forward: bool) {
-        let count = self.list.len();
-        if count > 1 {
-            self.focus((self.front + if forward { 1 } else { count - 1 }) % count);
-        }
+        self.step_where(forward, |_| true);
     }
 
-    /// Moves to the next or the previous tab that is `wanted`, wrapping at the ends; nothing
-    /// moves when no other tab is.
     pub fn step_where(&mut self, forward: bool, wanted: impl Fn(&Tab) -> bool) {
-        let count = self.list.len();
+        let order = self.active_indices();
+        let Some(front) = order.iter().position(|i| *i == self.front) else {
+            return;
+        };
+        let count = order.len();
         let next = (1..count)
-            .map(|by| (self.front + if forward { by } else { count - by }) % count)
+            .map(|by| order[(front + if forward { by } else { count - by }) % count])
             .find(|at| wanted(&self.list[*at]));
         if let Some(at) = next {
             self.focus(at);
         }
     }
 
-    /// Returns to the tab used before this one; twice in a row comes back. Ctrl+Tab goes
-    /// through Switch Tab now, so only the tests walk the way back a closed front tab takes.
     #[cfg(test)]
     pub fn recent(&mut self) {
-        if let Some(previous) = self.previous {
+        if let Some(previous) = self.recent_in(&self.active_indices(), self.front) {
             self.focus(previous);
         }
     }
 
-    /// Moves the tab at `from` to position `to`; the front tab stays the front tab.
+    /// Reorder only the slots drawn by the source strip in the same pin run.
+    /// A one-slot move across a hidden sibling reaches the next visible tab.
     pub fn move_tab(&mut self, from: usize, to: usize) {
         if from == to || from >= self.list.len() || to >= self.list.len() {
             return;
         }
+        let slots: Vec<_> = self
+            .group_indices(self.in_group(from))
+            .into_iter()
+            .filter(|i| (*i < self.pinned) == (from < self.pinned))
+            .collect();
+        let Some(mut at) = slots.iter().position(|i| *i == from) else {
+            return;
+        };
+        let dest = if from < to {
+            slots
+                .iter()
+                .position(|i| *i >= to)
+                .unwrap_or(slots.len() - 1)
+        } else {
+            slots.iter().rposition(|i| *i <= to).unwrap_or(0)
+        };
+        while at != dest {
+            let next = if at < dest { at + 1 } else { at - 1 };
+            let (a, b) = (slots[at], slots[next]);
+            self.list.swap(a, b);
+            self.map_indices(|i| {
+                if i == a {
+                    b
+                } else if i == b {
+                    a
+                } else {
+                    i
+                }
+            });
+            at = next;
+        }
+        self.settle_groups();
+    }
+
+    fn relocate(&mut self, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
         let tab = self.list.remove(from);
         self.list.insert(to, tab);
-        // Where the tab that was at `index` sits after the move.
-        let moved = |index: usize| match index {
+        self.map_indices(|i| match i {
             i if i == from => to,
             i if from < i && i <= to => i - 1,
             i if to <= i && i < from => i + 1,
             i => i,
-        };
-        let front = moved(self.front);
-        self.previous = self.previous.map(moved);
-        self.side = self.side.map(moved);
-        self.front = front;
+        });
     }
 
-    /// Adds a terminal tab in front. It takes the place of the new session page when one is open.
-    pub fn open_terminal(&mut self, terminal: Terminal) {
-        let tab = Tab::Terminal(Split::Leaf(terminal));
-        let index = match self.list.iter().position(|t| matches!(t, Tab::NewSession)) {
-            Some(page) => {
-                self.list[page] = tab;
-                page
-            }
-            None => {
-                self.list.push(tab);
-                self.list.len() - 1
-            }
+    fn map_indices(&mut self, moved: impl Fn(usize) -> usize) {
+        self.front = moved(self.front);
+        self.side = self.side.map(moved);
+    }
+
+    /// Choose the successor while the last pane still identifies its group. A
+    /// surviving split inherits the old key's metadata if its first pane left.
+    pub fn remove_pane(&mut self, index: usize, pane: Uuid) -> Option<Terminal> {
+        let tab = self.list.get(index)?;
+        if !tab.has_session(pane) {
+            return None;
+        }
+        if matches!(tab, Tab::Terminal(Split::Leaf(_))) {
+            let Tab::Terminal(Split::Leaf(terminal)) = self.close(index) else {
+                unreachable!()
+            };
+            return Some(terminal);
+        }
+        let old = tab.key();
+        let Tab::Terminal(split) = std::mem::replace(&mut self.list[index], Tab::NewSession) else {
+            unreachable!()
         };
-        self.focus(index);
+        let (rest, removed) = split.remove(&|t: &Terminal| t.id() == pane);
+        self.list[index] = Tab::Terminal(rest.expect("a split has another pane"));
+        self.remap_key(&old, &self.list[index].key());
+        removed
+    }
+
+    pub fn open_terminal(&mut self, terminal: Terminal) {
+        self.open_terminal_in_group(terminal, self.in_group(self.front));
+    }
+
+    pub fn open_terminal_in_group(&mut self, terminal: Terminal, second: bool) -> usize {
+        let tab = Tab::Terminal(Split::Leaf(terminal));
+        let second = second && self.group.is_some();
+        if let Some(page) = self
+            .list
+            .iter()
+            .enumerate()
+            .position(|(i, t)| matches!(t, Tab::NewSession) && self.in_group(i) == second)
+        {
+            self.replace_tab(page, tab);
+            self.focus(page);
+            page
+        } else {
+            self.insert_in_group(tab, second, None)
+        }
     }
 
     pub fn terminals(&self) -> impl Iterator<Item = &Split<Terminal>> {
@@ -440,6 +796,9 @@ fn numbered(
         n => format!("{name} · {}", n + 1),
     }
 }
+
+#[cfg(test)]
+mod group_tests;
 
 #[cfg(test)]
 mod tests {
