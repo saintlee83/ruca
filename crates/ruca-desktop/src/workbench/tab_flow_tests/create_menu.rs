@@ -1,5 +1,7 @@
 use super::*;
 
+mod ime;
+
 /// Pick the physical trigger, independently of which group is active.
 fn menu(h: &mut Window, second: bool) {
     let app = h.state();

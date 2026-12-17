@@ -107,22 +107,7 @@ impl Desktop {
         opening: bool,
     ) -> Option<Action> {
         ui.set_width(304.0);
-        let composing = ui.input(|i| {
-            let mut composing = state.composing;
-            for event in &i.events {
-                if let egui::Event::Ime(ime) = event {
-                    match ime {
-                        egui::ImeEvent::Preedit(text) => state.composing = !text.is_empty(),
-                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
-                            state.composing = false
-                        }
-                        egui::ImeEvent::Enabled => (),
-                    }
-                    composing |= state.composing;
-                }
-            }
-            composing
-        });
+        let composing = controls::ime_navigation(ui, &mut state.composing);
         let take = |key| !composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         let enter = take(Key::Enter);
         let up = take(Key::ArrowUp);
@@ -142,6 +127,7 @@ impl Desktop {
                 .hint_text("Search open tabs, history, files, URLs, agents…")
                 .desired_width(f32::INFINITY),
         );
+        controls::keep_ime_focus(&field, state.composing);
         if opening || ui.memory(|m| m.focused().is_none()) {
             field.request_focus();
         }

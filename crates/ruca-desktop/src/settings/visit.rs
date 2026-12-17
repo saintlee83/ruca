@@ -14,6 +14,7 @@ pub(crate) struct Visit {
     returning: bool,
     search: bool,
     confirm_escape: Option<Instant>,
+    composing: bool,
 }
 
 struct ReturnFocus {
@@ -72,6 +73,7 @@ impl Desktop {
         }
         self.settings_search.clear();
         self.settings_visit.search = false;
+        self.settings_visit.composing = false;
         self.settings_visit.confirm_escape = None;
         if entering || target.is_some() {
             ctx.memory_mut(|m| {
@@ -117,6 +119,7 @@ impl Desktop {
             || self.quick_open.is_some()
             || egui::Popup::is_any_open(ui.ctx())
             || ui.ctx().memory(|m| m.top_modal_layer().is_some())
+            || crate::controls::ime_navigation(ui, &mut self.settings_visit.composing)
             || !ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             return;
@@ -146,6 +149,7 @@ impl Desktop {
             .hint_text("Search settings")
             .desired_width(width)
             .show(ui);
+        crate::controls::keep_ime_focus(&out.response, self.settings_visit.composing);
         if std::mem::take(&mut self.settings_visit.search) {
             use egui::text::{CCursor, CCursorRange};
             out.response.request_focus();
