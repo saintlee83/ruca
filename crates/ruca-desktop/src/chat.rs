@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod composer;
 mod find;
 mod hidden;
 mod reply;
@@ -513,6 +514,7 @@ impl Chat {
         width: &mut String,
         details: Option<&Details>,
     ) {
+        let pane_height = ui.available_height();
         let content_width = match width.as_str() {
             "wide" => 960.0,
             "full" => f32::INFINITY,
@@ -724,7 +726,7 @@ impl Chat {
         let mut viewing = None;
         let scroll_target = self.scroll_target;
         let mut removed = None;
-        let field_id = ui.id().with("chat-prompt");
+        let field_id = ui.id().with(("chat-prompt", self.current));
         let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =
             (false, false, false, false, false);
         let mut exit_goal = false;
@@ -937,6 +939,7 @@ impl Chat {
                             if editable && std::mem::take(&mut self.replies.focus) {
                                 ui.memory_mut(|m| m.request_focus(field_id));
                             }
+                            let composing = composer::composing(ui, field_id);
                             // Orca's @ picker: the workspace's files matching what follows the @.
                             let mention = mention_query(&self.prompt).map(str::to_lowercase);
                             if mention.is_some() && !self.mentioning {
@@ -970,7 +973,7 @@ impl Chat {
                             if self.dismissed_picker.as_ref() != Some(&self.prompt) {
                                 self.dismissed_picker = None;
                             }
-                            if !picks.is_empty() && !self.find.open
+                            if !picks.is_empty() && !composing && !self.find.open
                                 && ui.memory(|m| m.has_focus(field_id))
                                 && !egui::Popup::is_any_open(ui.ctx())
                                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -980,8 +983,15 @@ impl Chat {
                             if self.dismissed_picker.is_some() {
                                 picks.clear();
                             }
+                            // A mention selection may arrive before its file list.
+                            if mention.is_some() && self.dismissed_picker.is_none() && !composing
+                                && self.files.as_ref().is_some_and(|(_,job,_)|job.is_some())
+                                && ui.memory(|m|m.has_focus(field_id))
+                            {
+                                ui.input_mut(|i| i.modifiers.is_none() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                            }
                             let mut picked = None;
-                            if !picks.is_empty() && ui.memory(|m| m.has_focus(field_id)) {
+                            if !picks.is_empty() && !composing && ui.memory(|m| m.has_focus(field_id)) {
                                 let count = picks.len();
                                 self.mention_at = self.mention_at.min(count - 1);
                                 ui.input_mut(|i| {
@@ -991,8 +1001,8 @@ impl Chat {
                                     if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
                                         self.mention_at = (self.mention_at + count - 1) % count;
                                     }
-                                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                                    if i.modifiers.is_none() && (i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                        || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
                                     {
                                         picked = Some(self.mention_at);
                                     }
@@ -1027,27 +1037,7 @@ impl Chat {
                                 }
                                 ui.memory_mut(|m| m.request_focus(field_id));
                             }
-                            let ready = editable && !self.prompt.trim().is_empty();
-                            // Orca sends on Enter, Shift+Enter keeps a line break; a word still
-                            // being composed in an input method takes the Enter that ends it.
                             let focused = ui.memory(|m| m.has_focus(field_id));
-                            let composing = ui.input(|i| {
-                                i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
-                            });
-                            send = ready
-                                && (focused || (!self.find.open && self.editing.is_none()))
-                                && ((focused
-                                    && !composing
-                                    && ui.input_mut(|i| {
-                                        i.modifiers.is_none()
-                                            && i.consume_key(
-                                                egui::Modifiers::NONE,
-                                                egui::Key::Enter,
-                                            )
-                                    }))
-                                    || ui.input_mut(|i| {
-                                        i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
-                                    }));
                             // Cancel a reply before Esc can interrupt a running turn.
                             if (active || self.replies.selected(self.current))
                                 && !composing && !self.find.open
@@ -1121,16 +1111,17 @@ impl Chat {
                                     }
                                 });
                             }
-                            ui.add_enabled(
-                                editable,
-                                egui::TextEdit::multiline(&mut self.prompt)
-                                    .id(field_id)
-                                    .hint_text("Ask anything, @ to mention files, / for commands")
-                                    .font(theme::sans(14.0))
-                                    .frame(false)
-                                    .desired_rows(2)
-                                    .desired_width(f32::INFINITY),
+                            let field = composer::Field::Message {
+                                pane: pane_height,
+                                images: !self.images.is_empty(),
+                                picker: !picks.is_empty(),
+                                command: !self.find.open && self.editing.is_none(),
+                            };
+                            let submit = composer::show(
+                                ui, field_id, &mut self.prompt, editable, field, composing,
                             );
+                            let ready = editable && !self.prompt.trim().is_empty();
+                            send = ready && submit;
                             // Orca's bottom row: attach and permissions on the left, the
                             // model and the round send button on the right.
                             ui.allocate_ui_with_layout(
@@ -1249,11 +1240,7 @@ impl Chat {
                                         } else {
                                             let label = if queues { "Queue" } else { "Send" };
                                             send |= round_button(ui, Icon::ArrowUp, label, ready)
-                                                .on_hover_text(if queues {
-                                                    "Enter to queue"
-                                                } else {
-                                                    "Enter to send"
-                                                })
+                                                .on_hover_text(composer::hint(ui.ctx(), queues))
                                                 .clicked();
                                         }
                                         ui.add_space(6.0);

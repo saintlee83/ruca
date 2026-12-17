@@ -1,0 +1,518 @@
+//! Chat drafts stay plain text. Markdown affects only their layout and the
+//! editing keys that run before a message is sent.
+
+mod lines;
+mod style;
+
+use crate::theme;
+use eframe::egui::{
+    self, Id, Key, Modifiers, Ui,
+    text::{CCursor, CCursorRange},
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Field {
+    Message {
+        pane: f32,
+        images: bool,
+        picker: bool,
+        command: bool,
+    },
+    QueueEdit,
+}
+
+impl Field {
+    fn height(self, line: f32) -> f32 {
+        match self {
+            Self::QueueEdit => line * 8.0 + 8.0,
+            Self::Message { pane, images, .. } => {
+                // Orca's chat dock: half the pane including its chrome.
+                // On short panes leave space for the transcript and images.
+                let target = (pane * 0.5 - 100.0).clamp(8.0 * line + 8.0, 20.0 * line + 8.0);
+                target.min((pane * 0.6 - if images { 170.0 } else { 100.0 }).max(48.0))
+            }
+        }
+    }
+}
+
+/// An IME can send its Enter in a frame between Preedit and Commit.
+pub(super) fn composing(ui: &Ui, id: Id) -> bool {
+    let key = id.with("markdown-preedit");
+    let focused = ui.memory(|m| m.has_focus(id));
+    let mut preedit = focused && ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+    let mut busy = preedit;
+    if focused {
+        ui.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Ime(ime) = event {
+                    busy = true;
+                    preedit = matches!(ime,egui::ImeEvent::Preedit(s) if !s.is_empty());
+                }
+            }
+        });
+    }
+    ui.data_mut(|d| d.insert_temp(key, preedit));
+    busy
+}
+
+fn byte_at(text: &str, index: usize) -> usize {
+    text.char_indices()
+        .nth(index)
+        .map_or(text.len(), |(at, _)| at)
+}
+
+fn change(
+    ui: &Ui,
+    id: Id,
+    text: &mut String,
+    selection: CCursorRange,
+    key: Option<Key>,
+    shift: bool,
+    plain_break: bool,
+) -> bool {
+    let range = selection.as_sorted_char_range();
+    let bytes = byte_at(text, range.start)..byte_at(text, range.end);
+    let Some(edit) = key
+        .and_then(|key| lines::key(text, bytes.clone(), key, shift))
+        .or_else(|| plain_break.then(|| lines::Edit::single(bytes.clone(), "\n".into())))
+    else {
+        return false;
+    };
+    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+    let mut undo = state.undoer();
+    undo.add_undo(&(selection, text.clone()));
+    state.set_undoer(undo);
+    let after = edit.apply(text, bytes);
+    let cursor = |at| CCursor::new(text[..at].chars().count());
+    let mut next = CCursorRange::two(cursor(after.start), cursor(after.end));
+    if selection.primary.index < selection.secondary.index {
+        std::mem::swap(&mut next.primary, &mut next.secondary);
+    }
+    state.cursor.set_char_range(Some(next));
+    state.store(ui.ctx(), id);
+    ui.data_mut(|d| d.insert_temp(id.with("markdown-reveal"), true));
+    ui.ctx().request_repaint();
+    true
+}
+
+/// Return true only for a submit. Process Enter after TextEdit has applied
+/// any text events in the same frame, using the resulting cursor and draft.
+pub(super) fn show(
+    ui: &mut Ui,
+    id: Id,
+    text: &mut String,
+    editable: bool,
+    field: Field,
+    ime: bool,
+) -> bool {
+    let queued = matches!(field, Field::QueueEdit);
+    let picker = matches!(field, Field::Message { picker: true, .. });
+    // A handled Tab is an indent. egui schedules traversal before widgets
+    // see the key, so reclaim focus on the next frame for that edit only.
+    if editable
+        && ui
+            .data_mut(|d| d.remove_temp::<bool>(id.with("indent-focus")))
+            .is_some()
+    {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    let focused = editable && ui.memory(|m| m.has_focus(id));
+    let command = !ime
+        && editable
+        && !queued
+        && (focused
+            || matches!(field, Field::Message { command: true, .. })
+                && ui.memory(|m| m.focused().is_none()))
+        && ui.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::Enter)
+        });
+    let enter = if focused && !ime && !command {
+        ui.input_mut(|i| {
+            if i.consume_key(Modifiers::SHIFT, Key::Enter) {
+                Some(true)
+            } else if i.modifiers.is_none() && i.consume_key(Modifiers::NONE, Key::Enter) {
+                Some(false)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    // Leave arrows and Tab to egui unless the markdown edit applies.
+    if focused
+        && !ime
+        && !picker
+        && enter.is_none()
+        && !command
+        && let Some((key, shift)) = ui.input(|i| {
+            if i.key_pressed(Key::Tab) && (i.modifiers.is_none() || i.modifiers == Modifiers::SHIFT)
+            {
+                Some((Key::Tab, i.modifiers.shift))
+            } else {
+                [Key::ArrowDown, Key::ArrowRight]
+                    .into_iter()
+                    .find(|k| i.modifiers.is_none() && i.key_pressed(*k))
+                    .map(|key| (key, false))
+            }
+        })
+        && let Some(selection) =
+            egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range())
+        && change(ui, id, text, selection, Some(key), shift, false)
+    {
+        ui.input_mut(|i| {
+            i.consume_key(
+                if shift {
+                    Modifiers::SHIFT
+                } else {
+                    Modifiers::NONE
+                },
+                key,
+            )
+        });
+        if key == Key::Tab {
+            ui.data_mut(|d| d.insert_temp(id.with("indent-focus"), true));
+        }
+    }
+    let font = theme::sans(14.0);
+    let height = field.height(ui.fonts(|f| f.row_height(&font)));
+    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
+        let job = style::layout(ui, text.as_str(), width);
+        ui.fonts(|f| f.layout_job(job))
+    };
+    let cursor = egui::ScrollArea::vertical()
+        .id_salt(id.with("markdown-scroll"))
+        .auto_shrink([false, true])
+        .min_scrolled_height(height)
+        .max_height(height)
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: false,
+            ..Default::default()
+        })
+        .show(ui, |ui| {
+            let output = ui
+                .add_enabled_ui(editable, |ui| {
+                    egui::TextEdit::multiline(text)
+                        .id(id)
+                        .hint_text(if queued {
+                            ""
+                        } else {
+                            "Ask anything, @ to mention files, / for commands"
+                        })
+                        .font(font)
+                        .layouter(&mut layouter)
+                        .margin(egui::Margin::symmetric(4, 4))
+                        .frame(queued)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .return_key(None)
+                        .show(ui)
+                })
+                .inner;
+            if ui
+                .data_mut(|d| d.remove_temp::<bool>(id.with("markdown-reveal")))
+                .is_some()
+                && let Some(cursor) = output.cursor_range
+            {
+                let at = output.galley.pos_from_cursor(cursor.primary);
+                ui.scroll_to_rect(at.translate(output.galley_pos.to_vec2()), None);
+            }
+            output.cursor_range
+        })
+        .inner;
+    if let (Some(shift), Some(selection)) = (enter, cursor) {
+        if change(
+            ui,
+            id,
+            text,
+            selection,
+            (!picker).then_some(Key::Enter),
+            shift,
+            shift || queued,
+        ) {
+            return false;
+        }
+        return !shift && !queued;
+    }
+    command
+}
+
+pub(super) fn hint(ctx: &egui::Context, queue: bool) -> String {
+    let verb = if queue { "queue" } else { "send" };
+    let chord = ctx.format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter));
+    format!(
+        "Enter to {verb} · Shift+Enter for a new line or list item\nInside a code block, Enter adds a line. {chord} to {verb}."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    struct Draft {
+        text: String,
+        sent: Vec<String>,
+        field: Field,
+        height: f32,
+    }
+
+    fn message(pane: f32, images: bool) -> Field {
+        Field::Message {
+            pane,
+            images,
+            picker: false,
+            command: true,
+        }
+    }
+    fn field_id() -> Id {
+        Id::new("draft")
+    }
+
+    fn editor(initial: &str) -> Harness<'static, Draft> {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(680.0, 710.0))
+            .build_ui_state(
+                |ui, d: &mut Draft| {
+                    let top = ui.cursor().top();
+                    let id = field_id();
+                    let ime = composing(ui, id);
+                    if show(ui, id, &mut d.text, true, d.field, ime) {
+                        d.sent.push(d.text.clone());
+                    }
+                    d.height = ui.cursor().top() - top - ui.spacing().item_spacing.y;
+                },
+                Draft {
+                    text: initial.to_owned(),
+                    sent: vec![],
+                    field: message(660.0, false),
+                    height: 0.0,
+                },
+            );
+        h.ctx.memory_mut(|m| m.request_focus(field_id()));
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn enter_edits_fences_shift_enter_continues_lists_and_a_send_keeps_the_source() {
+        let mut h = editor("- [x] **완료**");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "- [x] **완료**\n- [ ] ");
+        assert!(h.state().sent.is_empty());
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(2);
+        assert_eq!(h.state().text, "- [x] **완료**");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().sent, ["- [x] **완료**"]);
+
+        let mut h = editor("```py\n  print('🦀')");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "```py\n  print('🦀')\n  ");
+        assert!(h.state().sent.is_empty());
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().sent, ["```py\n  print('🦀')\n  "]);
+
+        let mut h = editor("a");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "a\n");
+        assert!(h.state().sent.is_empty());
+        h.state_mut().field = Field::QueueEdit;
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "a\n\n");
+        assert!(h.state().sent.is_empty());
+    }
+
+    #[test]
+    fn tab_indents_the_code_and_keeps_the_composer_focused() {
+        let mut h = editor("```rs\nx");
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+        assert_eq!(h.state().text, "```rs\nx  ");
+        assert!(h.ctx.memory(|m| m.has_focus(field_id())));
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "```rs\nx  \n");
+        let mut h = editor("- one\n- two");
+        h.key_press(Key::Tab);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "- one\n  - two");
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "- one\n- two");
+    }
+
+    #[test]
+    fn enter_in_quoted_fenced_code_never_submits_the_draft() {
+        let mut h = editor("> ```rust\n> let x = 1;");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().sent.is_empty());
+        assert_eq!(h.state().text, "> ```rust\n> let x = 1;\n> ");
+        h.input_mut().events.push(egui::Event::Text("```".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().sent, ["> ```rust\n> let x = 1;\n> ```"]);
+    }
+
+    #[test]
+    fn a_just_typed_fence_governs_enter_in_the_same_frame() {
+        let mut h = editor("intro\n");
+        h.input_mut().events.extend([
+            egui::Event::Text("```rust".into()),
+            egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "intro\n```rust\n");
+        assert!(h.state().sent.is_empty());
+    }
+
+    #[test]
+    fn a_markdown_edit_does_not_replace_the_picker_choice() {
+        let mut h = editor("- @file");
+        h.state_mut().field = Field::Message {
+            pane: 660.0,
+            images: false,
+            picker: true,
+            command: true,
+        };
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "- @file\n");
+        assert!(h.state().sent.is_empty());
+    }
+
+    #[test]
+    fn composition_enter_is_not_a_send_or_markdown_edit() {
+        let mut h = editor("draft ");
+        h.input_mut().events.extend([
+            egui::Event::Ime(egui::ImeEvent::Enabled),
+            egui::Event::Ime(egui::ImeEvent::Preedit("한".into())),
+        ]);
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().sent.is_empty());
+        assert_eq!(h.state().text, "draft 한");
+        h.input_mut()
+            .events
+            .push(egui::Event::Ime(egui::ImeEvent::Commit("한".into())));
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().sent.is_empty());
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().sent, ["draft 한"]);
+    }
+
+    #[test]
+    fn selections_in_unicode_code_are_replaced_on_character_boundaries() {
+        let mut h = editor("~~~\n  한글🦀!\n~~~");
+        let mut state = egui::TextEdit::load_state(&h.ctx, field_id()).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::two(CCursor::new(7), CCursor::new(9))));
+        state.store(&h.ctx, field_id());
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().text, "~~~\n  한\n  !\n~~~");
+        let state = egui::TextEdit::load_state(&h.ctx, field_id()).unwrap();
+        assert_eq!(
+            state.cursor.char_range().unwrap().as_sorted_char_range(),
+            10..10
+        );
+        assert!(h.state().sent.is_empty());
+    }
+
+    #[test]
+    fn dock_height_tracks_the_pane_while_short_drafts_stay_short() {
+        assert_eq!(message(500.0, false).height(20.0), 168.0);
+        assert_eq!(message(740.0, false).height(20.0), 270.0);
+        assert_eq!(message(1800.0, false).height(20.0), 408.0);
+        assert_eq!(message(300.0, false).height(20.0), 80.0);
+        assert_eq!(message(300.0, true).height(20.0), 48.0);
+        assert_eq!(Field::QueueEdit.height(20.0), 168.0);
+        let mut h = editor("short");
+        assert!(h.state().height < 80.0);
+        h.state_mut().text = "the quick brown fox\n".repeat(75);
+        h.run_steps(4);
+        assert!(
+            (h.state().height - 230.0).abs() < 2.0,
+            "{}",
+            h.state().height
+        );
+        h.state_mut().field = message(300.0, true);
+        h.run_steps(4);
+        assert!(
+            (h.state().height - 48.0).abs() < 2.0,
+            "{}",
+            h.state().height
+        );
+    }
+
+    #[test]
+    fn queue_button_still_submits_the_verbatim_code_draft() -> std::io::Result<()> {
+        use crate::chat::{Chat, Provider, Store, Turn, Uuid};
+        use std::time::Instant;
+        let tmp = tempfile::tempdir()?;
+        let cwd = tmp.path().to_owned();
+        let store = Store::at(&cwd)?;
+        let chats = store.chats()?;
+        let id = chats.create(&cwd, Provider::Codex)?;
+        let mut chat = Chat::of(id);
+        chat.load(&store, &cwd)?;
+        chat.turns.push(Turn {
+            number: 1,
+            session: Uuid::new_v4(),
+            state: "running".into(),
+            prompt: "prior".into(),
+            image_attachments: vec![],
+            answer: String::new(),
+            error: None,
+            created_ms: 0,
+            steps: vec![],
+            finished_ms: None,
+        });
+        let mut width = String::new();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(850.0, 680.0))
+            .build_ui_state(
+                move |ui, chat: &mut Chat| {
+                    chat.updated = Some(Instant::now());
+                    chat.show(ui, &store, &cwd, &mut width, None);
+                },
+                chat,
+            );
+        h.run_steps(3);
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        h.run_steps(2);
+        h.input_mut()
+            .events
+            .push(egui::Event::Paste("```rs\nlet a = 1;".into()));
+        h.run_steps(3);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(chats.queue_list(id)?.is_empty());
+        assert_eq!(h.state().composer(), "```rs\nlet a = 1;\n");
+        h.get_by_label("Queue").click();
+        h.run_steps(4);
+        assert_eq!(chats.queue_list(id)?[0].prompt, "```rs\nlet a = 1;\n");
+        assert_eq!(h.state().composer(), "");
+        Ok(())
+    }
+}
