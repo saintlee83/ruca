@@ -500,14 +500,18 @@ impl Pages {
                             ui.heading(&entry.card.title);
                             entry.card.facts(ui);
                             ui.separator();
+                            let mut render = |ui:&mut Ui, body:&str| {
+                                if provider == "Jira" {
+                                    // Jira sends structured documents or plain text, not Markdown.
+                                    ui.label(body);
+                                } else {
+                                    egui_commonmark::CommonMarkViewer::new().show(ui, markdown,body);
+                                }
+                            };
                             if entry.description.is_empty() {
                                 ui.weak("No description.");
                             } else {
-                                egui_commonmark::CommonMarkViewer::new().show(
-                                    ui,
-                                    markdown,
-                                    &entry.description,
-                                );
+                                render(ui, &entry.description);
                             }
                             if entry.more_comments {
                                 ui.separator();
@@ -516,10 +520,7 @@ impl Pages {
                             for (at, (author, body)) in entry.comments.iter().enumerate() {
                                 ui.separator();
                                 ui.strong(author);
-                                ui.push_id(at, |ui| {
-                                    egui_commonmark::CommonMarkViewer::new()
-                                        .show(ui, markdown, body)
-                                });
+                                ui.push_id(at, |ui| render(ui, body));
                             }
                         });
                     });
