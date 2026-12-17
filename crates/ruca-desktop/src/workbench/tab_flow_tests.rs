@@ -131,7 +131,8 @@ fn context_bulk_closes_use_the_clicked_strip_and_leave_pinned_tabs_in_place() ->
     tabs.pin(2);
     tabs.focus(tabs.index_of("file:two.txt").unwrap());
     h.run_steps(3);
-    h.get_by_label("four.txt").click_secondary();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "four.txt")
+        .click_secondary();
     h.run_steps(3);
     h.get_by_label("Close to the Right").click();
     h.run_steps(3);
@@ -140,7 +141,8 @@ fn context_bulk_closes_use_the_clicked_strip_and_leave_pinned_tabs_in_place() ->
     assert_eq!(tabs.group_indices(false).len(), 2);
     assert_eq!(tabs.group_indices(true).len(), 2);
     assert!(tabs.index_of("file:five.txt").is_none());
-    h.get_by_label("four.txt").click_secondary();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "four.txt")
+        .click_secondary();
     h.run_steps(3);
     h.get_by_label("Close All Editor Tabs").click();
     h.run_steps(3);
