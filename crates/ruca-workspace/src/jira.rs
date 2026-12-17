@@ -1,4 +1,5 @@
 //! Pinned Jira Cloud REST v3 and Jira Server/Data Center REST v2 clients.
+pub mod create;
 pub mod stream;
 use crate::{api, invalid};
 use reqwest::{
