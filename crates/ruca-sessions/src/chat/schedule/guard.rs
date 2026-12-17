@@ -31,6 +31,14 @@ pub(crate) struct Lease {
     lock: File,
 }
 
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A child being spawned can briefly hold a duplicate of our open file
+        // description. Release the lease as soon as its owner finishes.
+        let _ = self.lock.unlock();
+    }
+}
+
 fn os_boot() -> Option<Uuid> {
     #[cfg(target_os = "linux")]
     {
@@ -286,6 +294,22 @@ mod tests {
         let lease = chats.prepare_scheduler_lease(&tx).unwrap().unwrap();
         tx.commit().unwrap();
         lease
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn recovery_observes_a_dropped_lease_even_with_a_duplicate_descriptor() {
+        let (_dir, store) = profile();
+        let owner = store.chats().unwrap();
+        let control = store.chats().unwrap();
+        let lease = arm(&owner);
+        let inherited = lease.lock.try_clone().unwrap();
+        assert_eq!(control.scheduler_status().unwrap(), None);
+
+        drop(lease);
+        let pause = control.scheduler_status().unwrap().unwrap();
+        assert_eq!(pause.reason, PauseReason::UncleanHostDeath);
+        drop(inherited);
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
