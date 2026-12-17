@@ -1,4 +1,6 @@
 //! Project issues and merge requests, plus the selected account's To-Do List.
+mod detail;
+
 use super::{Icon, Job, RowFill, Start, controls, icons, theme};
 use eframe::egui::{self, Margin, pos2};
 use ruca_workspace::gitlab::{GitLab, Page, Resource};
@@ -64,6 +66,7 @@ struct Item {
     description: String,
     reference: String,
     iid: Option<u64>,
+    head: Option<String>,
     meta: String,
     url: Option<String>,
 }
@@ -139,6 +142,10 @@ fn parse(kind: Kind, item: &Value) -> io::Result<Item> {
         .to_owned(),
         reference,
         iid,
+        head: item["sha"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         meta: meta.join("  ·  "),
         url,
     })
@@ -212,7 +219,7 @@ struct List {
     draft: String,
     page: u32,
     result: Option<io::Result<Listing>>,
-    selected: Option<usize>,
+    selected: Option<detail::Details>,
     pending: Option<Job<Listing>>,
     search_at: Option<Instant>,
 }
@@ -356,12 +363,15 @@ impl List {
             }
             Some(Ok(listing)) => listing,
         };
-        if let Some(item) = self.selected.and_then(|at| listing.rows.get(at)) {
+        if let Some(details) = &mut self.selected
+            && let Some(item) = listing.rows.get(details.index)
+        {
+            let mut back = false;
             let mut start = None;
             let mut page = None;
             controls::toolbar(ui, p.card, |ui| {
                 if controls::ghost_button(ui, true, "Back").clicked() {
-                    self.selected = None;
+                    back = true;
                 }
                 if let Some(url) = &item.url
                     && controls::ghost_button(ui, true, "Open in GitLab").clicked()
@@ -374,26 +384,12 @@ impl List {
                     start = Some(item.start(kind, iid));
                 }
             });
-            egui::ScrollArea::vertical()
-                .id_salt(("description", &item.reference, &item.title))
-                .show(ui, |ui| {
-                    controls::column(ui, 820.0, |ui| {
-                        ui.add_space(14.0);
-                        ui.weak(&item.reference);
-                        ui.heading(&item.title);
-                        ui.weak(&item.meta);
-                        ui.separator();
-                        if item.description.is_empty() {
-                            ui.weak("No description.");
-                        } else {
-                            egui_commonmark::CommonMarkViewer::new().show(
-                                ui,
-                                markdown,
-                                &item.description,
-                            );
-                        }
-                    });
-                });
+            if back {
+                // Retire the old tab jobs before a different item can take their place.
+                self.selected = None;
+            } else {
+                page = details.show(ui, path, kind, item, markdown).or(page);
+            }
             return (start, page);
         }
         let mut goto = None;
@@ -466,7 +462,7 @@ impl List {
                                     p.muted_foreground,
                                 );
                                 if response.on_hover_text(label).clicked() {
-                                    self.selected = Some(at);
+                                    self.selected = Some(detail::Details::new(at));
                                 }
                             }
                         });
