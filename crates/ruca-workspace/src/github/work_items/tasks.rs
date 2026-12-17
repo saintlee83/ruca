@@ -66,7 +66,14 @@ impl Query {
         let mut text_len = 0;
         let pr = kind == Kind::PullRequest;
         for word in words.filter(|word| !word.is_empty()) {
-            let Some((key, value)) = word.split_once(':') else {
+            // A colon inside a quoted phrase is text. In label:"area: UI",
+            // only the first colon separates the qualifier from its value.
+            let qualifier = if word.starts_with('"') {
+                None
+            } else {
+                word.split_once(':')
+            };
+            let Some((key, value)) = qualifier else {
                 if !valid_value(word)
                     || matches!(word.to_ascii_uppercase().as_str(), "OR" | "AND" | "NOT")
                 {
@@ -276,6 +283,36 @@ mod tests {
 
     fn data(row: Value, total: u64) -> String {
         json!({"items":[row], "total_count":total, "incomplete_results":false}).to_string()
+    }
+
+    #[test]
+    fn quoted_colons_are_literal_text_before_qualifiers_are_split() {
+        let raw = r#""Error: permission denied" "repo:other/project" label:"area: UI""#;
+        let query = Query::parse(Kind::Issue, raw).unwrap();
+        assert_eq!(
+            query.terms(),
+            [
+                r#""Error: permission denied""#,
+                r#""repo:other/project""#,
+                r#"label:"area: UI""#
+            ]
+        );
+        let (page, reqs) = serve(vec![(200, data(issue(), 1))], |origin| {
+            query.read_at(&format!("{origin}/repos/acme/tools"), 1, None)
+        });
+        page.unwrap();
+        let url = Url::parse(&format!("https://api.github.com{}", reqs[0].target)).unwrap();
+        assert_eq!(
+            url.query_pairs().find(|(key, _)| key == "q").unwrap().1,
+            format!("repo:acme/tools is:issue is:open {raw}")
+        );
+        for malformed in [
+            r#""Error: permission denied"#,
+            r#""Error":text"#,
+            r#""Error: message" repo:other/project"#,
+        ] {
+            assert!(Query::parse(Kind::Issue, malformed).is_err());
+        }
     }
 
     #[test]
