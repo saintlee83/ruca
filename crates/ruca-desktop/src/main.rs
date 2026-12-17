@@ -3757,6 +3757,7 @@ mod tests {
         let file = repo.join("file");
         std::fs::write(&file, "base\n")?;
         git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["config", "--local", "core.autocrlf", "false"])?;
         // The window's own merge and rebase commit as the repository's user.
         git(&repo, &["config", "user.name", "t"])?;
         git(&repo, &["config", "user.email", "t@example.invalid"])?;
@@ -5618,7 +5619,7 @@ mod tests {
         assert!(text(&after_setup(script, vec![]))[2].ends_with("exec \"${SHELL:-/bin/sh}\""));
 
         let root = tempfile::tempdir()?;
-        let repo = root.path().join("repo");
+        let repo = ruca_workspace::canonical_path(root.path())?.join("repo");
         std::fs::create_dir(&repo)?;
         std::fs::write(
             repo.join("orca.yaml"),
@@ -5639,10 +5640,21 @@ mod tests {
         harness.run_steps(2);
         let key = harness.state().project.as_ref().unwrap().path.clone();
         let key = key.to_str().unwrap().to_owned();
+        // Only hosts with the command's POSIX shell offer setup by default. Exercise
+        // both the native policy and the full opt-in flow without starting that shell.
+        harness.state_mut().open_worktree_form();
+        assert_eq!(
+            matches!(
+                harness.state().form,
+                Some(Form::Worktree { setup: Some(_), .. })
+            ),
+            cfg!(unix)
+        );
+        let open = |app: &mut Desktop| app.open_worktree_form_with_shell(app.project.clone(), true);
         // One frame after the click: the creation is taken before its worktree can open a
         // terminal, which a test must never start.
         let create = |harness: &mut egui_kittest::Harness<'_, Desktop>, branch: &str, run: bool| {
-            harness.state_mut().open_worktree_form();
+            open(harness.state_mut());
             if let Some(Form::Worktree { branch: name, .. }) = &mut harness.state_mut().form {
                 *name = branch.to_owned();
             }
@@ -5672,7 +5684,7 @@ mod tests {
         // The choice is remembered for the project's next worktree.
         let kept = &harness.state().settings.setup_scripts;
         assert!(kept[&key].starts_with("echo ready > marker"));
-        harness.state_mut().open_worktree_form();
+        open(harness.state_mut());
         let form = harness.state().form.as_ref();
         assert!(matches!(
             form,
@@ -5686,7 +5698,7 @@ mod tests {
             repo.join("orca.yaml"),
             "scripts:\n  setup: |\n    echo other > marker\n",
         )?;
-        harness.state_mut().open_worktree_form();
+        open(harness.state_mut());
         let form = harness.state().form.as_ref();
         assert!(matches!(
             form,
@@ -6379,6 +6391,7 @@ mod tests {
         std::fs::create_dir(&repo)?;
         std::fs::write(repo.join("file"), "base\n")?;
         git(&repo, &["init", "-q", "-b", "main"])?;
+        git(&repo, &["config", "--local", "core.autocrlf", "false"])?;
         git(&repo, &["add", "."])?;
         git(&repo, &["commit", "-q", "-m", "base"])?;
         git(&repo, &["checkout", "-q", "-b", "feature"])?;
@@ -6654,6 +6667,7 @@ mod tests {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         };
         git(&["init", "-q", "-b", "main"])?;
+        git(&["config", "--local", "core.autocrlf", "false"])?;
         // The commit made from the panel needs an identity of its own.
         git(&["config", "user.name", "t"])?;
         git(&["config", "user.email", "t@example.invalid"])?;
