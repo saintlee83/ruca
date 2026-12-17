@@ -321,6 +321,10 @@ mod tests {
         assert_eq!(draw("=>", false, false, ""), 0);
         assert_eq!(draw("=>", true, true, ""), 0);
         assert_eq!(draw("=>", true, false, "="), 0);
+        // The search mark must still separate the operators after wide and
+        // multi-codepoint cells.
+        assert_eq!(draw("한=>", true, false, "="), 0);
+        assert_eq!(draw("e\u{301}=>", true, false, ">"), 0);
         assert_eq!(draw("=>", true, false, "=>"), 1);
         for split in [
             "=\x1b[32m>",
