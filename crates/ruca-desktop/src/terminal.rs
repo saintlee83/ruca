@@ -1,3 +1,4 @@
+mod cells;
 mod fonts;
 mod ligatures;
 use crate::terminal_session::Attachment;
@@ -569,7 +570,7 @@ impl Terminal {
             ) {
                 let limit = |(r, c): CellPos| (r.min(rows - 1), c.min(cols - 1));
                 let (a, b) = (limit(pos(start)), limit(pos(end)));
-                self.selection = Some((a.min(b), a.max(b)));
+                self.selection = Some(self.session.with_screen(|s| cells::drag(s, a, b)));
             }
         }
         // Orca's copy on select: the selection goes to the clipboard as the drag ends.
@@ -641,11 +642,11 @@ impl Terminal {
             let (col, row) = cell_at(pos);
             let line = self
                 .session
-                .with_screen(|s| s.contents_between(row, 0, row, cols));
+                .with_screen(|s| cells::Line::read(s, row, cols));
             self.selection = Some(if response.triple_clicked() {
                 ((row, 0), (row, cols - 1))
             } else {
-                let (start, end) = word_bounds(&line, usize::from(col), &prefs.word_separators);
+                let (start, end) = line.word_bounds(usize::from(col), &prefs.word_separators);
                 ((row, start as u16), (row, end as u16))
             });
             if prefs.copy_on_select
@@ -918,8 +919,8 @@ impl Terminal {
             let column = ((pos.x - area.left()) / cell.x) as usize;
             let line = self
                 .session
-                .with_screen(|s| s.contents_between(row, 0, row, cols));
-            if let Some((start, word)) = word_at(&line, column)
+                .with_screen(|s| cells::Line::read(s, row, cols));
+            if let Some((columns, word)) = line.link_word(column)
                 && let Some(link) = resolve(word, &self.cwd)
             {
                 let url = matches!(link, Link::Url(_));
@@ -948,9 +949,9 @@ impl Terminal {
                 if click.is_some() || middle.is_some() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     let y = area.top() + f32::from(row + 1) * cell.y - 1.0;
-                    let left = area.left() + start as f32 * cell.x;
+                    let left = area.left() + columns.start as f32 * cell.x;
                     painter.hline(
-                        left..=left + word.chars().count() as f32 * cell.x,
+                        left..=left + columns.len() as f32 * cell.x,
                         y,
                         (1.0, colors.foreground),
                     );
@@ -1116,52 +1117,6 @@ pub enum LinkClick {
 /// Where a dropped picture's bytes are registered for the image loaders.
 fn image_uri(path: &std::path::Path) -> String {
     format!("bytes://dropped/{}", path.display())
-}
-
-/// The first and last column of the word at `column`, a word ending at whitespace or one of
-/// `separators`; the column alone when it holds no word.
-fn word_bounds(line: &str, column: usize, separators: &str) -> (usize, usize) {
-    let chars: Vec<char> = line.chars().collect();
-    let word = |at: usize| {
-        chars
-            .get(at)
-            .is_some_and(|c| !c.is_whitespace() && !separators.contains(*c))
-    };
-    if !word(column) {
-        return (column, column);
-    }
-    let start = (0..=column)
-        .rev()
-        .take_while(|at| word(*at))
-        .last()
-        .unwrap_or(column);
-    let end = (column..chars.len())
-        .take_while(|at| word(*at))
-        .last()
-        .unwrap_or(column);
-    (start, end)
-}
-
-/// The word at `column` of a screen line and the column it starts at. Brackets and quotes end
-/// a word, so `(src/main.rs:3)` and `"https://example.org"` yield what is inside.
-// shortcut: one character per column, so a line with wide characters before the word misses; map cells when that matters.
-fn word_at(line: &str, column: usize) -> Option<(usize, &str)> {
-    let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{}".contains(c);
-    let chars: Vec<(usize, char)> = line.char_indices().collect();
-    if ends(chars.get(column)?.1) {
-        return None;
-    }
-    let start = chars[..column]
-        .iter()
-        .rposition(|(_, c)| ends(*c))
-        .map_or(0, |i| i + 1);
-    let end = chars[column..]
-        .iter()
-        .position(|(_, c)| ends(*c))
-        .map_or(chars.len(), |i| column + i);
-    let bytes = chars[start].0..chars.get(end).map_or(line.len(), |(byte, _)| *byte);
-    let word = line[bytes].trim_end_matches(['.', ',', ';', ':']);
-    (!word.is_empty()).then_some((start, word))
 }
 
 /// A web address, or a file under `cwd`, optionally followed by `:line` or `:line:column` as
@@ -1363,18 +1318,6 @@ fn rgb(value: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// The column ranges where `text` occurs in a screen line, ignoring ASCII case.
-fn occurrences(line: &str, text: &str) -> Vec<std::ops::Range<usize>> {
-    let (line, text) = (line.to_ascii_lowercase(), text.to_ascii_lowercase());
-    let width = text.chars().count();
-    line.match_indices(&text)
-        .map(|(byte, _)| {
-            let column = line[..byte].chars().count();
-            column..column + width
-        })
-        .collect()
-}
-
 /// A path as a shell would need it typed: quoted when it holds anything a shell reads.
 /// Nothing for a path no quoting makes safe to type.
 fn shell_word(path: &Path) -> Option<String> {
@@ -1539,7 +1482,7 @@ fn paint(
         let found = if find.is_empty() {
             vec![]
         } else {
-            occurrences(&screen.contents_between(r, 0, r, cols.get()), find)
+            cells::Line::read(screen, r, cols.get()).occurrences(find)
         };
         for c in 0..cols.get() {
             let Some(cell) = screen.cell(r, c) else {
@@ -1684,13 +1627,13 @@ mod tests {
 
     #[test]
     fn a_double_click_selects_the_word_up_to_its_separators() {
-        let line = "cat src/main.rs (line 3)";
+        let line = cells::sample("cat src/main.rs (line 3)");
         let separators = " ()[]{}<>'\"`,;:|";
-        assert_eq!(word_bounds(line, 6, separators), (4, 14));
-        assert_eq!(word_bounds(line, 18, separators), (17, 20));
+        assert_eq!(line.word_bounds(6, separators), (4, 14));
+        assert_eq!(line.word_bounds(18, separators), (17, 20));
         // A separator or a space holds no word: the click selects only its column.
-        assert_eq!(word_bounds(line, 3, separators), (3, 3));
-        assert_eq!(word_bounds(line, 99, separators), (99, 99));
+        assert_eq!(line.word_bounds(3, separators), (3, 3));
+        assert_eq!(line.word_bounds(99, separators), (99, 99));
     }
     #[cfg(unix)]
     #[test]
@@ -1713,23 +1656,26 @@ mod tests {
 
     #[test]
     fn find_marks_every_occurrence_by_column() {
-        assert_eq!(occurrences("한글 Error: error", "ERR"), [3..6, 10..13]);
-        assert!(occurrences("nothing here", "error").is_empty());
+        assert_eq!(
+            cells::sample("한글 Error: error").occurrences("ERR"),
+            [5..8, 12..15]
+        );
+        assert!(
+            cells::sample("nothing here")
+                .occurrences("error")
+                .is_empty()
+        );
     }
 
     #[test]
     fn printed_paths_and_addresses_resolve_to_links() -> io::Result<()> {
         let line = "error at (src/한 a.rs) src/lib.rs:12:5, see \"https://example.org/x\".";
-        // Columns count characters: the wide character before the path must not shift it.
-        let word = |text: &str| {
-            let column = line[..line.find(text).unwrap()].chars().count();
-            word_at(line, column).map(|(_, word)| word)
-        };
-        assert_eq!(word("src/lib.rs"), Some("src/lib.rs:12:5"));
-        assert_eq!(word("https://"), Some("https://example.org/x"));
-        assert_eq!(word("see"), Some("see"));
-        assert_eq!(word_at(line, 5), None);
-        assert_eq!(word_at(line, 500), None);
+        let line = cells::sample(line);
+        assert_eq!(line.link_word(23), Some((23..38, "src/lib.rs:12:5")));
+        assert_eq!(line.link_word(45).unwrap().1, "https://example.org/x");
+        assert_eq!(line.link_word(41).unwrap().1, "see");
+        assert_eq!(line.link_word(5), None);
+        assert_eq!(line.link_word(500), None);
 
         let root = tempfile::tempdir()?;
         let cwd = root.path().canonicalize()?;
