@@ -877,6 +877,7 @@ struct Desktop {
     history_open: bool,
     /// The section the settings page shows.
     settings_pane: settings::Pane,
+    integrations: settings::Integrations,
     /// The text the settings sections are narrowed to.
     settings_search: String,
     /// macOS's caffeinate while it holds system sleep off.
@@ -1097,6 +1098,7 @@ impl Desktop {
             page: Page::Workbench,
             history_open: false,
             settings_pane: Default::default(),
+            integrations: Default::default(),
             settings_search: String::new(),
             awake: None,
             broken_parts: Default::default(),

@@ -32,6 +32,11 @@ pub enum Lookup<'a> {
     },
 }
 pub fn run(path: &Path, action: Lookup<'_>) -> io::Result<Value> {
+    if matches!(action, Lookup::Rate) {
+        // Use the selected account's matched origin, including the Enterprise API prefix.
+        let (target, token) = super::instance::Target::select(path)?;
+        return lookup(&target.base, token.as_deref(), action);
+    }
     lookup(&repository_url(path)?, token(path)?.as_deref(), action)
 }
 fn page(suffix: &str, base: &str, token: Option<&str>, page: u32, limit: u16) -> io::Result<Value> {
@@ -367,6 +372,34 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(req.len(), 1);
     }
+    #[test]
+    fn quota_keeps_the_selected_enterprise_api_prefix() {
+        use crate::github::instance::Target;
+        let account =
+            serde_json::from_value(json!({"githubHost":"ghe.example:8443","tokenEnv":"TEST_GHE"}))
+                .unwrap();
+        let target = Target::from_origin("git@ghe.example:org/repo.git", Some(&account)).unwrap();
+        assert!(Target::from_origin("git@github.com:org/repo.git", Some(&account)).is_err());
+        let (reply, req) = serve(
+            vec![(
+                200,
+                json!({"resources":{"core":{"limit":200,"remaining":19}}}).to_string(),
+            )],
+            |origin| {
+                let base = target.base.replacen(&target.web, origin, 1);
+                lookup(&base, Some("fixture"), Lookup::Rate)
+            },
+        );
+        assert_eq!(reply.unwrap()["resources"]["core"]["remaining"], 19);
+        assert_eq!(req[0].target, "/api/v3/rate_limit");
+        assert!(
+            req[0]
+                .headers
+                .to_lowercase()
+                .contains("authorization: bearer fixture")
+        );
+    }
+
     #[test]
     fn branch_filters_cannot_escape_selected_repository_and_quota_uses_root() {
         let row = json!({"head":{"label":"fork:feat/a","ref":"feat/a"},"base":{"repo":{"full_name":"a/b"}}});
