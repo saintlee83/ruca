@@ -1324,6 +1324,7 @@ impl Desktop {
         let mut pinned = 0;
         let colors = saved.colors.clone();
         let mut browser_pages = browser::Pages::default();
+        let mut drafts = std::collections::HashSet::new();
         let (saved_group, saved_group_down, saved_group_before) =
             (saved.group.clone(), saved.group_down, saved.group_before);
         for (index, tab) in saved.tabs.into_iter().enumerate() {
@@ -1369,6 +1370,9 @@ impl Desktop {
                 | SavedTab::Automations
                 | SavedTab::Settings
                 | SavedTab::Board => {}
+                // Even a duplicate entry in a saved strip needs a separate composer.
+                SavedTab::Draft(id) if drafts.insert(id) => list.push(Tab::Draft(id)),
+                SavedTab::Draft(_) => list.push(Tab::new_chat()),
                 SavedTab::Chat => list.push(Tab::Chat),
                 SavedTab::Conversation(id, title) => list.push(Tab::Conversation(id, title)),
                 SavedTab::Browser => list.push(Tab::Browser),
@@ -1611,6 +1615,7 @@ impl Desktop {
                 saved.tabs.extend(match tab {
                     Tab::Terminal(split) => Some(SavedTab::Terminal(split.map(&Terminal::id))),
                     Tab::NewSession => None,
+                    Tab::Draft(id) => Some(SavedTab::Draft(*id)),
                     Tab::Chat => Some(SavedTab::Chat),
                     Tab::Conversation(id, title) => {
                         Some(SavedTab::Conversation(*id, title.clone()))
@@ -3198,6 +3203,7 @@ impl Desktop {
         self.jump_palette(ctx);
         self.quick_open(ctx);
         self.finish_navigation(ctx);
+        self.finish_chat_drafts(ctx);
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -4656,7 +4662,7 @@ mod tests {
         harness.run_steps(2);
         let app = harness.state();
         assert!(app.agent_launch.is_none());
-        assert!(matches!(app.front_tab(), Some(Tab::Chat)));
+        assert!(matches!(app.front_tab(), Some(Tab::Draft(_))));
         assert!(app.session_start.is_none());
         Ok(())
     }
@@ -4778,7 +4784,7 @@ mod tests {
             "{:?}",
             harness.state().error
         );
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Draft(_))));
         let made = harness.state().sessions.chats()?.bots()?;
         assert_eq!(made.len(), 1);
         harness.get_by_label("Code reviewer").click_secondary();
@@ -5264,14 +5270,14 @@ mod tests {
             .insert("claude".into(), "chat".into());
         let codex = agent_argv(&app.agents[1], &app.settings, None)?;
         assert_eq!(app.opens_as_chat(&codex), None);
-        // The workspace's chat opens, with no session started.
+        // An independent composer opens without starting a session.
         let workspace = app.workspace.clone().unwrap();
         let ctx = harness.ctx.clone();
         harness
             .state_mut()
             .start_session(&ctx, workspace, claude, None);
         harness.run_steps(2);
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Draft(_))));
         assert!(harness.state().session_start.is_none());
         Ok(())
     }
@@ -8331,30 +8337,35 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("Chat").click();
         harness.run_steps(2);
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Draft(_))));
         // The tab's menu moves it one place, as a drag does; only a terminal tab is named.
         let place = |app: &Desktop| {
             let tabs = &app.benches[app.workspace.as_ref().unwrap()];
-            let chat = tabs.list.iter().position(|tab| matches!(tab, Tab::Chat));
+            let chat = tabs
+                .list
+                .iter()
+                .position(|tab| matches!(tab, Tab::Draft(_)));
             (chat.unwrap(), tabs.list.len())
         };
         let (at, count) = place(harness.state());
         assert!(at == count - 1 && at > 0, "{at} of {count}");
-        harness.get_by_label("Chat").click_secondary();
+        let app = harness.state();
+        let title = app.benches[app.workspace.as_ref().unwrap()].title(at);
+        harness.get_by_label(&title).click_secondary();
         harness.run_steps(2);
         assert!(harness.query_by_label("Change Title").is_none());
         assert!(harness.query_by_label("Move Right").is_some());
         harness.get_by_label("Move Left").click();
         harness.run_steps(2);
         assert_eq!(place(harness.state()).0, at - 1);
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
-        harness.get_by_label("Chat").click_secondary();
+        assert!(matches!(harness.state().front_tab(), Some(Tab::Draft(_))));
+        harness.get_by_label(&title).click_secondary();
         harness.run_steps(2);
         harness.get_by_label("Close Others").click();
         harness.run_steps(2);
         let app = harness.state();
         let tabs = &app.benches[app.workspace.as_ref().unwrap()];
-        assert!(matches!(tabs.list[..], [Tab::Chat]));
+        assert!(matches!(tabs.list[..], [Tab::Draft(_)]));
 
         // A second window on the same profile opens with the strip the first one left.
         harness.get_by_label("notes").click();

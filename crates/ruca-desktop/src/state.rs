@@ -520,6 +520,7 @@ pub enum SavedTab {
     Terminal(Split<Uuid>),
     NewSession,
     Chat,
+    Draft(Uuid),
     Conversation(Uuid, String),
     Browser,
     BrowserPage(Uuid, Option<String>),
