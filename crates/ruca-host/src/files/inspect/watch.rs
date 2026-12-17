@@ -90,7 +90,8 @@ impl Grants {
                     nested: nested(root, store)?,
                     protected: &protected,
                 };
-                dir_id(&scope.directory(&names)?.ok_or(DENIED)?)
+                // Each snapshot reopens the selection through the grant. Keep only its identity.
+                crate::files::pin_directory(&scope.directory(&names)?.ok_or(DENIED)?)
             };
             let pin = find().map_err(|_| {
                 anyhow::anyhow!(

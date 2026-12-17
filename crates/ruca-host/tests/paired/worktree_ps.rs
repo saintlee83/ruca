@@ -109,9 +109,16 @@ async fn scoped_ps_snapshots_follow_metadata_and_registration() -> Result<()> {
     store.add_as(&first.path, ProjectKind::Folder)?;
     let single = get(request(None, None, false)).await?;
     assert_eq!(single["result"]["totalCount"], 1);
-    fs::rename(&projects[1].path, tmp.path().join("original"))?;
-    fs::create_dir(&projects[1].path)?;
+    let second = &projects[1].path;
+    if root_pin::try_move_pinned_root(second, &tmp.path().join("original"))? {
+        fs::create_dir(second)?;
+    } else {
+        // The OS kept the root in place. Revoke the original registration independently.
+        store.remove(second)?;
+        store.add_as(second, ProjectKind::Folder)?;
+    }
     let none = get(request(None, None, false)).await?;
+    assert_eq!(none["result"]["totalCount"], 0);
     assert_eq!(none["result"]["worktrees"], json!([]));
     Ok(())
 }

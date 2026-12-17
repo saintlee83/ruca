@@ -166,15 +166,16 @@ async fn paired_github_details_require_the_same_registration_origin_and_account(
     store.select_account_for(Service::Github, None, Some(&repo))?;
     assert_eq!(query(&link, &select, None).await?["result"], expected);
     let old = tmp.path().join("moved");
-    fs::rename(&repo, &old)?;
-    fs::create_dir(&repo)?;
-    git(&repo, &["init", "-qb", "replacement"])?;
-    assert_eq!(
-        query(&link, &select, None).await?["error"]["code"],
-        "permission_denied"
-    );
-    fs::remove_dir_all(&repo)?;
-    fs::rename(&old, &repo)?;
+    if root_pin::try_move_pinned_root(&repo, &old)? {
+        fs::create_dir(&repo)?;
+        git(&repo, &["init", "-qb", "replacement"])?;
+        assert_eq!(
+            query(&link, &select, None).await?["error"]["code"],
+            "permission_denied"
+        );
+        fs::remove_dir_all(&repo)?;
+        fs::rename(&old, &repo)?;
+    }
     store.remove(&repo)?;
     store.add(&repo)?;
     assert_eq!(
