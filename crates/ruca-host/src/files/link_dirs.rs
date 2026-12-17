@@ -248,14 +248,17 @@ mod tests {
         use crate::files::pages::Cache;
         use serde_json::json;
         let tmp = tempfile::tempdir()?;
-        let root = tmp.path().join("work");
+        // mklink records the target spelling. Match the long path registered for
+        // the grant even when Windows supplied TEMP through an 8.3 alias.
+        let base = ruca_workspace::canonical_path(tmp.path())?;
+        let root = base.join("work");
         let folder = root.join("folder");
         let dest = root.join("actual");
-        let external = tmp.path().join("another");
+        let external = base.join("another");
         for d in [&folder, &dest, &external] {
             fs::create_dir_all(d)?;
         }
-        let store = Store::new(tmp.path().join("profile"));
+        let store = Store::new(base.join("profile"));
         let root = store.add_as(&root, ProjectKind::Folder)?.path;
         let shares = Shares::open(&store, std::slice::from_ref(&root))?;
         let share = &shares.0[0];
@@ -266,6 +269,8 @@ mod tests {
                 .arg(to)
                 .status()?;
             anyhow::ensure!(status.success(), "mklink /J failed for {name}");
+            let dir = share.root.open_dir_nofollow("folder")?;
+            assert_eq!(target(&dir, name).as_deref(), Some(to.as_path()), "{name}");
         }
         let cache = Cache::new(false).connection();
         let page = |after: bool| {

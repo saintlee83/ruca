@@ -13,6 +13,8 @@ async fn only_the_approved_clean_checkout_switches_existing_local_branches() -> 
             &root,
             &["init", "-qb", "main", &format!("--object-format={format}")],
         )?;
+        // These assertions check the exact bytes installed by a branch switch.
+        git(&root, &["config", "core.autocrlf", "false"])?;
         git(&root, &["config", "user.name", "Fixture"])?;
         git(&root, &["config", "user.email", "qa@example.invalid"])?;
         fs::write(root.join("a"), "base\n")?;
