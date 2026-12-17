@@ -24,6 +24,8 @@ pub(super) struct Attachment {
     /// When the session last printed something that was not the echo of typing.
     pub output_at: Option<Instant>,
     input_at: Option<Instant>,
+    /// Attachment, resize, input or output, including echoes that do not count as agent work.
+    pub active_at: Instant,
 }
 
 /// The title the program last gave its window, as agents name their conversation, the
@@ -196,6 +198,7 @@ impl Attachment {
             requested_size: None,
             output_at: None,
             input_at: None,
+            active_at: Instant::now(),
         };
         view.update()?;
         Ok(view)
@@ -227,11 +230,14 @@ impl Attachment {
         self.parser.screen_mut().set_scrollback(scroll);
         // What is printed right after a key press is mostly its echo, not a program at work,
         // and what was printed before this window attached is not news.
-        let typed = self
-            .input_at
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
-        if self.revision != u64::MAX && s.position != self.position && !typed {
-            self.output_at = Some(Instant::now());
+        if self.revision != u64::MAX && s.position != self.position {
+            self.active_at = Instant::now();
+            let typed = self
+                .input_at
+                .is_some_and(|at| self.active_at.duration_since(at) < Duration::from_secs(1));
+            if !typed {
+                self.output_at = Some(self.active_at);
+            }
         }
         self.revision = s.revision;
         self.position = s.position;
@@ -252,6 +258,7 @@ impl Attachment {
         if self.requested_size != Some((rows, cols)) {
             self.session.resize(rows, cols)?;
             self.requested_size = Some((rows, cols));
+            self.active_at = Instant::now();
         }
         Ok(())
     }
@@ -283,7 +290,8 @@ impl Attachment {
         self.send(b"\x0c")
     }
     pub(super) fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.input_at = Some(Instant::now());
+        self.active_at = Instant::now();
+        self.input_at = Some(self.active_at);
         self.session.send(bytes)
     }
 }

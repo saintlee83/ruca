@@ -11,6 +11,19 @@ use std::time::{Duration, Instant};
 /// A session that printed this recently counts as at work.
 const WORKING: Duration = Duration::from_millis(2500);
 
+/// A key event wakes the window immediately. Poll quickly while waiting for its echo
+/// and during output, then let quiet panes share the background session check.
+fn request_terminal_repaint(ctx: &egui::Context, quiet: Duration) {
+    let interval = if quiet < Duration::from_secs(1) {
+        Duration::from_millis(50)
+    } else if ctx.input(|i| i.focused) {
+        Duration::from_millis(200)
+    } else {
+        Duration::from_secs(1)
+    };
+    ctx.request_repaint_after(interval);
+}
+
 type CellPos = (u16, u16);
 /// A search's text, its Case sensitive and Regex choices and the output it read, with the
 /// lines that matched.
@@ -989,7 +1002,7 @@ impl Terminal {
             node.set_description("Control-Shift-Tab releases keyboard focus.");
         });
         if running {
-            ui.ctx().request_repaint_after(Duration::from_millis(50));
+            request_terminal_repaint(ui.ctx(), self.session.active_at.elapsed());
         }
         if let Some(exit) = exited {
             self.exited_card(ui, rect, &exit);
@@ -997,11 +1010,11 @@ impl Terminal {
         self.image_chips(ui, rect);
         // The note fades after a few seconds.
         if let Some((note, at)) = self.note {
-            let left = 4.0 - at.elapsed().as_secs_f32();
-            if left > 0.0 {
+            let left = Duration::from_secs(4).saturating_sub(at.elapsed());
+            if !left.is_zero() {
                 let ink = theme::palette(ui.ctx())
                     .muted_foreground
-                    .gamma_multiply(left.min(1.0));
+                    .gamma_multiply(left.as_secs_f32().min(1.0));
                 ui.painter().text(
                     rect.center_top() + egui::vec2(0.0, 10.0),
                     egui::Align2::CENTER_TOP,
@@ -1009,7 +1022,9 @@ impl Terminal {
                     theme::mono(11.5),
                     ink,
                 );
-                ui.ctx().request_repaint();
+                // Only the final second is animated.
+                ui.ctx()
+                    .request_repaint_after(left.saturating_sub(Duration::from_secs(1)));
             } else {
                 self.note = None;
             }
@@ -1469,6 +1484,36 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_panes_back_off_and_a_streaming_pane_keeps_the_window_responsive() {
+        let ctx = egui::Context::default();
+        let frame = |focused, quiet: &[Duration]| {
+            let input = egui::RawInput {
+                focused,
+                predicted_dt: 0.0,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                for age in quiet {
+                    request_terminal_repaint(ctx, *age);
+                }
+            });
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        let idle = Duration::from_secs(5);
+        let active = Duration::from_millis(50);
+        // Settle egui's initial immediate repaint.
+        frame(true, &[idle]);
+        assert_eq!(frame(true, &[idle]), Duration::from_millis(200));
+        assert_eq!(frame(false, &[idle, idle]), Duration::from_secs(1));
+        assert_eq!(frame(false, &[idle, Duration::ZERO]), active);
+        assert_eq!(frame(true, &[Duration::from_millis(999), idle]), active);
+        assert_eq!(
+            frame(true, &[Duration::from_secs(1)]),
+            Duration::from_millis(200)
+        );
+    }
 
     #[test]
     fn a_pane_header_reads_as_orca_names_the_pane() {
