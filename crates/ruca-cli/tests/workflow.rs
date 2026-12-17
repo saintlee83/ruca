@@ -417,6 +417,8 @@ fn local_branch_changes_protect_unrelated_work_and_recover_conflicted_picks() {
         }
     };
     git(&["init", "-q", "-b", "main"]);
+    // The byte-for-byte assertions below include files restored by Git.
+    git(&["config", "core.autocrlf", "false"]);
     git(&["config", "user.name", "Owner"]);
     git(&["config", "user.email", "owner@example.invalid"]);
     fs::write(work.join("value"), "base\n").unwrap();
