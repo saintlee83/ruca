@@ -16,17 +16,7 @@ fn port_page_server_fixture() {
         TcpListener::bind(("127.0.0.1", 0)).unwrap(),
         TcpListener::bind(("::1", 0)).unwrap(),
     ];
-    fs::write(
-        area.join("ports"),
-        serde_json::to_vec(
-            &sockets
-                .iter()
-                .map(|s| s.local_addr().unwrap().port())
-                .collect::<Vec<_>>(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    super::ports::publish_ports(&area.join("ports"), &sockets).unwrap();
     for listener in sockets {
         let area = area.clone();
         std::thread::spawn(move || {
