@@ -83,7 +83,7 @@ impl Desktop {
         ctx.request_repaint();
     }
 
-    pub(super) fn close_settings(&mut self, ctx: &egui::Context) {
+    pub(crate) fn close_settings(&mut self, ctx: &egui::Context) {
         if self.page != Page::Settings {
             return;
         }
@@ -258,6 +258,57 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.state().page, Page::Workbench);
         assert!(h.state().benches.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_workspaces_rail_exits_settings_and_resumes_typing_in_the_same_file() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut h = window(temp.path(), true)?;
+        h.state_mut().sidebar_open = false;
+        h.state_mut().right_sidebar_open = false;
+        h.state_mut().next = Some(Navigation::File("notes".into()));
+        h.run_steps(4);
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .focus();
+        h.run_steps(3);
+        let field = h.ctx.memory(|m| m.focused()).unwrap();
+        h.input_mut().events.push(egui::Event::Text("first".into()));
+        h.run_steps(3);
+        for _ in 0..2 {
+            h.get_by_label("Account").click();
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Settings")
+                .click();
+            h.run_steps(3);
+            assert_eq!(h.state().page, Page::Settings);
+        }
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Workspaces")
+            .click();
+        h.run_steps(4);
+        assert_eq!(h.state().page, Page::Workbench);
+        assert!(h.state().sidebar_open);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+        h.input_mut().events.push(egui::Event::Text("again".into()));
+        h.run_steps(2);
+        assert!(
+            h.state().explorer.as_ref().unwrap().documents[0]
+                .text
+                .contains("firstagain")
+        );
+        // Workspaces from a settings visit that began on Tasks still goes
+        // straight to the chosen destination, with no stale return view.
+        h.get_by_label("Tasks").click();
+        h.run_steps(3);
+        settings(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Workspaces")
+            .click();
+        h.run_steps(3);
+        assert_eq!(h.state().page, Page::Workbench);
+        settings(&mut h);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().page, Page::Workbench);
         Ok(())
     }
 

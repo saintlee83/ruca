@@ -258,6 +258,15 @@ impl Desktop {
         }
     }
 
+    /// Run the same exit as Back to app before following a specific rail
+    /// destination. The saved input is restored only when the destination matches.
+    fn visit_from_rail(&mut self, ctx: &egui::Context, destination: Page) {
+        if self.page == Page::Settings {
+            self.close_settings(ctx);
+        }
+        self.page = destination;
+    }
+
     /// The rail's buttons: the pages from the top and the account at the foot. Says whether a
     /// menu opened from them is open.
     fn rail_items(&mut self, ui: &mut Ui) -> bool {
@@ -272,14 +281,14 @@ impl Desktop {
                 if workspaces {
                     self.sidebar_open = !self.sidebar_open;
                 } else {
-                    self.page = Page::Workbench;
+                    self.visit_from_rail(ui.ctx(), Page::Workbench);
                     self.sidebar_open = true;
                 }
             }
             if self.settings.rail_tasks
                 && rail_button(ui, Icon::List, "Tasks", self.page == Page::Tasks).clicked()
             {
-                self.page = Page::Tasks;
+                self.visit_from_rail(ui.ctx(), Page::Tasks);
             }
             if self.settings.rail_automations
                 && rail_button(
@@ -290,13 +299,13 @@ impl Desktop {
                 )
                 .clicked()
             {
-                self.page = Page::Automations;
+                self.visit_from_rail(ui.ctx(), Page::Automations);
             }
             // Orca's Skills, hidden until the rail's Customize shows it.
             if self.settings.rail_skills
                 && rail_button(ui, Icon::Skills, "Skills", self.page == Page::Skills).clicked()
             {
-                self.page = Page::Skills;
+                self.visit_from_rail(ui.ctx(), Page::Skills);
             }
             if self.settings.rail_artifacts
                 && rail_button(
@@ -307,7 +316,7 @@ impl Desktop {
                 )
                 .clicked()
             {
-                self.page = Page::Artifacts;
+                self.visit_from_rail(ui.ctx(), Page::Artifacts);
             }
             let customize = rail_button(ui, Icon::Ellipsis, "Customize", false);
             let shown = egui::Popup::menu(&customize).show(|ui| {
