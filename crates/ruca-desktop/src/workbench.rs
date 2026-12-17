@@ -4,6 +4,7 @@ mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
 mod tab_switcher;
+mod terminal_launch;
 pub(crate) use tab_closing::ClosingTabs;
 pub(crate) use tab_switcher::TabSwitcher;
 
@@ -11,7 +12,6 @@ use crate::Page;
 use crate::controls;
 use crate::find::{self, Step};
 use crate::icons::{self, Icon};
-use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::right_sidebar::Activity;
 use crate::shortcuts::{self, Command};
@@ -19,7 +19,7 @@ use crate::split::Action;
 use crate::tabs::Tab;
 use crate::terminal::{Link, Terminal};
 use crate::theme::{self, HEADER_HEIGHT};
-use crate::{Desktop, Form, Launch};
+use crate::{Desktop, Form};
 use eframe::egui::{
     self, Align, Color32, Frame, Label, Layout, Margin, Rect, RichText, Sense, Stroke, Ui,
     WidgetInfo, WidgetType, emath::easing, pos2, vec2,
@@ -28,6 +28,7 @@ use ruca_sessions::Uuid;
 use ruca_terminal::agents::installed;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+pub(crate) use terminal_launch::LaunchTarget;
 
 /// The largest file the editor colors.
 const HIGHLIGHT_LIMIT: usize = 256 * 1024;
@@ -585,6 +586,11 @@ impl Desktop {
                     });
                 }
             }
+            Some(Tab::Starting(_)) => {
+                // There is no live tab to reopen. The launch checks its slot
+                // before attaching and stops a session if that slot is gone.
+                tabs.close(index);
+            }
             Some(Tab::Terminal(_)) => {
                 if let Tab::Terminal(split) = tabs.close(index) {
                     for terminal in split.leaves() {
@@ -612,10 +618,12 @@ impl Desktop {
             .get(workspace)
             .map_or(0, |tabs| tabs.list.len());
         for index in (0..count).rev() {
-            let terminal = self
-                .benches
-                .get(workspace)
-                .is_some_and(|tabs| matches!(tabs.list.get(index), Some(Tab::Terminal(_))));
+            let terminal = self.benches.get(workspace).is_some_and(|tabs| {
+                matches!(
+                    tabs.list.get(index),
+                    Some(Tab::Terminal(_) | Tab::Starting(_))
+                )
+            });
             if terminal {
                 self.close_tab(workspace, index);
             }
@@ -725,11 +733,7 @@ impl Desktop {
                     Some(keys) => format!("{}  {keys}", item.label),
                     None => item.label.to_owned(),
                 };
-                let enabled = item.id != "terminal" || self.session_start.is_none();
-                let button = ui.add_enabled_ui(enabled, |ui| {
-                    controls::icon_button_tip(ui, item.icon, item.label, &tip)
-                });
-                if button.inner.clicked() {
+                if controls::icon_button_tip(ui, item.icon, item.label, &tip).clicked() {
                     chosen = Some(item.id);
                 }
             }
@@ -764,7 +768,7 @@ impl Desktop {
         }
         ui.separator();
         // The agents, each by its mark, then where they are set up.
-        ui.add_enabled_ui(self.session_start.is_none(), |ui| {
+        ui.scope(|ui| {
             let ink = ui.visuals().widgets.inactive.fg_stroke.color;
             for agent in &self.agents {
                 let mark = icons::agent_widget(agent.id, 14.0, ink)
@@ -1425,6 +1429,7 @@ impl Desktop {
             let title = tabs.title(i);
             let (icon, close_hint) = match tab {
                 Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
+                Tab::Starting(_) => (Icon::Terminal, "Close tab"),
                 Tab::NewSession => (Icon::Plus, "Close tab"),
                 Tab::Chat | Tab::Draft(_) | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
                 Tab::Browser | Tab::BrowserPage(_) => (Icon::Globe, "Close tab"),
@@ -2372,8 +2377,9 @@ impl Desktop {
                 Some((pane, Action::Restart)) => {
                     let ended = split.leaves().into_iter().find(|t| t.id() == pane);
                     if let Some(argv) = ended.map(|t| t.restart_argv(&self.installed_agents)) {
+                        let count = self.session_starts.len();
                         self.start_session(ui.ctx(), path, argv, Some((pane, false)));
-                        if let Some(launch) = &mut self.session_start {
+                        if let Some(launch) = self.session_starts.get_mut(count) {
                             launch.replaces = true;
                         }
                     }
@@ -2538,6 +2544,7 @@ impl Desktop {
                 self.picture(ui, &path, &file);
             }
             // A workspace with no tab left offers the page that starts a session.
+            Some(Tab::Starting(_)) => controls::empty_state(ui, "Starting terminal…"),
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }
         if let Some(argv) = resume {
@@ -3415,136 +3422,6 @@ impl Desktop {
         }
     }
 
-    /// Starts a session on a worker thread; one start runs at a time.
-    pub(crate) fn start_session(
-        &mut self,
-        ctx: &egui::Context,
-        workspace: PathBuf,
-        argv: Vec<OsString>,
-        beside: Option<(Uuid, bool)>,
-    ) {
-        // An agent opened as chat gets its own unsent draft.
-        if beside.is_none()
-            && let Some(provider) = self.opens_as_chat(&argv)
-        {
-            self.open_chat_draft(workspace).start_new(provider);
-            return;
-        }
-        self.start_terminal(ctx, workspace, argv, beside);
-    }
-
-    /// Starts `argv` in a terminal, whatever Open agents as says: what the agent launch
-    /// picker's Launch terminal does.
-    pub(crate) fn start_terminal(
-        &mut self,
-        ctx: &egui::Context,
-        workspace: PathBuf,
-        argv: Vec<OsString>,
-        beside: Option<(Uuid, bool)>,
-    ) {
-        if self.session_start.is_some() {
-            return;
-        }
-        if let Some(tabs) = self.benches.get_mut(&workspace) {
-            tabs.initial_shell = false;
-        }
-        // A shell asked for without a program is the one the settings choose, if any.
-        let shell = self.settings.terminal_shell.trim();
-        let argv = if argv.is_empty() && !shell.is_empty() {
-            match shell_argv(shell, &self.settings.shell_arguments) {
-                Ok(argv) => argv,
-                Err(e) => {
-                    self.error = Some(e);
-                    return;
-                }
-            }
-        } else {
-            argv
-        };
-        let sessions = self.sessions.clone();
-        // A split starts where the pane it splits last said it is, as Orca's does.
-        let reported = beside.and_then(|(pane, _)| {
-            let tabs = self.benches.get(&workspace)?;
-            let terminal = tabs
-                .terminals()
-                .flat_map(|split| split.leaves())
-                .find(|t| t.id() == pane)?;
-            terminal.reported_dir().filter(|dir| dir.is_dir())
-        });
-        let cwd = reported.unwrap_or_else(|| workspace.clone());
-        self.session_start = Some(Launch {
-            workspace,
-            beside,
-            replaces: false,
-            title: None,
-            result: Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv)),
-        });
-    }
-
-    /// Places a started session beside the pane it was split from, or in a tab of its own.
-    fn finish_session_start(&mut self) {
-        let Some(launch) = &self.session_start else {
-            return;
-        };
-        let Some(result) = launch.result.poll() else {
-            return;
-        };
-        let launch = self.session_start.take().unwrap();
-        let mut terminal = match result {
-            Ok(mut terminal) => {
-                if let Some(title) = launch.title {
-                    terminal.title = title;
-                }
-                Some(terminal)
-            }
-            Err(e) => {
-                self.error = Some(e.to_string());
-                return;
-            }
-        };
-        // A session started in place of an ended one says so, as Orca's does.
-        if launch.replaces
-            && let Some(started) = &mut terminal
-        {
-            let now = std::time::Instant::now();
-            started.note = Some(("--- previous session unavailable, started fresh ---", now));
-        }
-        let tabs = self.benches.entry(launch.workspace).or_default();
-        if let Some((pane, down)) = launch.beside
-            && let Some(tab) = tabs.list.iter_mut().find(|tab| tab.has_session(pane))
-            && let Tab::Terminal(split) = std::mem::replace(tab, Tab::NewSession)
-        {
-            let old = split.leaves()[0].id().to_string();
-            let (split, rest) = split.insert(
-                &|t: &Terminal| t.id() == pane,
-                down,
-                terminal.take().unwrap(),
-            );
-            terminal = rest;
-            // A restart leaves the new pane where the ended one was.
-            let split = if launch.replaces && terminal.is_none() {
-                split.remove(&|t: &Terminal| t.id() == pane).0
-            } else {
-                Some(split)
-            };
-            if let Some(mut split) = split {
-                // An expanded pane would hide the new one, however the split was asked for.
-                for pane in split.leaves_mut() {
-                    pane.expanded = false;
-                }
-                *tab = Tab::Terminal(split);
-                let new = tab.key();
-                tabs.remap_key(&old, &new);
-            }
-        }
-        // No pane to split, or it closed while the session started: the session gets a tab.
-        if let Some(terminal) = terminal {
-            tabs.open_terminal(terminal);
-        }
-        self.error = None;
-        self.history.refresh();
-    }
-
     /// Moves a pane out of its split into a tab of its own in the same strip.
     fn detach_pane(&mut self, workspace: &Path, pane: Uuid) {
         let Some(tabs) = self.benches.get_mut(workspace) else {
@@ -3948,7 +3825,8 @@ impl Desktop {
             (Command::NextTerminal | Command::PreviousTerminal, _) => {
                 let forward = command == Command::NextTerminal;
                 tabs.step_where(forward, |tab| {
-                    matches!(tab, Tab::Terminal(_)) || tab.kind() == Tab::Chat.kind()
+                    matches!(tab, Tab::Terminal(_) | Tab::Starting(_))
+                        || tab.kind() == Tab::Chat.kind()
                 });
             }
             (Command::NewMarkdown, _) => {
@@ -3967,7 +3845,12 @@ impl Desktop {
                 tabs.reveal(Tab::Changes);
             }
             (Command::NewAgent, _) => {
-                let agent = self.agents.first();
+                let default = self.agent_preferences.default_tui_agent.as_deref();
+                let agent = self
+                    .agents
+                    .iter()
+                    .find(|a| Some(a.id) == default)
+                    .or_else(|| self.agents.first());
                 let argv =
                     agent.and_then(|agent| crate::agent_argv(agent, &self.settings, None).ok());
                 if let Some(argv) = argv {
@@ -4121,10 +4004,8 @@ impl Desktop {
                     ui.add_space(6.0);
                     ui.label(RichText::new(heading).size(11.0).weak());
                 }
-                let busy = matches!(landing, Landing::Agent(_) | Landing::Terminal)
-                    && self.session_start.is_some();
-                let row = ui.add_enabled(!busy, egui::Button::new(label).frame(false));
-                if row.clicked() || (enter && index == 0 && !busy) {
+                let row = ui.add(egui::Button::new(label).frame(false));
+                if row.clicked() || (enter && index == 0) {
                     chosen = Some(landing);
                 }
             }
@@ -4212,6 +4093,7 @@ impl Desktop {
             self.history_open = false;
             return;
         };
+        let starting = self.session_starts.len();
         let modal = egui::Modal::new("session-history".into())
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
@@ -4240,7 +4122,7 @@ impl Desktop {
                 });
             });
         // A session started from the launcher closes the history too.
-        if modal.should_close() || self.session_start.is_some() {
+        if modal.should_close() || self.session_starts.len() > starting {
             self.history_open = false;
         }
     }

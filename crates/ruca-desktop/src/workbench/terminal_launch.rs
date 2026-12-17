@@ -1,0 +1,412 @@
+//! A launch publishes its tab synchronously, then fills that exact slot.
+//! Worker completion order never determines strip order or keyboard focus.
+
+use super::{Desktop, OsString, Path, PathBuf, Tab, Terminal, Uuid, egui, shell_argv};
+use crate::{Launch, job::Job, split::Split};
+use std::io;
+
+#[derive(Clone, Copy)]
+pub(crate) enum LaunchTarget {
+    Tab(Uuid),
+    Split { pane: Uuid, down: bool },
+}
+
+impl LaunchTarget {
+    pub(crate) fn index(self, tabs: &crate::tabs::Tabs) -> Option<usize> {
+        tabs.list.iter().position(|tab| match self {
+            Self::Tab(id) => matches!(tab, Tab::Starting(slot) if *slot == id),
+            Self::Split { pane, .. } => tab.has_session(pane),
+        })
+    }
+}
+
+impl Desktop {
+    pub(crate) fn active_group(&self, workspace: &Path) -> bool {
+        self.benches
+            .get(workspace)
+            .is_some_and(|tabs| tabs.in_group(tabs.front))
+    }
+
+    pub(crate) fn start_session(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        argv: Vec<OsString>,
+        beside: Option<(Uuid, bool)>,
+    ) {
+        if let Some(beside) = beside {
+            self.start_terminal(ctx, workspace, argv, Some(beside));
+        } else {
+            let second = self.active_group(&workspace);
+            self.start_session_in_group(ctx, workspace, argv, second);
+        }
+    }
+
+    pub(crate) fn start_session_in_group(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        argv: Vec<OsString>,
+        second: bool,
+    ) {
+        if let Some(provider) = self.opens_as_chat(&argv) {
+            self.open_chat_draft_in_group(workspace, second)
+                .start_new(provider);
+        } else {
+            self.start_terminal_in_group(ctx, workspace, argv, None, second);
+        }
+    }
+
+    /// Launch an explicit terminal even for agents configured to open in chat.
+    pub(crate) fn start_terminal(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        argv: Vec<OsString>,
+        beside: Option<(Uuid, bool)>,
+    ) {
+        let second = self.active_group(&workspace);
+        self.start_terminal_in_group(ctx, workspace, argv, beside, second);
+    }
+
+    pub(crate) fn start_terminal_in_group(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        argv: Vec<OsString>,
+        beside: Option<(Uuid, bool)>,
+        second: bool,
+    ) {
+        if let Some(tabs) = self.benches.get_mut(&workspace) {
+            tabs.initial_shell = false;
+        }
+        let shell = self.settings.terminal_shell.trim();
+        let argv = if argv.is_empty() && !shell.is_empty() {
+            match shell_argv(shell, &self.settings.shell_arguments) {
+                Ok(argv) => argv,
+                Err(e) => {
+                    self.error = Some(e);
+                    return;
+                }
+            }
+        } else {
+            argv
+        };
+        let sessions = self.sessions.clone();
+        // Splits inherit the last reported working directory of the source pane.
+        let reported = beside.and_then(|(pane, _)| {
+            self.benches
+                .get(&workspace)?
+                .terminals()
+                .flat_map(|s| s.leaves())
+                .find(|t| t.id() == pane)?
+                .reported_dir()
+                .filter(|dir| dir.is_dir())
+        });
+        let cwd = reported.unwrap_or_else(|| workspace.clone());
+        self.queue_terminal(
+            workspace,
+            beside,
+            second,
+            Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv)),
+        );
+        ctx.request_repaint();
+    }
+
+    fn queue_terminal(
+        &mut self,
+        workspace: PathBuf,
+        beside: Option<(Uuid, bool)>,
+        second: bool,
+        result: Job<Terminal>,
+    ) {
+        let target = match beside {
+            Some((pane, down)) => LaunchTarget::Split { pane, down },
+            None => {
+                let id = Uuid::new_v4();
+                self.benches
+                    .entry(workspace.clone())
+                    .or_default()
+                    .insert_in_group(Tab::Starting(id), second, None);
+                LaunchTarget::Tab(id)
+            }
+        };
+        self.error = None;
+        self.session_starts.push(Launch {
+            workspace,
+            target,
+            replaces: false,
+            title: None,
+            result,
+        });
+    }
+
+    pub(super) fn finish_session_start(&mut self) {
+        // A slow start must not block a later one in the same or another workspace.
+        let mut i = 0;
+        while i < self.session_starts.len() {
+            if let Some(result) = self.session_starts[i].result.poll() {
+                let launch = self.session_starts.remove(i);
+                self.install_session(launch, result);
+                self.history.refresh();
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn install_session(&mut self, launch: Launch, result: io::Result<Terminal>) {
+        let Some(tabs) = self.benches.get_mut(&launch.workspace) else {
+            self.retire_unclaimed(result);
+            return;
+        };
+        let index = launch.target.index(tabs);
+        let Some(index) = index else {
+            // Closing a pending tab or source pane cancels the request. Never
+            // recreate it in another strip or leave its process unattended.
+            self.retire_unclaimed(result);
+            return;
+        };
+        let mut terminal = match result {
+            Ok(terminal) => terminal,
+            Err(e) => {
+                if matches!(launch.target, LaunchTarget::Tab(_)) {
+                    tabs.close(index);
+                }
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        if let Some(title) = launch.title {
+            terminal.title = title;
+        }
+        if index != tabs.front {
+            terminal.defer_focus();
+        }
+        if launch.replaces {
+            terminal.note = Some((
+                "--- previous session unavailable, started fresh ---",
+                std::time::Instant::now(),
+            ));
+        }
+        match launch.target {
+            LaunchTarget::Tab(_) => {
+                let next = Tab::Terminal(Split::Leaf(terminal));
+                // A session can already be attached through history while its
+                // worker notification is still queued.
+                if tabs.index_of(&next.key()).is_some() {
+                    tabs.close(index);
+                } else {
+                    if let Some(plan) = &mut self.closing {
+                        plan.remap(&launch.workspace, &tabs.list[index].key(), &next.key());
+                    }
+                    tabs.replace_tab(index, next);
+                }
+            }
+            LaunchTarget::Split { pane, down } => {
+                let old = tabs.list[index].key();
+                let Tab::Terminal(split) =
+                    std::mem::replace(&mut tabs.list[index], Tab::NewSession)
+                else {
+                    unreachable!()
+                };
+                let (mut split, unused) =
+                    split.insert(&|t: &Terminal| t.id() == pane, down, terminal);
+                if launch.replaces && unused.is_none() {
+                    split = split
+                        .remove(&|t: &Terminal| t.id() == pane)
+                        .0
+                        .expect("the replacement pane remains");
+                }
+                for t in split.leaves_mut() {
+                    t.expanded = false;
+                }
+                tabs.list[index] = Tab::Terminal(split);
+                tabs.remap_key(&old, &tabs.list[index].key());
+                if let Some(terminal) = unused {
+                    self.retire_unclaimed(Ok(terminal));
+                }
+            }
+        }
+    }
+
+    fn retire_unclaimed(&mut self, result: io::Result<Terminal>) {
+        if let Ok(t) = result
+            && !t.ended
+            && let Err(e) = t.stop()
+        {
+            self.error = Some(e.to_string());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Page, Store, shortcuts::Command, tabs::Tabs};
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+
+    fn window(root: &Path) -> io::Result<(Desktop, PathBuf)> {
+        let project = root.join("project");
+        std::fs::create_dir(&project)?;
+        let store = Store::new(root.join("state"));
+        store.add(&project)?;
+        let mut app = Desktop::new(store)?;
+        let path = app.workspace.clone().unwrap();
+        let mut tabs = Tabs::new(vec![Tab::Chat, Tab::Browser, Tab::new_chat()], 0);
+        tabs.move_to_group(2, true, false, false);
+        app.benches.insert(path.clone(), tabs);
+        Ok((app, path))
+    }
+
+    fn request(app: &mut Desktop, path: &Path, second: bool) -> mpsc::Sender<io::Result<Terminal>> {
+        let (send, receive) = mpsc::channel();
+        let job = Job::start(&egui::Context::default(), move || {
+            receive
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(io::Error::other)?
+        });
+        app.queue_terminal(path.to_owned(), None, second, job);
+        send
+    }
+
+    fn finish(app: &mut Desktop, remaining: usize) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while app.session_starts.len() > remaining {
+            app.finish_session_start();
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert_eq!(app.session_starts.len(), remaining);
+    }
+
+    // Re-open a failed worker's real terminal record. A directory cannot start a program.
+    fn terminal(app: &Desktop, path: &Path) -> io::Result<Terminal> {
+        let old = app.sessions.list()?;
+        assert!(app.sessions.start(path, &[], path).is_err());
+        let record = app
+            .sessions
+            .list()?
+            .into_iter()
+            .find(|new| !old.iter().any(|old| old.id == new.id))
+            .unwrap();
+        Terminal::attach(app.sessions.open(record.id)?)
+    }
+
+    #[test]
+    fn reversed_start_results_keep_request_order_and_later_selection() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let first = request(&mut app, &path, true);
+        let second = request(&mut app, &path, true);
+        let tabs = app.benches.get_mut(&path).unwrap();
+        assert_eq!(tabs.active_indices(), [2, 3, 4]);
+        assert_eq!(tabs.front, 4);
+        let initial = tabs.list[3].key();
+        tabs.colors.insert(initial.clone(), "red".into());
+        tabs.focus(1);
+        let fast = terminal(&app, &path)?;
+        let fast_id = fast.id();
+        assert!(second.send(Ok(fast)).is_ok());
+        finish(&mut app, 1);
+        let slow = terminal(&app, &path)?;
+        let slow_id = slow.id();
+        assert!(first.send(Ok(slow)).is_ok());
+        finish(&mut app, 0);
+        let tabs = &app.benches[&path];
+        assert_eq!(tabs.front, 1);
+        assert_eq!(tabs.group_fronts(), Some((1, 4)));
+        assert_eq!(tabs.group_indices(true), [2, 3, 4]);
+        assert!(tabs.list[3].has_session(slow_id));
+        assert!(tabs.list[4].has_session(fast_id));
+        assert_eq!(tabs.colors[&slow_id.to_string()], "red");
+        assert!(!tabs.colors.contains_key(&initial));
+        Ok(())
+    }
+
+    #[test]
+    fn a_launch_follows_a_moved_slot_and_does_not_take_the_settings_page() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let done = request(&mut app, &path, false);
+        let tabs = app.benches.get_mut(&path).unwrap();
+        assert_eq!(tabs.active_indices(), [0, 1, 3]);
+        tabs.move_to_group(3, true, false, false);
+        tabs.pin(tabs.front);
+        tabs.focus(2);
+        let ctx = egui::Context::default();
+        app.open_settings(&ctx, None);
+        assert!(done.send(Ok(terminal(&app, &path)?)).is_ok());
+        finish(&mut app, 0);
+        assert_eq!(app.page, Page::Settings);
+        let tabs = &app.benches[&path];
+        assert_eq!(tabs.pinned, 1);
+        assert!(tabs.in_group(0));
+        assert!(matches!(tabs.list[0], Tab::Terminal(_)));
+        assert_eq!(tabs.front, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn close_before_ready_never_reopens_or_restores_a_pending_terminal() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let ctx = egui::Context::default();
+        let done = request(&mut app, &path, true);
+        app.run_command(&ctx, Command::CloseTab);
+        assert_eq!(app.benches[&path].front, 2);
+        assert_eq!(app.benches[&path].closed.iter().count(), 0);
+        assert!(!app.opening_terminal(&path));
+        assert!(done.send(Ok(terminal(&app, &path)?)).is_ok());
+        finish(&mut app, 0);
+        app.run_command(&ctx, Command::ReopenClosedTab);
+        assert_eq!(app.benches[&path].list.len(), 3);
+        assert_eq!(app.benches[&path].group_fronts(), Some((0, 2)));
+        Ok(())
+    }
+
+    #[test]
+    fn failure_removes_only_its_pending_slot_and_returns_to_that_groups_mru() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let done = request(&mut app, &path, true);
+        assert!(done.send(Err(io::Error::other("failed"))).is_ok());
+        finish(&mut app, 0);
+        assert_eq!(app.benches[&path].front, 2);
+        assert_eq!(app.benches[&path].group_indices(true), [2]);
+        assert_eq!(app.error.as_deref(), Some("failed"));
+        assert_eq!(app.benches[&path].closed.iter().count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn held_terminal_shortcut_is_consumed_without_restarting() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, _) = window(root.path())?;
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: egui::Key::T,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        // egui determines repetition from the previous frame's pressed set.
+        let _ = ctx.run(input.clone(), |ctx| {
+            assert_eq!(
+                crate::shortcuts::pressed(ctx, &app.settings.shortcuts, false, None),
+                Some(Command::NewTerminal)
+            );
+        });
+        let _ = ctx.run(input, |ctx| {
+            app.shortcuts(ctx);
+            assert!(!ctx.input(|i| i.key_pressed(egui::Key::T)));
+        });
+        assert!(app.session_starts.is_empty());
+        Ok(())
+    }
+}
