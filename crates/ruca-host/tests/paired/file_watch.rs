@@ -138,6 +138,14 @@ async fn watching_from_the_remote_client_batches_overflow_and_explicitly_unsubsc
     let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
     command.arg("--watch-files").arg(&root).arg(".");
     let _host = start_command(command, &home, "127.0.0.1:0", &link, None, &[])?;
+    // The client stops after one batch. Creating individual files inside
+    // the watch can cross a scan boundary on a busy runner. Publish exactly
+    // 129 entries (the directory and its children) in one same-volume rename.
+    let staged = tmp.path().join("incoming");
+    fs::create_dir(&staged)?;
+    for i in 0..128 {
+        fs::write(staged.join(format!("file-{i}")), "no contents are sent")?;
+    }
     let mut observed = Vec::new();
     let offer = Offer::read_file(&link)?;
     let window = ruca_remote::file_watch::follow(
@@ -147,9 +155,7 @@ async fn watching_from_the_remote_client_batches_overflow_and_explicitly_unsubsc
         Some(1),
         |event| {
             if event["type"] == "ready" {
-                for i in 0..129 {
-                    fs::write(root.join(format!("file-{i}")), "no contents are sent")?;
-                }
+                fs::rename(&staged, root.join("batch"))?;
             }
             observed.push(event);
             Ok(())
