@@ -5086,6 +5086,7 @@ dependencies = [
  "emojis",
  "ignore",
  "image",
+ "jiff 0.2.38",
  "libc",
  "notify",
  "objc2 0.6.5",
