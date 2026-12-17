@@ -31,7 +31,13 @@ impl Desktop {
         } else {
             None
         };
-        self.prepare_save();
+        let crlf = self.save_line_endings();
+        if let Some(explorer) = &mut self.explorer
+            && let Some(document) = explorer.documents.get_mut(explorer.active)
+            && document.dirty()
+        {
+            document.prepare(self.settings.final_newline, crlf);
+        }
         self.error = self
             .explorer
             .as_mut()
@@ -46,13 +52,17 @@ impl Desktop {
         saved
     }
 
-    /// Lays the settings' final newline and line endings over the documents to be saved.
-    pub(crate) fn prepare_save(&mut self) {
-        let crlf = match self.settings.line_endings.as_str() {
+    fn save_line_endings(&self) -> Option<bool> {
+        match self.settings.line_endings.as_str() {
             "lf" => Some(false),
             "crlf" => Some(true),
             _ => None,
-        };
+        }
+    }
+
+    /// Autosave writes all edited documents. An explicit save prepares only its target.
+    pub(crate) fn prepare_save(&mut self) {
+        let crlf = self.save_line_endings();
         let final_newline = self.settings.final_newline;
         if let Some(explorer) = &mut self.explorer {
             explorer.prepare(final_newline, crlf);
@@ -254,5 +264,50 @@ impl Desktop {
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, io};
+
+    #[test]
+    fn saving_one_editor_leaves_its_dirty_sibling_and_line_endings_alone() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("project");
+        fs::create_dir(&root)?;
+        let store = crate::Store::new(temp.path().join("profile"));
+        store.add(&root)?;
+        let mut app = Desktop::new(store)?;
+        app.settings.final_newline = true;
+        app.settings.line_endings = "crlf".into();
+        let explorer = app.explorer.as_mut().unwrap();
+        for name in ["one", "two", "three"] {
+            fs::write(root.join(name), "original\n")?;
+            explorer.preview(name.into())?;
+            explorer.documents[explorer.active].text = format!("{name}\nedited");
+        }
+        explorer.active = 1;
+        assert!(app.save_file());
+        assert_eq!(fs::read(root.join("two"))?, b"two\r\nedited\r\n");
+        for (index, name) in [(0, "one"), (2, "three")] {
+            let doc = &app.explorer.as_ref().unwrap().documents[index];
+            assert!(doc.dirty());
+            assert_eq!(doc.text, format!("{name}\nedited"));
+            assert_eq!(fs::read(root.join(name))?, b"original\n");
+        }
+        // Revert the preference before saving another file. Its original line
+        // endings must still be intact, even with an intervening explicit save.
+        app.settings.line_endings.clear();
+        app.settings.final_newline = false;
+        app.explorer.as_mut().unwrap().active = 0;
+        assert!(app.save_file());
+        assert_eq!(fs::read(root.join("one"))?, b"one\nedited");
+        app.settings.final_newline = true;
+        app.prepare_save();
+        app.explorer.as_mut().unwrap().save_all()?;
+        assert_eq!(fs::read(root.join("three"))?, b"three\nedited\n");
+        Ok(())
     }
 }
