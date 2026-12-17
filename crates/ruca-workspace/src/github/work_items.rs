@@ -1,4 +1,6 @@
 //! Work items share checkout-scoped credentials. Each kind retains its own pagination, count and errors.
+pub mod tasks;
+
 use super::{PullAction, invalid, read_json, remote_repository, request, slug, token};
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
@@ -73,6 +75,46 @@ fn scoped(row: &Value, repo: &str, kind: &str, number: Option<u64>) -> io::Resul
     }
     Ok(())
 }
+fn search_rows(
+    base: &str,
+    repo: &str,
+    kind: &str,
+    filter: &str,
+    page: u32,
+    limit: u16,
+    token: Option<&str>,
+) -> io::Result<(Vec<Value>, u64)> {
+    let (origin, _) = base.rsplit_once("/repos/").unwrap();
+    let mut url = Url::parse(&format!("{origin}/search/issues")).map_err(io::Error::other)?;
+    url.query_pairs_mut()
+        .append_pair("q", &format!("repo:{repo} is:{kind}{filter}"))
+        .append_pair("sort", "updated")
+        .append_pair("order", "desc")
+        .append_pair("per_page", &limit.to_string())
+        .append_pair("page", &page.to_string());
+    let mut data: Value = read_json(request(Method::GET, url.as_str(), "", ACCEPT, None, token)?)?;
+    if data["incomplete_results"] != false {
+        return Err(invalid("GitHub search results are incomplete"));
+    }
+    let count = data["total_count"]
+        .as_u64()
+        .ok_or_else(|| invalid("Missing GitHub work item count"))?;
+    let rows = data["items"]
+        .as_array_mut()
+        .ok_or_else(|| invalid("Missing GitHub work item list"))?;
+    if rows.len() > usize::from(limit) || rows.len() as u64 > count {
+        return Err(invalid("Invalid GitHub work item page size"));
+    }
+    let mut seen = HashSet::new();
+    for row in rows.iter() {
+        scoped(row, repo, kind, None)?;
+        if !row["updated_at"].is_string() || !seen.insert(row["number"].as_u64().unwrap()) {
+            return Err(invalid("Missing work item update time or duplicate result"));
+        }
+    }
+    Ok((std::mem::take(rows), count))
+}
+
 fn typed_page(
     base: &str,
     repo: &str,
@@ -82,34 +124,9 @@ fn typed_page(
     limit: u16,
     token: Option<&str>,
 ) -> io::Result<Value> {
-    let (origin, _) = base.rsplit_once("/repos/").unwrap();
-    let mut url = Url::parse(&format!("{origin}/search/issues")).map_err(io::Error::other)?;
-    url.query_pairs_mut()
-        .append_pair("q", &format!("repo:{repo} is:{kind}{filter}"))
-        .append_pair("sort", "updated")
-        .append_pair("order", "desc")
-        .append_pair("per_page", &limit.to_string())
-        .append_pair("page", &page.to_string());
-    let data: Value = read_json(request(Method::GET, url.as_str(), "", ACCEPT, None, token)?)?;
-    if data["incomplete_results"] != false {
-        return Err(invalid("GitHub search results are incomplete"));
-    }
-    let count = data["total_count"]
-        .as_u64()
-        .ok_or_else(|| invalid("Missing GitHub work item count"))?;
-    let rows = data["items"]
-        .as_array()
-        .ok_or_else(|| invalid("Missing GitHub work item list"))?;
-    if rows.len() > usize::from(limit) || rows.len() as u64 > count {
-        return Err(invalid("Invalid GitHub work item page size"));
-    }
-    let mut seen = HashSet::new();
-    let mut items = Vec::new();
+    let (rows, count) = search_rows(base, repo, kind, filter, page, limit, token)?;
+    let mut items = Vec::with_capacity(rows.len());
     for row in rows {
-        scoped(row, repo, kind, None)?;
-        if !row["updated_at"].is_string() || !seen.insert(row["number"].as_u64().unwrap()) {
-            return Err(invalid("Missing work item update time or duplicate result"));
-        }
         items.push(json!({"kind":kind,"number":row["number"],"title":row["title"],"state":row["state"],"url":row["html_url"],"updatedAt":row["updated_at"]}));
     }
     let next = if u64::from(page) * u64::from(limit) < count.min(1000) {
