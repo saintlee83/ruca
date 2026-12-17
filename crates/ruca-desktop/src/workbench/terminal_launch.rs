@@ -427,6 +427,46 @@ mod tests {
     }
 
     #[test]
+    fn show_beside_keeps_keyboard_input_after_clicking_the_secondary_terminal() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let first = terminal(&app, &path)?;
+        let other = terminal(&app, &path)?;
+        let other_id = other.input_id();
+        let mut tabs = Tabs::new(
+            vec![
+                Tab::Terminal(Split::Leaf(first)),
+                Tab::Terminal(Split::Leaf(other)),
+            ],
+            0,
+        );
+        tabs.show_beside(1);
+        app.benches.insert(path.clone(), tabs);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440., 900.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(4);
+        let at = h.ctx.read_response(other_id).unwrap().rect.center();
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerMoved(at));
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.run_steps(4);
+        let strip = &h.state().benches[&path];
+        assert_eq!(strip.beside(), Some(1));
+        assert_eq!(strip.front, 0);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(other_id));
+        Ok(())
+    }
+
+    #[test]
     fn held_terminal_shortcut_is_consumed_without_restarting() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut app, _) = window(root.path())?;
