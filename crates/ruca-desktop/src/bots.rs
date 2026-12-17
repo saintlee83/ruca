@@ -268,14 +268,7 @@ impl Desktop {
 
     /// A bot's home chat: a new conversation with it, in its folder.
     fn open_bot(&mut self, id: Uuid, folder: PathBuf) {
-        self.chat_panes
-            .entry(folder.clone())
-            .or_default()
-            .start_with_bot(id);
-        self.benches
-            .entry(folder.clone())
-            .or_default()
-            .reveal(Tab::Chat);
+        self.open_chat_draft(folder.clone()).start_with_bot(id);
         self.page = crate::Page::Workbench;
         self.next = Some(Navigation::Workspace(folder));
     }

@@ -18,6 +18,7 @@ mod find;
 mod hidden;
 mod pictures;
 mod reply;
+mod tabs;
 use ruca_sessions::chat::reply::Quote;
 
 /// `--chat-content-max-width`.
@@ -99,7 +100,9 @@ pub(super) struct Chat {
     /// In a tab of its own: the conversation stays the one it opened with.
     pinned: bool,
     /// The conversation asked to open in a tab of its own, with its title.
-    pub(crate) open_tab: Option<(Uuid, String)>,
+    open_tab: Option<tabs::Open>,
+    /// The new tab gets the keyboard as its launch menu closes.
+    focus_composer: bool,
     /// The composer: a failure's Details shown, the queued message being edited, the
     /// whether the options changed since the last
     /// message, and each conversation's draft.
@@ -316,6 +319,7 @@ impl Default for Chat {
             pictures: Default::default(),
             pinned: false,
             open_tab: None,
+            focus_composer: false,
             error_details: false,
             editing: None,
             restarts: false,
@@ -394,11 +398,13 @@ impl Chat {
         self.older_active = None;
         let chats = sessions.chats()?;
         let path = cwd.canonicalize()?;
-        self.list = chats
-            .list()?
-            .into_iter()
-            .filter(|c| c.cwd == path)
-            .collect();
+        if !self.pinned || self.current.is_some() {
+            self.list = chats
+                .list()?
+                .into_iter()
+                .filter(|c| c.cwd == path)
+                .collect();
+        }
         self.bots = chats
             .bots()?
             .into_iter()
@@ -497,22 +503,8 @@ impl Chat {
             .chats()?
             .queue_edit(chat, queued.id, queued.revision, None)
     }
-    /// `width` is Orca's chat Width setting: comfortable, wide or full; `details` the row
-    /// under the composer, none while its setting hides it.
-    pub(super) fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        sessions: &Store,
-        cwd: &Path,
-        width: &mut String,
-        details: Option<&Details>,
-    ) {
-        let pane_height = ui.available_height();
-        let content_width = match width.as_str() {
-            "wide" => 960.0,
-            "full" => f32::INFINITY,
-            _ => CONTENT_WIDTH,
-        };
+
+    fn poll_send(&mut self) {
         if let Some(result) = self.pending.as_ref().and_then(|p| p.request.poll()) {
             let sent = self.pending.take().unwrap();
             self.updated = None;
@@ -548,6 +540,25 @@ impl Chat {
                 }
             }
         }
+    }
+
+    /// `width` is Orca's chat Width setting: comfortable, wide or full; `details` the row
+    /// under the composer, none while its setting hides it.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        sessions: &Store,
+        cwd: &Path,
+        width: &mut String,
+        details: Option<&Details>,
+    ) {
+        let pane_height = ui.available_height();
+        let content_width = match width.as_str() {
+            "wide" => 960.0,
+            "full" => f32::INFINITY,
+            _ => CONTENT_WIDTH,
+        };
+        self.poll_send();
         if self
             .updated
             .is_none_or(|t| t.elapsed() >= Duration::from_millis(700))
@@ -597,14 +608,21 @@ impl Chat {
         let p = theme::palette(ui.ctx());
         let mut open_tab = None;
         controls::toolbar(ui, p.card, |ui| {
-            ui.add_enabled_ui(self.pending.is_none() && !self.pinned, |ui| {
-                egui::ComboBox::from_id_salt("conversation")
-                    .selected_text(selected.map_or_else(|| "New conversation".into(), label))
-                    .show_ui(ui, |ui| {
-                        for c in &self.list {
-                            ui.selectable_value(&mut self.current, Some(c.id), label(c));
-                        }
+            ui.add_enabled_ui(self.pending.is_none(), |ui| {
+                // An independent draft can choose a provider, but never adopt an older session.
+                if !self.pinned || self.current.is_some() {
+                    ui.add_enabled_ui(!self.pinned, |ui| {
+                        egui::ComboBox::from_id_salt("conversation")
+                            .selected_text(
+                                selected.map_or_else(|| "New conversation".into(), label),
+                            )
+                            .show_ui(ui, |ui| {
+                                for c in &self.list {
+                                    ui.selectable_value(&mut self.current, Some(c.id), label(c));
+                                }
+                            });
                     });
+                }
                 if self.current.is_none() {
                     egui::ComboBox::from_id_salt("chat-provider")
                         .selected_text(
@@ -625,6 +643,10 @@ impl Chat {
                                     )
                                     .clicked()
                                 {
+                                    if self.provider != provider {
+                                        self.model = None;
+                                        self.model_query.clear();
+                                    }
                                     self.provider = provider;
                                     self.bot = None;
                                 }
@@ -690,12 +712,15 @@ impl Chat {
                     && !self.pinned
                     && controls::ghost_button(ui, true, "New conversation").clicked()
                 {
-                    self.current = None;
+                    self.open_tab = Some(tabs::Open::New);
                 }
             });
         });
         if let Some(id) = open_tab {
-            self.open_tab = Some((id, self.title().unwrap_or_default()));
+            self.open_tab = Some(tabs::Open::Conversation(
+                id,
+                self.title().unwrap_or_default(),
+            ));
         }
         if previous != self.current {
             self.find = Default::default();
@@ -728,7 +753,9 @@ impl Chat {
         let mut jump_to_reply = None;
         let scroll_target = self.scroll_target;
         let mut removed = None;
-        let field_id = ui.id().with(("chat-prompt", self.current));
+        let field_id = ui
+            .id()
+            .with(("chat-prompt", cwd, self.pinned, self.current));
         let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =
             (false, false, false, false, false);
         let mut exit_goal = false;
@@ -761,7 +788,7 @@ impl Chat {
         let mut chosen_model: Option<Option<String>> = None;
         let mut chosen_permission: Option<Option<String>> = None;
         // The composer stays at the bottom edge; the conversation scrolls above it.
-        egui::TopBottomPanel::bottom("chat-composer")
+        egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
             .frame(Frame::new().inner_margin(Margin {
                 left: 16,
                 right: 16,
@@ -947,7 +974,8 @@ impl Chat {
                         })
                         .show(ui, |ui| {
                             jump_to_reply = self.replies.composer(ui, self.current);
-                            if editable && std::mem::take(&mut self.replies.focus) {
+                            if editable && (std::mem::take(&mut self.replies.focus)
+                                || (!egui::Popup::is_any_open(ui.ctx()) && std::mem::take(&mut self.focus_composer))) {
                                 ui.memory_mut(|m| m.request_focus(field_id));
                             }
                             let composing = composer::composing(ui, field_id);

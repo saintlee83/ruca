@@ -38,6 +38,7 @@ pub(crate) fn is_picture(path: &Path) -> bool {
 enum Landing {
     /// The agent at this place among those offered.
     Agent(usize),
+    Chat,
     Terminal,
     Browser,
     Markdown,
@@ -936,7 +937,7 @@ impl Desktop {
         match chosen {
             Some("terminal") => launch = Some(vec![]),
             Some("browser") => reveal = Some(Tab::new_browser()),
-            Some("chat") => reveal = Some(Tab::Chat),
+            Some("chat") => reveal = Some(Tab::new_chat()),
             Some("changes") => reveal = Some(Tab::Changes),
             // The file is named first, then made and opened: a document lives in a file.
             Some("markdown-new") => {
@@ -1618,7 +1619,7 @@ impl Desktop {
             let (icon, close_hint) = match tab {
                 Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
                 Tab::NewSession => (Icon::Plus, "Close tab"),
-                Tab::Chat | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
+                Tab::Chat | Tab::Draft(_) | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
                 Tab::Browser | Tab::BrowserPage(_) => (Icon::Globe, "Close tab"),
                 Tab::Changes => (Icon::Diff, "Close tab"),
                 Tab::Graph => (Icon::GitBranch, "Close tab"),
@@ -1634,6 +1635,14 @@ impl Desktop {
             };
             // Orca's: the agent of the pane that names the tab, else one another pane runs.
             let agent = match tab {
+                Tab::Draft(id) => tabs
+                    .chat_drafts
+                    .get(id)
+                    .and_then(crate::chat::Chat::tab_agent),
+                Tab::Conversation(id, _) => self
+                    .conversations
+                    .get(id)
+                    .and_then(crate::chat::Chat::tab_agent),
                 Tab::Terminal(split) => split
                     .focused()
                     .agent()
@@ -2590,21 +2599,32 @@ impl Desktop {
                 // The split settles its own sizes.
                 Some((_, Action::Equalize)) | None => {}
             },
+            Some(Tab::Draft(id)) => {
+                let id = *id;
+                let tabs = self.benches.get_mut(&path).unwrap();
+                let chat = tabs.chat_draft(id, &self.installed_agents);
+                ui.push_id(("chat-draft", &path, id), |ui| {
+                    chat.show(
+                        ui,
+                        &self.sessions,
+                        &path,
+                        &mut self.settings.chat_width,
+                        details.as_ref(),
+                    );
+                });
+            }
             Some(Tab::Chat) => {
                 let chat = self.chat_panes.entry(path.clone()).or_default();
                 let width = &mut self.settings.chat_width;
                 chat.show(ui, &self.sessions, &path, width, details.as_ref());
                 // Orca's Open in new tab: the conversation in a tab of its own.
-                let opened = chat.open_tab.take();
+                let opened = chat.take_open_tab();
                 // Orca opens a reply's file links in the editor.
                 if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
                     self.next = Some(Navigation::File(file));
                 }
-                if let Some((id, title)) = opened {
-                    self.benches
-                        .entry(path.clone())
-                        .or_default()
-                        .reveal(Tab::Conversation(id, title));
+                if let Some(opened) = opened {
+                    self.benches.entry(path.clone()).or_default().reveal(opened);
                 }
                 resume = self
                     .chat_panes
@@ -3610,15 +3630,11 @@ impl Desktop {
         argv: Vec<OsString>,
         beside: Option<(Uuid, bool)>,
     ) {
-        // Orca's Open agents as Chat: the workspace's chat starts a conversation instead.
+        // An agent opened as chat gets its own unsent draft.
         if beside.is_none()
             && let Some(provider) = self.opens_as_chat(&argv)
         {
-            self.chat_panes
-                .entry(workspace.clone())
-                .or_default()
-                .start_new(provider);
-            self.benches.entry(workspace).or_default().reveal(Tab::Chat);
+            self.open_chat_draft(workspace).start_new(provider);
             return;
         }
         self.start_terminal(ctx, workspace, argv, beside);
@@ -4166,6 +4182,9 @@ impl Desktop {
                     self.find.get_or_insert_default();
                     ui_focus_release(ctx);
                 }
+                Some(Tab::Draft(id)) if self.page == Page::Workbench => {
+                    tabs.chat_draft(*id, &self.installed_agents).open_find();
+                }
                 Some(Tab::Chat) if self.page == Page::Workbench => {
                     self.chat_panes.entry(workspace).or_default().open_find();
                 }
@@ -4251,6 +4270,7 @@ impl Desktop {
                 }
             }
             for (label, landing) in [
+                ("Chat", Landing::Chat),
                 ("Terminal", Landing::Terminal),
                 ("Browser", Landing::Browser),
                 ("Markdown", Landing::Markdown),
@@ -4299,6 +4319,11 @@ impl Desktop {
                     self.start_session(ui.ctx(), path, argv, None);
                 }
             }
+            Some(Landing::Chat) => self
+                .benches
+                .entry(path)
+                .or_default()
+                .reveal(Tab::new_chat()),
             Some(Landing::Terminal) => self.start_session(ui.ctx(), path, vec![], None),
             Some(Landing::Browser) => self
                 .benches

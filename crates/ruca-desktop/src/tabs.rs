@@ -15,6 +15,8 @@ pub enum Tab {
     /// A placeholder while a terminal tab is rebuilt; never added to a strip on purpose.
     NewSession,
     Chat,
+    /// An unsent conversation with its own composer, independent of the workspace chat.
+    Draft(Uuid),
     /// Orca's chat in a tab of its own, by its conversation and the title it last had.
     Conversation(Uuid, String),
     /// The original Browser tab is still the destination of workspace links.
@@ -37,10 +39,15 @@ impl Tab {
         Self::BrowserPage(Uuid::new_v4())
     }
 
-    /// Next/Previous Tab of Same Type also visits the workspace's link destination.
+    pub fn new_chat() -> Self {
+        Self::Draft(Uuid::new_v4())
+    }
+
+    /// Next/Previous Tab of Same Type visits each tool's workspace tab and independent tabs.
     pub fn kind(&self) -> std::mem::Discriminant<Self> {
         match self {
             Self::BrowserPage(_) => std::mem::discriminant(&Self::Browser),
+            Self::Draft(_) | Self::Conversation(..) => std::mem::discriminant(&Self::Chat),
             _ => std::mem::discriminant(self),
         }
     }
@@ -51,6 +58,7 @@ impl Tab {
             Tab::Terminal(split) => split.title(),
             Tab::NewSession => "New session".to_owned(),
             Tab::Chat => "Chat".to_owned(),
+            Tab::Draft(_) => "New chat".to_owned(),
             Tab::Conversation(_, title) if title.is_empty() => "Chat".to_owned(),
             Tab::Conversation(_, title) => title.clone(),
             Tab::Browser => "Browser".to_owned(),
@@ -74,6 +82,7 @@ impl Tab {
                 .first()
                 .map_or_else(String::new, |t| t.id().to_string()),
             Tab::File(path) | Tab::Image(path) => format!("file:{}", path.display()),
+            Tab::Draft(id) => format!("draft:{id}"),
             Tab::Conversation(id, _) => format!("chat:{id}"),
             Tab::BrowserPage(id) => format!("browser:{id}"),
             other => other.title(),
@@ -90,8 +99,9 @@ impl Tab {
         match (self, other) {
             (Tab::Terminal(_), _) => false,
             (Tab::File(a), Tab::File(b)) | (Tab::Image(a), Tab::Image(b)) => a == b,
-            (Tab::Conversation(a, _), Tab::Conversation(b, _)) => a == b,
-            (Tab::BrowserPage(a), Tab::BrowserPage(b)) => a == b,
+            (Tab::Draft(a), Tab::Draft(b))
+            | (Tab::Conversation(a, _), Tab::Conversation(b, _))
+            | (Tab::BrowserPage(a), Tab::BrowserPage(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -105,6 +115,8 @@ pub struct Tabs {
     pub side: Option<usize>,
     /// Closed tabs that can come back, the latest last. A terminal tab cannot: its sessions ended.
     pub closed: ClosedTabs,
+    /// Drafts can be reopened in this window. Only their tab IDs reach the state file.
+    pub chat_drafts: HashMap<Uuid, crate::chat::Chat>,
     /// Orca's preview tab: the file opened last by browsing, which the next one browsed
     /// replaces until it is edited.
     pub preview: Option<PathBuf>,
@@ -166,6 +178,22 @@ impl ClosedTabs {
         self.entries.iter().map(|(tab, _)| tab)
     }
 
+    /// A first send can finish after the draft closed. Keep its original reopen position.
+    pub fn replace_draft(&mut self, draft: Uuid, conversation: Tab) -> bool {
+        let Some((tab, position)) = self
+            .entries
+            .iter_mut()
+            .find(|(tab, _)| matches!(tab, Tab::Draft(id) if *id == draft))
+        else {
+            return false;
+        };
+        if let Some(position) = position {
+            position.key = conversation.key();
+        }
+        *tab = conversation;
+        true
+    }
+
     fn collapse(&mut self, removed_second: bool) {
         // A newly opened split must not inherit a closed split's identity.
         for position in self
@@ -211,6 +239,11 @@ impl Tabs {
             && let Some(title) = self.browser_pages.title(*id)
         {
             return title;
+        }
+        if let Some(Tab::Draft(id)) = self.list.get(index)
+            && let Some(chat) = self.chat_drafts.get(id)
+        {
+            return chat.draft_title();
         }
         let named = |tab: &Tab| match tab {
             Tab::Terminal(split) => Some(split.name()),

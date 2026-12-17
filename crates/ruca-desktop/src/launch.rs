@@ -282,19 +282,12 @@ impl Desktop {
                     self.error = Some(format!("No chat for {id}"));
                     return;
                 };
-                self.chat_panes
-                    .entry(workspace.clone())
-                    .or_default()
-                    .start_with(
-                        provider,
-                        launch.model.clone(),
-                        Some(launch.permission.to_owned()),
-                        launch.prompt.trim().to_owned(),
-                    );
-                self.benches
-                    .entry(workspace)
-                    .or_default()
-                    .reveal(crate::tabs::Tab::Chat);
+                self.open_chat_draft(workspace).start_with(
+                    provider,
+                    launch.model,
+                    Some(launch.permission.to_owned()),
+                    launch.prompt.trim().to_owned(),
+                );
             }
             Go::Agent(id) => {
                 let Some(agent) = self.agents.iter().find(|a| a.id == id) else {
