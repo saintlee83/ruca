@@ -36,6 +36,7 @@ trash = "5"
 ignore = "0.4"
 notify = "8.2.0"
 egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark", "better_syntax_highlighting"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 emojis = "0.9"
 regex = "1"
 base64 = "0.22"

@@ -13,10 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod find;
 mod hidden;
 
 /// `--chat-content-max-width`.
 const CONTENT_WIDTH: f32 = 736.0;
+const HISTORY_PAGE: u16 = 25;
 
 /// The chat providers whose program is among the installed agents, by agent id.
 fn available(installed: &[&str]) -> Vec<Provider> {
@@ -77,10 +79,8 @@ pub(super) struct Chat {
     long_prompts: std::collections::HashSet<u64>,
     jump_latest: bool,
     scroll_target: Option<u64>,
-    /// Orca's Find in chat, while open, and which match is current; the Your messages rail
-    /// and its filter.
-    find: Option<String>,
-    find_at: usize,
+    find: find::Find,
+    /// The Your messages rail and its filter.
     rail: bool,
     rail_filter: String,
     /// The pictures of the turns, read once each, by their `bytes://` address; none when
@@ -169,6 +169,7 @@ impl Chat {
         if self.pending.is_some() {
             return;
         }
+        self.find = Default::default();
         self.current = None;
         self.bot = Some(bot);
         // A first read would otherwise open the newest conversation instead.
@@ -187,6 +188,7 @@ impl Chat {
         if self.pending.is_some() {
             return;
         }
+        self.find = Default::default();
         self.provider = provider;
         self.bot = None;
         self.current = None;
@@ -211,6 +213,7 @@ impl Chat {
         Self {
             current: Some(id),
             pinned: true,
+            loaded: true,
             ..Self::default()
         }
     }
@@ -292,8 +295,7 @@ impl Default for Chat {
             long_prompts: Default::default(),
             jump_latest: false,
             scroll_target: None,
-            find: None,
-            find_at: 0,
+            find: Default::default(),
             rail: false,
             rail_filter: String::new(),
             pictures: Default::default(),
@@ -319,8 +321,13 @@ impl Default for Chat {
     }
 }
 impl Chat {
+    pub(super) fn open_find(&mut self) {
+        self.find.open();
+    }
+
     /// Shows conversation `id` on the pane's next frame.
     pub(super) fn open(&mut self, id: Uuid) {
+        self.find = Default::default();
         self.current = Some(id);
         self.loaded = true;
         self.turns.clear();
@@ -348,10 +355,15 @@ impl Chat {
             self.loaded = true;
         }
         (self.turns, self.queued) = match self.current {
-            Some(id) => (chats.history(id, self.before, 25)?, chats.queue_list(id)?),
+            Some(id) => (
+                chats.history(id, self.before, HISTORY_PAGE)?,
+                chats.queue_list(id)?,
+            ),
             None => (vec![], vec![]),
         };
         if let Some(id) = self.current {
+            let latest = self.turns.last().filter(|_| self.before.is_none());
+            self.find.refresh(&chats, id, latest)?;
             let options = chats.options(id, None, None)?;
             self.model = options.model;
             self.permission = options.permission;
@@ -420,6 +432,9 @@ impl Chat {
             self.updated = None;
             match result {
                 Ok((id, typed)) => {
+                    if self.current != Some(id) {
+                        self.find = Default::default();
+                    }
                     self.current = Some(id);
                     self.restarts = false;
                     if typed {
@@ -520,62 +535,67 @@ impl Chat {
                             }
                         });
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Orca's Chat settings: the transcript's width.
-                    let gear = controls::small_icon_button(ui, Icon::Settings, "Chat settings");
-                    egui::Popup::menu(&gear)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| {
-                            ui.label(RichText::new("Width").size(11.0).weak());
-                            for (value, label) in [
-                                ("comfortable", "Comfortable"),
-                                ("wide", "Wide"),
-                                ("full", "Full"),
-                            ] {
-                                if ui.radio(width.as_str() == value, label).clicked() {
-                                    *width = value.to_owned();
-                                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Orca's Chat settings: the transcript's width.
+                let gear = controls::small_icon_button(ui, Icon::Settings, "Chat settings");
+                egui::Popup::menu(&gear)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.label(RichText::new("Width").size(11.0).weak());
+                        for (value, label) in [
+                            ("comfortable", "Comfortable"),
+                            ("wide", "Wide"),
+                            ("full", "Full"),
+                        ] {
+                            if ui.radio(width.as_str() == value, label).clicked() {
+                                *width = value.to_owned();
                             }
-                        });
-                    if controls::small_icon_button(ui, Icon::List, "Your messages").clicked() {
-                        self.rail = !self.rail;
+                        }
+                    });
+                if controls::small_icon_button(ui, Icon::List, "Your messages").clicked() {
+                    self.rail = !self.rail;
+                }
+                if controls::small_icon_button(ui, Icon::Search, "Find in chat").clicked() {
+                    if self.find.open {
+                        self.find.close();
+                    } else {
+                        self.find.open();
                     }
-                    if controls::small_icon_button(ui, Icon::Search, "Find in chat").clicked() {
-                        self.find = if self.find.is_some() {
-                            None
-                        } else {
-                            Some(String::new())
-                        };
-                    }
-                    // Orca's Continue in CLI: the agent's own CLI, resumed on this conversation.
-                    if let Some(argv) = self
+                }
+                // Orca's Continue in CLI: the agent's own CLI, resumed on this conversation.
+                if self.pending.is_none()
+                    && !self.pinned
+                    && let Some(argv) = self
                         .thread
                         .as_deref()
                         .and_then(|thread| cli_resume(agent, thread))
-                        && controls::small_icon_button(ui, Icon::Terminal, "Continue in CLI")
-                            .clicked()
-                    {
-                        self.continue_cli = Some(argv);
-                    }
-                    if let Some(id) = self.current.filter(|_| !self.pinned)
-                        && controls::small_icon_button(ui, Icon::ExternalLink, "Open in new tab")
-                            .clicked()
-                    {
-                        open_tab = Some(id);
-                    }
-                    if self.current.is_some()
-                        && !self.pinned
-                        && controls::ghost_button(ui, true, "New conversation").clicked()
-                    {
-                        self.current = None;
-                    }
-                });
+                    && controls::small_icon_button(ui, Icon::Terminal, "Continue in CLI").clicked()
+                {
+                    self.continue_cli = Some(argv);
+                }
+                if let Some(id) = self
+                    .current
+                    .filter(|_| !self.pinned && self.pending.is_none())
+                    && controls::small_icon_button(ui, Icon::ExternalLink, "Open in new tab")
+                        .clicked()
+                {
+                    open_tab = Some(id);
+                }
+                if self.current.is_some()
+                    && self.pending.is_none()
+                    && !self.pinned
+                    && controls::ghost_button(ui, true, "New conversation").clicked()
+                {
+                    self.current = None;
+                }
             });
         });
         if let Some(id) = open_tab {
             self.open_tab = Some((id, self.title().unwrap_or_default()));
         }
         if previous != self.current {
+            self.find = Default::default();
             // Orca keeps each chat's draft.
             let draft = std::mem::take(&mut self.prompt);
             if !draft.trim().is_empty() {
@@ -912,6 +932,7 @@ impl Chat {
                                 i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
                             });
                             send = ready
+                                && (!self.find.open || focused)
                                 && ((focused
                                     && !composing
                                     && ui.input_mut(|i| {
@@ -926,7 +947,7 @@ impl Chat {
                                     }));
                             // Orca's Esc stops the agent while a turn runs.
                             if active
-                                && self.find.is_none()
+                                && !self.find.open
                                 && (focused || ui.memory(|m| m.focused().is_none()))
                                 && !egui::Popup::is_any_open(ui.ctx())
                                 && ui.input_mut(|i| {
@@ -1201,51 +1222,16 @@ impl Chat {
                 });
             });
 
-        // Orca's Find in chat: the turns whose prompt or reply hold the text, stepped through
-        // with Enter.
-        if let Some(query) = &mut self.find {
-            let wanted = query.to_lowercase();
-            let found_turns: Vec<u64> = if wanted.is_empty() {
-                vec![]
-            } else {
-                self.turns
-                    .iter()
-                    .filter(|t| {
-                        t.prompt.to_lowercase().contains(&wanted)
-                            || t.answer.to_lowercase().contains(&wanted)
-                    })
-                    .map(|t| t.number)
-                    .collect()
-            };
-            let mut close = false;
-            controls::toolbar(ui, p.card, |ui| {
-                let field = ui.add(
-                    egui::TextEdit::singleline(query)
-                        .hint_text("Find in chat")
-                        .desired_width(240.0),
-                );
-                if field.changed() {
-                    self.find_at = 0;
-                }
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if enter && !found_turns.is_empty() {
-                    self.find_at = (self.find_at + 1) % found_turns.len();
-                    field.request_focus();
-                }
-                if enter || field.changed() {
-                    self.scroll_target = found_turns.get(self.find_at).copied();
-                }
-                let said = match found_turns.len() {
-                    0 if !query.is_empty() => "No results".to_owned(),
-                    0 => String::new(),
-                    n => format!("{} of {n}", self.find_at.min(n - 1) + 1),
-                };
-                ui.label(RichText::new(said).weak());
-                close = controls::small_icon_button(ui, Icon::Close, "Close").clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape));
-            });
-            if close {
-                self.find = None;
+        if self.find.open {
+            let anchor = self.turns.first().map_or(0, |turn| turn.number);
+            self.find.bar(ui, sessions, self.current, anchor, field_id);
+            if let Some((number, before)) = self.find.destination()
+                && !self.turns.iter().any(|turn| turn.number == number)
+                && self.before != before
+            {
+                self.before = before;
+                self.updated = None;
+                ui.ctx().request_repaint();
             }
         }
         // Orca's Your messages rail: this conversation's prompts, filtered, each a way to its
@@ -1291,10 +1277,13 @@ impl Chat {
             .frame(Frame::NONE)
             .show_inside(ui, |ui| {
                 let jump = std::mem::take(&mut self.jump_latest);
+                // An explicit Find jump must win over following new output.
+                let finding = self.find.destination().is_some();
                 let mut area = egui::ScrollArea::vertical()
                     .id_salt(("conversation-history", self.current, self.before))
                     .auto_shrink([false, false])
-                    .stick_to_bottom(true);
+                    .animated(!finding)
+                    .stick_to_bottom(!finding);
                 if jump {
                     area = area.vertical_scroll_offset(f32::MAX);
                 }
@@ -1303,7 +1292,7 @@ impl Chat {
                     Frame::new().inner_margin(16).show(ui, |ui| {
                         controls::column(ui, content_width, |ui| {
                             ui.spacing_mut().item_spacing.y = 12.0;
-                            if self.turns.len() == 25
+                            if self.turns.len() == usize::from(HISTORY_PAGE)
                                 && controls::ghost_button(ui, true, "Earlier turns").clicked()
                             {
                                 self.before = self.turns.first().map(|t| t.number);
@@ -1343,7 +1332,8 @@ impl Chat {
                                 // The prompt sits in a bubble at the trailing edge; the answer is plain text.
                                 // Orca folds a long prompt to its start.
                                 let long = t.prompt.lines().count() > 12 || t.prompt.len() > 1200;
-                                let unfolded = self.long_prompts.contains(&t.number);
+                                let searching = self.find.expand(t.number);
+                                let unfolded = searching || self.long_prompts.contains(&t.number);
                                 let shown_prompt = if long && !unfolded {
                                     let cut: String =
                                         t.prompt.lines().take(8).collect::<Vec<_>>().join("\n");
@@ -1401,8 +1391,13 @@ impl Chat {
                                                         }
                                                     });
                                                 }
-                                                ui.label(&shown_prompt);
-                                                if long {
+                                                self.find.message(
+                                                    ui,
+                                                    t.number,
+                                                    find::Body::Prompt(&shown_prompt),
+                                                    |ui| ui.label(&shown_prompt),
+                                                );
+                                                if long && !searching {
                                                     let label = if unfolded {
                                                         "Show less"
                                                     } else {
@@ -1453,15 +1448,21 @@ impl Chat {
                                 if !t.answer.is_empty() {
                                     // Agents answer in Markdown. Each turn gets its own
                                     // ids, or two code blocks would share one.
-                                    let answer = ui
-                                        .push_id(t.number, |ui| {
-                                            egui_commonmark::CommonMarkViewer::new().show(
-                                                ui,
-                                                &mut self.markdown,
-                                                &t.answer,
-                                            );
-                                        })
-                                        .response;
+                                    let answer = self.find.message(
+                                        ui,
+                                        t.number,
+                                        find::Body::Reply(&t.answer),
+                                        |ui| {
+                                            ui.push_id(t.number, |ui| {
+                                                egui_commonmark::CommonMarkViewer::new().show(
+                                                    ui,
+                                                    &mut self.markdown,
+                                                    &t.answer,
+                                                );
+                                            })
+                                            .response
+                                        },
+                                    );
                                     // Orca's right-click menu on a reply; opened by hand, as the reply's
                                     // links and selection keep their clicks.
                                     let asked = ui.input(|i| i.pointer.secondary_clicked())
@@ -1577,12 +1578,16 @@ impl Chat {
                                     _ => {}
                                 }
                             }
+                            if self.before.is_some() {
+                                // Keep the oldest page's last line above Jump to latest.
+                                ui.add_space(32.0);
+                            }
                         });
                     });
                 });
                 // Orca's Jump to latest, while the conversation is scrolled up.
                 let bottom = shown.state.offset.y + shown.inner_rect.height();
-                if bottom + 80.0 < shown.content_size.y {
+                if self.before.is_some() || bottom + 80.0 < shown.content_size.y {
                     let at = egui::pos2(
                         shown.inner_rect.center().x,
                         shown.inner_rect.bottom() - 24.0,
@@ -1592,6 +1597,9 @@ impl Chat {
                         .order(egui::Order::Foreground)
                         .show(ui.ctx(), |ui| {
                             if ui.button("Jump to latest").clicked() {
+                                if self.before.take().is_some() {
+                                    self.updated = None;
+                                }
                                 self.jump_latest = true;
                             }
                         });
@@ -1670,8 +1678,8 @@ impl Chat {
                 }
             }
         }
-        if open_find && self.find.is_none() {
-            self.find = Some(String::new());
+        if open_find {
+            self.open_find();
         }
         if continue_turn && self.prompt.trim().is_empty() && !active {
             self.prompt = CONTINUE_MESSAGE.to_owned();
@@ -1721,6 +1729,9 @@ impl Chat {
             && !self.stalled
             && self.pending.is_none()
             && self.before.is_none()
+            // Find or Jump to latest can change the cursor after this frame's
+            // load. Wait for the live turn and queue before sending.
+            && self.updated.is_some()
             && let (Some(chat), Some(next)) = (self.current, self.queued.first())
         {
             // shortcut: the queue moves only while its chat is on screen, send from the store's side once chats run without a window.

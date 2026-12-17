@@ -237,6 +237,7 @@ impl Desktop {
         if !git && matches!(self.activity, Activity::SourceControl | Activity::Checks) {
             self.activity = Activity::Explorer;
         }
+        let checks = self.checks_status(ctx);
         // Orca's E′: on the shell frame, with no line at its edge or under its tabs, and none
         // under the pointer either: only the cursor says the edge resizes.
         controls::quiet_top_edge(ctx, |own| {
@@ -291,6 +292,9 @@ impl Desktop {
                                         fits.iter().copied().enumerate()
                                     {
                                         let shown = self.activity == activity;
+                                        let indicator =
+                                            checks.filter(|_| activity == Activity::Checks);
+                                        let label = indicator.map_or(label, |dot| dot.label());
                                         let tip = match command {
                                             Some(command) => shortcuts::tip(
                                                 &ctx,
@@ -301,6 +305,9 @@ impl Desktop {
                                             None => label.to_owned(),
                                         };
                                         let response = activity_button(ui, icon, label, shown);
+                                        if let Some(dot) = indicator {
+                                            dot.paint(ui, response.rect, shown);
+                                        }
                                         rects.push(response.rect);
                                         // Dragged onto another place among the tabs.
                                         if response.drag_started() {
@@ -352,9 +359,24 @@ impl Desktop {
                                             Icon::Ellipsis,
                                             "More sidebar tabs",
                                         );
+                                        let overflow = checks.filter(|_| {
+                                            over.iter().any(|item| item.0 == Activity::Checks)
+                                        });
+                                        if let Some(dot) = overflow
+                                            && dot != crate::checks_panel::Status::Passing
+                                        {
+                                            dot.paint(ui, more.rect, false);
+                                        }
                                         egui::Popup::menu(&more).show(|ui| {
                                             for (activity, _, label, ..) in over.iter().copied() {
-                                                if ui.button(label).clicked() {
+                                                let indicator = overflow
+                                                    .filter(|_| activity == Activity::Checks);
+                                                if ui
+                                                    .button(
+                                                        indicator.map_or(label, |dot| dot.label()),
+                                                    )
+                                                    .clicked()
+                                                {
                                                     picked = Some(activity);
                                                     ui.close();
                                                 }

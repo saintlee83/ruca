@@ -484,6 +484,35 @@ impl Chats {
         }
         Ok(())
     }
+    /// Visit one conversation's message bodies, newest turn first, from a single
+    /// snapshot. A local Find can stop on a changed query without loading the
+    /// history's attachments, tool activity or a profile-wide search index.
+    /// Return `false` from `visit` to stop before the next turn.
+    pub fn visit_messages(
+        &self,
+        id: Uuid,
+        mut visit: impl FnMut(u64, &str, &str) -> bool,
+    ) -> io::Result<()> {
+        self.info(id)?;
+        let mut query = self
+            .db
+            .prepare("SELECT number,prompt,answer FROM turns WHERE chat=? ORDER BY number DESC")
+            .map_err(db_err)?;
+        let mut rows = query.query([id.to_string()]).map_err(db_err)?;
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let text = |i: usize| {
+                row.get_ref(i)
+                    .map_err(db_err)?
+                    .as_str()
+                    .map_err(io::Error::other)
+            };
+            if !visit(row.get(0).map_err(db_err)?, text(1)?, text(2)?) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub fn history(&self, id: Uuid, before: Option<u64>, limit: u16) -> io::Result<Vec<Turn>> {
         self.info(id)?;
         self.reconcile(id)?;
@@ -1131,6 +1160,39 @@ impl Chats {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+
+    #[test]
+    fn message_scan_is_scoped_stoppable_and_independent_of_the_search_index() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let chats = Store::at(temp.path())?.chats()?;
+        let chat = chats.create(temp.path(), Provider::Claude)?;
+        let other = chats.create(temp.path(), Provider::Claude)?;
+        chats.configure_vault_search(false)?;
+        for (id, prompt) in [(chat, "first"), (other, "other"), (chat, "last")] {
+            chats.db.execute(
+                "INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,?,'한','imported',1)",
+                params![id.to_string(), Uuid::new_v4().to_string(), prompt],
+            ).map_err(db_err)?;
+        }
+        let mut messages = vec![];
+        chats.visit_messages(chat, |number, prompt, answer| {
+            messages.push((number, prompt.to_owned(), answer.to_owned()));
+            true
+        })?;
+        assert_eq!(
+            messages,
+            [
+                (3, "last".into(), "한".into()),
+                (1, "first".into(), "한".into())
+            ]
+        );
+        chats.visit_messages(chat, |number, _, _| {
+            assert_eq!(number, 3);
+            false
+        })?;
+        assert!(!chats.search_status()?.initialized);
+        Ok(())
+    }
 
     #[test]
     fn concurrent_chat_bootstrap_waits_outside_sqlite_and_warm_opens_skip_the_gate() {
