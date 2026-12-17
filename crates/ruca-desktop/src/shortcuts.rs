@@ -611,10 +611,17 @@ pub fn pressed(
     terminal_first: bool,
     tapped: Option<Modifiers>,
 ) -> Option<Command> {
+    // Terminal Find and other editable fields keep their keys while typing.
+    let editing = ctx
+        .memory(|m| m.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
     // Orca's Switch input source runs nothing: its keys are the system's.
     let mut bindings = bindings(chords)
         .into_iter()
-        .filter(|(command, ..)| *command != Command::SwitchInputSource);
+        .filter(|(command, ..)| *command != Command::SwitchInputSource)
+        .filter(|(command, ..)| {
+            !editing || !matches!(command, Command::NextPane | Command::PreviousPane)
+        });
     // A modifier alone types nothing, so a double-tap runs whatever has the keyboard.
     if let Some(tapped) = tapped {
         return bindings
