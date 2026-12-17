@@ -4,6 +4,7 @@ mod board;
 mod gitlab;
 mod jira;
 mod linear;
+mod projects;
 pub(crate) mod search;
 
 use crate::controls::{self, RowFill};
@@ -121,6 +122,7 @@ fn start(issue: &Issue) -> Start {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum View {
     Issues,
+    Projects,
     #[default]
     #[serde(other)]
     PRs,
@@ -184,6 +186,7 @@ pub(super) struct Tasks {
     path: PathBuf,
     issues: Option<Issues>,
     pulls: Option<Pulls>,
+    projects: projects::Projects,
 }
 
 impl Tasks {
@@ -197,6 +200,7 @@ impl Tasks {
             path: PathBuf::new(),
             issues: None,
             pulls: None,
+            projects: Default::default(),
         }
     }
 
@@ -215,6 +219,7 @@ impl Tasks {
             self.jira = Default::default();
             self.issues = None;
             self.pulls = None;
+            self.projects = Default::default();
         }
         let p = theme::palette(ui.ctx());
         controls::toolbar(ui, p.card, |ui| {
@@ -225,11 +230,16 @@ impl Tasks {
                 Source::Jira => return self.jira.toolbar(ui, path),
                 Source::GitHub => {}
             }
-            let views = [(View::PRs, "PRs"), (View::Issues, "Issues")];
+            let views = [
+                (View::PRs, "PRs"),
+                (View::Issues, "Issues"),
+                (View::Projects, "Projects"),
+            ];
             if let Some(view) = controls::segmented(ui, self.view, &views) {
                 self.view = view;
             }
             match self.view {
+                View::Projects => self.projects.toolbar(ui),
                 View::PRs => {
                     let pulls = self
                         .pulls
@@ -261,6 +271,7 @@ impl Tasks {
             Source::GitHub => {}
         }
         match self.view {
+            View::Projects => (None, self.projects.show(ui, path)),
             View::PRs => (None, self.pulls.as_mut().unwrap().show(ui, false)),
             View::Issues => self.issues.as_mut().unwrap().show(ui, path, markdown),
         }

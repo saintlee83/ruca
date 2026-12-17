@@ -1,0 +1,418 @@
+//! Read-only GitHub Projects in Tasks. The workspace owns the picker, view
+//! selection and every pending read, alongside the Issues and PRs lists.
+
+mod data;
+mod render;
+#[cfg(test)]
+mod tests;
+
+use super::{Job, controls, theme};
+use data::{Catalog, Choice, ProjectViews, Table};
+use eframe::egui::{self, RichText, Ui};
+use std::{collections::BTreeMap, io, path::Path};
+
+#[derive(Default)]
+enum Read<T> {
+    #[default]
+    Idle,
+    Pending(Job<T>),
+    Ready(T),
+    Failed(io::Error),
+}
+
+impl<T: Send + 'static> Read<T> {
+    fn start(
+        ctx: &egui::Context,
+        path: &Path,
+        work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    ) -> Self {
+        let root = path.to_owned();
+        Self::Pending(Job::start(ctx, move || work(&root)))
+    }
+
+    fn poll(&mut self) -> bool {
+        if let Self::Pending(job) = self
+            && let Some(result) = job.poll()
+        {
+            *self = match result {
+                Ok(data) => Self::Ready(data),
+                Err(error) => Self::Failed(error),
+            };
+            return true;
+        }
+        false
+    }
+
+    fn pending(&self) -> bool {
+        matches!(self, Self::Pending(_))
+    }
+
+    fn feedback(&self, ui: &mut Ui, message: &str) -> bool {
+        match self {
+            Self::Pending(_) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.weak(message);
+                });
+            }
+            Self::Failed(error) => {
+                ui.colored_label(theme::palette(ui.ctx()).destructive, error.to_string());
+                return controls::ghost_button(ui, true, "Retry").clicked();
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Projects {
+    input: String,
+    catalog: Read<Catalog>,
+    selection: Option<Box<Selection>>,
+    refresh: bool,
+}
+
+struct Selection {
+    choice: Choice,
+    views: Read<ProjectViews>,
+    active: Option<usize>,
+    table: Read<Table>,
+    /// A missing override uses the saved GitHub filter. An empty override
+    /// explicitly clears it for the current session.
+    filters: BTreeMap<String, String>,
+    draft: String,
+    board: bool,
+    detail: Option<usize>,
+}
+
+impl Projects {
+    pub(super) fn toolbar(&mut self, ui: &mut Ui) {
+        let busy = match &self.selection {
+            Some(s) => s.views.pending() || s.table.pending(),
+            None => self.catalog.pending(),
+        };
+        self.refresh = super::refresh(ui, !busy);
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui, path: &Path) -> Option<String> {
+        let refresh = std::mem::take(&mut self.refresh);
+        ui.push_id(("github-projects", path), |ui| {
+            if let Some(state) = &mut self.selection {
+                let mut back = false;
+                let url = state.show(ui, path, refresh, &mut back);
+                if back {
+                    self.selection = None;
+                }
+                return url;
+            }
+            if let Some(choice) = self.picker(ui, path, refresh) {
+                self.selection = Some(Box::new(Selection::new(choice)));
+                ui.ctx().request_repaint();
+            }
+            None
+        })
+        .inner
+    }
+
+    fn picker(&mut self, ui: &mut Ui, path: &Path, refresh: bool) -> Option<Choice> {
+        if refresh || matches!(self.catalog, Read::Idle) {
+            self.catalog = Read::start(ui.ctx(), path, data::discover);
+        }
+        self.catalog.poll();
+        let mut picked = None;
+        controls::column(ui, 740.0, |ui| {
+            ui.add_space(18.0);
+            ui.heading("Choose a GitHub project");
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.input)
+                        .hint_text("Filter projects, paste a URL or enter owner/number")
+                        .desired_width((ui.available_width() - 84.0).max(110.0)),
+                );
+                let reference = self.input.trim();
+                let valid = reference.contains('/');
+                let submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if controls::primary_button(ui, valid, "Open").clicked() || valid && submit {
+                    picked = Some(Choice::Reference(reference.to_owned()));
+                }
+            });
+            ui.add_space(8.0);
+            if self.catalog.feedback(ui, "Loading projects…") {
+                self.catalog = Read::Idle;
+                ui.ctx().request_repaint();
+            }
+            let Read::Ready(catalog) = &self.catalog else {
+                return;
+            };
+            for warning in &catalog.partial_failures {
+                ui.colored_label(
+                    theme::palette(ui.ctx()).status_warning,
+                    format!("Some projects may be unavailable. {}", warning.message),
+                );
+            }
+            let filter = self.input.trim().to_lowercase();
+            let mut any = false;
+            egui::ScrollArea::vertical()
+                .id_salt("picker")
+                .show(ui, |ui| {
+                    for project in &catalog.projects {
+                        let label = project.label();
+                        if !label.to_lowercase().contains(&filter) {
+                            continue;
+                        }
+                        any = true;
+                        ui.push_id((&project.host, &project.owner, project.number), |ui| {
+                            let p = theme::palette(ui.ctx());
+                            let fill = controls::RowFill {
+                                hover: p.hover(p.background),
+                                current: p.accent,
+                            };
+                            let (rect, row) = controls::row(ui, 48.0, false, true, fill, &label);
+                            let left = rect.left() + 10.0;
+                            let title = if project.title.is_empty() {
+                                project.key()
+                            } else {
+                                project.title.clone()
+                            };
+                            controls::text(
+                                ui,
+                                egui::pos2(left, rect.top() + 14.0),
+                                rect.width() - 20.0,
+                                &title,
+                                theme::sans(13.0),
+                                p.foreground,
+                            );
+                            controls::text(
+                                ui,
+                                egui::pos2(left, rect.top() + 33.0),
+                                rect.width() - 20.0,
+                                &format!(
+                                    "{}  ·  {}  ·  {}",
+                                    project.key(),
+                                    project.owner_type,
+                                    project.host
+                                ),
+                                theme::sans(11.5),
+                                p.muted_foreground,
+                            );
+                            if row.on_hover_text(label).clicked() {
+                                picked = Some(Choice::Card(project.clone()));
+                            }
+                        });
+                    }
+                });
+            if !any {
+                ui.weak(if catalog.projects.is_empty() {
+                    "No accessible projects. Try a project URL or check the selected account."
+                } else {
+                    "No matching projects."
+                });
+            }
+        });
+        picked
+    }
+}
+
+impl Selection {
+    fn new(choice: Choice) -> Self {
+        Self {
+            choice,
+            views: Read::Idle,
+            active: None,
+            table: Read::Idle,
+            filters: BTreeMap::new(),
+            draft: String::new(),
+            board: false,
+            detail: None,
+        }
+    }
+
+    fn select(&mut self, index: usize) {
+        self.active = Some(index);
+        self.table = Read::Idle;
+        self.detail = None;
+        if let Read::Ready(list) = &self.views {
+            let view = &list.views[index];
+            self.draft = self.filters.get(&view.id).cloned().unwrap_or_default();
+            self.board = view.layout == "BOARD_LAYOUT";
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui, path: &Path, refresh: bool, back: &mut bool) -> Option<String> {
+        // Unsupported layouts can still be opened in GitHub. Refresh their
+        // view list too, since there is no local table to refresh.
+        let has_table = matches!(&self.views, Read::Ready(list) if self.active
+            .and_then(|at| list.views.get(at)).is_some_and(data::View::readable));
+        if matches!(self.views, Read::Idle) || refresh && !has_table {
+            self.active = None;
+            self.table = Read::Idle;
+            self.detail = None;
+            let choice = self.choice.clone();
+            self.views = Read::start(ui.ctx(), path, move |root| data::list_views(root, choice));
+        }
+        if self.views.poll()
+            && let Read::Ready(list) = &self.views
+        {
+            let initial = match list.project.view_number {
+                Some(n) => list.views.iter().position(|v| v.number == n),
+                None if list.views.len() == 1 => Some(0),
+                None => None,
+            };
+            if let Some(index) = initial {
+                self.select(index);
+            }
+        }
+        let mut open = None;
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    *back = controls::ghost_button(ui, true, "Choose project").clicked();
+                    if let Read::Ready(list) = &self.views {
+                        ui.label(RichText::new(list.project.label()).strong());
+                        if let Some(view) = self.active.and_then(|at| list.views.get(at))
+                            && let Some(url) = list.project.view_url(view)
+                            && ui.link("Open view in GitHub").clicked()
+                        {
+                            open = Some(url);
+                        }
+                    }
+                });
+                if self.views.feedback(ui, "Loading views…") {
+                    self.views = Read::Idle;
+                    ui.ctx().request_repaint();
+                }
+            });
+        if *back {
+            return None;
+        }
+        let Read::Ready(list) = &self.views else {
+            return None;
+        };
+        if list.views.is_empty() {
+            controls::empty_state(ui, "No views found.");
+            return None;
+        }
+        if self.active.is_none() {
+            if list.project.view_number.is_some() {
+                ui.weak("The requested view was not found. Choose another view.");
+            }
+            ui.heading("Choose a view");
+        }
+        let picked = render::tabs(ui, list, self.active);
+        if let Some(index) = picked {
+            self.select(index);
+        }
+        let Read::Ready(list) = &self.views else {
+            return None;
+        };
+        let view = self.active.and_then(|at| list.views.get(at))?;
+        if !view.readable() {
+            controls::empty_state(ui, "Open this view in GitHub to see its layout.");
+            return open;
+        }
+        let changed = self.table.poll();
+        if changed && let Read::Ready(table) = &self.table {
+            self.draft = self.filters.get(&view.id).unwrap_or(&table.filter).clone();
+            self.board &= !table.board.is_empty();
+        }
+        let mut fetch = matches!(self.table, Read::Idle) || refresh;
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                let saved = match &self.table {
+                    Read::Ready(table) => Some(table.filter.as_str()),
+                    _ => None,
+                };
+                ui.horizontal_wrapped(|ui| {
+                    let applied = self
+                        .filters
+                        .get(&view.id)
+                        .map(String::as_str)
+                        .or(saved)
+                        .unwrap_or_default();
+                    let busy = self.table.pending();
+                    let field = ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut self.draft)
+                            .id_salt(("project-filter", &view.id))
+                            .hint_text("GitHub search, e.g. assignee:@me is:open")
+                            .desired_width((ui.available_width() - 230.0).clamp(112.0, 440.0)),
+                    );
+                    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.draft = applied.to_owned();
+                    }
+                    let submit =
+                        field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let clear = !self.draft.is_empty()
+                        && controls::ghost_button(ui, !busy, "Clear").clicked();
+                    if clear {
+                        self.draft.clear();
+                    }
+                    if !busy
+                        && (submit
+                            || clear
+                            || controls::ghost_button(ui, self.draft != applied, "Apply").clicked())
+                    {
+                        if saved == Some(self.draft.as_str()) {
+                            self.filters.remove(&view.id);
+                        } else {
+                            self.filters.insert(view.id.clone(), self.draft.clone());
+                        }
+                        fetch = true;
+                    }
+                    if self.filters.contains_key(&view.id)
+                        && controls::ghost_button(ui, !busy, "Reset filter").clicked()
+                    {
+                        self.filters.remove(&view.id);
+                        fetch = true;
+                    }
+                    if let Read::Ready(table) = &self.table {
+                        if !table.board.is_empty()
+                            && let Some(board) = controls::segmented(
+                                ui,
+                                self.board,
+                                &[(false, "Table"), (true, "Board")],
+                            )
+                        {
+                            self.board = board;
+                            self.detail = None;
+                        }
+                        let count = if table.rows.len() < table.total {
+                            format!("{} of {} items", table.rows.len(), table.total)
+                        } else if table.total == 1 {
+                            "1 item".to_owned()
+                        } else {
+                            format!("{} items", table.total)
+                        };
+                        ui.weak(count);
+                    }
+                });
+                if self.table.feedback(ui, "Loading project items…") {
+                    fetch = true;
+                }
+            });
+        if fetch {
+            let project = list.project.clone();
+            let view = view.clone();
+            let filter = self.filters.get(&view.id).cloned();
+            self.table = Read::start(ui.ctx(), path, move |root| {
+                Table::read(root, &project, &view, filter)
+            });
+            self.detail = None;
+            ui.ctx().request_repaint();
+            return open;
+        }
+        if let Read::Ready(table) = &self.table {
+            let url = ui
+                .push_id((&list.project.host, &view.id), |ui| {
+                    render::show(ui, &list.project, view, table, self.board, &mut self.detail)
+                })
+                .inner;
+            open = url.or(open);
+        }
+        open
+    }
+}
