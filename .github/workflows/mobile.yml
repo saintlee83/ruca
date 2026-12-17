@@ -87,11 +87,24 @@ jobs:
           adb version
           echo no | "$sdk/avdmanager" create avd --name ruca --package "$image" --force
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          "$ANDROID_HOME/emulator/emulator" -avd ruca -no-window -no-audio -no-snapshot -gpu software > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb start-server
+          log="$RUNNER_TEMP/emulator.log"
+          "$ANDROID_HOME/emulator/emulator" -avd ruca -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader > "$log" 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid" || true' EXIT
-          timeout 300 adb wait-for-device
-          timeout 240 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          cleanup() {
+            result=$?
+            if (( result != 0 )); then tail -n 120 "$log" >&2; fi
+            kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          # A stopped emulator cannot satisfy adb wait-for-device. Check both
+          # the process and Android's boot state while the device comes online.
+          deadline=$((SECONDS + 300))
+          until timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q '^1'; do
+            kill -0 "$emulator_pid" || { echo "Emulator exited during startup" >&2; exit 1; }
+            if (( SECONDS >= deadline )); then echo "Android boot timed out" >&2; exit 1; fi
+            sleep 2
+          done
           adb shell wm dismiss-keyguard
           adb install ./*.apk
           adb shell am start -W -n dev.ruca.mobile/.MainActivity
