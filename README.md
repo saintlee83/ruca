@@ -169,7 +169,9 @@ cargo app
 
 1. Choose **Add project** to open a folder, clone a repository, or initialize one.
 2. Choose **New workspace** for a separate Git worktree. Pick a base branch and an optional agent.
-3. Use <kbd>+</kbd> on the tab strip to open a terminal or chat. Open **Changes** to review the diff.
+3. A new, empty workspace starts with one shell. Use <kbd>+</kbd> to open a terminal or chat in that tab group. Open **Changes** to review the diff.
+
+Choose **Back to app** in Settings to resume the page and input you left. [Settings and tab shortcuts](docs/orca-ui-plan.md#settings-and-tab-workflows)
 
 ### Try the CLI
 
@@ -187,7 +189,7 @@ cargo run --locked -- worktree list --json
 
 Ruca builds from its own Cargo workspace. Its source and protocol baseline is [Orca 1.4.214 (`5340578`)](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015).
 
-As of December 17, 2026, **197 of 463 [desktop UI tasks](docs/orca-ui-plan.md) were complete (42.5%)**. Another 145 were partially implemented and 121 had yet to start. Each task counts once, regardless of size.
+As of December 17, 2026, **198 of 463 [desktop UI tasks](docs/orca-ui-plan.md) were complete (42.8%)**. Another 146 were partially implemented and 119 had yet to start. Each task counts once, regardless of size.
 
 - [Build and test Ruca](BUILD.md#verification) or [build the offline guide](BUILD.md#build-targets).
 - Try the [latest desktop features](docs/orca-ui-plan.md#using-the-latest-desktop-features) or check the [feature audit](docs/remaining-features.md) for remaining gaps.

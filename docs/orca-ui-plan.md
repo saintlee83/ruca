@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 17, 2026, **197 of 463 planned desktop UI tasks were complete (42.5%)**. Another 145 were partially implemented and 121 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 17, 2026, **198 of 463 planned desktop UI tasks were complete (42.8%)**. Another 146 were partially implemented and 119 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -108,11 +108,11 @@ Daily-use workbench chrome, UI-only on top of tabs.rs — 13 tasks (S 8 · M 4 �
 - ◐ [S] Rename a tab inline on double-click and keep its title — `workbench.rs, state.rs` — Double-click opens the existing rename bar.
 - ✓ [S] Add Tab Color swatches — `workbench.rs, state.rs SavedTabs`
 - ✓ [S] Persist pins, spare pinned tabs from closes and ask Close pinned tab? — `tabs.rs, workbench.rs, state.rs`
-- ◐ [S] Match the tab menu: Split terminal, Move Tab to Split, Copy Tab ID, icons and keys — `workbench.rs tab_buttons` — Move Tab to Split and menu icons are pending.
-- ✓ [M] Rebuild the + menu: icon row, agent rows with marks, chat and terminal rows, Agent settings — `workbench.rs new_tab_menu, main.rs offered`
+- ◐ [S] Match the tab menu: Split terminal, Move Tab to Split, Copy Tab ID, icons and keys — `workbench.rs tab_buttons` — Move Tab to Split and the left, right and other-tab close actions are available. Some menu icons are pending.
+- ✓ [M] Rebuild the + menu: icon row, agent rows with marks, chat and terminal rows, Agent settings — `workbench/create_menu.rs, main.rs offered`
 - ✓ [M] Add the + menu Customize panel (order, hidden, reset) — `workbench.rs, state.rs`
 - ✓ [L] Add the + menu search (tabs, files, URLs, agents) — `workbench.rs, search.rs, browser.rs`
-- ✓ [M] Add New Markdown and Open Markdown with an untitled save-as flow — `tabs.rs, workbench.rs, navigation.rs` — Markdown documents live in files, so users choose a name up front.
+- ✓ [M] Add New Markdown and Open Markdown with an untitled save-as flow — `new_markdown.rs, workbench/create_menu.rs, navigation.rs` — A new note opens for editing immediately. Its first explicit save asks for a name.
 - ✓ [S] Give file tabs Orca's editor menu and Unsaved Changes prompt — `workbench.rs, navigation.rs`
 - ✓ [S] Italicize preview tabs, keep on double-click, strike through deleted files — `workbench.rs tab_button`
 - ✓ [M] Bind the missing tab and terminal shortcuts — `shortcuts.rs, workbench.rs` — Covers commands with default key bindings.
@@ -355,8 +355,8 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 
 Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13 tasks (S 8 · M 4 · L 1)
 
-- [L] Hold one wry page per browser tab so a workspace can have several — `browser.rs, tabs.rs, main.rs`
-- [M] Title browser tabs by page with favicon and Orca's browser tab menu — `browser.rs, workbench.rs`
+- ✓ [L] Hold one wry page per browser tab so a workspace can have several — `browser.rs, tabs.rs, main.rs` — macOS embeds each page. Linux and Windows use separate browser windows.
+- ◐ [M] Title browser tabs by page with favicon and Orca's browser tab menu — `browser.rs, workbench.rs` — A committed URL supplies the host name. Favicons and the full page menu are pending.
 - ◐ [S] Use icon Back/Forward, Reload/Stop/Retry and Hard Reload — `browser.rs` — Retry is pending.
 - ✓ [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
 - ◐ [S] Show load progress and recover from a crashed page — `browser.rs` — The toolbar shows load progress. Recovery from a page crash is pending.
@@ -637,7 +637,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 - ✓ [M] E′ tokens and a flat app canvas: group card, pill tab and pane card tokens, one layer of lines — `theme.rs`
 - ◐ [M] Pill tabs with no underline or selected outline, focused/unfocused strip cues, leading icons and compact pills when narrow — `workbench.rs, tabs.rs` — Pill tabs, dividers, and unfocused group styling are in place. Tabs shrink evenly and the chevron is hidden below 260 px. Pinning the selected tab is pending.
-- ◐ [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs` — Cards have a 6 px gutter. The first group's tab strip spans the top of the window.
+- ◐ [M] Tab groups as borderless tiles holding a pane card, gutters only at 2+ groups, flush outer edges with inner-seam rounding — `workbench.rs` — Each group owns its tab strip and creation menu. Cards have a 6 px gutter. Inner corner rounding still differs.
 - ◐ [M] Every split pane as a rounded pane card with 4px gaps, a borderless single pane, and a focus outline on every side — `split.rs` — Cards have 6 px gaps and an active border. The focus flash is pending.
 - ◐ [M] A quiet 24px pane header with status, agent icon and a derived title in every split pane; plain shells named after their folder; a narrow pane drops its sub-label whole — `split.rs, terminal.rs` — Includes header and title rules for narrow panes and folder-based tab names with a · 2 suffix for duplicates. Titles derived from sessions or prompts are pending.
 - ✓ [S] Status bar painted on the app canvas with no top line — `status_bar.rs`
@@ -717,9 +717,35 @@ Choose a model for Claude or Codex and attach up to four images totaling 8 MiB. 
 
 **Profile upgrade.** Opening the chat database upgrades it to schema 8 for queued images. Existing text-only queue entries are retained. Older binaries that support only schema 7 cannot open the upgraded database. If you need to switch back, keep a backup of your profile from before the upgrade.
 
+## Settings and tab workflows
+
+A first visit to an empty workspace starts a shell after session restoration. A restored workspace keeps its tabs. Closing the last tab intentionally leaves the workspace on the empty chooser.
+
+The table uses **Mod** for Command on macOS and Ctrl on Linux and Windows. These are the default bindings.
+
+| Action | Expected result |
+| --- | --- |
+| Open Settings with work in progress | Settings occupies the work area. The tab count, split layout and unsaved edits stay intact. On macOS, Command+Comma also opens Settings. |
+| Open Settings again | Search clears and the current section stays selected. Back to app still returns to the view that first opened Settings. |
+| Leave Settings | Back to app restores the originating view and input. Escape clears a nonempty search first. The Shortcuts section asks for a second Escape. |
+| Choose Move Tab to Split from the tab menu | The moved tab takes focus. Ruca supports two groups, either side by side or stacked. |
+| Open **+** on the inactive side | The menu opens there. Escape cancels without switching groups. Pressing Enter in an empty field starts a shell. Down enters the action row, Left and Right select an icon, and Enter runs it. |
+| Search in **+** | Up and Down select results. Enter activates an existing tab where it lives or opens the chosen file in the invoking group. Retry and Open anyway keep that destination. |
+| Press Mod+T, Mod+Shift+B or Mod+Shift+M | The active group gets a new terminal, browser page or Markdown note. Repeated chat and browser creations keep independent state. |
+| Duplicate a browser tab | The copy opens beside the original in the same strip. It uses the committed web address. Unsubmitted address text and access to local files stay with the source. |
+| Open a browser in a split on macOS | Command+Option+B opens the right group or creates it. In a stacked pair, the new page opens in the opposite group without rearranging the split. |
+| Switch or close tabs | Ctrl+Tab stays in the current group. Let go of Ctrl to switch or press Escape to cancel. Mod+W closes the focused terminal pane first. Closing a selected tab prefers the last visited tab in that group, then a neighbor. |
+| Close several tabs | Close Others and directional closes affect the clicked strip and skip pins. Mod+Alt+W targets unpinned editor tabs across the workspace. A canceled save prompt stops remaining closes. |
+| Reopen a closed terminal with Mod+Shift+T | A fresh shell opens. Ruca does not rerun the old program or restore its scrollback. |
+| Save a new Markdown note | A blank note starts as `untitled.md`, with a numbered suffix on collision. Save as retains the cursor, selection, undo history and scroll position. After a restart, Ruca keeps restored notes on disk when you close them. |
+
+To check placement, open three tabs, move the middle one to the right split and leave it selected. Open a file with the left **+**, then click the right terminal and press Mod+T. Closing the new shell should return typing to the previous right terminal. Repeat with an upper split and with Settings opened twice while both files have unsaved edits.
+
+Reference behavior comes from Orca’s [Settings actions](https://github.com/stablyai/orca/blob/a1fe5129c59/src/renderer/src/store/slices/ui/ui-slice-settings-actions.ts), [group creation commands](https://github.com/stablyai/orca/blob/a1fe5129c59/src/renderer/src/components/tab-group/workspace-model/useTabGroupCreationCommands.ts), [keyboard creation commands](https://github.com/stablyai/orca/blob/a1fe5129c59/src/renderer/src/components/terminal/tab-lifecycle/use-terminal-create-actions.ts) and [tab selection history](https://github.com/stablyai/orca/blob/a1fe5129c59/src/renderer/src/store/slices/tabs/tab-selection-history.ts).
+
 ## December 17 upstream review
 
-The [Orca comparison](https://github.com/stablyai/orca/compare/1e63cf00c51...0db2d054802) covers 5,041 commits since the phase 37 reference. Of these, 360 had a subject beginning with `feat(` or `feat:`. That count describes the upstream history. The task totals above still use the same 463 planned entries.
+The [Orca comparison](https://github.com/stablyai/orca/compare/1e63cf00c51...a1fe5129c59) covers 5,064 commits since the phase 37 reference. Of these, 362 had a subject beginning with `feat(` or `feat:`. That count describes the upstream history. The task totals above still use the same 463 planned entries.
 
 | Selected upstream change | Where to try it in Ruca |
 | --- | --- |
