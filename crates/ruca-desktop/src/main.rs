@@ -499,7 +499,7 @@ fn workspace_destination(
     }
     // Orca's relative workspace directory is a folder inside each project.
     let mut place = project.path.join(root);
-    if settings.folder_per_project && Path::new(root).is_absolute() {
+    if settings.folder_per_project && Path::new(root).has_root() {
         place.push(&project.name);
     }
     let name: String = branch
@@ -526,9 +526,23 @@ fn after_setup(script: &str, argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsS
     command
 }
 
+/// Address and search syntax use slashes even when the filesystem uses backslashes.
+fn slash_path(path: &Path) -> std::borrow::Cow<'_, str> {
+    let path = path.to_string_lossy();
+    #[cfg(windows)]
+    if path.contains('\\') {
+        return std::borrow::Cow::Owned(path.replace('\\', "/"));
+    }
+    path
+}
+
 /// The directory a clone of `url` is named after: its last segment without `.git`.
 fn clone_name(url: &str) -> Option<&str> {
-    let name = url.trim().trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let name = url
+        .trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\', ':'])
+        .next()?;
     let name = name.strip_suffix(".git").unwrap_or(name);
     (!name.is_empty() && name != "." && name != "..").then_some(name)
 }
@@ -6254,7 +6268,7 @@ mod tests {
         let chat = harness.get_by_label("Send").rect();
         assert!(editor.right() < chat.left(), "{editor:?} {chat:?}");
         assert!(matches!(harness.state().front_tab(), Some(Tab::File(_))));
-        let workspace = root.path().join("project").canonicalize()?;
+        let workspace = ruca_workspace::canonical_path(&root.path().join("project"))?;
         let saved = harness.state().snapshot(&harness.ctx);
         let strip = &saved.workspaces[workspace.to_str().unwrap()];
         assert!(matches!(
@@ -7584,18 +7598,21 @@ mod tests {
         assert_eq!(clone_name("https://host/owner/name.git"), Some("name"));
         assert_eq!(clone_name("git@host:owner/name"), Some("name"));
         assert_eq!(clone_name("git@host:name.git/"), Some("name"));
+        assert_eq!(clone_name(r"C:\dev\app.git\"), Some("app"));
+        assert_eq!(clone_name(r"\\server\share\app"), Some("app"));
         assert_eq!(clone_name(" "), None);
         assert_eq!(clone_name("https://host/.."), None);
 
         let root = tempfile::tempdir()?;
-        let source = root.path().join("source");
+        let base = ruca_workspace::canonical_path(root.path())?;
+        let source = base.join("source");
         std::fs::create_dir(&source)?;
         std::fs::write(source.join("readme"), "hi")?;
         git(&source, &["init", "-q", "-b", "main"])?;
         git(&source, &["add", "."])?;
         git(&source, &["commit", "-qm", "first"])?;
-        let mut harness = window(root.path())?;
-        let parent = root.path().join("clones");
+        let mut harness = window(&base)?;
+        let parent = base.join("clones");
         std::fs::create_dir(&parent)?;
         let finished = |harness: &mut egui_kittest::Harness<'_, Desktop>, count: usize| {
             for _ in 0..400 {
@@ -7618,7 +7635,7 @@ mod tests {
         harness.run_steps(2);
         harness.get_by_label("Clone").click();
         finished(&mut harness, 2);
-        let clone = parent.canonicalize()?.join("source");
+        let clone = parent.join("source");
         assert_eq!(std::fs::read_to_string(clone.join("readme"))?, "hi");
         let app = harness.state();
         assert_eq!(app.project.as_ref().map(|p| p.path.clone()), Some(clone));
@@ -7754,7 +7771,7 @@ mod tests {
         harness.state_mut().next = Some(Navigation::File("dot.PNG".into()));
         harness.run_steps(3);
         let saved = harness.state().snapshot(&harness.ctx);
-        let strip = &saved.workspaces[folder.canonicalize()?.to_str().unwrap()];
+        let strip = &saved.workspaces[ruca_workspace::canonical_path(&folder)?.to_str().unwrap()];
         let pictures = |tab: &&state::SavedTab| matches!(tab, state::SavedTab::Image(_));
         assert_eq!(strip.tabs.iter().filter(pictures).count(), 1);
 

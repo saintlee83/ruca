@@ -59,7 +59,7 @@ pub fn files(root: &Path) -> (Vec<PathBuf>, bool) {
 /// comes first, then one that holds it, then the folders, and last the letters in order, as
 /// `wbrs` finds `workbench.rs`.
 fn rank(path: &Path, query: &str) -> Option<u8> {
-    let whole = path.to_string_lossy().to_ascii_lowercase();
+    let whole = crate::slash_path(path).to_ascii_lowercase();
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_ascii_lowercase())
@@ -81,7 +81,7 @@ fn rank(path: &Path, query: &str) -> Option<u8> {
 
 /// The best `limit` answers to `query`, best first and shorter paths before longer ones.
 pub fn matches(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
-    let query = query.trim().to_ascii_lowercase();
+    let query = crate::slash_path(Path::new(query.trim())).to_ascii_lowercase();
     let mut ranked: Vec<_> = files
         .iter()
         .filter_map(|path| Some((rank(path, &query)?, path.as_os_str().len(), path)))
@@ -141,7 +141,8 @@ impl Options {
 /// A comma-separated list of globs as patterns over a workspace path: `*` within a folder,
 /// `**` across folders, and a glob without a slash also matching a name anywhere.
 fn globs(list: &str) -> Vec<regex::Regex> {
-    list.split(',')
+    crate::slash_path(Path::new(list))
+        .split(',')
         .map(str::trim)
         .filter(|g| !g.is_empty())
         .filter_map(|glob| {
@@ -177,7 +178,7 @@ fn grep(root: &Path, query: &str, options: &Options, cancelled: &AtomicBool) -> 
         if cancelled.load(Ordering::Relaxed) {
             break;
         }
-        let shown = path.to_string_lossy();
+        let shown = crate::slash_path(&path);
         if (!include.is_empty() && !include.iter().any(|g| g.is_match(&shown)))
             || exclude.iter().any(|g| g.is_match(&shown))
         {
@@ -547,7 +548,7 @@ impl Search {
     }
 
     pub fn find_in(&mut self, folder: &Path) {
-        self.draft.options.include = format!("{}/**", folder.display());
+        self.draft.options.include = format!("{}/**", crate::slash_path(folder));
         self.find();
     }
 
@@ -1660,7 +1661,7 @@ mod tests {
 
         let (mut listed, partial) = files(root.path());
         listed.sort();
-        let names: Vec<_> = listed.iter().map(|p| p.to_string_lossy()).collect();
+        let names: Vec<_> = listed.iter().map(|p| crate::slash_path(p)).collect();
         assert_eq!(
             names,
             [
@@ -1688,6 +1689,15 @@ mod tests {
             matches(&listed, "WBrs", 9),
             [PathBuf::from("src/workbench.rs")]
         );
+        assert_eq!(
+            matches(&listed, "src/deep/bench", 9),
+            [PathBuf::from("src/deep/bench.rs")]
+        );
+        let native = Path::new("src").join("deep");
+        assert_eq!(
+            matches(&listed, &native.to_string_lossy(), 9),
+            [PathBuf::from("src/deep/bench.rs")]
+        );
         assert!(matches(&listed, "zzz", 9).is_empty());
 
         let (mut hits, partial) = grep(
@@ -1699,7 +1709,7 @@ mod tests {
         hits.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
         let found: Vec<_> = hits
             .iter()
-            .map(|hit| (hit.path.to_string_lossy(), hit.line, hit.text.as_str()))
+            .map(|hit| (crate::slash_path(&hit.path), hit.line, hit.text.as_str()))
             .collect();
         assert_eq!(
             found,
@@ -1740,6 +1750,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(count("needle", include)?, 2);
+        let native = Options {
+            include: native.join("**").display().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(count("needle", native)?, 2);
         let exclude = Options {
             exclude: "deep".into(),
             ..Default::default()

@@ -112,15 +112,17 @@ pub fn with_pictures(
 ) -> String {
     let link = regex::Regex::new(r#"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(\s+"[^"]*")?\s*\)"#)
         .expect("a fixed pattern");
+    let workspace = crate::slash_path(workspace);
+    let prefix = if workspace.starts_with('/') { "" } else { "/" };
     link.replace_all(text, |found: &regex::Captures<'_>| {
         let whole = found[0].to_owned();
         let Some(path) = resolve(dir, &found[2]) else {
             return whole;
         };
         let uri = format!(
-            "bytes://workspace{}/{}",
-            workspace.display(),
-            path.display()
+            "bytes://workspace{prefix}{}/{}",
+            workspace.trim_end_matches('/'),
+            crate::slash_path(&path)
         );
         if !given.contains(&uri) {
             let Some(bytes) = read(&path) else {
