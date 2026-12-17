@@ -210,6 +210,8 @@ fn native_chat_turns_resume_provider_thread_across_cli_restarts() {
     let codex = bin.join("codex");
     fs::write(&codex,r#"#!/bin/sh
 set -eu
+test "$NO_COLOR" = 1
+test "$TERM_PROGRAM" = fixture-parent
 msg=$(cat)
 tid=014db649-ee55-4971-9bd4-4e8cd2dfcbbd
 if [ "$#" = 4 ] && [ "$1" = exec ] && [ "$2" = --json ] && [ "$3" = --skip-git-repo-check ] && [ "$4" = - ]; then
@@ -240,6 +242,9 @@ printf '{"type":"turn.completed","usage":{}}\n'
     let run = |args: &[&str]| {
         let res = Command::new(binary)
             .env("RUCA_HOME", &profile)
+            // A structured provider is not an interactive workspace terminal.
+            .env("NO_COLOR", "1")
+            .env("TERM_PROGRAM", "fixture-parent")
             .env("PATH", &path)
             .current_dir(tmp.path())
             .arg("chat")

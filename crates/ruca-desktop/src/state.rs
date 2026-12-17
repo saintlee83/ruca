@@ -244,6 +244,9 @@ pub struct Settings {
     /// Orca's Terminal URL clicks: `actions`, `open` or `terminal`.
     pub plain_click: String,
     pub middle_click: String,
+    /// A supported macOS bundle identifier. Empty keeps new shells inside Ruca.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub terminal_application: String,
     /// Orca's Terminal shell: a program in place of the default shell, and its arguments.
     pub terminal_shell: String,
     pub shell_arguments: String,
@@ -473,6 +476,7 @@ impl Default for Settings {
             links_in_ruca: None,
             plain_click: "actions".to_owned(),
             middle_click: "open".to_owned(),
+            terminal_application: String::new(),
             terminal_shell: String::new(),
             shell_arguments: String::new(),
             osc52_clipboard: true,

@@ -27,6 +27,21 @@ impl Desktop {
             .is_some_and(|tabs| tabs.in_group(tabs.front))
     }
 
+    /// Explicit new-shell requests may use an external application. Startup,
+    /// agents, pane splits and reopening continue through the managed PTY path.
+    pub(crate) fn new_terminal_in_group(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        second: bool,
+    ) {
+        #[cfg(target_os = "macos")]
+        if self.open_external_terminal(ctx, &workspace) {
+            return;
+        }
+        self.start_terminal_in_group(ctx, workspace, vec![], None, second);
+    }
+
     pub(crate) fn start_session(
         &mut self,
         ctx: &egui::Context,
