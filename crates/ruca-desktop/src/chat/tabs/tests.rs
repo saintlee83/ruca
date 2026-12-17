@@ -277,7 +277,7 @@ fn a_closed_draft_receives_its_own_success_or_failure_before_reopening() -> io::
         tabs.colors.insert(Tab::Draft(key).key(), "#123456".into());
         tabs.pin(tabs.front);
         let old = tabs.close(tabs.front);
-        tabs.closed.push(old);
+        tabs.remember_closed(old);
         let original = tabs.front().unwrap().key();
         wait_for_receipt(&mut h, key);
         assert_eq!(h.state().front_tab().unwrap().key(), original);

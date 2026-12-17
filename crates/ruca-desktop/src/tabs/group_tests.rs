@@ -33,12 +33,14 @@ fn split() -> Tabs {
 
 fn close_and_save(tabs: &mut Tabs, index: usize) {
     let closed = tabs.close(index);
-    tabs.closed.push(closed);
+    tabs.remember_closed(closed);
 }
 
 fn reopen(tabs: &mut Tabs) {
-    let closed = tabs.closed.pop().unwrap();
-    tabs.reveal(closed);
+    let Some(ClosedTab::Tool(closed)) = tabs.closed.pop() else {
+        panic!("expected a closed tool");
+    };
+    tabs.reveal(*closed);
 }
 
 #[test]
@@ -203,7 +205,7 @@ fn a_reopened_tab_keeps_its_group_slot_pin_and_color_even_if_pins_changed() {
     assert_eq!(titles(&tabs, true), ["x", "q", "y"]);
     assert_eq!(tabs.colors[&file("x").key()], "#112233");
     // Editor navigation records the close before reconciliation removes the tab.
-    tabs.closed.push(file("b"));
+    tabs.remember_closed(file("b"));
     tabs.retain(|tab| tab.title() != "b");
     reopen(&mut tabs);
     assert_eq!(titles(&tabs, false), ["p", "a", "b", "c"]);

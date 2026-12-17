@@ -529,6 +529,10 @@ impl Pages {
             .then(|| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
     }
 
+    pub fn forget_closed(&mut self, id: Uuid) {
+        self.closed.remove(&id);
+    }
+
     pub fn close(&mut self, id: Uuid) {
         if let Some(browser) = self.open.remove(&id)
             && let Some(url) = browser.saved_address()

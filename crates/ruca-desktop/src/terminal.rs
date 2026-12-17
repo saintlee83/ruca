@@ -172,6 +172,11 @@ impl Terminal {
         Ok(terminal)
     }
 
+    /// The startup directory comes from the session record, independent of OSC 7 reports.
+    pub(crate) fn startup_cwd(&self) -> &Path {
+        &self.cwd
+    }
+
     /// The command that starts the session again.
     pub fn restart_argv(&self, agents: &[Agent]) -> Vec<OsString> {
         restart_argv(self.argv.as_deref(), &self.title, agents)

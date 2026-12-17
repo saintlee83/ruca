@@ -121,7 +121,7 @@ pub struct Tabs {
     pub front: usize,
     /// A tab shown beside the front one, on the right.
     pub side: Option<usize>,
-    /// Closed tabs that can come back, the latest last. A terminal tab cannot: its sessions ended.
+    /// One workspace's close order across tools, documents and fresh shell requests.
     pub closed: ClosedTabs,
     /// Drafts can be reopened in this window. Only their tab IDs reach the state file.
     pub chat_drafts: HashMap<Uuid, crate::chat::Chat>,
@@ -153,9 +153,21 @@ struct Position {
     color: Option<String>,
 }
 
+/// A terminal close retains only the startup directory and a user-assigned name.
+/// No attachment, program, screen or session record is reused on reopen.
+pub(crate) struct ClosedTerminal {
+    pub cwd: PathBuf,
+    pub name: Option<String>,
+}
+
+pub(crate) enum ClosedTab {
+    Tool(Box<Tab>),
+    Terminal(ClosedTerminal),
+}
+
 #[derive(Default)]
 pub struct ClosedTabs {
-    entries: Vec<(Tab, Option<Position>)>,
+    entries: Vec<(ClosedTab, Option<Position>)>,
     removed: Option<Position>,
     reopening: Option<Position>,
 }
@@ -164,7 +176,7 @@ impl ClosedTabs {
     // A clean editor is removed by reconciliation *after* navigation records
     // the close. Direct closes remove the tab first. Match by identity in both cases.
     fn removed(&mut self, position: Position) {
-        if let Some((tab, slot)) = self.entries.last_mut()
+        if let Some((ClosedTab::Tool(tab), slot)) = self.entries.last_mut()
             && slot.is_none()
             && tab.key() == position.key
         {
@@ -175,35 +187,40 @@ impl ClosedTabs {
         }
     }
 
-    pub fn push(&mut self, tab: Tab) {
-        let position = self.removed.take().filter(|p| p.key == tab.key());
-        self.entries.push((tab, position));
-    }
-
-    pub fn pop(&mut self) -> Option<Tab> {
+    pub fn pop(&mut self) -> Option<ClosedTab> {
         let (tab, position) = self.entries.pop()?;
         self.reopening = position;
         Some(tab)
     }
 
+    /// Keep the last close available when a configured shell cannot be resolved.
+    pub fn return_terminal(&mut self, terminal: ClosedTerminal) {
+        self.entries
+            .push((ClosedTab::Terminal(terminal), self.reopening.take()));
+    }
+
+    /// The file picker considers closed documents, never terminal snapshots.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Tab> {
-        self.entries.iter().map(|(tab, _)| tab)
+        self.entries.iter().filter_map(|(entry, _)| match entry {
+            ClosedTab::Tool(tab) => Some(tab.as_ref()),
+            ClosedTab::Terminal(_) => None,
+        })
     }
 
     /// A first send can finish after the draft closed. Keep its original reopen position.
     pub fn replace_draft(&mut self, draft: Uuid, conversation: Tab) -> bool {
-        let Some((tab, position)) = self
-            .entries
-            .iter_mut()
-            .find(|(tab, _)| matches!(tab, Tab::Draft(id) if *id == draft))
-        else {
-            return false;
-        };
-        if let Some(position) = position {
-            position.key = conversation.key();
+        for (entry, position) in &mut self.entries {
+            if let ClosedTab::Tool(tab) = entry
+                && matches!(tab.as_ref(), Tab::Draft(id) if *id == draft)
+            {
+                if let Some(position) = position {
+                    position.key = conversation.key();
+                }
+                **tab = conversation;
+                return true;
+            }
         }
-        *tab = conversation;
-        true
+        false
     }
 
     fn collapse(&mut self, removed_second: bool) {
@@ -509,6 +526,59 @@ impl Tabs {
             self.focus(other);
         }
         self.side = Some(index);
+    }
+
+    /// Only user closes enter the shared history. Keep the last ten terminal
+    /// and browser snapshots each, without evicting drafts or editor history.
+    pub fn remember_closed(&mut self, tab: Tab) {
+        const LIMIT: usize = 10;
+        let position = self.closed.removed.take().filter(|p| p.key == tab.key());
+        let terminal = matches!(tab, Tab::Terminal(_));
+        let browser = matches!(tab, Tab::BrowserPage(_));
+        let closed = match tab {
+            Tab::Starting(_) | Tab::NewSession => return,
+            Tab::Terminal(split) => {
+                let pane = split.focused();
+                ClosedTab::Terminal(ClosedTerminal {
+                    cwd: pane.startup_cwd().to_owned(),
+                    name: pane.name.clone(),
+                })
+            }
+            tab => ClosedTab::Tool(Box::new(tab)),
+        };
+        let entries = &mut self.closed.entries;
+        entries.push((closed, position));
+        if !terminal && !browser {
+            return;
+        }
+        let Some((oldest, _)) = entries
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, (entry, _))| match entry {
+                ClosedTab::Terminal(_) => terminal,
+                ClosedTab::Tool(tab) => browser && matches!(tab.as_ref(), Tab::BrowserPage(_)),
+            })
+            .nth(LIMIT)
+        else {
+            return;
+        };
+        let (evicted, _) = entries.remove(oldest);
+        if let ClosedTab::Tool(tab) = evicted
+            && let Tab::BrowserPage(id) = *tab
+        {
+            self.browser_pages.forget_closed(id);
+        }
+    }
+
+    /// Transfer the old strip position to a fresh launch slot. The worker will
+    /// transfer this same position to the new session when it is ready.
+    pub fn reopen_terminal_slot(&mut self, id: Uuid) {
+        let tab = Tab::Starting(id);
+        if let Some(position) = &mut self.closed.reopening {
+            position.key = tab.key();
+        }
+        self.reveal(tab);
     }
 
     /// Reveal an existing entity in its own group. New entities follow the

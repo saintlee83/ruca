@@ -9,6 +9,7 @@ mod tab_closing;
 mod tab_flow_tests;
 mod tab_switcher;
 mod terminal_launch;
+mod terminal_reopen;
 pub(crate) use tab_closing::ClosingTabs;
 pub(crate) use tab_switcher::TabSwitcher;
 
@@ -584,7 +585,7 @@ impl Desktop {
                         })
                     });
                     if !removed {
-                        tabs.closed.push(closed);
+                        tabs.remember_closed(closed);
                     }
                 } else {
                     self.next = Some(Navigation::CloseFile {
@@ -598,21 +599,10 @@ impl Desktop {
                 // before attaching and stops a session if that slot is gone.
                 tabs.close(index);
             }
-            Some(Tab::Terminal(_)) => {
-                if let Tab::Terminal(split) = tabs.close(index) {
-                    for terminal in split.leaves() {
-                        if !terminal.ended
-                            && let Err(e) = terminal.stop()
-                        {
-                            self.error = Some(e.to_string());
-                        }
-                    }
-                }
-                self.history.refresh();
-            }
+            Some(Tab::Terminal(_)) => self.remove_terminal_tab(workspace, index, true),
             Some(_) => {
                 let closed = tabs.close(index);
-                tabs.closed.push(closed);
+                tabs.remember_closed(closed);
             }
             None => {}
         }
@@ -632,27 +622,34 @@ impl Desktop {
                 )
             });
             if terminal {
-                self.close_tab(workspace, index);
+                self.remove_terminal_tab(workspace, index, false);
             }
         }
     }
 
     /// Brings back the tab closed last.
-    fn reopen_closed(&mut self, workspace: &Path) {
+    fn reopen_closed(&mut self, ctx: &egui::Context, workspace: &Path) {
+        use crate::tabs::ClosedTab;
         let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
         };
-        match tabs.closed.pop() {
+        let tab = match tabs.closed.pop() {
+            Some(ClosedTab::Terminal(snapshot)) => {
+                return self.reopen_terminal(ctx, workspace, snapshot, Terminal::open);
+            }
+            Some(ClosedTab::Tool(tab)) => *tab,
+            None => return,
+        };
+        match tab {
             // The explorer has to read the file again, which can fail and then says why.
-            Some(Tab::File(path)) => {
+            Tab::File(path) => {
                 self.next = Some(Navigation::FileInGroup {
                     workspace: workspace.to_owned(),
                     path,
                     second: tabs.in_group(tabs.front),
                 })
             }
-            Some(tab) => tabs.reveal(tab),
-            None => {}
+            tab => tabs.reveal(tab),
         }
     }
 
@@ -3676,7 +3673,7 @@ impl Desktop {
                 let all = 0..tabs.list.len();
                 self.close_scope(&workspace, tab_closing::Scope::Editors, all);
             }
-            (Command::ReopenClosedTab, _) => self.reopen_closed(&workspace),
+            (Command::ReopenClosedTab, _) => self.reopen_closed(ctx, &workspace),
             (Command::NextSameType | Command::PreviousSameType, _) => {
                 let forward = command == Command::NextSameType;
                 if let Some(kind) = tabs.front().map(Tab::kind) {
