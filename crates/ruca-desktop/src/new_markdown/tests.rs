@@ -312,3 +312,66 @@ fn no_links_are_followed_for_templates_save_folders_or_close() -> io::Result<()>
     assert_eq!(fs::read_to_string(other)?, "external");
     Ok(())
 }
+
+#[test]
+fn save_as_keeps_the_selection_scroll_and_undo_in_the_named_editor() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let workspace = h.state().workspace.clone().unwrap();
+    let source = |app: &Desktop, name: &str| {
+        app.benches[&workspace]
+            .editor_id(&workspace, Path::new(name))
+            .with("source")
+    };
+    create(&mut h);
+    let id = source(h.state(), "untitled.md");
+    let body = "line of notes\n".repeat(200);
+    send(&mut h, &body);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(3);
+    let selection = |ctx: &egui::Context| {
+        egui::TextEdit::load_state(ctx, id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap()
+            .as_sorted_char_range()
+    };
+    let offset = |ctx: &egui::Context| {
+        let field = ctx.read_response(id).unwrap();
+        field.interact_rect.top() - field.rect.top()
+    };
+    let pos = h.ctx.read_response(id).unwrap().interact_rect.center();
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    let delta = if offset(&h.ctx) > 500.0 {
+        320.0
+    } else {
+        -320.0
+    };
+    h.input_mut().events.push(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, delta),
+        modifiers: Default::default(),
+    });
+    h.run_steps(20);
+    let before = offset(&h.ctx);
+    assert!(before > 100.);
+    assert_eq!(selection(&h.ctx), 0..body.chars().count());
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    send(&mut h, "meeting");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(source(h.state(), "meeting.md"), id);
+    assert_eq!(selection(&h.ctx), 0..body.chars().count());
+    assert!((offset(&h.ctx) - before).abs() < 2.);
+    assert!(h.ctx.read_response(id).unwrap().has_focus());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().explorer.as_ref().unwrap().documents[0].text, "");
+    assert_eq!(fs::read_to_string(workspace.join("meeting.md"))?, body);
+    create(&mut h);
+    assert_ne!(source(h.state(), "untitled.md"), id);
+    Ok(())
+}

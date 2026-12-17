@@ -113,10 +113,11 @@ impl Desktop {
         };
         let (path, note) = files::create(explorer, template)?;
         tabs.untitled.insert(path.clone(), note);
+        tabs.note_editors
+            .insert(path.clone(), ruca_sessions::Uuid::new_v4());
         // Creation is always a permanent source tab, including with Preview as default.
         self.previews.remove(&path);
         self.side_previews.remove(&path);
-        self.find = None;
         self.reveal_line = Some((path.clone(), 1));
         tabs.reveal_in_group(Tab::File(path), second);
         Ok(())
@@ -274,6 +275,16 @@ impl Desktop {
                 }
             });
         if done {
+            if matches!(dialog.kind, Kind::Name { .. })
+                && self.next.is_none()
+                && let Some(tabs) = self.benches.get(&dialog.workspace)
+                && let Some(Tab::File(file)) = tabs.front()
+                && !self.previews.contains(file)
+            {
+                let id = tabs.editor_id(&dialog.workspace, file);
+                // The modal owns the keyboard through the end of this frame.
+                ctx.data_mut(|data| data.insert_temp(id.with("resume-source"), true));
+            }
             ctx.request_repaint();
         } else if modal.should_close() {
             if matches!(dialog.kind, Kind::Name { .. }) {

@@ -130,6 +130,8 @@ pub struct Tabs {
     pub preview: Option<PathBuf>,
     /// Untitled notes created by this window, including while another workspace is active.
     pub(crate) untitled: std::collections::HashMap<PathBuf, crate::new_markdown::Note>,
+    /// A new note's editor keeps its identity when Save as changes its file key.
+    pub(crate) note_editors: std::collections::HashMap<PathBuf, Uuid>,
     /// How many tabs at the start of the strip are pinned, as Orca's Pin Tab keeps them.
     pub pinned: usize,
     /// The tabs by who they are, the one in front last first: Orca's Most recent order.
@@ -592,6 +594,12 @@ impl Tabs {
             return None;
         }
         let replaced = std::mem::replace(&mut self.list[index], tab);
+        if let Tab::File(from) = &replaced
+            && let Some(editor) = self.note_editors.remove(from)
+            && let Tab::File(to) = &self.list[index]
+        {
+            self.note_editors.insert(to.clone(), editor);
+        }
         if matches!(&replaced, Tab::File(path) if self.preview.as_ref() == Some(path)) {
             self.preview = match &self.list[index] {
                 Tab::File(path) => Some(path.clone()),
@@ -656,8 +664,11 @@ impl Tabs {
         }
         let closed = self.list.remove(index);
         self.recency.retain(|k| k != &key);
-        if matches!(&closed, Tab::File(path) if self.preview.as_ref() == Some(path)) {
-            self.preview = None;
+        if let Tab::File(path) = &closed {
+            self.note_editors.remove(path);
+            if self.preview.as_ref() == Some(path) {
+                self.preview = None;
+            }
         }
         if let Tab::BrowserPage(id) = &closed {
             self.browser_pages.close(*id);

@@ -3917,7 +3917,7 @@ impl Desktop {
             }
             (Command::Find, None) => match tabs.front() {
                 Some(Tab::File(file)) => {
-                    let id = editor_view::id(&workspace, file);
+                    let id = tabs.editor_id(&workspace, file);
                     self.activate_editor(ctx, id);
                     // Opening takes the keyboard from the editor so the bar can claim it.
                     self.find.get_or_insert_default();
