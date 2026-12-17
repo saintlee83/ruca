@@ -187,7 +187,7 @@ fn prepare_chat_database(db: &mut Connection) -> io::Result<()> {
 }
 
 // Earlier releases created chat tables without setting user_version.
-const CHAT_SCHEMA_VERSION: i64 = 7;
+const CHAT_SCHEMA_VERSION: i64 = 8;
 fn initialize_schema(db: &mut Connection) -> io::Result<()> {
     let version = |db: &Connection| {
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
@@ -201,6 +201,7 @@ fn initialize_schema(db: &mut Connection) -> io::Result<()> {
         .map_err(db_err)?;
     match version(&schema)? {
         CHAT_SCHEMA_VERSION => return Ok(()),
+        7 => return finish_queue_images(schema),
         6 => return finish_webhook_minutes(schema),
         5 => return finish_retention_schema(schema),
         4 => return finish_webhook_schema(schema),
@@ -319,6 +320,23 @@ fn finish_retention_schema(schema: rusqlite::Transaction<'_>) -> io::Result<()> 
 }
 fn finish_webhook_minutes(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
     webhooks::minutes::schema(&schema)?;
+    finish_queue_images(schema)
+}
+fn finish_queue_images(schema: rusqlite::Transaction<'_>) -> io::Result<()> {
+    let present: bool = schema
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_prompts') WHERE name='image_ids')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    if !present {
+        schema
+            .execute_batch(
+                "ALTER TABLE chat_prompts ADD COLUMN image_ids TEXT NOT NULL DEFAULT '[]'",
+            )
+            .map_err(db_err)?;
+    }
     schema
         .pragma_update(None, "user_version", CHAT_SCHEMA_VERSION)
         .map_err(db_err)?;
@@ -678,7 +696,7 @@ impl Chats {
             NOT EXISTS(SELECT 1 FROM json_each(?8) i WHERE NOT EXISTS(
                 SELECT 1 FROM chat_attachments a WHERE a.id=i.value AND a.chat=?1 AND a.ready=1))
             AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
-            AND (?7 IS NULL OR EXISTS(SELECT 1 FROM chat_prompts WHERE id=?2 AND chat=?1 AND revision=?7 AND prompt=?3))
+            AND (?7 IS NULL OR EXISTS(SELECT 1 FROM chat_prompts WHERE id=?2 AND chat=?1 AND revision=?7 AND prompt=?3 AND image_ids=?8))
             AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN bot_schedules s ON s.id=sw.schedule
                  WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))
             AND (NOT ?6 OR (NOT EXISTS(SELECT 1 FROM scheduler_blocked) AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1)

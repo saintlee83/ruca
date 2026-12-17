@@ -8,6 +8,9 @@ use std::io;
 pub enum Action {
     Add {
         chat: Uuid,
+        /// Include a completed PNG or JPEG attachment from this chat.
+        #[arg(long = "attach-image")]
+        images: Vec<Uuid>,
         #[arg(long)]
         prompt: Option<String>,
     },
@@ -37,7 +40,11 @@ pub enum Action {
 }
 pub fn run(chats: &Chats, a: Action) -> io::Result<()> {
     let result = match a {
-        Action::Add { chat, prompt } => json!(chats.queue_add(chat, read_prompt(prompt)?)?),
+        Action::Add {
+            chat,
+            prompt,
+            images,
+        } => json!(chats.queue_add_with_images(chat, read_prompt(prompt)?, &images)?),
         Action::List { chat } => json!(chats.queue_list(chat)?),
         Action::Edit {
             chat,

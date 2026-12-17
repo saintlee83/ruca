@@ -783,6 +783,7 @@ mod tests {
             .queued
             .push(ruca_sessions::chat::queued::Queued {
                 id: Uuid::new_v4(),
+                image_attachments: vec![],
                 revision: 1,
                 prompt: "already sent".into(),
             });
