@@ -25,14 +25,28 @@ server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
 (root / "port").write_text(str(server.server_port))
 server.serve_forever()
 PY
-export RUCA_HOME="$tmp/profile" LIBGL_ALWAYS_SOFTWARE=1
+# The display belongs to Xvfb. Keep GTK and WebKit on the same software
+# renderer even if the runner advertises a Wayland session or a render node.
+unset WAYLAND_DISPLAY
+export RUCA_HOME="$tmp/profile" GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
 xvfb-run -a -s '-screen 0 1280x800x24' sh -eu -c '
     bin=$1
     work=$2
     "$bin/ruca-desktop" >"$work/desktop.log" 2>&1 &
     desktop=$!
     server=""; browser=""
+    stage="waiting for the desktop window"
     cleanup() {
+        status=$?
+        if [ "$status" -ne 0 ]; then
+            echo "Linux smoke test failed while $stage" >&2
+            xdotool search --onlyvisible --name . getwindowname %@ >&2 || true
+            for log in "$work"/*.log; do
+                [ -f "$log" ] || continue
+                echo "--- ${log##*/}" >&2
+                tail -n 40 "$log" >&2 || true
+            done
+        fi
         for id in "$desktop" "$server" "$browser"; do
             if [ -n "$id" ]; then kill "$id" 2>/dev/null || true; fi
         done
@@ -41,21 +55,24 @@ xvfb-run -a -s '-screen 0 1280x800x24' sh -eu -c '
     trap cleanup EXIT
     for tick in $(seq 1 120); do
         if xdotool search --onlyvisible --name "^ruca$" >/dev/null 2>&1; then break; fi
-        kill -0 "$desktop" 2>/dev/null || { cat "$work/desktop.log" >&2; exit 1; }
+        kill -0 "$desktop" 2>/dev/null || exit 1
         sleep .25
     done
     xdotool search --onlyvisible --name "^ruca$" >/dev/null
+    stage="starting the loopback HTTP server"
     python3 "$work/serve.py" "$work" >"$work/server.log" 2>&1 &
     server=$!
     for tick in $(seq 1 50); do [ -s "$work/port" ] && break; sleep .1; done
-    printf "http://127.0.0.1:%s/preview\n" "$(cat "$work/port")" | "$bin/ruca-desktop" --workspace-browser >"$work/browser.log" 2>&1 &
+    port=$(cat "$work/port")
+    [ -n "$port" ]
+    stage="loading /preview in the browser"
+    printf "http://127.0.0.1:%s/preview\n" "$port" | "$bin/ruca-desktop" --workspace-browser >"$work/browser.log" 2>&1 &
     browser=$!
     for tick in $(seq 1 120); do
         if [ -f "$work/loaded" ]; then exit 0; fi
-        kill -0 "$browser" 2>/dev/null || break
+        kill -0 "$server" 2>/dev/null && kill -0 "$browser" 2>/dev/null || break
         sleep .25
     done
-    cat "$work/browser.log" >&2
     exit 1
 ' smoke "$bin" "$tmp"
 echo 'Native desktop window and loopback browser preview passed.'
