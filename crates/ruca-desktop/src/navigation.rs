@@ -315,8 +315,12 @@ mod tests {
         assert!(app.save_file());
         assert_eq!(fs::read(root.join("one"))?, b"one\nedited");
         app.settings.final_newline = true;
-        app.prepare_save();
-        app.explorer.as_mut().unwrap().save_all()?;
+        app.settings.autosave = true;
+        app.settings.autosave_delay_ms = 200;
+        app.edited_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        app.autosave(&egui::Context::default());
+        assert_eq!(app.error, None);
+        assert!(!app.has_edits());
         assert_eq!(fs::read(root.join("three"))?, b"three\nedited\n");
         Ok(())
     }
