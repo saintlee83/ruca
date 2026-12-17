@@ -69,6 +69,15 @@ impl Desktop {
         self.start_terminal_in_group(ctx, workspace, argv, beside, second);
     }
 
+    pub(super) fn configured_shell(&self) -> Result<Vec<OsString>, String> {
+        let shell = self.settings.terminal_shell.trim();
+        if shell.is_empty() {
+            Ok(Vec::new())
+        } else {
+            shell_argv(shell, &self.settings.shell_arguments)
+        }
+    }
+
     pub(crate) fn start_terminal_in_group(
         &mut self,
         ctx: &egui::Context,
@@ -80,9 +89,8 @@ impl Desktop {
         if let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.initial_shell = false;
         }
-        let shell = self.settings.terminal_shell.trim();
-        let argv = if argv.is_empty() && !shell.is_empty() {
-            match shell_argv(shell, &self.settings.shell_arguments) {
+        let argv = if argv.is_empty() {
+            match self.configured_shell() {
                 Ok(argv) => argv,
                 Err(e) => {
                     self.error = Some(e);
@@ -131,6 +139,15 @@ impl Desktop {
                 LaunchTarget::Tab(id)
             }
         };
+        self.track_terminal_start(workspace, target, result);
+    }
+
+    pub(super) fn track_terminal_start(
+        &mut self,
+        workspace: PathBuf,
+        target: LaunchTarget,
+        result: Job<Terminal>,
+    ) {
         self.error = None;
         self.session_starts.push(Launch {
             workspace,
