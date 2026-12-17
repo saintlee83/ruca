@@ -4026,7 +4026,7 @@ impl Desktop {
                 // it holds is searched.
                 self.right_sidebar_open = true;
                 self.activity = Activity::Explorer;
-                self.search.find(self.workspace.clone());
+                self.search.find();
             }
             _ => {}
         }

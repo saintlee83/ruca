@@ -5,17 +5,20 @@ use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
+use crate::right_sidebar::{RowAsk, explorer_row_menu};
 use crate::theme;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
     self, Align2, Color32, FontId, Frame, Key, Margin, Modifiers, Pos2, Rect, Response, Sense,
     Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Listing and searching stop here: a larger workspace is covered in part.
 const MAX_FILES: usize = 50_000;
@@ -27,6 +30,9 @@ const MAX_TEXT_BYTES: usize = 8 * 1024;
 const MAX_NAME_BYTES: usize = 2 * 1024;
 /// The file names shown before Orca's Show all.
 const NAMES_SHOWN: usize = 5;
+/// Only the recently searched workspaces keep an in-memory draft.
+const MAX_DRAFTS: usize = 64;
+const TEXT_DELAY: f64 = 0.300;
 
 /// The regular files under `root`, by path in it. Symbolic links are not followed.
 fn walk(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
@@ -162,11 +168,14 @@ fn globs(list: &str) -> Vec<regex::Regex> {
 /// The lines under `root` that match `query` as `options` say, and whether the search
 /// stopped at its limit. Binary files and files over 1 MiB are skipped.
 // shortcut: one thread reads every file on each search, search in parallel or keep an index when workspaces outgrow it.
-pub fn grep(root: &Path, query: &str, options: &Options) -> io::Result<(Vec<Hit>, bool)> {
+fn grep(root: &Path, query: &str, options: &Options, cancelled: &AtomicBool) -> io::Result<Lines> {
     let pattern = options.pattern(query).map_err(io::Error::other)?;
     let (include, exclude) = (globs(&options.include), globs(&options.exclude));
     let mut hits = Vec::new();
     for path in walk(root).take(MAX_FILES) {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
         let shown = path.to_string_lossy();
         if (!include.is_empty() && !include.iter().any(|g| g.is_match(&shown)))
             || exclude.iter().any(|g| g.is_match(&shown))
@@ -331,21 +340,43 @@ enum Found {
     Skipped(&'static str),
 }
 
-/// Orca's one search field of the Explorer: file names as it is typed, the text of the
-/// files once that is asked for.
+/// Only the active draft owns a timer, a worker or results. Leaving a workspace
+/// retires the old scan, even when the same query is restored a moment later.
+enum ScanState {
+    Waiting(f64),
+    Running(Worker),
+    Done(Found),
+}
+
+struct Worker {
+    job: Job<Lines>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Draft {
+    project: PathBuf,
+    workspace: PathBuf,
+    pub(super) query: String,
+    options: Options,
+    details: bool,
+    /// Only an explicit request searches file contents. Editing the query ends it.
+    text: bool,
+}
+
+/// Orca's combined search field. File names are ranked immediately, while
+/// a text scan waits for a pause after its request or the last option change.
 #[derive(Default)]
 pub struct Search {
-    pub query: String,
-    options: Options,
-    /// Orca's search details: the include and exclude fields shown.
-    details: bool,
-    /// Orca's text intent: the workspace whose text was asked for. Editing the query ends
-    /// it, so typing alone never scans contents.
-    text: Option<PathBuf>,
-    /// The scan in flight, and what it is for.
-    job: Option<(Scan, Job<Lines>)>,
-    /// The last scan's outcome, and what it was for.
-    found: Option<(Scan, Found)>,
+    pub(super) draft: Draft,
+    recent: VecDeque<Draft>,
+    scan: Option<(Scan, ScanState)>,
     /// Orca's Show all: every file name that answers, not the first few.
     all_names: bool,
     /// Files whose lines are folded away in the text results.
@@ -355,60 +386,142 @@ pub struct Search {
     /// The highlight goes to the first text result once it arrives.
     text_first: bool,
     /// The field takes the keyboard the next time the panel is drawn.
-    pub focus: bool,
+    focus: bool,
 }
 
 impl Search {
-    /// Orca's Find: the field takes the keyboard, and the text of what it holds is searched.
-    pub fn find(&mut self, workspace: Option<PathBuf>) {
-        self.text = workspace;
+    /// Returns whether the Explorer switched to another workspace.
+    pub fn select(&mut self, project: &Path, workspace: &Path) -> bool {
+        let belongs = |d: &Draft| d.project == project && d.workspace == workspace;
+        if belongs(&self.draft) {
+            return false;
+        }
+        let old = std::mem::take(self);
+        self.recent = old.recent;
+        if !old.draft.query.trim().is_empty()
+            || old.draft.details
+            || old.draft.options != Options::default()
+        {
+            self.recent.push_front(old.draft);
+            self.recent.truncate(MAX_DRAFTS);
+        }
+        self.draft = self
+            .recent
+            .iter()
+            .position(belongs)
+            .and_then(|index| self.recent.remove(index))
+            .unwrap_or_else(|| Draft {
+                project: project.to_owned(),
+                workspace: workspace.to_owned(),
+                ..Draft::default()
+            });
+        true
+    }
+
+    /// Removing a project also removes drafts for its linked checkouts.
+    pub fn forget(&mut self, path: &Path) {
+        let keep = |d: &Draft| d.workspace != path && d.project != path;
+        self.recent.retain(keep);
+        if !keep(&self.draft) {
+            self.clear();
+            self.draft = Draft::default();
+        }
+    }
+
+    /// Orca's Find: the field takes the keyboard and searches the text it holds.
+    pub fn find(&mut self) {
+        self.draft.text = true;
         self.focus = true;
     }
 
-    /// Orca's Find in Folder: the text of the files under `folder`.
-    pub fn find_in(&mut self, workspace: &Path, folder: &Path) {
-        self.options.include = format!("{}/**", folder.display());
-        self.find(Some(workspace.to_owned()));
+    pub fn find_in(&mut self, folder: &Path) {
+        self.draft.options.include = format!("{}/**", folder.display());
+        self.find();
     }
 
-    /// Back to the tree: the query, the ask for its text and what was found go; the
-    /// options stay.
+    /// Back to the tree. The current workspace's options stay.
     pub fn clear(&mut self) {
-        *self = Self {
-            options: std::mem::take(&mut self.options),
-            details: self.details,
-            ..Self::default()
-        };
+        self.draft.query.clear();
+        self.edited();
     }
 
-    /// The query was edited: it is a new search, whose text has not been asked for.
     fn edited(&mut self) {
-        let query = std::mem::take(&mut self.query);
-        self.clear();
-        self.query = query;
+        self.draft.text = false;
+        self.all_names = false;
+        self.invalidate();
     }
 
-    /// Scans the workspace's text for the query, unless a limit settles it first.
-    fn scan(&mut self, ctx: &egui::Context, scan: Scan) {
-        if let Some(why) = too_long(&scan.1, &scan.2) {
-            self.job = None;
-            self.found = Some((scan, Found::Skipped(why)));
+    pub fn invalidate(&mut self) {
+        self.scan = None;
+        self.folded.clear();
+        self.active = None;
+        self.text_first = false;
+    }
+
+    /// Repeated requests during a scan or debounce leave its deadline alone.
+    fn ask(&mut self) {
+        self.draft.text = true;
+        self.text_first = true;
+        if matches!(
+            self.scan,
+            Some((_, ScanState::Done(Found::Hits(..) | Found::Failed(_))))
+        ) {
+            self.scan = None;
+        }
+    }
+
+    fn pending(&self) -> bool {
+        matches!(
+            self.scan,
+            Some((_, ScanState::Waiting(_) | ScanState::Running(_)))
+        )
+    }
+
+    fn advance(&mut self, ctx: &egui::Context, now: f64) {
+        let draft = &self.draft;
+        if !draft.text || !searchable(&draft.query) {
+            self.scan = None;
             return;
         }
-        let (root, query, options) = scan.clone();
-        let job = Job::start(ctx, move || grep(&root, &query, &options));
-        self.job = Some((scan, job));
-    }
-
-    /// Orca's explicit ask for the text: a fresh scan, unless one runs for it already or a
-    /// limit settled it.
-    fn ask(&mut self, ctx: &egui::Context, live: Scan) {
-        self.text = Some(live.0.clone());
-        self.text_first = true;
-        let running = self.job.as_ref().is_some_and(|(scan, _)| *scan == live);
-        let settled = matches!(&self.found, Some((scan, Found::Skipped(_))) if *scan == live);
-        if !running && !settled {
-            self.scan(ctx, live);
+        if self
+            .scan
+            .as_ref()
+            .is_none_or(|((root, query, options), _)| {
+                *root != draft.workspace || *query != draft.query || *options != draft.options
+            })
+        {
+            let live = (
+                draft.workspace.clone(),
+                draft.query.clone(),
+                draft.options.clone(),
+            );
+            self.scan = Some((live, ScanState::Waiting(now + TEXT_DELAY)));
+        }
+        let (scan, state) = self.scan.as_mut().expect("scheduled above");
+        match state {
+            ScanState::Waiting(until) if *until > now => {
+                ctx.request_repaint_after_secs((*until - now) as f32);
+            }
+            ScanState::Waiting(_) => {
+                *state = if let Some(why) = too_long(&scan.1, &scan.2) {
+                    ScanState::Done(Found::Skipped(why))
+                } else {
+                    let (root, query, options) = scan.clone();
+                    let cancelled = Arc::new(AtomicBool::new(false));
+                    let flag = Arc::clone(&cancelled);
+                    let job = Job::start(ctx, move || grep(&root, &query, &options, &flag));
+                    ScanState::Running(Worker { job, cancelled })
+                };
+            }
+            ScanState::Running(worker) => {
+                if let Some(result) = worker.job.poll() {
+                    *state = ScanState::Done(match result {
+                        Ok((hits, cut)) => Found::Hits(hits, cut),
+                        Err(e) => Found::Failed(e.to_string()),
+                    });
+                }
+            }
+            ScanState::Done(_) => {}
         }
     }
 }
@@ -703,7 +816,7 @@ impl Desktop {
     /// like it and the text found, in place of the tree. Gives whether they cover the tree.
     pub(crate) fn explorer_search(&mut self, ui: &mut Ui, workspace: &Path) -> bool {
         let p = theme::palette(ui.ctx());
-        let id = egui::Id::new("explorer-search");
+        let id = egui::Id::new(("explorer-search", workspace));
         let focused = ui.memory(|m| m.has_focus(id));
         // ↑ and ↓ move the highlight while the field has the keyboard, never its cursor.
         let (up, down) = if focused {
@@ -717,8 +830,8 @@ impl Desktop {
         let search = &mut self.search;
         let listing = self.plus_files.as_ref().filter(|f| f.root == workspace);
         let names_wait =
-            search.query.len() <= MAX_NAME_BYTES && listing.is_none_or(|f| f.job.is_some());
-        let busy = !search.query.trim().is_empty() && (names_wait || search.job.is_some());
+            search.draft.query.len() <= MAX_NAME_BYTES && listing.is_none_or(|f| f.job.is_some());
+        let busy = !search.draft.query.trim().is_empty() && (names_wait || search.pending());
         let mut cleared = false;
         let field = Frame::new()
             .inner_margin(Margin {
@@ -735,20 +848,20 @@ impl Desktop {
                     let stroke = Stroke { width: 1.0, color };
                     ui.painter()
                         .rect(shell, theme::RADIUS, fill, stroke, egui::StrokeKind::Inside);
-                    let options = &search.options;
+                    let options = &search.draft.options;
                     let filters = summary(options);
                     // Orca keeps the options in view while they narrow the search, and
                     // otherwise under the pointer or with the keyboard.
-                    let shown = !search.query.is_empty()
+                    let shown = !search.draft.query.is_empty()
                         || options.case
                         || options.word
                         || options.regex
-                        || search.details
+                        || search.draft.details
                         || !filters.is_empty()
                         || focused
                         || ui.rect_contains_pointer(shell);
                     // A near-minimum sidebar leaves the query the room; Escape still clears.
-                    let clear = !search.query.is_empty() && shell.width() > 240.0;
+                    let clear = !search.draft.query.is_empty() && shell.width() > 240.0;
                     let options_width = if clear { 132.0 } else { 102.0 };
                     let right = options_width + if busy { 18.0 } else { 0.0 } + 10.0;
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -756,7 +869,7 @@ impl Desktop {
                     ui.add(icons::widget(Icon::Search, 12.0, p.muted_foreground));
                     ui.add_space(6.0);
                     let field = ui.add(
-                        egui::TextEdit::singleline(&mut search.query)
+                        egui::TextEdit::singleline(&mut search.draft.query)
                             .id(id)
                             .frame(false)
                             .margin(Margin::ZERO)
@@ -774,7 +887,7 @@ impl Desktop {
                             cleared = field_button(ui, Icon::Close, "Clear search", None).clicked();
                             ui.add_space(6.0);
                         }
-                        let options = &mut search.options;
+                        let options = &mut search.draft.options;
                         for (on, icon, name) in [
                             (&mut options.case, Icon::CaseSensitive, "Match Case"),
                             (&mut options.word, Icon::WholeWord, "Match Whole Word"),
@@ -789,15 +902,15 @@ impl Desktop {
                             "" => "Toggle search details".to_owned(),
                             filters => format!("Toggle search details ({filters})"),
                         };
-                        let open = search.details || !filters.is_empty();
+                        let open = search.draft.details || !filters.is_empty();
                         if field_button(ui, Icon::ListFilter, &details, Some(open)).clicked() {
-                            search.details = !search.details;
+                            search.draft.details = !search.draft.details;
                         }
                     }
                     field
                 });
-                if search.details {
-                    let options = &mut search.options;
+                if search.draft.details {
+                    let options = &mut search.draft.options;
                     for (name, hint, patterns) in [
                         (
                             "files to include",
@@ -819,6 +932,7 @@ impl Desktop {
                         ui.add_space(4.0);
                         ui.add(
                             egui::TextEdit::singleline(patterns)
+                                .id(id.with(name))
                                 .hint_text(hint)
                                 .font(theme::sans(12.0))
                                 .desired_width(f32::INFINITY),
@@ -841,7 +955,7 @@ impl Desktop {
         // Escape empties the field and keeps the keyboard in it; from an empty one it leaves.
         let escape =
             field.lost_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if escape && !search.query.is_empty() {
+        if escape && !search.draft.query.is_empty() {
             search.clear();
             field.request_focus();
         }
@@ -849,7 +963,7 @@ impl Desktop {
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let ask = field.has_focus()
             && ui.input(|i| i.modifiers.command_only() && i.key_pressed(Key::Enter));
-        let query = search.query.clone();
+        let query = search.draft.query.clone();
         if query.trim().is_empty() {
             return false;
         }
@@ -876,35 +990,16 @@ impl Desktop {
             Some((shown, all.len(), partial))
         };
 
-        // The text: scanned once asked for, and again as the options under it change.
-        if let Some((scan, job)) = &search.job
-            && let Some(result) = job.poll()
-        {
-            let found = match result {
-                Ok((hits, cut)) => Found::Hits(hits, cut),
-                Err(e) => Found::Failed(e.to_string()),
-            };
-            search.found = Some((scan.clone(), found));
-            search.job = None;
-        }
-        let live: Scan = (workspace.to_owned(), query.clone(), search.options.clone());
         let can_ask = searchable(&query);
         if ask && can_ask {
-            search.ask(ui.ctx(), live.clone());
+            search.ask();
         }
-        let asked = can_ask && search.text.as_deref() == Some(workspace);
-        let current = search.found.as_ref().is_some_and(|(scan, _)| *scan == live);
-        // One scan at a time: one for options changed under a running scan waits for it.
-        if asked && !current && search.job.is_none() {
-            search.scan(ui.ctx(), live.clone());
-        }
-        let running = search.job.as_ref().is_some_and(|(scan, _)| *scan == live);
-        let pending = asked && (running || !current);
-        let text = search.found.as_ref();
-        let text = text
-            .filter(|(scan, _)| asked && *scan == live)
-            .map(|(_, found)| found);
-        let list = combined_rows(names, text, pending, can_ask, &search.folded);
+        search.advance(ui.ctx(), ui.input(|i| i.time));
+        let text = match &search.scan {
+            Some((_, ScanState::Done(found))) => Some(found),
+            _ => None,
+        };
+        let list = combined_rows(names, text, search.pending(), can_ask, &search.folded);
 
         let mut active = highlighted(&list, search.active, search.text_first, names_loading);
         if up || down {
@@ -922,9 +1017,11 @@ impl Desktop {
             current: p.sidebar_accent,
         };
         let mut picked = if enter { active } else { None };
+        let mut menu_action = None;
+        let menu_key = focused && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F10));
         // Drawn a screenful at a time: Show all and a scan can list thousands of rows.
         egui::ScrollArea::vertical()
-            .id_salt("explorer-search-results")
+            .id_salt(("explorer-search-results", workspace))
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
                 // Orca's list pads 4 points above the rows and 8 below.
@@ -947,8 +1044,21 @@ impl Desktop {
                                     ui.add_space(top);
                                     placed = true;
                                 }
-                                if draw_row(ui, row, at, active == Some(at), &query, fill) {
+                                let response =
+                                    draw_row(ui, row, at, active == Some(at), &query, fill);
+                                if response.clicked() {
                                     picked = Some(at);
+                                }
+                                if let Row::Name(path) = row
+                                    && let Some(action) = name_menu(
+                                        &response,
+                                        &field,
+                                        workspace,
+                                        path,
+                                        menu_key && active == Some(at),
+                                    )
+                                {
+                                    menu_action = Some((path.to_path_buf(), action));
                                 }
                             } else if placed {
                                 break;
@@ -958,6 +1068,18 @@ impl Desktop {
                     });
             });
 
+        if let Some((path, action)) = menu_action {
+            // New entries and inline rename must be visible in the tree.
+            if matches!(action, RowAsk::Create(..) | RowAsk::Rename(..))
+                && let Some(explorer) = &mut self.explorer
+            {
+                self.search.clear();
+                explorer.reveal(&path);
+                self.tree_scroll = Some(path);
+            }
+            self.explorer_action(ui.ctx(), workspace, action);
+            return true;
+        }
         enum Pick {
             Open(PathBuf, Option<usize>),
             ShowAll,
@@ -988,7 +1110,7 @@ impl Desktop {
             }
             // Show all goes with its row, so the highlight starts again from the top.
             Some(Pick::ShowAll) => (search.all_names, search.active) = (true, None),
-            Some(Pick::Ask) => search.ask(ui.ctx(), live),
+            Some(Pick::Ask) => search.ask(),
             Some(Pick::Fold(path)) if search.folded.contains(&path) => {
                 search.folded.remove(&path);
             }
@@ -999,6 +1121,33 @@ impl Desktop {
         }
         true
     }
+}
+
+/// Virtualized rows move as results arrive. A menu belongs to the path
+/// that opened it, never the row at its old index.
+fn name_menu(
+    response: &Response,
+    field: &Response,
+    workspace: &Path,
+    path: &Path,
+    keyboard: bool,
+) -> Option<RowAsk> {
+    let id = field.id.with(("file-menu", path));
+    let ctx = &response.ctx;
+    if keyboard {
+        field.surrender_focus();
+        egui::Popup::open_id(ctx, id);
+    }
+    let mut popup = egui::Popup::context_menu(response).id(id);
+    // Shift+F10 has no pointer position to anchor the menu to.
+    if popup.is_open() && egui::Popup::position_of_id(ctx, id).is_none() {
+        popup = popup.at_position(response.rect.left_bottom());
+    }
+    let menu = popup.show(|ui| explorer_row_menu(ui, workspace, path, None, &[]))?;
+    if menu.response.should_close() && menu.inner.is_none() && !menu.response.clicked_elsewhere() {
+        field.request_focus();
+    }
+    menu.inner
 }
 
 /// Orca's icon button of the search field: a toggle, filled while on, or a plain action.
@@ -1113,8 +1262,15 @@ fn marked(
     size.x
 }
 
-/// Draws one row of the results; gives whether it was clicked.
-fn draw_row(ui: &mut Ui, row: &Row, at: usize, active: bool, query: &str, fill: RowFill) -> bool {
+/// Draws one row of the results, returning its click and menu target.
+fn draw_row(
+    ui: &mut Ui,
+    row: &Row,
+    at: usize,
+    active: bool,
+    query: &str,
+    fill: RowFill,
+) -> Response {
     let p = theme::palette(ui.ctx());
     let (fg, muted) = (p.foreground, p.muted_foreground);
     let size = if matches!(row, Row::Line(..)) {
@@ -1232,7 +1388,6 @@ fn draw_row(ui: &mut Ui, row: &Row, at: usize, active: bool, query: &str, fill: 
             marked(ui, from, right - from.x, theme::sans(12.0), &parts);
         }
     }
-    let clicked = response.clicked();
     let tip = match row {
         Row::Name(path) | Row::File(path, ..) => path.display().to_string(),
         Row::Line(hit, _) => format!("{}:{}", hit.path.display(), hit.line),
@@ -1261,7 +1416,7 @@ fn draw_row(ui: &mut Ui, row: &Row, at: usize, active: bool, query: &str, fill: 
             }
         });
     }
-    clicked
+    response
 }
 
 #[cfg(test)]
@@ -1341,7 +1496,12 @@ mod tests {
         );
         assert!(matches(&listed, "zzz", 9).is_empty());
 
-        let (mut hits, partial) = grep(root.path(), "NEEDLE", &Options::default())?;
+        let (mut hits, partial) = grep(
+            root.path(),
+            "NEEDLE",
+            &Options::default(),
+            &AtomicBool::new(false),
+        )?;
         hits.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
         let found: Vec<_> = hits
             .iter()
@@ -1361,7 +1521,9 @@ mod tests {
 
         // Orca's options: case, whole words, a regular expression, and globs.
         let count = |query: &str, options: Options| -> io::Result<usize> {
-            Ok(grep(root.path(), query, &options)?.0.len())
+            Ok(grep(root.path(), query, &options, &AtomicBool::new(false))?
+                .0
+                .len())
         };
         let case = Options {
             case: true,
@@ -1378,7 +1540,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(count("^needle$", regex.clone())?, 1);
-        assert!(grep(root.path(), "(", &regex).is_err());
+        assert!(grep(root.path(), "(", &regex, &AtomicBool::new(false)).is_err());
         let include = Options {
             include: "src/deep/**".into(),
             ..Default::default()
@@ -1405,6 +1567,65 @@ mod tests {
             text: text.into(),
             found: at..at + word.len(),
         }
+    }
+
+    #[test]
+    fn explicit_text_search_waits_for_the_last_option_edit_and_cancels_stale_work() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut search = Search::default();
+        search.select(root.path(), root.path());
+        search.draft.query = "needle".into();
+        search.advance(&ctx, 0.0);
+        assert!(search.scan.is_none(), "typing only filters file names");
+
+        search.ask();
+        search.advance(&ctx, 1.0);
+        search.draft.options.include = "*.rs".into();
+        search.advance(&ctx, 1.2);
+        search.ask();
+        search.advance(&ctx, 1.499);
+        assert!(matches!(search.scan, Some((_, ScanState::Waiting(_)))));
+        search.advance(&ctx, 1.5);
+        let Some((_, ScanState::Running(worker))) = &search.scan else {
+            panic!("a duplicate request must not extend the timer");
+        };
+        let cancelled = worker.cancelled.clone();
+        search.draft.options.case = true;
+        search.advance(&ctx, 1.6);
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(matches!(search.scan, Some((_, ScanState::Waiting(_)))));
+        search.edited();
+        search.advance(&ctx, 2.0);
+        assert!(search.scan.is_none());
+    }
+
+    #[test]
+    fn recent_drafts_are_bounded_and_removing_a_project_forgets_its_linked_checkouts() {
+        let mut search = Search::default();
+        let project = Path::new("project");
+        for n in 0..=MAX_DRAFTS {
+            search.select(project, &PathBuf::from(n.to_string()));
+            search.draft.query = format!("query {n}");
+        }
+        search.select(project, Path::new("0"));
+        assert_eq!(search.recent.len(), MAX_DRAFTS);
+        assert!(search.draft.query.is_empty());
+        search.select(project, Path::new("1"));
+        assert_eq!(search.draft.query, "query 1");
+        search.find_in(Path::new("src"));
+        search.select(project, Path::new("2"));
+        assert_eq!(search.draft.options.include, "");
+        search.select(project, Path::new("1"));
+        assert_eq!(search.draft.options.include, "src/**");
+        assert!(search.draft.text);
+        search.forget(Path::new("2"));
+        search.select(project, Path::new("2"));
+        assert!(search.draft.query.is_empty());
+        search.select(project, Path::new("1"));
+        search.forget(project);
+        assert!(search.recent.is_empty());
+        assert!(search.draft.query.is_empty());
     }
 
     #[test]
