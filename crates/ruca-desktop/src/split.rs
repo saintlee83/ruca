@@ -264,12 +264,12 @@ impl Split<Terminal> {
 
     /// Moves the keyboard to the next or the previous pane, wrapping at the ends.
     pub fn focus_step(&mut self, forward: bool) {
+        let current = self.active_index();
         let mut panes = self.leaves_mut();
         let count = panes.len();
         if count < 2 {
             return;
         }
-        let current = panes.iter().position(|t| t.focused).unwrap_or(0);
         // A hidden pane cannot claim keyboard focus until it is drawn again.
         for pane in &mut panes {
             pane.expanded = false;

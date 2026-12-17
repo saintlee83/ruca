@@ -346,7 +346,7 @@ mod tests {
         let b = terminal(&app, &path)?;
         let c = terminal(&app, &path)?;
         let mut d = terminal(&app, &path)?;
-        let (left, right) = (a.input_id(), d.input_id());
+        let (left, right, next) = (a.input_id(), d.input_id(), c.input_id());
         a.focused = true;
         d.focused = true;
         d.expanded = true;
@@ -399,7 +399,7 @@ mod tests {
         h.run_steps(3);
         h.state_mut().save_state(&ctx);
         drop(h);
-        let h = reopen()?;
+        let mut h = reopen()?;
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(right));
         let other = h.state().benches[&path]
             .terminals()
@@ -408,6 +408,10 @@ mod tests {
             .focused();
         assert!(!other.expanded);
         assert_eq!(other.input_id(), right);
+        h.ctx.memory_mut(|m| m.surrender_focus(right));
+        h.run_steps(3);
+        press(&mut h, egui::Modifiers::COMMAND, egui::Key::CloseBracket);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(next));
         Ok(())
     }
 
