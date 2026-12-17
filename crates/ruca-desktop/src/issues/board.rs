@@ -1,4 +1,5 @@
 //! Shared presentation for issue trackers. The list and board use the same page of results.
+mod status;
 use super::{Job, RowFill, Start, controls, theme};
 use eframe::egui::{self, Margin, RichText, Ui, pos2};
 use jiff::civil::Date;
@@ -326,11 +327,12 @@ pub(super) struct Pages {
     selected: Option<String>,
     detail: Option<io::Result<Detail>>,
     reading: Option<Job<Detail>>,
+    editor: status::Editor,
 }
 
 impl Pages {
     pub fn busy(&self) -> bool {
-        self.pending.is_some() || self.reading.is_some()
+        self.pending.is_some() || self.reading.is_some() || self.editor.saving()
     }
 
     pub fn reading(&self) -> bool {
@@ -344,6 +346,10 @@ impl Pages {
     }
 
     pub fn refresh(&mut self) {
+        if self.editor.saving() {
+            return;
+        }
+        self.editor = Default::default();
         if self.reading() {
             self.detail = None;
         } else {
@@ -352,6 +358,7 @@ impl Pages {
     }
 
     fn back(&mut self) {
+        self.editor = Default::default();
         self.detail = None;
         self.selected = None;
         self.reading = None;
@@ -382,7 +389,7 @@ impl Pages {
                 let path = path.to_owned();
                 self.reading = Some(Job::start(ui.ctx(), move || get(&path, &id)));
             }
-            return self.show_detail(ui, markdown, provider);
+            return self.show_detail(ui, path, markdown, provider);
         }
         if let Some(result) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
@@ -459,13 +466,14 @@ impl Pages {
     fn show_detail(
         &mut self,
         ui: &mut Ui,
+        path: &Path,
         markdown: &mut egui_commonmark::CommonMarkCache,
-        provider: &str,
+        provider: &'static str,
     ) -> (Option<Start>, Option<String>) {
         let mut start = None;
         let mut page = None;
         let back = controls::toolbar(ui, theme::palette(ui.ctx()).card, |ui| {
-            let back = controls::ghost_button(ui, true, "Back").clicked();
+            let back = controls::ghost_button(ui, !self.editor.saving(), "Back").clicked();
             if let Some(Ok(entry)) = &self.detail {
                 ui.label(&entry.card.key);
                 if let Some(url) = &entry.card.url
@@ -483,6 +491,7 @@ impl Pages {
             self.back();
             return (None, None);
         }
+        let mut reload = false;
         match &self.detail {
             None => controls::empty_state(ui, "Loading issue…"),
             Some(Err(error)) => {
@@ -499,6 +508,7 @@ impl Pages {
                             ui.add_space(16.0);
                             ui.heading(&entry.card.title);
                             entry.card.facts(ui);
+                            reload=self.editor.show(ui,path,provider,&entry.card);
                             ui.separator();
                             let mut render = |ui:&mut Ui, body:&str| {
                                 if provider == "Jira" {
@@ -525,6 +535,11 @@ impl Pages {
                         });
                     });
             }
+        }
+        if reload {
+            self.detail = None;
+            self.page = None;
+            ui.ctx().request_repaint();
         }
         (start, page)
     }
