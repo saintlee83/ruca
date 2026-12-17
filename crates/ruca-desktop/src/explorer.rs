@@ -567,9 +567,13 @@ impl Explorer {
         else {
             return false;
         };
-        self.documents.remove(index);
-        if index < self.active || self.active == self.documents.len() {
-            self.active = self.active.saturating_sub(1);
+        if index == self.active {
+            self.close_active();
+        } else {
+            self.documents.remove(index);
+            if index < self.active {
+                self.active -= 1;
+            }
         }
         true
     }
