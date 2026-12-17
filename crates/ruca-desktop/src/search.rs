@@ -6,6 +6,7 @@ use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::right_sidebar::{RowAsk, explorer_row_menu};
+use crate::shortcuts::{self, Command};
 use crate::theme;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
@@ -370,6 +371,28 @@ pub(super) struct Draft {
     text: bool,
 }
 
+enum Focus {
+    Select,
+    End,
+}
+
+const SEARCH_FILES: &str = "Search files";
+
+/// The panel shortcut and the global one, in the user's chosen bindings.
+fn search_tip(ctx: &egui::Context, chords: &shortcuts::Chords) -> String {
+    let mut keys: Vec<_> = [Command::Find, Command::Search]
+        .into_iter()
+        .filter_map(|command| shortcuts::keys(ctx, chords, command))
+        .filter(|label| !label.is_empty())
+        .collect();
+    keys.dedup();
+    if keys.is_empty() {
+        SEARCH_FILES.to_owned()
+    } else {
+        format!("{SEARCH_FILES} ({})", keys.join(" / "))
+    }
+}
+
 /// Orca's combined search field. File names are ranked immediately, while
 /// a text scan waits for a pause after its request or the last option change.
 #[derive(Default)]
@@ -385,8 +408,9 @@ pub struct Search {
     active: Option<usize>,
     /// The highlight goes to the first text result once it arrives.
     text_first: bool,
-    /// The field takes the keyboard the next time the panel is drawn.
-    focus: bool,
+    /// An empty, open field lasts only until the workspace changes.
+    open: bool,
+    focus: Option<Focus>,
 }
 
 impl Search {
@@ -415,6 +439,7 @@ impl Search {
                 workspace: workspace.to_owned(),
                 ..Draft::default()
             });
+        self.open = !self.draft.query.trim().is_empty();
         true
     }
 
@@ -423,7 +448,7 @@ impl Search {
         let keep = |d: &Draft| d.workspace != path && d.project != path;
         self.recent.retain(keep);
         if !keep(&self.draft) {
-            self.clear();
+            self.dismiss();
             self.draft = Draft::default();
         }
     }
@@ -431,7 +456,94 @@ impl Search {
     /// Orca's Find: the field takes the keyboard and searches the text it holds.
     pub fn find(&mut self) {
         self.draft.text = true;
-        self.focus = true;
+        self.focus_query();
+    }
+
+    /// A panel-local Find selects the text without starting a content scan.
+    pub(super) fn focus_query(&mut self) {
+        self.open = true;
+        self.focus = Some(Focus::Select);
+    }
+
+    pub(super) fn dismiss(&mut self) {
+        self.clear();
+        self.open = false;
+        self.focus = None;
+    }
+
+    fn field_id(&self) -> egui::Id {
+        egui::Id::new(("explorer-search", &self.draft.workspace))
+    }
+
+    /// The tree and its empty area need a keyboard owner even if a landing
+    /// page or chat beside them would otherwise take focus automatically.
+    fn tree_id(&self) -> egui::Id {
+        egui::Id::new(("explorer-shell", &self.draft.workspace))
+    }
+
+    pub(super) fn register_panel(&self, ui: &Ui) {
+        let rect = ui.max_rect();
+        let shell = ui.interact(rect, self.tree_id(), Sense::focusable_noninteractive());
+        if ui.input(|i| i.pointer.primary_pressed())
+            && ui.rect_contains_pointer(rect)
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            shell.request_focus();
+        }
+    }
+
+    pub(super) fn tree_focused(&self, ctx: &egui::Context) -> bool {
+        ctx.memory(|m| m.has_focus(self.tree_id()))
+    }
+
+    pub(super) fn owns_focus(&self, ctx: &egui::Context) -> bool {
+        let Some(id) = ctx.memory(|m| m.focused()) else {
+            return false;
+        };
+        if id == self.field_id() || id == self.tree_id() {
+            return true;
+        }
+        let Some(panel) = ctx.read_response(self.tree_id()) else {
+            return false;
+        };
+        ctx.read_response(id).is_some_and(|widget| {
+            widget.layer_id == panel.layer_id
+                && widget.interact_rect.is_positive()
+                && panel.rect.contains(widget.interact_rect.center())
+        })
+    }
+
+    pub(super) fn editing_filter(&self, ctx: &egui::Context) -> bool {
+        let id = self.field_id();
+        ctx.memory(|m| {
+            m.has_focus(id.with("files to include")) || m.has_focus(id.with("files to exclude"))
+        })
+    }
+
+    pub(super) fn toggle_button(&mut self, ui: &mut Ui, chords: &shortcuts::Chords) -> Response {
+        let tip = search_tip(ui.ctx(), chords);
+        let button = controls::small_icon_button_tip(ui, Icon::Search, SEARCH_FILES, &tip);
+        if button.clicked() {
+            if self.open {
+                self.dismiss();
+                button.request_focus();
+            } else {
+                self.open = true;
+                self.focus = Some(Focus::End);
+            }
+        }
+        if !self.open
+            && (!self.draft.options.include.trim().is_empty()
+                || !self.draft.options.exclude.trim().is_empty())
+        {
+            let p = theme::palette(ui.ctx());
+            ui.painter().circle_filled(
+                button.rect.right_top() + vec2(-3.0, 3.0),
+                2.5,
+                p.foreground,
+            );
+        }
+        button
     }
 
     pub fn find_in(&mut self, folder: &Path) {
@@ -440,7 +552,7 @@ impl Search {
     }
 
     /// Back to the tree. The current workspace's options stay.
-    pub fn clear(&mut self) {
+    fn clear(&mut self) {
         self.draft.query.clear();
         self.edited();
     }
@@ -812,11 +924,88 @@ impl Desktop {
         }
     }
 
+    /// A modal, a popup or a text edit outside the query retains its own keys.
+    pub(super) fn explorer_find_blocked(&self, ctx: &egui::Context) -> bool {
+        self.renaming_entry.is_some()
+            || self.form.is_some()
+            || self.prompt.is_some()
+            || self.quick_open.is_some()
+            || self.palette.is_some()
+            || self.rebinding.is_some()
+            || self.board_open
+            || self.search.editing_filter(ctx)
+            || egui::Popup::is_any_open(ctx)
+            || ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Ime(_)))
+            })
+    }
+
+    /// With the tree focused, slash opens an empty search and ordinary text seeds it.
+    pub(super) fn type_in_explorer(&mut self, ctx: &egui::Context) {
+        if !self.search.tree_focused(ctx)
+            || !self.search.draft.query.trim().is_empty()
+            || self.explorer_find_blocked(ctx)
+        {
+            return;
+        }
+        let seed = ctx.input_mut(|input| {
+            let modifiers = input.modifiers;
+            if modifiers.command || modifiers.ctrl || modifiers.alt {
+                return None;
+            }
+            let typed: String = input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let slash = input.consume_key(Modifiers::NONE, Key::Slash);
+            if !slash && (typed.trim().is_empty() || typed.contains(char::is_control)) {
+                return None;
+            }
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Text(_)));
+            Some(if typed == "/" { String::new() } else { typed })
+        });
+        if let Some(seed) = seed {
+            self.search.edited();
+            self.search.draft.query = seed;
+            self.search.open = true;
+            self.search.focus = Some(Focus::End);
+        }
+    }
+
     /// Orca's one search field of the Explorer and, while it holds a query, the files named
     /// like it and the text found, in place of the tree. Gives whether they cover the tree.
-    pub(crate) fn explorer_search(&mut self, ui: &mut Ui, workspace: &Path) -> bool {
+    pub(crate) fn explorer_search(
+        &mut self,
+        ui: &mut Ui,
+        workspace: &Path,
+        toggle: &Response,
+    ) -> bool {
+        if !self.search.open && self.search.draft.query.trim().is_empty() {
+            return false;
+        }
+        self.search.open = true;
         let p = theme::palette(ui.ctx());
-        let id = egui::Id::new(("explorer-search", workspace));
+        let id = self.search.field_id();
+        if let Some(focus) = self.search.focus.take() {
+            use egui::text::{CCursor, CCursorRange};
+            let end = CCursor::new(self.search.draft.query.chars().count());
+            let range = match focus {
+                Focus::Select => CCursorRange::two(CCursor::new(0), end),
+                Focus::End => CCursorRange::one(end),
+            };
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            state.cursor.set_char_range(Some(range));
+            state.store(ui.ctx(), id);
+            ui.memory_mut(|m| m.request_focus(id));
+        }
         let focused = ui.memory(|m| m.has_focus(id));
         // ↑ and ↓ move the highlight while the field has the keyboard, never its cursor.
         let (up, down) = if focused {
@@ -861,7 +1050,7 @@ impl Desktop {
                         || focused
                         || ui.rect_contains_pointer(shell);
                     // A near-minimum sidebar leaves the query the room; Escape still clears.
-                    let clear = !search.draft.query.is_empty() && shell.width() > 240.0;
+                    let clear = shell.width() > 240.0;
                     let options_width = if clear { 132.0 } else { 102.0 };
                     let right = options_width + if busy { 18.0 } else { 0.0 } + 10.0;
                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -884,7 +1073,12 @@ impl Desktop {
                     }
                     if shown {
                         if clear {
-                            cleared = field_button(ui, Icon::Close, "Clear search", None).clicked();
+                            let action = if search.draft.query.is_empty() {
+                                "Close search"
+                            } else {
+                                "Clear search"
+                            };
+                            cleared = field_button(ui, Icon::Close, action, None).clicked();
                             ui.add_space(6.0);
                         }
                         let options = &mut search.draft.options;
@@ -942,20 +1136,20 @@ impl Desktop {
                 field
             })
             .inner;
-        if std::mem::take(&mut search.focus) {
-            field.request_focus();
-        }
         if field.changed() {
             search.edited();
         }
-        if cleared {
-            search.clear();
-            field.request_focus();
-        }
-        // Escape empties the field and keeps the keyboard in it; from an empty one it leaves.
-        let escape =
-            field.lost_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if escape && !search.draft.query.is_empty() {
+        // Escape first clears a query, then returns focus to the disclosure.
+        let escape = field.lost_focus()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))))
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        if cleared || escape {
+            if search.draft.query.is_empty() {
+                search.dismiss();
+                toggle.request_focus();
+                return false;
+            }
             search.clear();
             field.request_focus();
         }
@@ -1073,7 +1267,7 @@ impl Desktop {
             if matches!(action, RowAsk::Create(..) | RowAsk::Rename(..))
                 && let Some(explorer) = &mut self.explorer
             {
-                self.search.clear();
+                self.search.dismiss();
                 explorer.reveal(&path);
                 self.tree_scroll = Some(path);
             }
@@ -1567,6 +1761,29 @@ mod tests {
             text: text.into(),
             found: at..at + word.len(),
         }
+    }
+
+    #[test]
+    fn search_tooltip_lists_bound_shortcuts_once() {
+        use shortcuts::{Bound, Chord};
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let mut bindings = shortcuts::Chords::new();
+        let local = shortcuts::keys(&ctx, &bindings, Command::Find).unwrap();
+        let global = shortcuts::keys(&ctx, &bindings, Command::Search).unwrap();
+        assert_eq!(
+            search_tip(&ctx, &bindings),
+            format!("Search files ({local} / {global})")
+        );
+        let chord = Chord::of(Command::Find, Modifiers::NONE, Key::F6).unwrap();
+        for command in [Command::Find, Command::Search] {
+            bindings.insert(shortcuts::name(command), Bound::One(chord.clone()));
+        }
+        assert_eq!(search_tip(&ctx, &bindings), "Search files (F6)");
+        for command in [Command::Find, Command::Search] {
+            bindings.insert(shortcuts::name(command), Bound::Many(vec![]));
+        }
+        assert_eq!(search_tip(&ctx, &bindings), "Search files");
     }
 
     #[test]

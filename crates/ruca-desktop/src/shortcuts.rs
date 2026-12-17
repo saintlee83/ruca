@@ -299,7 +299,7 @@ impl Command {
             Self::PreviousPane => "Previous pane",
             Self::ExpandPane => "Expand or restore pane",
             Self::RenameTab => "Rename terminal",
-            Self::Find => "Find in terminal, file or chat",
+            Self::Find => "Find in terminal, file, chat or Explorer",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
             Self::Explorer => "Show explorer",
