@@ -5113,6 +5113,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "url",
+ "windows-sys 0.61.2",
  "wry",
  "xattr",
 ]

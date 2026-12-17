@@ -6,6 +6,17 @@ pub(super) fn id(workspace: &Path, file: &Path) -> Id {
     Id::new(("file-editor", workspace, file))
 }
 
+impl crate::tabs::Tabs {
+    /// Source, preview, Find and the retained view all use the same editor key.
+    /// The next note can immediately reuse the old filename without its undo stack.
+    pub(crate) fn editor_id(&self, workspace: &Path, file: &Path) -> Id {
+        match self.note_editors.get(file) {
+            Some(key) => Id::new(("note-editor", workspace, key)),
+            None => id(workspace, file),
+        }
+    }
+}
+
 // ScrollArea salts its ID with the enclosing panel. Carry the file's offset
 // across a move to another group or the last split collapsing.
 pub(super) fn scroll<R>(
@@ -96,14 +107,23 @@ impl Desktop {
         let Some(index) = explorer.documents.iter().position(|d| d.path == file) else {
             return;
         };
-        let file_id = id(workspace, file);
+        let file_id = self.benches[workspace].editor_id(workspace, file);
         if focused {
             // The group may have taken focus after settle_tabs, in this very frame.
             explorer.active = index;
             self.activate_editor(ui.ctx(), file_id);
+            let resume = file_id.with("resume-source");
+            if ui.data(|d| d.get_temp::<bool>(resume)).unwrap_or(false) {
+                if ui.memory(|m| m.top_modal_layer().is_none()) {
+                    ui.data_mut(|d| d.remove::<bool>(resume));
+                    ui.memory_mut(|m| m.request_focus(file_id.with("source")));
+                } else {
+                    ui.ctx().request_repaint();
+                }
+            }
         } else if let Some(Tab::File(front)) = self.front_tab() {
             // The previously focused group can draw first on a keyboard switch.
-            let front = id(workspace, front);
+            let front = self.benches[workspace].editor_id(workspace, front);
             self.activate_editor(ui.ctx(), front);
         } else {
             ui.memory_mut(|m| m.surrender_focus(file_id.with("source")));

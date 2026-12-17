@@ -4,19 +4,20 @@ use same_file::Handle;
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 // Laying out a megabyte again after an edit takes about 50 ms in a debug build.
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[cfg(unix)]
-type FileIdentity = Handle;
+pub(crate) type FileIdentity = Handle;
 
 // Windows cannot move a folder containing an open file, even when the file itself
 // permits renames. Snapshot the file ID from the opened file between edits. Saving
 // still pins the current file, checks its contents and rechecks the final path.
 #[cfg(windows)]
 #[derive(PartialEq)]
-struct FileIdentity {
+pub(crate) struct FileIdentity {
     volume: u64,
     index: u64,
     created: cap_std::time::SystemTime,
@@ -24,7 +25,7 @@ struct FileIdentity {
 
 #[cfg(windows)]
 impl FileIdentity {
-    fn from_file(file: std::fs::File) -> io::Result<Self> {
+    pub(crate) fn from_file(file: std::fs::File) -> io::Result<Self> {
         Self::read(&file)
     }
 
@@ -47,7 +48,7 @@ pub struct Document {
     /// what the edits started from is compared in those.
     crlf: bool,
     disk_crlf: bool,
-    identity: FileIdentity,
+    pub(crate) identity: Arc<FileIdentity>,
     /// The file on disk is no longer the one the edits started from: Orca's banner asks.
     pub stale: bool,
     /// Orca's Open anyway: text read past what it could decode, so never written back.
@@ -114,7 +115,7 @@ impl Document {
             text,
             crlf,
             disk_crlf: crlf,
-            identity,
+            identity: Arc::new(identity),
             stale: false,
             read_only: false,
         })
@@ -132,7 +133,7 @@ impl Document {
             text,
             crlf: false,
             disk_crlf: false,
-            identity: FileIdentity::from_file(file.into_std())?,
+            identity: Arc::new(FileIdentity::from_file(file.into_std())?),
             stale: false,
             read_only: true,
         })
@@ -148,7 +149,7 @@ impl Document {
             return true;
         };
         FileIdentity::from_file(file.into_std()).map_or(true, |handle| {
-            handle != self.identity || disk != encode(&self.saved, self.disk_crlf)
+            handle != *self.identity || disk != encode(&self.saved, self.disk_crlf)
         })
     }
 
@@ -164,7 +165,7 @@ impl Document {
         } else {
             raw
         };
-        self.identity = FileIdentity::from_file(file.into_std())?;
+        self.identity = Arc::new(FileIdentity::from_file(file.into_std())?);
         self.saved = text;
         self.stale = false;
         Ok(())
@@ -232,9 +233,9 @@ impl Document {
             )
         };
         #[cfg(windows)]
-        let same = FileIdentity::read(current.as_file())? == self.identity;
+        let same = FileIdentity::read(current.as_file())? == *self.identity;
         #[cfg(unix)]
-        let same = current == self.identity;
+        let same = current == *self.identity;
         if !same {
             return Err(conflict());
         }
@@ -275,7 +276,7 @@ impl Document {
                 format!("File saved, but its identity could not be verified. Reload before saving again. {error}"),
             )
         })?;
-        self.identity = identity;
+        self.identity = Arc::new(identity);
         self.disk_crlf = self.crlf;
         self.saved.clone_from(&self.text);
         Ok(())
