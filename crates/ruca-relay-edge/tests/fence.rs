@@ -50,6 +50,11 @@ impl Drop for Process {
 fn base(binary: &str) -> Command {
     let mut c = Command::new(binary);
     c.env_clear().env("HOST", "127.0.0.1").env("PORT", "0");
+    // Keep the Windows loader environment available to Winsock.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        c.env("SystemRoot", root);
+    }
     c
 }
 fn edge(dir: &Path, jwks: &Path, key: &Path) -> Command {

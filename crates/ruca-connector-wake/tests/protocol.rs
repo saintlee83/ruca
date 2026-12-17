@@ -61,8 +61,14 @@ struct Running {
 }
 impl Running {
     fn start(dir: &Path, jwks: &str) -> Result<Self> {
-        let mut process = Command::new(env!("CARGO_BIN_EXE_ruca-connector-wake"))
-            .env_clear()
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-connector-wake"));
+        command.env_clear();
+        // Winsock needs SystemRoot to load the built-in service providers.
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        let mut process = command
             .env("WAKE_JWKS", jwks)
             .env("HOST", "127.0.0.1")
             .env("PORT", "0")
@@ -74,7 +80,9 @@ impl Running {
             .stdout(Stdio::piped())
             .spawn()?;
         let mut line = String::new();
-        BufReader::new(process.stdout.take().unwrap()).read_line(&mut line)?;
+        if BufReader::new(process.stdout.take().unwrap()).read_line(&mut line)? == 0 {
+            anyhow::bail!("Wake service closed stdout before reporting its port");
+        }
         let port = serde_json::from_str::<Value>(&line)?["port"]
             .as_u64()
             .context("missing port")?;
