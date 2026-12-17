@@ -1,6 +1,7 @@
 //! Tasks keeps each provider's lists separate and discards them on workspace changes.
 
 mod gitlab;
+pub(crate) mod search;
 
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -8,12 +9,11 @@ use crate::job::Job;
 use crate::pulls::Pulls;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
-use ruca_workspace::github::issues::{Action, State, run};
+use ruca_workspace::github::work_items::tasks::{Kind, Page};
+use search::Search;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// The issues listed; the rest are a search on GitHub away.
-const LIMIT: u16 = 100;
 /// The longest prompt an issue turns into: it travels as one argument of the agent's command.
 const PROMPT_LIMIT: usize = 16 * 1024;
 
@@ -24,12 +24,24 @@ struct Issue {
     body: String,
     author: String,
     labels: Vec<String>,
+    state: &'static str,
+}
+
+fn issue_state(item: &Value) -> &'static str {
+    if item["state"] != "closed" {
+        return "Open";
+    }
+    match item["state_reason"].as_str() {
+        Some("completed") => "Completed",
+        Some("not_planned") => "Not planned",
+        Some("duplicate") => "Duplicate",
+        _ => "Closed",
+    }
 }
 
 /// Reads the rows GitHub lists: number, title, body, author and label names.
-fn parse(listing: &Value) -> Vec<Issue> {
+fn parse(items: &[Value]) -> Vec<Issue> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    let items = listing["items"].as_array().map_or(&[][..], Vec::as_slice);
     items
         .iter()
         .filter_map(|item| {
@@ -37,6 +49,7 @@ fn parse(listing: &Value) -> Vec<Issue> {
                 number: item["number"].as_u64()?,
                 title: text(&item["title"]),
                 body: text(&item["body"]),
+                state: issue_state(item),
                 author: text(&item["user"]["login"]),
                 labels: item["labels"]
                     .as_array()
@@ -192,11 +205,12 @@ impl Tasks {
                 View::PRs => {
                     let pulls = self
                         .pulls
-                        .get_or_insert_with(|| Pulls::open(path, ui.ctx()));
-                    if let Some(query) = pulls.list_filter() {
-                        filter(ui, path, "Filter PRs", query);
-                    }
-                    if refresh(ui, pulls.can_refresh()) {
+                        .get_or_insert_with(|| Pulls::tasks(path, ui.ctx()));
+                    let ready = pulls.can_refresh();
+                    let submit = pulls
+                        .search()
+                        .is_some_and(|search| search.field(ui, path, ready));
+                    if refresh(ui, ready) || submit {
                         pulls.reload(ui.ctx());
                     }
                 }
@@ -204,10 +218,9 @@ impl Tasks {
                     let issues = self
                         .issues
                         .get_or_insert_with(|| Issues::open(path, ui.ctx()));
-                    if issues.open.is_none() {
-                        filter(ui, path, "Search issues", &mut issues.search);
-                    }
-                    if refresh(ui, issues.pending.is_none()) {
+                    let ready = issues.pending.is_none();
+                    let submit = issues.open.is_none() && issues.search.field(ui, path, ready);
+                    if refresh(ui, ready) || submit {
                         issues.reload(path, ui.ctx());
                     }
                 }
@@ -221,16 +234,6 @@ impl Tasks {
             View::Issues => (self.issues.as_mut().unwrap().show(ui, path, markdown), None),
         }
     }
-}
-
-fn filter(ui: &mut egui::Ui, path: &Path, hint: &str, search: &mut String) {
-    let width = (ui.available_width() - 44.0).clamp(40.0, 240.0);
-    ui.add(
-        egui::TextEdit::singleline(search)
-            .id_salt((path, hint))
-            .hint_text(hint)
-            .desired_width(width),
-    );
 }
 
 fn refresh(ui: &mut egui::Ui, enabled: bool) -> bool {
@@ -258,15 +261,25 @@ pub(super) fn read_error(ui: &mut egui::Ui, error: &std::io::Error) -> bool {
         .inner
 }
 
-#[derive(Default)]
 struct Issues {
     rows: Vec<Issue>,
     /// The issue being read, by its place in `rows`.
     open: Option<usize>,
-    pending: Option<Job<Vec<Issue>>>,
+    pending: Option<Job<Page>>,
     error: Option<std::io::Error>,
-    /// Narrows the list to issues whose number, title, author or labels hold it.
-    search: String,
+    search: Search,
+}
+
+impl Default for Issues {
+    fn default() -> Self {
+        Self {
+            rows: vec![],
+            open: None,
+            pending: None,
+            error: None,
+            search: Search::new(Kind::Issue),
+        }
+    }
 }
 
 impl Issues {
@@ -279,14 +292,8 @@ impl Issues {
     fn reload(&mut self, path: &Path, ctx: &egui::Context) {
         self.error = None;
         let path = path.to_owned();
-        self.pending = Some(Job::start(ctx, move || {
-            let list = Action::List {
-                state: State::Open,
-                page: 1,
-                limit: LIMIT,
-            };
-            run(&path, list).map(|listing| parse(&listing))
-        }));
+        let (query, page) = self.search.request();
+        self.pending = Some(Job::start(ctx, move || query.read(&path, page)));
     }
 
     fn show(
@@ -300,9 +307,19 @@ impl Issues {
             self.pending = None;
             self.open = None;
             match result {
-                Ok(rows) => self.rows = rows,
-                Err(e) => self.error = Some(e),
+                Ok(page) => {
+                    self.search.loaded(&page);
+                    self.rows = parse(&page.rows);
+                }
+                Err(e) => {
+                    self.rows.clear();
+                    self.error = Some(e);
+                }
             }
+            ui.ctx().request_repaint();
+        }
+        if self.pending.is_none() && self.open.is_none() && self.search.navigation(ui) {
+            self.reload(path, ui.ctx());
         }
         if let Some(error) = &self.error
             && read_error(ui, error)
@@ -319,6 +336,11 @@ impl Issues {
             let back = controls::toolbar(ui, p.card, |ui| {
                 let back = controls::ghost_button(ui, true, "Back").clicked();
                 ui.label(egui::RichText::new(format!("Issue #{}", issue.number)).size(13.0));
+                ui.label(
+                    egui::RichText::new(issue.state)
+                        .size(12.0)
+                        .color(p.muted_foreground),
+                );
                 if controls::primary_button(ui, true, "Start workspace").clicked() {
                     started = Some(start(issue));
                 }
@@ -351,7 +373,14 @@ impl Issues {
         }
         if self.rows.is_empty() {
             if self.error.is_none() {
-                controls::empty_state(ui, "No open issues.");
+                controls::empty_state(
+                    ui,
+                    if self.search.filtered() {
+                        "No matching issues."
+                    } else {
+                        "No open issues."
+                    },
+                );
             }
             return None;
         }
@@ -359,7 +388,7 @@ impl Issues {
             hover: p.hover(p.background),
             current: p.accent,
         };
-        let wanted = self.search.trim().to_lowercase();
+        let wanted = self.search.local_filter();
         let shown = |issue: &&Issue| {
             wanted.is_empty()
                 || format!(
@@ -383,7 +412,7 @@ impl Issues {
             return None;
         }
         egui::ScrollArea::vertical()
-            .id_salt(("tasks-issues", path))
+            .id_salt(("tasks-issues", path, self.search.list_key()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Frame::new()
@@ -410,7 +439,22 @@ impl Issues {
                                 )
                             });
                             let top = rect.top() + 17.0;
-                            let pill_text = format!("#{}", issue.number);
+                            let (icon, color) = match issue.state {
+                                "Completed" => (Icon::CircleCheck, p.link),
+                                "Duplicate" => (Icon::Copy, p.muted_foreground),
+                                "Not planned" => (Icon::named("CircleSlash"), p.muted_foreground),
+                                "Closed" => (Icon::named("CircleX"), p.destructive),
+                                _ => (Icon::CircleDot, p.status_success),
+                            };
+                            let pill_text = if issue.state == "Open" {
+                                format!("#{}", issue.number)
+                            } else {
+                                format!("#{} · {}", issue.number, issue.state)
+                            };
+                            let row = row.on_hover_text(format!(
+                                "#{} {} · {}",
+                                issue.number, issue.title, issue.state
+                            ));
                             let galley = controls::truncated(
                                 ui,
                                 &pill_text,
@@ -434,8 +478,8 @@ impl Issues {
                                     pos2(pill.left() + 10.0, top),
                                     egui::vec2(12.0, 12.0),
                                 ),
-                                Icon::CircleDot,
-                                p.status_success,
+                                icon,
+                                color,
                             );
                             ui.painter().galley(
                                 pos2(pill.left() + 19.0, top - galley.size().y / 2.0),
@@ -550,14 +594,18 @@ mod tests {
         harness.get_by_label("No open issues.");
         assert!(harness.state().pulls.is_none());
         let issues = harness.state_mut().issues.as_mut().unwrap();
-        issues.rows = parse(&serde_json::json!({"items": [
-            {"number": 8, "title": "Save", "user": {"login": "ada"}},
-            {"number": 9, "title": "Open", "user": {"login": "lin"}}
-        ]}));
-        issues.search = "missing".into();
+        issues.rows = parse(
+            serde_json::json!([
+                {"number": 8, "title": "Save", "user": {"login": "ada"}},
+                {"number": 9, "title": "Open", "user": {"login": "lin"}}
+            ])
+            .as_array()
+            .unwrap(),
+        );
+        issues.search.draft = "missing".into();
         harness.run_steps(2);
         harness.get_by_label("No matching issues.");
-        harness.state_mut().issues.as_mut().unwrap().search = "LIN".into();
+        harness.state_mut().issues.as_mut().unwrap().search.draft = "LIN".into();
         harness.run_steps(2);
         assert!(harness.query_by_label("#8 Save").is_none());
         harness.get_by_label("#9 Open").click();
@@ -578,8 +626,32 @@ mod tests {
         harness.run_steps(2);
         assert_eq!(harness.state().view, View::Issues);
         assert!(harness.state().pulls.is_none());
-        assert!(harness.state().issues.as_ref().unwrap().search.is_empty());
+        assert!(
+            harness
+                .state()
+                .issues
+                .as_ref()
+                .unwrap()
+                .search
+                .draft
+                .is_empty()
+        );
         assert!(harness.query_by_label("#9 Open").is_none());
+    }
+
+    #[test]
+    fn only_closed_issues_show_their_reported_close_reason() {
+        for (reason, expected) in [
+            ("completed", "Completed"),
+            ("not_planned", "Not planned"),
+            ("duplicate", "Duplicate"),
+            ("unknown", "Closed"),
+        ] {
+            let mut row = serde_json::json!({"state":"closed","state_reason":reason});
+            assert_eq!(issue_state(&row), expected);
+            row["state"] = "open".into();
+            assert_eq!(issue_state(&row), "Open");
+        }
     }
 
     #[test]
@@ -591,7 +663,7 @@ mod tests {
             {"title": "no number"},
             {"number": 13, "title": "Empty", "body": null, "user": null, "labels": []},
         ], "nextPage": null});
-        let issues = parse(&listing);
+        let issues = parse(listing["items"].as_array().unwrap());
         assert_eq!(issues.len(), 2);
         assert_eq!(issues[0].labels, ["bug", "editor"]);
         assert_eq!(issues[0].author, "ada");
@@ -615,6 +687,7 @@ mod tests {
             body: "é".repeat(PROMPT_LIMIT),
             author: String::new(),
             labels: vec![],
+            state: "Open",
         };
         assert!(start(&long).prompt.len() <= PROMPT_LIMIT);
     }
