@@ -118,7 +118,7 @@ Command+T, **New Terminal** in the **+** menu, and blank shells from the workspa
 
 Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. With the built-in terminal, press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
 
-Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
+Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. Ruca remembers the active pane and its expanded state in each split terminal tab. After a restart, only the selected tab receives keyboard focus. **Show Beside** keeps a second tab visible without moving it to a separate group.
 
 Reopen a closed tab with Command+Shift+T on macOS or Ctrl+Shift+T elsewhere. Reopening a closed terminal starts a fresh shell. Its previous command and output stay out of the new shell. [Settings and tab workflows](orca-ui-plan.md#settings-and-tab-workflows)
 

@@ -504,7 +504,7 @@ impl Tabs {
         self.seen();
     }
 
-    fn focus_terminal(&mut self) {
+    pub(crate) fn focus_terminal(&mut self) {
         if let Some(Tab::Terminal(split)) = self.list.get_mut(self.front) {
             split.focused_mut().grab_focus();
         }

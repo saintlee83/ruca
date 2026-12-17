@@ -1406,8 +1406,16 @@ impl Desktop {
         // A pane comes back under the name it was given.
         for tab in &mut list {
             if let Tab::Terminal(split) = tab {
+                let multiple = matches!(split, split::Split::Branch { .. });
                 for terminal in split.leaves_mut() {
                     terminal.name = self.saved.pane_names.get(&terminal.id()).cloned();
+                    // Attachment requests focus by default. Only the active pane
+                    // of the front tab should request it after all groups settle.
+                    terminal.defer_focus();
+                    if multiple && let Some(&expanded) = saved.active_panes.get(&terminal.id()) {
+                        terminal.last_active = true;
+                        terminal.expanded = expanded;
+                    }
                 }
             }
         }
@@ -1433,6 +1441,7 @@ impl Desktop {
             });
             strip.settle_groups();
         }
+        strip.focus_terminal();
         self.benches.insert(workspace.to_owned(), strip);
         Ok(())
     }
@@ -1630,7 +1639,13 @@ impl Desktop {
                     saved.side = Some(saved.tabs.len());
                 }
                 saved.tabs.extend(match tab {
-                    Tab::Terminal(split) => Some(SavedTab::Terminal(split.map(&Terminal::id))),
+                    Tab::Terminal(split) => {
+                        if matches!(split, split::Split::Branch { .. }) {
+                            let active = split.focused();
+                            saved.active_panes.insert(active.id(), active.expanded);
+                        }
+                        Some(SavedTab::Terminal(split.map(&Terminal::id)))
+                    }
                     Tab::Starting(_) | Tab::NewSession => None,
                     Tab::Draft(id) => Some(SavedTab::Draft(*id)),
                     Tab::Chat => Some(SavedTab::Chat),

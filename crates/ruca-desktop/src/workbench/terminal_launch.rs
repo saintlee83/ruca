@@ -329,6 +329,133 @@ mod tests {
     }
 
     #[test]
+    fn restoring_terminal_splits_returns_input_only_to_the_remembered_pane() -> io::Result<()> {
+        use egui_kittest::Harness;
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        app.right_sidebar_open = false;
+        app.sidebar_open = false;
+        let pair = |first, second| {
+            Tab::Terminal(Split::Branch {
+                down: true,
+                first: Box::new(Split::Leaf(first)),
+                second: Box::new(Split::Leaf(second)),
+            })
+        };
+        let mut a = terminal(&app, &path)?;
+        let b = terminal(&app, &path)?;
+        let c = terminal(&app, &path)?;
+        let mut d = terminal(&app, &path)?;
+        let (left, right, next) = (a.input_id(), d.input_id(), c.input_id());
+        a.focused = true;
+        d.focused = true;
+        d.expanded = true;
+        let mut tabs = Tabs::new(vec![pair(a, b), pair(c, d)], 0);
+        tabs.move_to_group(1, true, false, false);
+        tabs.focus(0);
+        app.benches.insert(path.clone(), tabs);
+        app.save_state(&egui::Context::default());
+        drop(app);
+        let reopen = || -> io::Result<_> {
+            let app = Desktop::new(Store::new(root.path().join("state")))?;
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1640., 940.))
+                .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+            crate::configure_style(&h.ctx);
+            h.run_steps(4);
+            Ok(h)
+        };
+        let mut h = reopen()?;
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(left));
+        let other = h.state().benches[&path]
+            .terminals()
+            .nth(1)
+            .unwrap()
+            .focused();
+        assert_eq!(other.input_id(), right);
+        assert!(other.expanded);
+        h.state_mut().benches.get_mut(&path).unwrap().focus(1);
+        h.run_steps(4);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(right));
+        let ctx = h.ctx.clone();
+        h.state_mut().open_settings(&ctx, None);
+        h.run_steps(3);
+        h.state_mut().close_settings(&ctx);
+        h.run_steps(4);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(right));
+        // A sidebar or inactive window should not replace the selected pane
+        // with the first one. Check this again after collapsing the pane.
+        h.state_mut()
+            .benches
+            .get_mut(&path)
+            .unwrap()
+            .terminals_mut()
+            .nth(1)
+            .unwrap()
+            .focused_mut()
+            .expanded = false;
+        h.run_steps(3);
+        h.ctx.memory_mut(|m| m.surrender_focus(right));
+        h.run_steps(3);
+        h.state_mut().save_state(&ctx);
+        drop(h);
+        let mut h = reopen()?;
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(right));
+        let other = h.state().benches[&path]
+            .terminals()
+            .nth(1)
+            .unwrap()
+            .focused();
+        assert!(!other.expanded);
+        assert_eq!(other.input_id(), right);
+        h.ctx.memory_mut(|m| m.surrender_focus(right));
+        h.run_steps(3);
+        press(&mut h, egui::Modifiers::COMMAND, egui::Key::CloseBracket);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(next));
+        Ok(())
+    }
+
+    #[test]
+    fn old_profiles_and_missing_active_panes_fall_back_to_the_first_survivor() -> io::Result<()> {
+        use crate::state::{SavedTab, SavedTabs};
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let first = terminal(&app, &path)?.id();
+        let second = terminal(&app, &path)?.id();
+        let gone = Uuid::new_v4();
+        let mut saved = SavedTabs {
+            tabs: vec![SavedTab::Terminal(Split::Branch {
+                down: false,
+                first: Box::new(Split::Leaf(first)),
+                second: Box::new(Split::Branch {
+                    down: true,
+                    first: Box::new(Split::Leaf(gone)),
+                    second: Box::new(Split::Leaf(second)),
+                }),
+            })],
+            ..Default::default()
+        };
+        let legacy = serde_json::to_value(&saved)?;
+        assert!(legacy.get("active_panes").is_none());
+        saved = serde_json::from_value(legacy)?;
+        for missing in [false, true] {
+            if missing {
+                saved.active_panes.insert(gone, true);
+            }
+            app.saved
+                .workspaces
+                .insert(path.to_str().unwrap().into(), saved.clone());
+            app.benches.remove(&path);
+            app.restore_sessions(&path)?;
+            let split = app.benches[&path].terminals().next().unwrap();
+            assert_eq!(split.focused().id(), first);
+            assert_eq!(split.leaves().len(), 2);
+            assert!(split.leaves().iter().all(|t| !t.expanded));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn reversed_start_results_keep_request_order_and_later_selection() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut app, path) = window(root.path())?;

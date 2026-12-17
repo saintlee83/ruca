@@ -124,13 +124,14 @@ impl<T> Split<T> {
         }
     }
 
-    /// The place among the leaves of the one `focused` picks, else the first's: Orca names a
-    /// terminal tab after the pane with the keyboard, so a title given to the tab goes there too.
-    fn focused_at(&self, focused: impl Fn(&T) -> bool) -> usize {
+    /// The first pane with the highest priority, including the first by default.
+    fn focused_at<K: Ord>(&self, priority: impl Fn(&T) -> K) -> usize {
         self.leaves()
-            .iter()
-            .position(|leaf| focused(leaf))
-            .unwrap_or(0)
+            .into_iter()
+            .enumerate()
+            .rev()
+            .max_by_key(|(_, leaf)| priority(leaf))
+            .map_or(0, |(index, _)| index)
     }
 
     /// Trades the places of the leaves `a` and `b` match; nothing moves unless both are here.
@@ -251,19 +252,24 @@ impl Split<Terminal> {
         self.name().0
     }
 
-    /// The pane the keyboard is in, or the first one.
+    /// A hidden leaf cannot take input. Otherwise remember which pane owned
+    /// the keyboard even when this tab is temporarily out of focus.
+    fn active_index(&self) -> usize {
+        self.focused_at(|t| (t.expanded, t.focused, t.last_active))
+    }
+
     pub fn focused(&self) -> &Terminal {
-        self.leaves()[self.focused_at(|t| t.focused)]
+        self.leaves()[self.active_index()]
     }
 
     /// Moves the keyboard to the next or the previous pane, wrapping at the ends.
     pub fn focus_step(&mut self, forward: bool) {
+        let current = self.active_index();
         let mut panes = self.leaves_mut();
         let count = panes.len();
         if count < 2 {
             return;
         }
-        let current = panes.iter().position(|t| t.focused).unwrap_or(0);
         // A hidden pane cannot claim keyboard focus until it is drawn again.
         for pane in &mut panes {
             pane.expanded = false;
@@ -271,9 +277,8 @@ impl Split<Terminal> {
         panes[(current + if forward { 1 } else { count - 1 }) % count].grab_focus();
     }
 
-    /// The pane the keyboard is in, or the first one.
     pub fn focused_mut(&mut self) -> &mut Terminal {
-        let index = self.focused_at(|t| t.focused);
+        let index = self.active_index();
         self.leaves_mut().swap_remove(index)
     }
 
@@ -298,6 +303,16 @@ impl Split<Terminal> {
             Some(terminal) => pane(ui, terminal, commands, split, false),
             None => self.panes(ui, commands, split, split || groups),
         };
+        // Check after all panes draw. A click in the second can take the
+        // keyboard after the first already reported that it had focus.
+        if split && let Some(input) = ui.memory(|m| m.focused()) {
+            let mut panes = self.leaves_mut();
+            if panes.iter().any(|pane| pane.input_id() == input) {
+                for pane in &mut panes {
+                    pane.last_active = pane.input_id() == input;
+                }
+            }
+        }
         match action {
             Some((_, Action::Equalize)) => {
                 self.equalize(ui.ctx());
