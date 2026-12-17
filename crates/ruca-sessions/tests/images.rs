@@ -88,6 +88,89 @@ fn older_chat_schema_accepts_images_and_invalid_selections_never_create_a_turn()
     }
     chats.remove_attachment(chat, selected, false).unwrap();
 }
+#[test]
+fn queued_images_survive_migration_edits_and_failed_admission_until_removed() {
+    let root = tempdir().unwrap();
+    let profile = root.path().join("profile");
+    let store = Store::at(&profile).unwrap();
+    let original = store.chats().unwrap();
+    let id = original.create(root.path(), Provider::Claude).unwrap();
+    let old = original
+        .queue_add(id, "saved before images".into())
+        .unwrap();
+    drop(original);
+    let db_path = profile.join("sessions/chats.sqlite3");
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch("ALTER TABLE chat_prompts DROP COLUMN image_ids; PRAGMA user_version=7")
+        .unwrap();
+    drop(db);
+    let chats = store.chats().unwrap();
+    let restored = chats.queue_list(id).unwrap();
+    assert_eq!(restored[0].id, old.id);
+    assert_eq!(restored[0].prompt, old.prompt);
+    assert!(restored[0].image_attachments.is_empty());
+    assert!(
+        serde_json::to_value(&restored[0])
+            .unwrap()
+            .get("image_attachments")
+            .is_none()
+    );
+    let png = pictures().0;
+    let item = chats
+        .attachment_start(id, "test.png", png.len() as u64, None)
+        .unwrap();
+    chats.attachment_append(id, item.id, 0, &png).unwrap();
+    assert!(
+        chats
+            .queue_add_with_images(id, "incomplete".into(), &[item.id])
+            .is_err()
+    );
+    chats.attachment_commit(id, item.id).unwrap();
+    let other = chats.create(root.path(), Provider::Claude).unwrap();
+    assert!(
+        chats
+            .queue_add_with_images(other, "foreign".into(), &[item.id])
+            .is_err()
+    );
+    assert!(
+        chats
+            .queue_add_with_images(id, "duplicate".into(), &[item.id, item.id])
+            .is_err()
+    );
+    let row = chats
+        .queue_add_with_images(id, "first".into(), &[item.id])
+        .unwrap();
+    chats
+        .queue_edit(id, row.id, 1, Some("revision two".into()))
+        .unwrap();
+    assert!(chats.queue_edit(id, row.id, 1, None).is_err());
+    assert!(chats.remove_attachment(id, item.id, false).is_err());
+    drop(chats);
+
+    // Damage a temporary fixture's image to exercise a send refusal before any provider is started.
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute(
+        "UPDATE chat_attachment_chunks SET data=zeroblob(length(data)) WHERE id=?",
+        [item.id.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let chats = store.chats().unwrap();
+    let err = chats
+        .queue_send(id, row.id, 2, Path::new("no-worker"))
+        .unwrap_err();
+    assert!(err.to_string().contains("integrity"), "{err}");
+    let rows = chats.queue_list(id).unwrap();
+    assert_eq!(rows.len(), 2);
+    let retained = rows.iter().find(|r| r.id == row.id).unwrap();
+    assert_eq!(retained.prompt, "revision two");
+    assert_eq!(retained.image_attachments, [item.id]);
+    assert!(chats.history(id, None, 1).unwrap().is_empty());
+    chats.queue_edit(id, row.id, 2, None).unwrap();
+    chats.remove_attachment(id, item.id, false).unwrap();
+    assert!(chats.attachments(id).unwrap().is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
@@ -216,6 +299,72 @@ fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
         assert_eq!(record["resumed"], true);
         assert_eq!(turn["answer"], "fixture reply");
         assert_eq!(record["sha"], json!([digest(&jpeg)]));
+        // A queue entry keeps its selected order across an edit and
+        // a process restart. Only the current revision may be admitted.
+        let queued: Value = serde_json::from_str(&call(
+            &[
+                "queue",
+                "add",
+                &chat,
+                "--prompt",
+                "queued",
+                "--attach-image",
+                &second,
+                "--attach-image",
+                &first,
+            ],
+            true,
+        ))
+        .unwrap();
+        assert_eq!(queued["image_attachments"], json!([second, first]));
+        let item = queued["id"].as_str().unwrap();
+        call(
+            &[
+                "queue",
+                "edit",
+                &chat,
+                item,
+                "--revision",
+                "1",
+                "--prompt",
+                "after edit",
+            ],
+            true,
+        );
+        call(&["queue", "send", &chat, item, "--revision", "1"], false);
+        assert!(call(&["attachment", "remove", &chat, &first], false).contains("queued prompt"));
+        let args = ["queue", "send", &chat, item, "--revision", "2"];
+        let receipt = call(&args, true);
+        assert_eq!(call(&args, true), receipt);
+        let chats = Store::at(&home).unwrap().chats().unwrap();
+        let id = Uuid::parse_str(&chat).unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            let turns = chats.history(id, None, 10).unwrap();
+            assert_eq!(turns.len(), 3);
+            if turns[2].state == "completed" {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "queued image turn failed: {:?}",
+                turns[2]
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(chats.queue_list(id).unwrap().is_empty());
+        let record: Value = serde_json::from_str(
+            fs::read_to_string(&records)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["prompt"], "after edit");
+        assert_eq!(record["sha"], json!([digest(&jpeg), digest(&png)]));
+        assert_eq!(record["mime"], json!(["image/jpeg", "image/png"]));
+        drop(chats);
         if provider == "gemini" {
             for (marker, expected) in [
                 ("gemini-no-images", "does not support ACP image input"),

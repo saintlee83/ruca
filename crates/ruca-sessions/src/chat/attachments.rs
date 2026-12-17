@@ -261,14 +261,16 @@ impl Chats {
         let in_use: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM turns t,json_each(t.image_ids) i
-                WHERE t.chat=?1 AND t.state IN ('queued','running') AND i.value=?2)",
+                WHERE t.chat=?1 AND t.state IN ('queued','running') AND i.value=?2
+                UNION ALL SELECT 1 FROM chat_prompts q,json_each(q.image_ids) i
+                WHERE q.chat=?1 AND i.value=?2)",
                 params![chat.to_string(), id.to_string()],
                 |row| row.get(0),
             )
             .map_err(db_err)?;
         if in_use {
             return Err(invalid(
-                "Wait for the active image turn before removing its attachment",
+                "Remove the queued prompt or wait for the active image turn before removing its attachment",
             ));
         }
         tx.execute(

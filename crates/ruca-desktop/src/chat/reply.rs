@@ -605,6 +605,7 @@ mod tests {
     fn editing_a_saved_reply_keeps_the_original_author_and_the_users_spacing() {
         let mut edit = Edit::new(&Queued {
             id: Uuid::new_v4(),
+            image_attachments: vec![],
             revision: 3,
             prompt: "> Replying to the earlier message from Claude:\n> previous\n\n  body\r\n"
                 .into(),
