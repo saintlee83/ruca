@@ -150,6 +150,44 @@ impl<T> Split<T> {
         std::mem::swap(&mut *left[low], &mut *right[0]);
     }
 
+    /// Orca moves focus to the leaf touching the space a closed pane frees.
+    /// If several leaves touch that edge, take the first in reading order.
+    pub fn close_successor(&mut self, at: &impl Fn(&T) -> bool) -> Option<&mut T> {
+        let Self::Branch {
+            down,
+            first,
+            second,
+        } = self
+        else {
+            return None;
+        };
+        let (mut neighbor, from_end) = match (&**first, &**second) {
+            (Self::Leaf(t), _) if at(t) => (second.as_mut(), false),
+            (_, Self::Leaf(t)) if at(t) => (first.as_mut(), true),
+            _ => {
+                return first
+                    .close_successor(at)
+                    .or_else(|| second.close_successor(at));
+            }
+        };
+        loop {
+            match neighbor {
+                Self::Leaf(t) => return Some(t),
+                Self::Branch {
+                    down: axis,
+                    first,
+                    second,
+                } => {
+                    neighbor = if from_end && axis == down {
+                        second
+                    } else {
+                        first
+                    };
+                }
+            }
+        }
+    }
+
     /// Takes out the leaf `at` matches; its sibling takes over the space. `None` when nothing is left.
     pub fn remove(self, at: &impl Fn(&T) -> bool) -> (Option<Self>, Option<T>) {
         match self {
@@ -222,7 +260,14 @@ impl Split<Terminal> {
     pub fn focus_step(&mut self, forward: bool) {
         let mut panes = self.leaves_mut();
         let count = panes.len();
+        if count < 2 {
+            return;
+        }
         let current = panes.iter().position(|t| t.focused).unwrap_or(0);
+        // A hidden pane cannot claim keyboard focus until it is drawn again.
+        for pane in &mut panes {
+            pane.expanded = false;
+        }
         panes[(current + if forward { 1 } else { count - 1 }) % count].grab_focus();
     }
 

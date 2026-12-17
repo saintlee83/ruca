@@ -1064,7 +1064,8 @@ impl Terminal {
             }
             None => exit.to_owned(),
         };
-        let width = (pane.width() - 32.0).min(448.0);
+        // Nested splits can leave less room than the card's outer and inner margins.
+        let width = (pane.width() - 32.0).clamp(24.0, 448.0);
         let card = egui::Rect::from_min_size(
             egui::pos2(pane.center().x - width / 2.0, pane.bottom() - 104.0),
             egui::vec2(width, 88.0),

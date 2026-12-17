@@ -892,9 +892,15 @@ impl Tabs {
             return Some(terminal);
         }
         let old = tab.key();
-        let Tab::Terminal(split) = std::mem::replace(&mut self.list[index], Tab::NewSession) else {
+        let Tab::Terminal(mut split) = std::mem::replace(&mut self.list[index], Tab::NewSession)
+        else {
             unreachable!()
         };
+        if index == self.front
+            && let Some(next) = split.close_successor(&|t| t.id() == pane && t.focused)
+        {
+            next.grab_focus();
+        }
         let (rest, removed) = split.remove(&|t: &Terminal| t.id() == pane);
         self.list[index] = Tab::Terminal(rest.expect("a split has another pane"));
         self.remap_key(&old, &self.list[index].key());

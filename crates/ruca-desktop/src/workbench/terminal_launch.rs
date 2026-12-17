@@ -459,6 +459,139 @@ mod tests {
     }
 
     #[test]
+    fn an_exited_terminal_survives_a_pane_narrower_than_the_card_margins() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (app, path) = window(root.path())?;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(52., 340.))
+            .build_ui_state(
+                |ui, pane: &mut Terminal| {
+                    let _ = pane.show(ui);
+                },
+                terminal(&app, &path)?,
+            );
+        h.run_steps(3);
+        assert!(h.state().ended);
+        Ok(())
+    }
+
+    type SplitWindow = egui_kittest::Harness<'static, Desktop>;
+
+    // The right pane starts with the keyboard. Split the left half again so
+    // moving forward and backward, and choosing a close successor, differ.
+    fn split_window(root: &Path, down: bool) -> io::Result<(SplitWindow, [egui::Id; 3])> {
+        let (mut app, path) = window(root)?;
+        let mut a = terminal(&app, &path)?;
+        let mut b = terminal(&app, &path)?;
+        let c = terminal(&app, &path)?;
+        a.defer_focus();
+        b.defer_focus();
+        let ids = [a.input_id(), b.input_id(), c.input_id()];
+        let split = Split::Branch {
+            down: false,
+            first: Box::new(Split::Branch {
+                down,
+                first: Box::new(Split::Leaf(a)),
+                second: Box::new(Split::Leaf(b)),
+            }),
+            second: Box::new(Split::Leaf(c)),
+        };
+        app.benches
+            .insert(path, Tabs::new(vec![Tab::Terminal(split)], 0));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440., 900.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(4);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(ids[2]));
+        Ok((h, ids))
+    }
+
+    fn press(h: &mut SplitWindow, modifiers: egui::Modifiers, key: egui::Key) {
+        h.key_press_modifiers(modifiers, key);
+        h.run_steps(4);
+    }
+
+    #[test]
+    fn split_keys_leave_expansion_before_focusing_the_next_or_previous_pane() -> io::Result<()> {
+        use egui::{Key, Modifiers};
+        let root = tempfile::tempdir()?;
+        let (mut h, [a, b, c]) = split_window(root.path(), true)?;
+        for (key, target) in [(Key::CloseBracket, a), (Key::OpenBracket, c)] {
+            press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter);
+            assert!(h.ctx.read_response(b).is_none());
+            press(&mut h, Modifiers::COMMAND, key);
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(target));
+            assert!(
+                [a, b, c]
+                    .iter()
+                    .all(|id| h.ctx.read_response(*id).is_some())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn split_keys_close_into_the_sibling_at_the_freed_edge() -> io::Result<()> {
+        for down in [false, true] {
+            let root = tempfile::tempdir()?;
+            let (mut h, [a, b, c]) = split_window(root.path(), down)?;
+            // A vertical stack touches the freed edge in both rows. Use the top one.
+            let (next, last) = if down { (a, b) } else { (b, a) };
+            press(&mut h, egui::Modifiers::COMMAND, egui::Key::W);
+            assert!(h.ctx.read_response(c).is_none());
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(next));
+            press(&mut h, egui::Modifiers::COMMAND, egui::Key::W);
+            assert!(h.ctx.read_response(next).is_none());
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(last));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn split_keys_still_target_the_focused_pane_after_a_neighbor_is_closed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut h, [a, b, c]) = split_window(root.path(), true)?;
+        let path = h.state().workspace.clone().unwrap();
+        let Some(Tab::Terminal(split)) = h.state().front_tab() else {
+            panic!("expected a split");
+        };
+        let other = split.leaves()[0].id();
+        h.state_mut().close_pane(&path, other);
+        h.run_steps(3);
+        assert!(h.ctx.read_response(a).is_none());
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(c));
+        press(&mut h, egui::Modifiers::COMMAND, egui::Key::CloseBracket);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(b));
+        Ok(())
+    }
+
+    #[test]
+    fn split_keys_leave_terminal_find_in_control_until_escape() -> io::Result<()> {
+        use egui::{Key, Modifiers};
+        let root = tempfile::tempdir()?;
+        let (mut h, ids) = split_window(root.path(), false)?;
+        press(&mut h, Modifiers::COMMAND, Key::F);
+        let field = h.ctx.memory(|m| m.focused()).unwrap();
+        assert!(!ids.contains(&field));
+        for key in [Key::CloseBracket, Key::OpenBracket] {
+            press(&mut h, Modifiers::COMMAND, key);
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+        }
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("needle".into()));
+        h.run_steps(3);
+        let Some(Tab::Terminal(split)) = h.state().front_tab() else {
+            panic!("expected the split to remain open");
+        };
+        assert_eq!(split.leaves()[2].find.as_deref(), Some("needle"));
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(ids[2]));
+        Ok(())
+    }
+
+    #[test]
     fn show_beside_keeps_keyboard_input_after_clicking_the_secondary_terminal() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut app, path) = window(root.path())?;
