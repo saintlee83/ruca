@@ -5075,6 +5075,7 @@ dependencies = [
 name = "ruca-desktop"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "base64 0.22.1",
  "cap-fs-ext",
  "cap-std",

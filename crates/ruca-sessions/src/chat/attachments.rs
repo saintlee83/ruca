@@ -255,19 +255,32 @@ impl Chats {
             return self.abort_attachment(chat, id);
         }
         self.reconcile(chat)?;
+        self.delete_attachment(chat, id, false)
+    }
+
+    /// Roll back only a fresh upload that no turn or queue entry references.
+    /// A worker can fail after a saved turn has already claimed the image.
+    pub fn discard_unused_attachment(&self, chat: Uuid, id: Uuid) -> io::Result<()> {
+        self.delete_attachment(chat, id, true)
+    }
+
+    fn delete_attachment(&self, chat: Uuid, id: Uuid, keep_history: bool) -> io::Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
         get(&tx, chat, id)?;
         let in_use: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM turns t,json_each(t.image_ids) i
-                WHERE t.chat=?1 AND t.state IN ('queued','running') AND i.value=?2
+                WHERE t.chat=?1 AND (?3 OR t.state IN ('queued','running')) AND i.value=?2
                 UNION ALL SELECT 1 FROM chat_prompts q,json_each(q.image_ids) i
                 WHERE q.chat=?1 AND i.value=?2)",
-                params![chat.to_string(), id.to_string()],
+                params![chat.to_string(), id.to_string(), keep_history],
                 |row| row.get(0),
             )
             .map_err(db_err)?;
+        if in_use && keep_history {
+            return Ok(());
+        }
         if in_use {
             return Err(invalid(
                 "Remove the queued prompt or wait for the active image turn before removing its attachment",

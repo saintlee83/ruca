@@ -1,0 +1,344 @@
+//! Decode a bounded snapshot once per pick. The image sent is the same
+//! snapshot the user reviewed, even if the file at that path is replaced.
+
+use super::mark::Note;
+use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use ruca_sessions::{
+    Uuid,
+    chat::{Chats, attachments::WRITE_CHUNK},
+};
+use std::{
+    fs,
+    io::{self, Cursor, Read},
+    path::Path,
+    sync::Arc,
+};
+
+pub(super) const BYTES: u64 = 8 * 1024 * 1024;
+const EDGE: u32 = 2000;
+const MARKED_BYTES: usize = 5 * 1024 * 1024 / 4 * 3;
+
+#[derive(Clone)]
+pub(in crate::chat) struct File {
+    pub name: String,
+    pub bytes: Arc<[u8]>,
+    /// Highest existing number baked into this copy's source message.
+    pub existing: usize,
+}
+
+fn name(input: &str, extension: &str) -> String {
+    let base = Path::new(input)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let (base, _) = super::super::hidden::strip(base, None, None);
+    let mut base: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || c == '/' || c == '\\' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    while base.len() + extension.len() > 255 {
+        base.pop();
+    }
+    let base = base.trim();
+    format!(
+        "{}{extension}",
+        if base.is_empty() { "image" } else { base }
+    )
+}
+
+fn marked_name(filename: &str) -> String {
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if let Some((base, suffix)) = stem.rsplit_once("-notes") {
+        let previous = if suffix.is_empty() {
+            Some(1)
+        } else {
+            suffix.strip_prefix('-').and_then(|s| s.parse::<u32>().ok())
+        };
+        if let Some(n) = previous.and_then(|n| n.checked_add(1)) {
+            return name(&format!("{base}.png"), &format!("-notes-{n}.png"));
+        }
+    }
+    name(filename, "-notes.png")
+}
+
+/// A marked copy already carries its numbers. Ignore ordinary numbered
+/// lists in the message and never let an arbitrary pasted number overflow.
+pub(super) fn last_note(prompt: &str) -> usize {
+    let mut n = 0;
+    let mut inside = false;
+    for line in prompt.lines() {
+        if inside
+            && let Some((index, _)) = line.split_once(". ")
+            && let Ok(index) = index.parse::<u16>()
+        {
+            n = n.max(usize::from(index));
+        } else {
+            inside = line.starts_with("Notes on ")
+                && line.ends_with(" (numbered marks in the attached image):");
+        }
+    }
+    n
+}
+
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Choose a regular image file."));
+    }
+    let mut data = Vec::new();
+    file.take(BYTES + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > BYTES {
+        return Err(io::Error::other("This image exceeds 8 MiB."));
+    }
+    Ok(data)
+}
+
+fn decode(data: &[u8]) -> io::Result<DynamicImage> {
+    let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
+    let (w, h) = decoder.dimensions();
+    if w == 0
+        || h == 0
+        || u64::from(w) * u64::from(h) > 16 * 1024 * 1024
+        || decoder.total_bytes() > 64 * 1024 * 1024
+    {
+        return Err(io::Error::other(
+            "Image dimensions exceed the preview limit.",
+        ));
+    }
+    let orientation = decoder.orientation().ok();
+    let mut image = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    Ok(image)
+}
+
+#[cfg(target_os = "macos")]
+fn heic(data: &[u8]) -> io::Result<Vec<u8>> {
+    // Hand the system codec a private copy. It never writes to the source.
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("selected.heic");
+    let output = dir.path().join("converted.jpg");
+    fs::write(&source, data)?;
+    let result = std::process::Command::new("/usr/bin/sips")
+        .args([
+            "--setProperty",
+            "format",
+            "jpeg",
+            "--resampleHeightWidthMax",
+            "2000",
+        ])
+        .arg(&source)
+        .arg("--out")
+        .arg(&output)
+        .output()?;
+    if !result.status.success() {
+        return Err(io::Error::other("macOS could not convert this HEIC image."));
+    }
+    read(&output)
+}
+
+fn fit(image: DynamicImage, edge: u32) -> DynamicImage {
+    if image.width().max(image.height()) > edge {
+        image.thumbnail(edge, edge)
+    } else {
+        image
+    }
+}
+
+fn texture(ctx: &Context, image: DynamicImage) -> TextureHandle {
+    let pixels = image.into_rgba8();
+    let size = [pixels.width() as usize, pixels.height() as usize];
+    ctx.load_texture(
+        "chat image",
+        ColorImage::from_rgba_unmultiplied(size, &pixels),
+        TextureOptions::LINEAR,
+    )
+}
+
+impl File {
+    pub fn pick(path: &Path) -> io::Result<Self> {
+        let original = path.file_name().unwrap_or_default().to_string_lossy();
+        let bytes = read(path)?;
+        let (name, bytes) = match image::guess_format(&bytes) {
+            Ok(ImageFormat::Png) => (name(&original, ".png"), bytes),
+            Ok(ImageFormat::Jpeg) => (name(&original, ".jpg"), bytes),
+            Ok(ImageFormat::Tiff) => {
+                let image = fit(decode(&bytes)?, EDGE);
+                let mut out = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+                    .encode_image(&image.to_rgb8())
+                    .map_err(io::Error::other)?;
+                (name(&original, ".jpg"), out)
+            }
+            #[cfg(target_os = "macos")]
+            _ if path.extension().is_some_and(|s| {
+                s.eq_ignore_ascii_case("heic") || s.eq_ignore_ascii_case("heif")
+            }) && bytes.get(4..8) == Some(b"ftyp") =>
+            {
+                (name(&original, ".jpg"), heic(&bytes)?)
+            }
+            _ => return Err(io::Error::other("Unsupported or invalid image.")),
+        };
+        if bytes.len() as u64 > BYTES {
+            return Err(io::Error::other("Converted image exceeds 8 MiB."));
+        }
+        Ok(Self {
+            name,
+            existing: 0,
+            bytes: bytes.into(),
+        })
+    }
+
+    pub fn preview(&self, ctx: &Context) -> io::Result<([u32; 2], TextureHandle)> {
+        let image = decode(&self.bytes)?;
+        Ok((
+            [image.width(), image.height()],
+            texture(ctx, fit(image, 160)),
+        ))
+    }
+
+    pub fn full(&self, ctx: &Context) -> io::Result<TextureHandle> {
+        Ok(texture(ctx, fit(decode(&self.bytes)?, EDGE)))
+    }
+
+    fn marked(&self, notes: &[Note], after: usize) -> io::Result<Self> {
+        if notes.is_empty() {
+            return Ok(self.clone());
+        }
+        let original = fit(decode(&self.bytes)?, EDGE);
+        let mut edge = original.width().max(original.height());
+        for _ in 0..=4 {
+            let mut pixels = if edge == original.width().max(original.height()) {
+                original.to_rgba8()
+            } else {
+                original.thumbnail(edge, edge).into_rgba8()
+            };
+            for (n, note) in notes.iter().enumerate() {
+                note.mark.draw(&mut pixels, after + n + 1);
+            }
+            let mut out = Cursor::new(Vec::new());
+            pixels
+                .write_to(&mut out, ImageFormat::Png)
+                .map_err(io::Error::other)?;
+            if out.get_ref().len() <= MARKED_BYTES {
+                return Ok(Self {
+                    name: marked_name(&self.name),
+                    existing: after + notes.len(),
+                    bytes: out.into_inner().into(),
+                });
+            }
+            edge = (edge * 3 / 4).max(1);
+        }
+        Err(io::Error::other(
+            "Could not fit the marked copy within the image size limit.",
+        ))
+    }
+
+    pub fn upload(&self, chats: &Chats, chat: Uuid) -> io::Result<Uuid> {
+        let item = chats.attachment_start(chat, &self.name, self.bytes.len() as u64, None)?;
+        let save = || -> io::Result<()> {
+            for (index, chunk) in self.bytes.chunks(WRITE_CHUNK).enumerate() {
+                chats.attachment_append(chat, item.id, (index * WRITE_CHUNK) as u64, chunk)?;
+            }
+            chats.attachment_commit(chat, item.id)?;
+            Ok(())
+        };
+        if let Err(e) = save() {
+            let _ = chats.abort_attachment(chat, item.id);
+            return Err(e);
+        }
+        Ok(item.id)
+    }
+}
+
+/// Produce every copy before starting any upload. Keep the user's prompt
+/// intact and use the same numbering in the preview, image and note text.
+pub(super) fn prepare(
+    mut prompt: String,
+    picks: Vec<(File, Vec<Note>)>,
+) -> io::Result<(String, Vec<File>)> {
+    let mut files = Vec::new();
+    let mut after = picks
+        .iter()
+        .map(|(file, _)| file.existing)
+        .max()
+        .unwrap_or(0);
+    let mut remaining = BYTES;
+    for (file, notes) in picks {
+        let marked = file.marked(&notes, after)?;
+        remaining = remaining
+            .checked_sub(marked.bytes.len() as u64)
+            .ok_or_else(|| io::Error::other("Choose images totaling at most 8 MiB."))?;
+        if !notes.is_empty() {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str(&format!(
+                "Notes on {} (numbered marks in the attached image):",
+                super::super::hidden::strip(&file.name, None, None)
+                    .0
+                    .replace('\n', " ")
+            ));
+            for note in &notes {
+                after += 1;
+                let words = note.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                prompt.push_str(&format!("\n{after}. {words}"));
+            }
+        }
+        files.push(marked);
+    }
+    if prompt.len() > 128 * 1024 {
+        return Err(io::Error::other(
+            "The message and image notes exceed 128 KiB.",
+        ));
+    }
+    Ok((prompt, files))
+}
+
+pub(in crate::chat) fn deliver(
+    chats: &Chats,
+    chat: Uuid,
+    prompt: String,
+    picks: Vec<(File, Vec<Note>)>,
+    queue: bool,
+    worker: &Path,
+) -> io::Result<()> {
+    let (text, files) = prepare(prompt, picks)?;
+    let mut ids = Vec::new();
+    let result = (|| {
+        for file in files {
+            ids.push(file.upload(chats, chat)?);
+        }
+        if queue {
+            chats.queue_add_with_images(chat, text, &ids)?;
+        } else {
+            chats.send_with_images(chat, &text, worker, &ids)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        // An adapter can fail after a turn has already taken custody. Never
+        // delete an upload in use by the queue or any saved turn.
+        for id in ids {
+            let _ = chats.discard_unused_attachment(chat, id);
+        }
+    }
+    result
+}

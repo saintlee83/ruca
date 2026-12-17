@@ -262,6 +262,18 @@ fn explicit_initial_and_resumed_image_turns_reach_four_offline_cli_adapters() {
         assert_eq!(turn["state"], "completed");
         assert_eq!(turn["image_attachments"], json!([first, second]));
         assert_eq!(turn["answer"], "fixture reply");
+        // Automatic rollback after a late adapter failure must not affect
+        // a committed turn. Explicit user removal is exercised below.
+        {
+            let chats = Store::at(&home).unwrap().chats().unwrap();
+            let chat = Uuid::parse_str(&chat).unwrap();
+            let image = Uuid::parse_str(&first).unwrap();
+            chats.discard_unused_attachment(chat, image).unwrap();
+            assert_eq!(
+                chats.attachment_preview(chat, image, u64::MAX).unwrap().2,
+                png
+            );
+        }
         let record: Value = serde_json::from_str(
             fs::read_to_string(&records)
                 .unwrap()

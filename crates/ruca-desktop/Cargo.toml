@@ -10,6 +10,7 @@ name = "ruca-desktop"
 path = "src/main.rs"
 
 [dependencies]
+ab_glyph = "0.2"
 ruca-update = { path = "../ruca-update" }
 tao = "0.37"
 wry = { version = "0.57", features = ["devtools"] }
@@ -47,6 +48,7 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Already built for wry; named for the one switch WebKit keeps out of its public settings.
 objc2 = "0.6"
+tempfile.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 xattr = "1"
