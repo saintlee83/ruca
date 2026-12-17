@@ -16,39 +16,62 @@ use std::{
 
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
-/// Count the text runs drawn by CommonMark, excluding link destinations,
-/// image metadata and formatting delimiters. The prompt itself is plain text.
-fn reply_count(body: &str, pattern: &Regex) -> usize {
-    // Most replies need no parse. Escapes, entities and inline code can
-    // produce visible text that is not present verbatim in the source.
-    if !body.contains(['\\', '&', '`']) && !pattern.is_match(body) {
-        return 0;
-    }
+/// Text shown by CommonMark. Emphasis, links and inline code can split one
+/// phrase across widgets. Soft breaks draw a space. Block boundaries and
+/// images break continuity without contributing markup or metadata.
+fn reply_text(body: &str) -> String {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_DEFINITION_LIST;
+    let inline = |tag| {
+        matches!(
+            tag,
+            TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link
+        )
+    };
     let mut images = 0usize;
-    let mut count = 0;
+    let mut text = String::with_capacity(body.len());
     for event in Parser::new_ext(body, options) {
         match event {
             Event::Start(Tag::Image { .. }) => images += 1,
-            Event::End(TagEnd::Image) => images = images.saturating_sub(1),
-            Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text)
-                if images == 0 =>
-            {
-                count += pattern.find_iter(&text).count()
+            Event::End(TagEnd::Image) => {
+                images = images.saturating_sub(1);
+                text.push('\n');
             }
+            _ if images > 0 => {}
+            Event::Text(run) | Event::Code(run) | Event::Html(run) | Event::InlineHtml(run) => {
+                text.push_str(&run)
+            }
+            Event::SoftBreak => text.push(' '),
+            Event::Start(tag) if inline(tag.to_end()) => {}
+            Event::End(tag) if inline(tag) => {}
+            _ if !text.is_empty() && !text.ends_with('\n') => text.push('\n'),
             _ => {}
         }
     }
-    count
+    text
 }
 
-pub(super) enum Body {
-    Prompt,
-    Reply,
+fn reply_count(body: &str, pattern: &Regex) -> usize {
+    pattern.find_iter(&reply_text(body)).count()
+}
+
+// Only keep the searchable text of replies currently being painted. The
+// background scan retains just the counts for the rest of the transcript.
+#[derive(Default)]
+struct Reply;
+impl egui::cache::ComputerMut<&str, Arc<str>> for Reply {
+    fn compute(&mut self, body: &str) -> Arc<str> {
+        reply_text(body).into()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Body<'a> {
+    Prompt(&'a str),
+    Reply(&'a str),
 }
 
 // The last answer may be streaming, including same-length OpenCode edits.
@@ -384,15 +407,15 @@ impl Find {
         &mut self,
         ui: &mut Ui,
         turn: u64,
-        body: Body,
+        body: Body<'_>,
         mut draw: impl FnMut(&mut Ui) -> egui::Response,
     ) -> egui::Response {
         let Some(row) = self.row(turn) else {
             return draw(ui);
         };
         let (first, count) = match body {
-            Body::Reply => (row.first + row.prompt, row.reply),
-            Body::Prompt => (row.first, row.prompt),
+            Body::Reply(_) => (row.first + row.prompt, row.reply),
+            Body::Prompt(_) => (row.first, row.prompt),
         };
         if count == 0 {
             return draw(ui);
@@ -404,6 +427,21 @@ impl Find {
         let response = draw(ui);
         let clip = ui.clip_rect();
         let visible = response.rect.intersects(clip);
+        if !(visible || active.is_some() && self.reveal) {
+            return response;
+        }
+        let reply;
+        let source = match body {
+            Body::Prompt(prompt) => prompt,
+            Body::Reply(raw) => {
+                reply = ui.memory_mut(|m| {
+                    m.caches
+                        .cache::<egui::cache::FrameCache<Arc<str>, Reply>>()
+                        .get(raw)
+                });
+                &reply
+            }
+        };
         if let Some(which) = active
             && (self.reveal || (visible && self.width != bounds.width()))
         {
@@ -425,7 +463,7 @@ impl Find {
             let origin = draw(&mut measure).rect.min;
             let list = ui.ctx().graphics_mut(|g| std::mem::take(g.entry(layer)));
             self.marker.clear();
-            marks(&list, 0, pattern, |n, rect| {
+            marks(&list, 0, source, pattern, |n, rect| {
                 if n == which {
                     self.marker.push(rect.translate(-origin.to_vec2()));
                 }
@@ -446,7 +484,7 @@ impl Find {
             let gold = egui::Color32::from_rgb(0xfa, 0xcc, 0x15);
             ui.ctx().graphics(|g| {
                 if let Some(list) = g.get(layer) {
-                    marks(list, start, pattern, |_, rect| {
+                    marks(list, start, source, pattern, |_, rect| {
                         if clip.intersects(rect) {
                             shapes.push(egui::Shape::rect_filled(
                                 rect,
@@ -479,37 +517,55 @@ impl Find {
 fn marks(
     list: &egui::layers::PaintList,
     start: usize,
+    source: &str,
     pattern: &Regex,
     mut emit: impl FnMut(usize, egui::Rect),
 ) {
-    let mut index = 0;
+    let mut found = pattern.find_iter(source).enumerate().peekable();
+    let mut cursor = 0;
     for shape in list.all_entries().skip(start) {
         let egui::Shape::Text(text) = &shape.shape else {
             continue;
         };
-        let mut found = pattern.find_iter(text.galley.text()).peekable();
-        let mut byte = 0;
+        let run = text.galley.text();
+        // Match the renderer's labels to the same projected text the worker
+        // scanned. A visible slice may start after culled labels and the
+        // renderer can insert its own bullets, newlines and code controls.
+        if run.is_empty() || run == "\n" || text.galley.job.halign == egui::Align::RIGHT {
+            continue;
+        }
+        let Some(skip) = source[cursor..].find(run) else {
+            continue;
+        };
+        let mut byte = cursor + skip;
+        cursor = byte + run.len();
+        while found.peek().is_some_and(|(_, hit)| hit.end() <= byte) {
+            found.next();
+        }
         for row in &text.galley.rows {
-            if found.peek().is_none() {
+            if found.peek().is_none_or(|(_, hit)| hit.start() >= cursor) {
                 break;
             }
             let mut mark = egui::Rect::NOTHING;
             let origin = text.pos.to_vec2() + row.pos.to_vec2();
             for glyph in &row.glyphs {
-                let Some(hit) = found.peek() else { break };
+                let Some(&(n, hit)) = found.peek() else { break };
                 if byte >= hit.start() {
                     mark = mark.union(glyph.logical_rect());
                 }
                 byte += glyph.chr.len_utf8();
                 if byte >= hit.end() {
-                    emit(index, mark.translate(origin));
+                    emit(n, mark.translate(origin));
                     mark = egui::Rect::NOTHING;
                     found.next();
-                    index += 1;
                 }
             }
-            if mark.is_positive() {
-                emit(index, mark.translate(origin));
+            // A single hit can continue on the next line or in the next
+            // styled label. Advance its index only at its final glyph.
+            if mark.is_positive()
+                && let Some(&(n, _)) = found.peek()
+            {
+                emit(n, mark.translate(origin));
             }
             byte += usize::from(row.ends_with_newline);
         }
@@ -540,6 +596,7 @@ mod tests {
                     "**needle**\n\n{}\n\n`Needle`",
                     "markdown body\n\n".repeat(64)
                 ),
+                55 => "**hello** world. [hello](https://hidden.example) *world*".into(),
                 56 => "[nEEdle](https://example.com/needle)".into(),
                 57 => "another needle".into(),
                 _ => format!("reply {i}"),
@@ -597,6 +654,31 @@ mod tests {
         assert_eq!(count("한글"), 1);
     }
 
+    #[test]
+    fn inline_styles_join_but_distinct_blocks_do_not() {
+        let phrase = Regex::new("hello world").unwrap();
+        for body in [
+            "**hello** world",
+            "hel*lo* wor~~ld~~",
+            "[hello](https://example.com) `world`",
+            "hello\n**world**",
+            "hello&#32;world",
+        ] {
+            assert_eq!(reply_count(body, &phrase), 1, "{body:?}");
+        }
+        for body in [
+            "hello\n\nworld",
+            "hello  \nworld",
+            "hello ![hidden](image)world",
+            "- hello\n- world",
+            "|hello|world|\n|---|---|",
+        ] {
+            assert_eq!(reply_count(body, &phrase), 0, "{body:?}");
+        }
+        assert_eq!(reply_count("**한**글", &Regex::new("한글").unwrap()), 1);
+        assert_eq!(reply_count("**a**aa", &Regex::new("aa").unwrap()), 1);
+    }
+
     fn wait(h: &mut Harness<'_, Chat>, status: &str) {
         for _ in 0..150 {
             h.run_steps(2);
@@ -620,18 +702,26 @@ mod tests {
         let warning = theme::palette(&h.ctx).status_warning;
         let shapes = &h.output().shapes;
         let gold = egui::Color32::from_rgb(0xfa, 0xcc, 0x15).gamma_multiply(0.28);
-        let active = shapes.iter().any(|shape| {
-            matches!(&shape.shape, egui::Shape::Rect(rect)
-                if rect.stroke.color == warning && rect.stroke.width == 1.5
+        let mut painted = 0;
+        for shape in shapes {
+            if let egui::Shape::Rect(rect) = &shape.shape
+                && rect.stroke.color == warning
+                && rect.stroke.width == 1.5
                 && shape.clip_rect.intersects(rect.rect)
-                && shapes.iter().any(|other| matches!(&other.shape, egui::Shape::Rect(found)
-                    if found.fill == gold && found.rect.contains(rect.rect.center()))))
-        });
-        assert!(
-            active,
-            "match {status} was not brought into view: {:?}",
-            h.state().find.marker
-        );
+            {
+                assert!(
+                    shapes
+                        .iter()
+                        .any(|other| matches!(&other.shape, egui::Shape::Rect(found)
+                    if found.fill == gold && found.rect.contains(rect.rect.center()))),
+                    "missing highlight under match {status} at {:?}",
+                    rect.rect
+                );
+                painted += 1;
+            }
+        }
+        assert!(painted > 0, "match {status} was not brought into view");
+        assert_eq!(painted, h.state().find.marker.len());
     }
 
     #[test]
@@ -730,6 +820,17 @@ mod tests {
         h.run_steps(2);
         assert!(h.state().find.query.is_empty());
         assert!(h.query_by_label("No results").is_none());
+        // Both parts of each phrase must be marked in the actual rich reply.
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("hello world".into()));
+        selected(&mut h, "1/2");
+        let first = h.state().find.marker.clone();
+        assert_eq!(first.len(), 2);
+        h.key_press(Key::Enter);
+        selected(&mut h, "2/2");
+        assert!(h.state().find.marker.len() >= 2);
+        assert_ne!(first, h.state().find.marker);
         h.state_mut().open(other);
         h.run_steps(3);
         assert!(h.state().find.results.is_none());

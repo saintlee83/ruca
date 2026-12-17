@@ -1394,7 +1394,7 @@ impl Chat {
                                                 self.find.message(
                                                     ui,
                                                     t.number,
-                                                    find::Body::Prompt,
+                                                    find::Body::Prompt(&shown_prompt),
                                                     |ui| ui.label(&shown_prompt),
                                                 );
                                                 if long && !searching {
@@ -1448,8 +1448,11 @@ impl Chat {
                                 if !t.answer.is_empty() {
                                     // Agents answer in Markdown. Each turn gets its own
                                     // ids, or two code blocks would share one.
-                                    let answer =
-                                        self.find.message(ui, t.number, find::Body::Reply, |ui| {
+                                    let answer = self.find.message(
+                                        ui,
+                                        t.number,
+                                        find::Body::Reply(&t.answer),
+                                        |ui| {
                                             ui.push_id(t.number, |ui| {
                                                 egui_commonmark::CommonMarkViewer::new().show(
                                                     ui,
@@ -1458,7 +1461,8 @@ impl Chat {
                                                 );
                                             })
                                             .response
-                                        });
+                                        },
+                                    );
                                     // Orca's right-click menu on a reply; opened by hand, as the reply's
                                     // links and selection keep their clicks.
                                     let asked = ui.input(|i| i.pointer.secondary_clicked())
