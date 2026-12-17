@@ -302,9 +302,22 @@ pub fn terminal_font(ctx: &egui::Context) -> FontId {
     let size = ctx
         .data(|data| data.get_temp(terminal_font_id()))
         .unwrap_or(14.0);
-    let family = ctx.data(|data| data.get_temp::<bool>(egui::Id::new(TERMINAL_FAMILY)));
-    if family == Some(true) {
-        FontId::new(size, egui::FontFamily::Name(TERMINAL_FAMILY.into()))
+    named_or_mono(ctx, TERMINAL_FAMILY, size)
+}
+
+/// set_fonts takes effect on the next frame. A newly loaded face can still be
+/// missing during the frame that reads its name from the saved settings.
+fn named_or_mono(ctx: &egui::Context, family: &'static str, size: f32) -> FontId {
+    let name = egui::FontFamily::Name(family.into());
+    if ctx.fonts(|fonts| {
+        fonts
+            .lock()
+            .fonts
+            .definitions()
+            .families
+            .contains_key(&name)
+    }) {
+        FontId::new(size, name)
     } else {
         mono(size)
     }
@@ -326,9 +339,9 @@ pub fn set_editor_family(ctx: &egui::Context, found: bool) {
 pub fn editor_font(ctx: &egui::Context, size: f32) -> FontId {
     let editor = ctx.data(|data| data.get_temp::<bool>(egui::Id::new(EDITOR_FAMILY)));
     if editor == Some(true) {
-        FontId::new(size, egui::FontFamily::Name(EDITOR_FAMILY.into()))
+        named_or_mono(ctx, EDITOR_FAMILY, size)
     } else if terminal_family_found(ctx) {
-        FontId::new(size, egui::FontFamily::Name(TERMINAL_FAMILY.into()))
+        named_or_mono(ctx, TERMINAL_FAMILY, size)
     } else {
         mono(size)
     }
@@ -448,6 +461,7 @@ pub struct TerminalPrefs {
     pub option_as_alt: bool,
     /// The height of a row as a share of the font's own, and whether the cursor blinks.
     pub line_height: f32,
+    pub ligatures: bool,
     pub cursor_blink: bool,
     /// The palette terminals draw with: the theme in use with its overrides, or the app's.
     pub palette: Option<crate::terminal_themes::Palette>,

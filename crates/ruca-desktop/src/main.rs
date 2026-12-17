@@ -134,8 +134,7 @@ fn system_cjk_font() -> Option<PathBuf> {
     paths.into_iter().find(|p| p.is_file())
 }
 
-/// The app's fonts: Geist, CJK from the system, and the terminal's own font when the
-/// settings name one that was found.
+/// Keep the bundled terminal faces separate from the editor and UI defaults.
 fn app_fonts(terminal: Option<Vec<u8>>, editor: Option<Vec<u8>>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
@@ -156,17 +155,7 @@ fn app_fonts(terminal: Option<Vec<u8>>, editor: Option<Vec<u8>>) -> egui::FontDe
             family.push("System CJK".into());
         }
     }
-    if let Some(bytes) = terminal {
-        fonts
-            .font_data
-            .insert("Terminal".into(), egui::FontData::from_owned(bytes).into());
-        // Characters it lacks come from the monospace fonts.
-        let mut chain = vec!["Terminal".to_owned()];
-        chain.extend(fonts.families[&egui::FontFamily::Monospace].iter().cloned());
-        fonts
-            .families
-            .insert(egui::FontFamily::Name(theme::TERMINAL_FAMILY.into()), chain);
-    }
+    terminal::register_fonts(&mut fonts, terminal);
     if let Some(bytes) = editor {
         fonts
             .font_data
@@ -3090,7 +3079,7 @@ impl Desktop {
         // The terminal's font family, found again only when the settings change it.
         // and the editor's.
         let wanted = (
-            self.settings.terminal_font_family.trim().to_owned(),
+            terminal::primary_family(&self.settings.terminal_font_family).to_owned(),
             self.settings.terminal_font_weight.clone(),
             self.settings.editor_font_family.trim().to_owned(),
         );
@@ -3099,7 +3088,7 @@ impl Desktop {
                 (!family.is_empty())
                     .then(|| theme::find_font(family, weight))
                     .flatten()
-                    .and_then(|path| std::fs::read(path).ok())
+                    .and_then(terminal::read_font)
             };
             let found = read(&wanted.0, &wanted.1);
             let editor = read(&wanted.2, "Regular");
@@ -3159,6 +3148,10 @@ impl Desktop {
                 word_separators: self.settings.word_separators.clone(),
                 option_as_alt: self.settings.option_as_alt,
                 line_height: self.settings.terminal_line_height.clamp(0.8, 2.0),
+                ligatures: self.settings.terminal_ligatures.enabled(
+                    &self.settings.terminal_font_family,
+                    theme::terminal_family_found(ctx),
+                ),
                 cursor_blink: self.settings.cursor_blink,
                 palette: Some(self.terminal_palette(ctx)),
             },

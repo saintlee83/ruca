@@ -1,6 +1,9 @@
+mod fonts;
+mod ligatures;
 use crate::terminal_session::Attachment;
 use crate::theme;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, register_fonts};
 use ruca_terminal::agents::Agent;
 use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
 use std::ffi::{OsStr, OsString};
@@ -511,26 +514,7 @@ impl Terminal {
             });
         }
         let font = theme::terminal_font(ui.ctx());
-        // Default colors follow the app theme; colors a program sets explicitly are its own.
-        let p = theme::palette(ui.ctx());
-        // The theme in use, or the app's own colors before the settings are read.
-        let palette = theme::terminal_prefs(ui.ctx()).palette;
-        let colors = match palette {
-            Some(palette) => Colors {
-                background: rgb(palette.background),
-                foreground: rgb(palette.foreground),
-                selection: rgb(palette.selection),
-                cursor: rgb(palette.cursor),
-                ansi: palette.ansi,
-            },
-            None => Colors {
-                background: p.background,
-                foreground: p.foreground,
-                selection: ui.visuals().selection.bg_fill,
-                cursor: p.foreground,
-                ansi: crate::terminal_themes::BUILT_IN[0].ansi,
-            },
-        };
+        let colors = terminal_colors(ui);
         let line_height = theme::terminal_prefs(ui.ctx()).line_height.max(0.8);
         let cell =
             ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font) * line_height));
@@ -1321,6 +1305,29 @@ struct Marks<'a> {
     find: &'a str,
 }
 
+fn terminal_colors(ui: &Ui) -> Colors {
+    // Default colors follow the app theme; colors a program sets explicitly are its own.
+    let p = theme::palette(ui.ctx());
+    // The theme in use, or the app's own colors before the settings are read.
+    let palette = theme::terminal_prefs(ui.ctx()).palette;
+    match palette {
+        Some(palette) => Colors {
+            background: rgb(palette.background),
+            foreground: rgb(palette.foreground),
+            selection: rgb(palette.selection),
+            cursor: rgb(palette.cursor),
+            ansi: palette.ansi,
+        },
+        None => Colors {
+            background: p.background,
+            foreground: p.foreground,
+            selection: ui.visuals().selection.bg_fill,
+            cursor: p.foreground,
+            ansi: crate::terminal_themes::BUILT_IN[0].ansi,
+        },
+    }
+}
+
 /// The colors a cell falls back to when the program set none.
 struct Colors {
     background: Color32,
@@ -1388,6 +1395,109 @@ fn color(color: Color, default: Color32, ansi: &[u32; 16]) -> Color32 {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Ink {
+    fg: Color32,
+    bg: Color32,
+    italic: bool,
+    bold: bool,
+    underline: bool,
+    selected: bool,
+    matched: bool,
+}
+
+struct Glyph<'a> {
+    column: u16,
+    rect: Rect,
+    text: &'a str,
+    ink: Ink,
+}
+
+impl Glyph<'_> {
+    fn operator(&self) -> bool {
+        self.text.len() == 1 && self.text.as_bytes()[0].is_ascii_punctuation()
+    }
+
+    fn paint(&self, painter: &egui::Painter, font: &FontId, lift: f32) {
+        let ink = self.ink;
+        // Powerline dividers span a full cell, including any extra line height.
+        // The square symbols font otherwise leaves visible gaps on both sides.
+        if matches!(self.text, "\u{e0b0}" | "\u{e0b1}" | "\u{e0b2}" | "\u{e0b3}") {
+            let rect = self.rect;
+            let points = if matches!(self.text, "\u{e0b0}" | "\u{e0b1}") {
+                vec![rect.left_top(), rect.right_center(), rect.left_bottom()]
+            } else {
+                vec![rect.right_top(), rect.left_center(), rect.right_bottom()]
+            };
+            if matches!(self.text, "\u{e0b0}" | "\u{e0b2}") {
+                painter.add(egui::Shape::convex_polygon(
+                    points,
+                    ink.fg,
+                    egui::Stroke::NONE,
+                ));
+            } else {
+                painter.add(egui::Shape::line(points, (1.0, ink.fg)));
+            }
+            return;
+        }
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(self.text.to_owned(), font.clone(), ink.fg);
+        job.sections[0].format.italics = ink.italic;
+        let galley = painter.layout_job(job);
+        let at = self.rect.min + egui::vec2(0.0, lift);
+        if ink.bold {
+            let pixel = 1.0 / painter.ctx().pixels_per_point();
+            painter.galley(at + egui::vec2(pixel, 0.0), galley.clone(), ink.fg);
+        }
+        painter.galley(at, galley, ink.fg);
+    }
+}
+
+/// Only join adjacent ASCII operators of the same style. A gap, a wide
+/// character, a combining mark, or a changed selection ends the run.
+fn paint_row(
+    mut row: &[Glyph<'_>],
+    painter: &egui::Painter,
+    font: &FontId,
+    lift: f32,
+    shaper: Option<&ligatures::Shaper<'_>>,
+    run: &mut String,
+) {
+    while let Some(first) = row.first() {
+        let mut count = 1;
+        if let Some(shaper) = shaper
+            && first.operator()
+        {
+            while count < row.len() && count < ligatures::MAX_RUN {
+                let next = &row[count];
+                if next.column != first.column + count as u16
+                    || next.ink != first.ink
+                    || !next.operator()
+                {
+                    break;
+                }
+                count += 1;
+            }
+            if count >= 2 {
+                run.clear();
+                run.extend(row[..count].iter().map(|glyph| glyph.text));
+                let rect = first
+                    .rect
+                    .union(row[count - 1].rect)
+                    .translate(egui::vec2(0.0, lift));
+                if shaper.draw(run, rect, first.ink) {
+                    row = &row[count..];
+                    continue;
+                }
+            }
+        }
+        for glyph in &row[..count] {
+            glyph.paint(painter, font, lift);
+        }
+        row = &row[count..];
+    }
+}
+
 fn paint(
     painter: &egui::Painter,
     origin: Pos2,
@@ -1400,8 +1510,13 @@ fn paint(
     let Marks { selection, find } = *marks;
     let (rows, cols) = screen.size();
     // A row taller than the font, by the line height, keeps its text in the middle.
-    let lift = ((size.y - painter.ctx().fonts(|f| f.row_height(font))) / 2.0).max(0.0);
+    let row_height = painter.ctx().fonts(|f| f.row_height(font));
+    let lift = ((size.y - row_height) / 2.0).max(0.0);
+    let shaper = ligatures::Shaper::new(painter, font.size, row_height);
+    let mut glyphs = Vec::with_capacity(usize::from(cols.get()));
+    let mut run = String::new();
     for r in 0..rows.get() {
+        glyphs.clear();
         let found = if find.is_empty() {
             vec![]
         } else {
@@ -1422,15 +1537,16 @@ fn paint(
             if cell.dim() {
                 fg = fg.gamma_multiply(0.65);
             }
-            if found
+            let matched = found
                 .iter()
-                .any(|columns| columns.contains(&usize::from(c)))
-            {
+                .any(|columns| columns.contains(&usize::from(c)));
+            if matched {
                 // `--markdown-search-match`, with ink that reads on it in either theme.
                 bg = Color32::from_rgb(0xfa, 0xcc, 0x15);
                 fg = Color32::from_rgb(0x17, 0x17, 0x17);
             }
-            if selection.is_some_and(|(a, b)| a <= (r, c) && (r, c) <= b) {
+            let selected = selection.is_some_and(|(a, b)| a <= (r, c) && (r, c) <= b);
+            if selected {
                 bg = colors.selection;
                 fg = colors.foreground;
             }
@@ -1443,26 +1559,26 @@ fn paint(
                 painter.rect_filled(rect, 0, bg);
             }
             if cell.has_contents() {
-                let mut job = egui::text::LayoutJob::simple_singleline(
-                    cell.contents().to_owned(),
-                    font.clone(),
-                    fg,
-                );
-                job.sections[0].format.italics = cell.italic();
-                let galley = painter.layout_job(job);
-                // No bold face ships with the app: a second strike one pixel over thickens
-                // the first.
-                let at = pos + egui::vec2(0.0, lift);
-                if cell.bold() {
-                    let pixel = 1.0 / painter.ctx().pixels_per_point();
-                    painter.galley(at + egui::vec2(pixel, 0.0), galley.clone(), fg);
-                }
-                painter.galley(at, galley, fg);
+                glyphs.push(Glyph {
+                    column: c,
+                    rect,
+                    text: cell.contents(),
+                    ink: Ink {
+                        fg,
+                        bg,
+                        italic: cell.italic(),
+                        bold: cell.bold(),
+                        underline: cell.underline(),
+                        matched,
+                        selected,
+                    },
+                });
             }
             if cell.underline() {
                 painter.line_segment([rect.left_bottom(), rect.right_bottom()], (1.0, fg));
             }
         }
+        paint_row(&glyphs, painter, font, lift, shaper.as_ref(), &mut run);
     }
 }
 

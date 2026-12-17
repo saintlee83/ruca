@@ -258,6 +258,7 @@ pub struct Settings {
     /// its weight, the line height and whether the cursor blinks.
     pub terminal_font_family: String,
     pub terminal_font_weight: String,
+    pub terminal_ligatures: crate::terminal::Ligatures,
     pub terminal_line_height: f32,
     pub cursor_blink: bool,
     /// Orca's Terminal themes: the palette for a dark and a light app, empty for the app's
@@ -480,6 +481,7 @@ impl Default for Settings {
             option_as_alt: false,
             terminal_font_family: String::new(),
             terminal_font_weight: "Regular".to_owned(),
+            terminal_ligatures: Default::default(),
             terminal_line_height: 1.0,
             cursor_blink: true,
             dark_theme: String::new(),

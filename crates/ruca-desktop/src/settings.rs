@@ -192,6 +192,7 @@ impl Pane {
                 "Copy on select",
                 "Blinking cursor",
                 "Font family",
+                "Font ligatures",
                 "Line height",
                 "Scrollback rows",
                 "Terminal shell",
@@ -269,7 +270,7 @@ impl Pane {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
                  window padding panes inactive opacity dim divider thickness link routing url \
                  click browser middle shell default custom arguments osc 52 clipboard paste \
-                 right word separators select option alt font family weight line height \
+                 right word separators select option alt font family weight ligatures powerline nerd icons line height \
                  blinking cursor themes dark light import ghostty kitty warp color overrides"
             }
             Self::QuickCommands => "command run quick prompt agent scope enter",
@@ -1334,7 +1335,7 @@ impl Desktop {
                     ui.label(RichText::new("Font family").size(14.0));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.terminal_font_family)
-                            .hint_text("Built-in")
+                            .hint_text("JetBrains Mono (built-in)")
                             .desired_width(200.0),
                     );
                     egui::ComboBox::from_id_salt("terminal-font-weight")
@@ -1360,6 +1361,26 @@ impl Desktop {
                         .weak(),
                     );
                 }
+                ui.horizontal(|ui| {
+                    use crate::terminal::Ligatures;
+                    ui.label(RichText::new("Font ligatures").size(14.0));
+                    let modes = [
+                        (Ligatures::Auto, "Auto"),
+                        (Ligatures::On, "On"),
+                        (Ligatures::Off, "Off"),
+                    ];
+                    if let Some(mode) =
+                        controls::segmented(ui, self.settings.terminal_ligatures, &modes)
+                    {
+                        self.settings.terminal_ligatures = mode;
+                    }
+                });
+                ui.label(
+                    RichText::new("Auto enables ligatures for known coding fonts.")
+                        .size(12.5)
+                        .weak(),
+                );
+                crate::terminal::font_preview(ui);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Line height").size(14.0));
                     ui.add(
