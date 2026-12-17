@@ -8,6 +8,52 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
+/// An IME may report its closing key before or in the same frame as
+/// Commit. Do not let that key submit the entry or dismiss its container.
+pub(crate) fn ime_navigation(ui: &Ui, composing: &mut bool, owns_keyboard: bool) -> bool {
+    ui.input_mut(|input| {
+        let mut owned = *composing;
+        for event in &input.events {
+            if let egui::Event::Ime(ime) = event {
+                match ime {
+                    egui::ImeEvent::Preedit(text) => *composing = owns_keyboard && !text.is_empty(),
+                    egui::ImeEvent::Commit(_) => {
+                        owned = true;
+                        *composing = false;
+                    }
+                    egui::ImeEvent::Disabled => *composing = false,
+                    egui::ImeEvent::Enabled => (),
+                }
+                owned |= *composing;
+            }
+        }
+        if owned && owns_keyboard {
+            for key in [egui::Key::Escape, egui::Key::Enter] {
+                input.consume_key(egui::Modifiers::NONE, key);
+            }
+        }
+        owned
+    })
+}
+
+/// egui normally surrenders text focus on Escape before widgets see events.
+/// Keep the pending replacement range intact until the IME commits it.
+pub(crate) fn keep_ime_focus(field: &Response, composing: bool) {
+    if composing && field.has_focus() {
+        field.ctx.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                field.id,
+                egui::EventFilter {
+                    escape: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    tab: false,
+                },
+            )
+        });
+    }
+}
+
 /// A region frame with no margin: bars and lists own their padding.
 pub fn surface(fill: Color32) -> Frame {
     Frame::new().fill(fill)
