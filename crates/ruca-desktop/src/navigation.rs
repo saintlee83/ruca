@@ -5,6 +5,7 @@ pub enum Navigation {
     Refresh,
     AddProject(PathBuf),
     Workspace(PathBuf),
+    Activity(PathBuf, Option<ruca_sessions::Uuid>),
     /// A workspace of any project.
     Open(Project, PathBuf),
     Directory(PathBuf),
@@ -137,6 +138,7 @@ impl Desktop {
         match self.next.take().unwrap() {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
+            Navigation::Activity(path, pane) => self.visit_activity(path, pane),
             Navigation::Workspace(path) => {
                 self.page = crate::Page::Workbench;
                 self.select_workspace(path);

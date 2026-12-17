@@ -145,6 +145,16 @@ impl Inbox {
         if rows.is_empty() || !focus.has_focus() || egui::Popup::is_any_open(ui.ctx()) {
             return (false, None);
         }
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                focus.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    escape: true,
+                    ..Default::default()
+                },
+            )
+        });
         let pressed = ui.input_mut(|input| {
             let modifiers = input.modifiers;
             if modifiers.alt || modifiers.command || modifiers.ctrl || modifiers.mac_cmd {
@@ -220,7 +230,7 @@ mod tests {
         );
         inbox.handle(&rows, Key::K, false);
         assert!(
-            matches!(inbox.handle(&rows,Key::Enter,false),Some(Ask::Open(_,_,id)) if id==rows[0].pane)
+            matches!(inbox.handle(&rows,Key::Enter,false),Some(Ask::Open(_,id)) if id==rows[0].pane)
         );
         inbox.handle(&rows, Key::Escape, false);
         assert!(inbox.selected.is_empty());
@@ -274,6 +284,18 @@ mod tests {
         h.key_press(Key::J);
         h.run_steps(2);
         assert_eq!(h.state().cursor, Some(second));
+        h.key_press(Key::X);
+        h.run_steps(2);
+        assert!(h.state().selected.contains(&second));
+        h.key_press(Key::ArrowUp);
+        h.run_steps(2);
+        assert_ne!(h.state().cursor, Some(second));
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+        assert_eq!(h.state().cursor, Some(second));
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().selected.is_empty());
         h.key_press(Key::X);
         h.run_steps(2);
         assert!(h.state().selected.contains(&second));

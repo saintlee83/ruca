@@ -37,7 +37,7 @@ struct Thread {
 
 impl Thread {
     fn open(&self) -> Ask {
-        Ask::Open(self.workspace.clone(), self.tab, self.pane)
+        Ask::Open(self.workspace.clone(), self.pane)
     }
 
     fn clearable(&self) -> bool {
@@ -47,7 +47,7 @@ impl Thread {
 
 /// What a thread's row asked for.
 enum Ask {
-    Open(PathBuf, usize, Uuid),
+    Open(PathBuf, Uuid),
     Workspace(PathBuf),
     Read(Vec<Uuid>, bool),
     Clear(Vec<Uuid>),
@@ -371,26 +371,13 @@ impl Desktop {
                 }
             });
         match asked {
-            Some(Ask::Open(workspace, tab, pane)) => {
+            Some(Ask::Open(workspace, pane)) => {
                 self.inbox.cursor = Some(pane);
-                self.inbox.keep_opened(pane);
-                if let Some(tabs) = self.benches.get_mut(&workspace) {
-                    tabs.focus(tab);
-                    if let Some(Tab::Terminal(split)) = tabs.list.get_mut(tab) {
-                        for leaf in split.leaves_mut() {
-                            if leaf.id() == pane {
-                                leaf.unseen = false;
-                                leaf.rung = false;
-                                leaf.grab_focus();
-                            } else {
-                                leaf.expanded = false;
-                            }
-                        }
-                    }
-                }
-                self.next = Some(Navigation::Workspace(workspace));
+                self.next = Some(Navigation::Activity(workspace, Some(pane)));
             }
-            Some(Ask::Workspace(workspace)) => self.next = Some(Navigation::Workspace(workspace)),
+            Some(Ask::Workspace(workspace)) => {
+                self.next = Some(Navigation::Activity(workspace, None))
+            }
             Some(Ask::Read(ids, read)) => {
                 self.mark_threads(&ids, read);
                 self.inbox.selected.clear();
@@ -409,6 +396,52 @@ impl Desktop {
                 self.inbox.focus = true;
             }
             None => {}
+        }
+    }
+
+    /// Called only after the unsaved-changes prompt accepts the navigation.
+    pub(crate) fn visit_activity(&mut self, workspace: PathBuf, pane: Option<Uuid>) {
+        self.page = crate::Page::Workbench;
+        let owner = self
+            .projects
+            .iter()
+            .find(|p| {
+                p.path == workspace
+                    || self.listings.get(&p.path).is_some_and(|listing| {
+                        listing.workspaces.iter().any(|w| w.path == workspace)
+                    })
+            })
+            .cloned();
+        if let Some(project) = owner
+            && self.project.as_ref() != Some(&project)
+        {
+            self.select_project(Some(project), Some(workspace.clone()));
+        } else {
+            self.select_workspace(workspace.clone());
+        }
+        if self.workspace.as_ref() != Some(&workspace) || self.explorer.is_none() {
+            return;
+        }
+        let Some(pane) = pane else {
+            return;
+        };
+        let Some(tabs) = self.benches.get_mut(&workspace) else {
+            return;
+        };
+        // A tab can move while the modal is open. Locate it by the stable pane ID.
+        let Some(at)=tabs.list.iter().position(|tab| matches!(tab,Tab::Terminal(split) if split.leaves().iter().any(|leaf|leaf.id()==pane))) else {return;};
+        tabs.focus(at);
+        if let Some(Tab::Terminal(split)) = tabs.list.get_mut(at) {
+            for leaf in split.leaves_mut() {
+                if leaf.id() == pane {
+                    leaf.unseen = false;
+                    leaf.rung = false;
+                    leaf.grab_focus();
+                    self.inbox.keep_opened(pane);
+                } else {
+                    leaf.expanded = false;
+                }
+            }
         }
     }
 
@@ -436,5 +469,59 @@ impl Desktop {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn canceled_activity_navigation_preserves_edits_and_explicit_unread_marks()
+    -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = ruca_workspace::Store::new(root.path().join("state"));
+        for name in ["alpha", "beta"] {
+            let folder = root.path().join(name);
+            std::fs::create_dir(&folder)?;
+            std::fs::write(folder.join("notes"), "unchanged")?;
+            store.add(&folder)?;
+        }
+        let app = Desktop::new(store)?;
+        let current = app.workspace.clone().unwrap();
+        let target = app
+            .projects
+            .iter()
+            .find(|p| p.path != current)
+            .unwrap()
+            .path
+            .clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280., 800.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(2);
+        let pane = Uuid::new_v4();
+        let app = h.state_mut();
+        let explorer = app.explorer.as_mut().unwrap();
+        explorer.preview("notes".into())?;
+        explorer.documents[0].text.push('!');
+        app.inbox.marked_unread.insert(pane);
+        app.next = Some(Navigation::Activity(target.clone(), Some(pane)));
+        h.run_steps(3);
+        h.get_by_label("Unsaved Changes");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(h.state().next.is_none() && h.state().has_edits());
+        assert_eq!(h.state().workspace.as_ref(), Some(&current));
+        assert!(h.state().inbox.marked_unread.contains(&pane));
+        h.state_mut().next = Some(Navigation::Activity(target.clone(), None));
+        h.run_steps(3);
+        h.get_by_label("Don't Save").click();
+        h.run_steps(4);
+        assert_eq!(h.state().workspace.as_ref(), Some(&target));
+        assert_eq!(h.state().project.as_ref().unwrap().path, target);
+        Ok(())
     }
 }
