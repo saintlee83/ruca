@@ -650,6 +650,18 @@ mod tests {
     }
 
     #[test]
+    fn the_github_projects_mode_round_trips() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let saved = Saved {
+            task_view: crate::issues::View::Projects,
+            ..Default::default()
+        };
+        saved.store(profile.path())?;
+        assert!(Saved::load(profile.path()) == (saved, false));
+        Ok(())
+    }
+
+    #[test]
     fn saved_state_survives_a_round_trip_and_bad_files_fall_back() -> io::Result<()> {
         let profile = tempfile::tempdir()?;
         assert!(Saved::load(profile.path()) == (Saved::default(), false));
@@ -709,7 +721,7 @@ mod tests {
         // A page of a later build opens the workspaces too, rather than nothing loading.
         std::fs::write(
             profile.path().join(FILE),
-            r#"{"sidebar_hidden":true,"page":{"Mobile":1},"task_view":"Projects","task_source":"Future"}"#,
+            r#"{"sidebar_hidden":true,"page":{"Mobile":1},"task_view":"FutureView","task_source":"Future"}"#,
         )?;
         let (later, unreadable) = Saved::load(profile.path());
         assert!(later.sidebar_hidden && !unreadable);
