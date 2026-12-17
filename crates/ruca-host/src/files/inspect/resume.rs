@@ -46,7 +46,8 @@ enum Owner {
 }
 struct Stage {
     owner: Owner,
-    parent: Dir,
+    // Each request must reopen this directory through its current grant.
+    parent: same_file::Handle,
     file: Option<File>,
     identity: Option<same_file::Handle>,
     original: Option<same_file::Handle>,
@@ -415,7 +416,7 @@ impl Service {
                 key.clone(),
                 Stage {
                     owner: owner.clone(),
-                    parent: parent.try_clone().map_err(|_| UNREADABLE)?,
+                    parent: crate::files::pin_directory(&parent)?,
                     file: Some(tempfile::tempfile().map_err(|_| UNREADABLE)?),
                     identity: None,
                     original,
@@ -432,12 +433,12 @@ impl Service {
         if s.owner != owner || s.total != total || s.expected.as_deref() != expected {
             return Err(DENIED);
         }
-        if dir_id(&s.parent)? != dir_id(&parent)? {
+        if s.parent != dir_id(&parent)? {
             return Err(DENIED);
         }
         s.last = Instant::now();
         let check = || {
-            if dir_id(&checked_parent()?)? == dir_id(&s.parent)? {
+            if dir_id(&checked_parent()?)? == s.parent {
                 Ok(())
             } else {
                 Err(DENIED)

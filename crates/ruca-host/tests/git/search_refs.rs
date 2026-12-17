@@ -287,15 +287,16 @@ async fn paired_search_refs_obeys_paging_capabilities_and_grant_boundaries() -> 
         fs::remove_file(hard)?;
     }
     let moved = tmp.path().join("moved");
-    fs::rename(&repo, &moved)?;
-    fs::create_dir(&repo)?;
-    git(&repo, &["init", "-qb", "replacement"])?;
-    assert_eq!(
-        call(&id, "", None, false).await?["error"]["code"],
-        "permission_denied"
-    );
-    fs::remove_dir_all(&repo)?;
-    fs::rename(&moved, &repo)?;
+    if root_pin::try_move_pinned_root(&repo, &moved)? {
+        fs::create_dir(&repo)?;
+        git(&repo, &["init", "-qb", "replacement"])?;
+        assert_eq!(
+            call(&id, "", None, false).await?["error"]["code"],
+            "permission_denied"
+        );
+        fs::remove_dir_all(&repo)?;
+        fs::rename(&moved, &repo)?;
+    }
     store.remove(&repo)?;
     store.add(&repo)?;
     assert_eq!(

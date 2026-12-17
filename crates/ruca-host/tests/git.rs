@@ -11,6 +11,9 @@ use std::{
 };
 use tempfile::tempdir;
 
+#[path = "support/root_pin.rs"]
+mod root_pin;
+
 struct Host(Child);
 impl Drop for Host {
     fn drop(&mut self) {

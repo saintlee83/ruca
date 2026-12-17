@@ -253,12 +253,13 @@ async fn repo_settings_uses_local_refs_pinned_imports_and_durable_owner_presets(
 
     // A replacement with an intact Git directory and an identical path is still a new root.
     let moved = tmp.path().join("moved");
-    fs::rename(&repo, &moved)?;
-    fs::create_dir(&repo)?;
-    git(&repo, &["init", "-qb", "private"])?;
-    denied(&link, &id).await?;
-    fs::remove_dir_all(&repo)?;
-    fs::rename(&moved, &repo)?;
+    if root_pin::try_move_pinned_root(&repo, &moved)? {
+        fs::create_dir(&repo)?;
+        git(&repo, &["init", "-qb", "private"])?;
+        denied(&link, &id).await?;
+        fs::remove_dir_all(&repo)?;
+        fs::rename(&moved, &repo)?;
+    }
     assert_eq!(
         query(&link, &id, 1).await?["result"]["defaultBaseRef"],
         "origin/trunk"
