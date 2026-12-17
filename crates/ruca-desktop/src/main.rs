@@ -882,13 +882,14 @@ struct Desktop {
     landing_query: String,
     /// What the + menu's search holds, and the files it matches against.
     plus_query: String,
+    plus_target: Option<(PathBuf, bool)>,
     plus_files: Option<search::FileList>,
     /// The sidebar scrolls the open workspace's card into view on its next frame.
     scroll_to_current: bool,
     /// The page the window shows beside the sidebars.
     page: Page,
     /// The session history shows over the window.
-    history_open: bool,
+    history_open: Option<(PathBuf, bool)>,
     /// The section the settings page shows.
     settings_pane: settings::Pane,
     settings_visit: settings::Visit,
@@ -1107,11 +1108,12 @@ impl Desktop {
             zoom_note: None,
             landing_query: String::new(),
             plus_query: String::new(),
+            plus_target: None,
             plus_files: None,
             palette: None,
             scroll_to_current: false,
             page: Page::Workbench,
-            history_open: false,
+            history_open: None,
             settings_pane: Default::default(),
             settings_visit: Default::default(),
             integrations: Default::default(),

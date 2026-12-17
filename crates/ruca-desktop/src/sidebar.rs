@@ -97,6 +97,7 @@ pub(crate) enum Prompt {
     RemoveProject(Project),
     /// A file or a folder to create in `directory` of the open workspace.
     Create {
+        target: Option<(PathBuf, bool)>,
         directory: PathBuf,
         folder: bool,
         name: String,
@@ -3904,6 +3905,7 @@ impl Desktop {
                         directory,
                         folder,
                         name,
+                        ..
                     } => {
                         ui.heading(if *folder { "New folder" } else { "New file" });
                         if !directory.as_os_str().is_empty() {

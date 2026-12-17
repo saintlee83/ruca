@@ -490,14 +490,28 @@ impl Desktop {
         let mut undo = None;
         let result = match &prompt {
             Prompt::Create {
+                target: Some((owner, _)),
+                ..
+            } if owner != workspace => Err(io::Error::other(
+                "The workspace changed before the file was created.",
+            )),
+            Prompt::Create {
                 directory,
                 folder,
                 name,
+                target,
             } => explorer
                 .create(directory, name.trim(), *folder)
                 .map(|path| {
                     if !folder {
-                        self.next = Some(Navigation::File(path));
+                        self.next = Some(match target {
+                            Some((workspace, second)) => Navigation::FileInGroup {
+                                workspace: workspace.clone(),
+                                path,
+                                second: *second,
+                            },
+                            None => Navigation::File(path),
+                        });
                     }
                 }),
             Prompt::Rename { path, .. } | Prompt::Move { path, .. } => {
@@ -1035,6 +1049,7 @@ impl Desktop {
                             for (label, folder) in [("New File", false), ("New Folder", true)] {
                                 if ui.button(label).clicked() {
                                     request = Some(Prompt::Create {
+                                        target: None,
                                         directory: PathBuf::new(),
                                         folder,
                                         name: String::new(),
@@ -1142,6 +1157,7 @@ impl Desktop {
         match ask {
             RowAsk::Create(directory, folder) => {
                 self.prompt = Some(Prompt::Create {
+                    target: None,
                     directory,
                     folder,
                     name: String::new(),

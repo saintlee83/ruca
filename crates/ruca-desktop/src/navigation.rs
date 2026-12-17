@@ -10,6 +10,12 @@ pub enum Navigation {
     Open(Project, PathBuf),
     Directory(PathBuf),
     File(PathBuf),
+    /// Explicit file opens from a particular strip are permanent, not previews.
+    FileInGroup {
+        workspace: PathBuf,
+        path: PathBuf,
+        second: bool,
+    },
     Reload,
     CloseFile {
         workspace: PathBuf,
@@ -97,6 +103,94 @@ impl Desktop {
         Ok(())
     }
 
+    /// A menu owns the keyboard until its frame ends. Return it to the
+    /// selected editor after dismissal, preserving that file's cursor.
+    pub(crate) fn focus_opened_file(
+        &self,
+        ctx: &egui::Context,
+        workspace: &std::path::Path,
+        path: &std::path::Path,
+    ) {
+        if let Some(tabs) = self.benches.get(workspace)
+            && matches!(tabs.front(),Some(Tab::File(p)) if p == path)
+            && !self.previews.contains(path)
+        {
+            let id = tabs.editor_id(workspace, path);
+            ctx.data_mut(|data| data.insert_temp(id.with("resume-source"), true));
+            ctx.request_repaint();
+        }
+    }
+
+    fn open_document_in_group(&mut self, path: PathBuf, second: bool, previews: bool) {
+        self.page = crate::Page::Workbench;
+        let Some(workspace) = &self.workspace else {
+            return;
+        };
+        let tabs = self.benches.entry(workspace.clone()).or_default();
+        if crate::workbench::is_picture(&path) {
+            tabs.reveal_in_group(Tab::Image(path), second);
+            return;
+        }
+        let Some(e) = self.explorer.as_mut() else {
+            return;
+        };
+        let fresh = !e.documents.iter().any(|d| d.path == path);
+        self.error = e.preview(path.clone()).err().map(|e| e.to_string());
+        // Orca's choices for a file the editor refuses to show as text.
+        if let Some(why) = self
+            .error
+            .as_ref()
+            .filter(|why| why.contains("binary") || why.contains("UTF-8") || why.contains("limit"))
+        {
+            // Orca's word for audio and video: played by the default app.
+            let media = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                [
+                    "mp3", "wav", "m4a", "aac", "flac", "ogg", "mp4", "mov", "m4v", "webm", "mkv",
+                    "avi",
+                ]
+                .contains(&e.to_ascii_lowercase().as_str())
+            });
+            let why = if media {
+                "Audio and video play in your default app.".to_owned()
+            } else {
+                why.clone()
+            };
+            self.open_failed = Some((path.clone(), why));
+            self.error = None;
+        } else if self.error.is_none() {
+            // Orca's Default Markdown view, for a Markdown file opened afresh.
+            let markdown = path.extension().is_some_and(|e| {
+                e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
+            });
+            if fresh && markdown && self.settings.markdown_view == "preview" {
+                self.previews.insert(path.clone());
+            }
+
+            // Open first. Failed reads must not remove a previous preview, and
+            // replacing the only tab in a group must not collapse the group.
+            if previews && fresh {
+                if let Some(old) = tabs.preview.take()
+                    && let Some(at) = tabs
+                        .list
+                        .iter()
+                        .position(|t| matches!(t,Tab::File(p) if p == &old))
+                    && tabs.in_group(at) == second
+                    && at >= tabs.pinned
+                    && e.close_saved(&old)
+                {
+                    tabs.replace_tab(at, Tab::File(path.clone()));
+                    tabs.focus(at);
+                    tabs.preview = Some(path);
+                    return;
+                }
+                tabs.preview = Some(path.clone());
+            } else if !previews && tabs.preview.as_ref() == Some(&path) {
+                tabs.preview = None;
+            }
+            tabs.reveal_in_group(Tab::File(path), second);
+        }
+    }
+
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) && self.has_edits() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -117,7 +211,7 @@ impl Desktop {
             return;
         }
         let discard_index = self.explorer.as_ref().and_then(|e| match nav {
-            Navigation::File(_) | Navigation::Directory(_) => None,
+            Navigation::File(_) | Navigation::FileInGroup { .. } | Navigation::Directory(_) => None,
             Navigation::CloseFile { path, .. } => e
                 .documents
                 .iter()
@@ -193,63 +287,20 @@ impl Desktop {
                     self.error = e.toggle(path).err().map(|e| e.to_string());
                 }
             }
-            Navigation::File(path) if crate::workbench::is_picture(&path) => {
+            Navigation::File(path) => {
                 if let Some(workspace) = &self.workspace {
-                    let tabs = self.benches.entry(workspace.clone()).or_default();
-                    tabs.reveal(Tab::Image(path));
+                    let second = self.active_group(workspace);
+                    self.open_document_in_group(path, second, self.settings.preview_tabs);
                 }
             }
-            Navigation::File(path) => {
-                self.page = crate::Page::Workbench;
-                let previews = self.settings.preview_tabs;
-                if let (Some(e), Some(workspace)) = (&mut self.explorer, &self.workspace) {
-                    let tabs = self.benches.entry(workspace.clone()).or_default();
-                    let fresh = !e.documents.iter().any(|d| d.path == path);
-                    // The preview gives way to the next file browsed, unless it was edited.
-                    if previews
-                        && fresh
-                        && let Some(old) = tabs.preview.take()
-                        && e.close_saved(&old)
-                        && let Some(index) = tabs
-                            .list
-                            .iter()
-                            .position(|t| matches!(t, Tab::File(p) if *p == old))
-                    {
-                        tabs.close(index);
-                    }
-                    self.error = e.preview(path.clone()).err().map(|e| e.to_string());
-                    // Orca's choices for a file the editor refuses to show as text.
-                    if let Some(why) = self.error.as_ref().filter(|why| {
-                        why.contains("binary") || why.contains("UTF-8") || why.contains("limit")
-                    }) {
-                        // Orca's word for audio and video: played by the default app.
-                        let media = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                            [
-                                "mp3", "wav", "m4a", "aac", "flac", "ogg", "mp4", "mov", "m4v",
-                                "webm", "mkv", "avi",
-                            ]
-                            .contains(&e.to_ascii_lowercase().as_str())
-                        });
-                        let why = if media {
-                            "Audio and video play in your default app.".to_owned()
-                        } else {
-                            why.clone()
-                        };
-                        self.open_failed = Some((path.clone(), why));
-                        self.error = None;
-                    } else if self.error.is_none() {
-                        // Orca's Default Markdown view, for a Markdown file opened afresh.
-                        let markdown = path.extension().is_some_and(|e| {
-                            e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
-                        });
-                        if fresh && markdown && self.settings.markdown_view == "preview" {
-                            self.previews.insert(path.clone());
-                        }
-                        if previews && fresh {
-                            tabs.preview = Some(path);
-                        }
-                        self.front_active_document();
-                    }
+            Navigation::FileInGroup {
+                workspace,
+                path,
+                second,
+            } => {
+                if self.workspace.as_ref() == Some(&workspace) {
+                    self.open_document_in_group(path.clone(), second, false);
+                    self.focus_opened_file(ctx, &workspace, &path);
                 }
             }
             Navigation::Reload => {

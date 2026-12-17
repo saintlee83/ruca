@@ -283,3 +283,5 @@ fn terminal_keys_cycle_native_chats_in_the_current_strip_only() -> io::Result<()
     assert_eq!(h.state().front_tab().unwrap().key(), draft);
     Ok(())
 }
+
+mod create_menu;
