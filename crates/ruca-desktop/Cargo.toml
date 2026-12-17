@@ -44,6 +44,7 @@ regex = "1"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 base64 = "0.22"
+rustybuzz = "0.20.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

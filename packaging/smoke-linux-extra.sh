@@ -18,6 +18,9 @@ for pkg in rpm app/squashfs-root; do
     for exe in ruca ruca-desktop ruca-remote ruca-host ruca-session ruca-update; do
         cmp "deb/usr/lib/ruca/$exe" "$pkg/usr/lib/ruca/$exe"
     done
+    for file in Geist-OFL.txt JetBrainsMono-OFL.txt SymbolsNerdFontMono-OFL.txt FONT-NOTICES.txt; do
+        cmp "deb/usr/share/doc/ruca/$file" "$pkg/usr/share/doc/ruca/$file"
+    done
     cmp deb/usr/share/applications/ruca.desktop "$pkg/usr/share/applications/ruca.desktop"
     cmp deb/usr/share/icons/hicolor/256x256/apps/ruca.png "$pkg/usr/share/icons/hicolor/256x256/apps/ruca.png"
 done

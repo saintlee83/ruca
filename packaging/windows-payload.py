@@ -35,8 +35,12 @@ def stage_payload(binary_dir, stage):
         shutil.copyfile(binary_dir / f"{app}.exe", payload / f"{app}.exe")
     loader = webview_loader(binary_dir)
     shutil.copyfile(loader, payload / loader.name)
-    for path in (ROOT / "LICENSE", ROOT / "crates/ruca-desktop/assets/Geist-OFL.txt",
-                 PACKAGING / "WebView2-LICENSE.txt", PACKAGING / "ruca.ico"):
+    assets = ROOT / "crates/ruca-desktop/assets"
+    for font in ("Geist", "JetBrainsMono", "SymbolsNerdFontMono"):
+        notice = f"{font}-OFL.txt"
+        shutil.copyfile(assets / notice, stage / notice)
+    shutil.copyfile(assets / "README.md", stage / "FONT-NOTICES.txt")
+    for path in (ROOT / "LICENSE", PACKAGING / "WebView2-LICENSE.txt", PACKAGING / "ruca.ico"):
         shutil.copyfile(path, stage / path.name)
 
 

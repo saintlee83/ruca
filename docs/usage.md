@@ -112,6 +112,12 @@ Use **Split terminal right** or **Split terminal down** for multiple shells in o
 
 Reopen a closed tab with Command+Shift+T on macOS or Ctrl+Shift+T elsewhere. Reopening a closed terminal starts a fresh shell. Its previous command and output stay out of the new shell. [Settings and tab workflows](orca-ui-plan.md#settings-and-tab-workflows)
 
+### Terminal fonts and colors
+
+In **Settings → Terminal**, leave **Font family** empty for JetBrains Mono or enter an installed family such as Fira Code. **Font ligatures** defaults to **Auto** for supported coding families. Choose **On** to try another font’s OpenType substitutions or **Off** to draw operators separately. The preview uses the same grid as the terminal. Copying or editing `=>` still operates on two characters.
+
+The bundled Symbols Nerd Font Mono supplies missing prompt icons, including Apple, Linux and the clock. Powerlevel10k chooses the symbols for each shell. A remote shell may show a different operating system. Open a fresh terminal after updating Ruca to pick up its color environment. Shell startup files can still turn color off.
+
 ### Terminal activity
 
 Search terminal output or Command-click a path or URL to open it. A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. The status bar shows CPU and memory use, **Ports** lists listening processes, and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, a pane going quiet can trigger a desktop notification while the app is in the background.

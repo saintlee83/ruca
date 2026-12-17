@@ -24,8 +24,9 @@ case "$(uname -s)" in
 Darwin)
     app="$payload/Applications/ruca.app"
     bindir="$app/Contents/MacOS"
-    mkdir -p "$app/Contents/Resources" "$bindir"
-    cp packaging/ruca.icns LICENSE crates/ruca-desktop/assets/Geist-OFL.txt "$app/Contents/Resources/"
+    notices="$app/Contents/Resources"
+    mkdir -p "$notices" "$bindir"
+    cp packaging/ruca.icns LICENSE "$notices/"
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -43,15 +44,21 @@ PLIST
 Linux)
     payload="$stage/debian/ruca"
     bindir="$payload/usr/lib/ruca"
+    notices="$payload/usr/share/doc/ruca"
     mkdir -p "$bindir" "$payload/usr/bin" "$payload/usr/share/applications" \
-        "$payload/usr/share/icons/hicolor/256x256/apps" "$payload/usr/share/doc/ruca" "$payload/DEBIAN"
+        "$payload/usr/share/icons/hicolor/256x256/apps" "$notices" "$payload/DEBIAN"
     install -m 644 crates/ruca-desktop/assets/ruca.png "$payload/usr/share/icons/hicolor/256x256/apps/ruca.png"
-    install -m 644 LICENSE "$payload/usr/share/doc/ruca/copyright"
-    install -m 644 crates/ruca-desktop/assets/Geist-OFL.txt "$payload/usr/share/doc/ruca/"
+    install -m 644 LICENSE "$notices/copyright"
     install -m 644 packaging/ruca.desktop "$payload/usr/share/applications/"
     ;;
 *) echo 'Expected macOS or a Debian-compatible builder' >&2; exit 1;;
 esac
+
+assets=crates/ruca-desktop/assets
+for font in Geist JetBrainsMono SymbolsNerdFontMono; do
+    install -m 644 "$assets/$font-OFL.txt" "$notices/"
+done
+install -m 644 "$assets/README.md" "$notices/FONT-NOTICES.txt"
 
 for binary in ruca ruca-desktop ruca-remote ruca-host ruca-session ruca-update; do
     install -m 755 "$release/$binary" "$bindir/$binary"

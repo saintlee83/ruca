@@ -20,6 +20,9 @@
             <Component Id="WebViewLicense" Guid="D9903E91-749D-52CC-9B13-9D7857BAC79C"><File Id="WebViewLicenseFile" Source="WebView2-LICENSE.txt" KeyPath="yes"/></Component>
             <Component Id="License" Guid="8CD4E71D-6F90-5A4E-A01A-A34389A0967C"><File Id="LicenseFile" Source="LICENSE" KeyPath="yes"/></Component>
             <Component Id="FontLicense" Guid="BC978D60-22DB-5458-AB4A-AC6CAEF423A9"><File Id="FontLicenseFile" Source="Geist-OFL.txt" KeyPath="yes"/></Component>
+            <Component Id="JetBrainsMonoLicense" Guid="2BE1C8B6-310E-53A0-9AE5-41BE905EE5FA"><File Id="JetBrainsMonoLicenseFile" Source="JetBrainsMono-OFL.txt" KeyPath="yes"/></Component>
+            <Component Id="SymbolsNerdFontMonoLicense" Guid="D994C527-0D22-5648-AB63-6272D0F2F61E"><File Id="SymbolsNerdFontMonoLicenseFile" Source="SymbolsNerdFontMono-OFL.txt" KeyPath="yes"/></Component>
+            <Component Id="FontNotices" Guid="197B398B-4FA4-5C68-8ADF-B17A6B21A1C7"><File Id="FontNoticesFile" Source="FONT-NOTICES.txt" KeyPath="yes"/></Component>
           </Directory>
         </Directory>
       </Directory>
@@ -44,6 +47,9 @@
       <ComponentRef Id="WebViewLicense"/>
       <ComponentRef Id="License"/>
       <ComponentRef Id="FontLicense"/>
+      <ComponentRef Id="JetBrainsMonoLicense"/>
+      <ComponentRef Id="SymbolsNerdFontMonoLicense"/>
+      <ComponentRef Id="FontNotices"/>
       <ComponentRef Id="Launcher"/>
     </Feature>
   </Product>
