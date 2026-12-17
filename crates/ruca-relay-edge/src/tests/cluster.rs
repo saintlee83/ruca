@@ -2,7 +2,7 @@ use super::super::director::{Director, Role};
 use super::*;
 use reqwest::{Client as Http, StatusCode};
 use rustls::{ClientConfig, RootCertStore};
-use std::{net::SocketAddr, process::Command};
+use std::net::SocketAddr;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::{Connector, connect_async_tls_with_config};
 
@@ -31,28 +31,13 @@ impl Server {
         self.handle.await?
     }
 }
+#[path = "../../../../tests/support/loopback_tls.rs"]
+mod loopback_tls;
+
 fn tls(dir: &Path) -> Result<(TlsAcceptor, Arc<ClientConfig>)> {
-    fs::write(
-        dir.join("cert.conf"),
-        "[req]\ndistinguished_name=dn\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n[server]\nbasicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n",
-    )?;
-    for args in [
-        "req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=ca -config cert.conf -extensions ca -keyout ca.key -out ca.pem",
-        "req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=cell -keyout cell.key -out cell.csr",
-        "x509 -req -in cell.csr -CA ca.pem -CAkey ca.key -set_serial 2 -days 1 -extfile cert.conf -extensions server -out cell.pem",
-    ] {
-        ensure!(
-            Command::new("openssl")
-                .current_dir(dir)
-                .args(args.split_whitespace())
-                .output()?
-                .status
-                .success(),
-            "create test certificate"
-        );
-    }
-    let cert = CertificateDer::from_pem_file(dir.join("cell.pem"))?;
-    let key = PrivateKeyDer::from_pem_file(dir.join("cell.key"))?;
+    loopback_tls::certificates(dir)?;
+    let cert = CertificateDer::from_pem_file(dir.join("server.pem"))?;
+    let key = PrivateKeyDer::from_pem_file(dir.join("server.key"))?;
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from_pem_file(dir.join("ca.pem"))?)?;
     Ok((

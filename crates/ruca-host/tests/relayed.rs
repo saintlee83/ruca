@@ -28,77 +28,10 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
-fn certificates(dir: &Path) -> Result<()> {
-    fs::write(
-        dir.join("san"),
-        "subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n",
-    )?;
-    for args in [
-        [
-            "req",
-            "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=Test CA",
-            "-addext",
-            "basicConstraints=critical,CA:TRUE",
-            "-keyout",
-            "ca.key",
-            "-out",
-            "ca.pem",
-        ]
-        .as_slice(),
-        &[
-            "req",
-            "-new",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-nodes",
-            "-subj",
-            "/CN=127.0.0.1",
-            "-keyout",
-            "server.key",
-            "-out",
-            "server.csr",
-        ],
-        &[
-            "x509",
-            "-req",
-            "-in",
-            "server.csr",
-            "-CA",
-            "ca.pem",
-            "-CAkey",
-            "ca.key",
-            "-set_serial",
-            "2",
-            "-days",
-            "1",
-            "-extfile",
-            "san",
-            "-out",
-            "server.pem",
-        ],
-    ] {
-        let r = Command::new("openssl")
-            .current_dir(dir)
-            .args(args)
-            .output()?;
-        ensure!(
-            r.status.success(),
-            "Could not create local test certificate"
-        );
-    }
-    Ok(())
-}
+#[path = "../../../tests/support/loopback_tls.rs"]
+mod loopback_tls;
+use loopback_tls::certificates;
+
 #[tokio::test]
 async fn rust_host_mobile_catalog_over_authenticated_tls_relay() -> Result<()> {
     // Each test process has its own trust roots. Other workspace tests keep their native TLS configuration.
