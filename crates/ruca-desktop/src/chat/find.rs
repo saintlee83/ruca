@@ -1,0 +1,719 @@
+//! Find across one conversation. Keep counts per matching turn and fetch just
+//! the ordinary history page containing the selected occurrence.
+
+use super::{HISTORY_PAGE, Job, Store, Turn, Uuid, controls, theme};
+use crate::icons::Icon;
+use eframe::egui::{self, Key, Modifiers, Ui};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use regex::{Regex, RegexBuilder};
+use ruca_sessions::chat::Chats;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// Count the text runs drawn by CommonMark, excluding link destinations,
+/// image metadata and formatting delimiters. The prompt itself is plain text.
+fn reply_count(body: &str, pattern: &Regex) -> usize {
+    // Most replies need no parse. Escapes, entities and inline code can
+    // produce visible text that is not present verbatim in the source.
+    if !body.contains(['\\', '&', '`']) && !pattern.is_match(body) {
+        return 0;
+    }
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_DEFINITION_LIST;
+    let mut images = 0usize;
+    let mut count = 0;
+    for event in Parser::new_ext(body, options) {
+        match event {
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => images = images.saturating_sub(1),
+            Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text)
+                if images == 0 =>
+            {
+                count += pattern.find_iter(&text).count()
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+pub(super) enum Body {
+    Prompt,
+    Reply,
+}
+
+// The last answer may be streaming, including same-length OpenCode edits.
+fn stamp(turn: u64, reply: &str) -> (u64, u64) {
+    let mut hash = DefaultHasher::new();
+    reply.hash(&mut hash);
+    (turn, hash.finish())
+}
+
+struct Row {
+    turn: u64,
+    /// Cursor of this 25-turn page. Turn numbers are shared by all chats.
+    before: Option<u64>,
+    first: usize,
+    prompt: usize,
+    reply: usize,
+}
+
+struct Results {
+    pattern: Regex,
+    rows: Vec<Row>,
+    total: usize,
+    tail: Option<(u64, u64)>,
+}
+
+impl Results {
+    fn scan(chats: &Chats, id: Uuid, query: &str, canceled: impl Fn() -> bool) -> io::Result<Self> {
+        let pattern = RegexBuilder::new(&regex::escape(query))
+            .case_insensitive(true)
+            .build()
+            .map_err(io::Error::other)?;
+        let mut rows = Vec::new();
+        let mut tail = None;
+        let mut before = None;
+        let mut page = 0;
+        chats.visit_messages(id, |turn, prompt, reply| {
+            if canceled() {
+                return false;
+            }
+            tail.get_or_insert_with(|| stamp(turn, reply));
+            let prompt = pattern.find_iter(prompt).count();
+            let reply = reply_count(reply, &pattern);
+            if prompt + reply > 0 {
+                rows.push(Row {
+                    turn,
+                    before,
+                    first: 0,
+                    prompt,
+                    reply,
+                });
+            }
+            page += 1;
+            if page == HISTORY_PAGE {
+                before = Some(turn);
+                page = 0;
+            }
+            true
+        })?;
+        rows.reverse();
+        let mut total = 0;
+        for row in &mut rows {
+            row.first = total;
+            total += row.prompt + row.reply;
+        }
+        Ok(Self {
+            pattern,
+            rows,
+            total,
+            tail,
+        })
+    }
+
+    fn at(&self, index: usize) -> Option<&Row> {
+        self.rows.get(
+            self.rows
+                .partition_point(|row| row.first + row.prompt + row.reply <= index),
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Find {
+    pub(super) open: bool,
+    focus: bool,
+    query: String,
+    due: Option<Instant>,
+    // The worker holds a weak reference, so closing, changing query or
+    // switching chats stops a superseded read at the next row.
+    pending: Option<(Arc<()>, Job<Results>)>,
+    results: Option<Results>,
+    error: Option<String>,
+    index: usize,
+    reveal: bool,
+    marker: Vec<egui::Rect>,
+    width: f32,
+}
+
+impl Find {
+    pub(super) fn open(&mut self) {
+        self.focus = true;
+        if !self.open {
+            self.open = true;
+            self.changed();
+        }
+    }
+
+    pub(super) fn close(&mut self) {
+        *self = Self {
+            query: std::mem::take(&mut self.query),
+            ..Default::default()
+        };
+    }
+
+    fn changed(&mut self) {
+        self.index = 0;
+        self.results = None;
+        self.pending = None;
+        self.reveal = false;
+        self.error = None;
+        self.due = None;
+        if self.query.len() > 2048 {
+            self.error = Some("Search text exceeds 2 KiB.".to_owned());
+        } else if !self.query.trim().is_empty() {
+            self.due = Some(Instant::now() + DEBOUNCE);
+        }
+    }
+
+    pub(super) fn refresh(
+        &mut self,
+        chats: &Chats,
+        id: Uuid,
+        latest: Option<&Turn>,
+    ) -> io::Result<()> {
+        if let Some(results) = &self.results
+            && self.pending.is_none()
+            && self.due.is_none()
+        {
+            let mut tail = latest.map(|t| stamp(t.number, &t.answer));
+            if tail.is_none() {
+                // The page in view may not include the conversation's tail.
+                chats.visit_messages(id, |turn, _, reply| {
+                    tail = Some(stamp(turn, reply));
+                    false
+                })?;
+            }
+            if tail != results.tail {
+                self.due = Some(Instant::now());
+            }
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, ctx: &egui::Context, sessions: &Store, id: Option<Uuid>, anchor: u64) {
+        if let Some(at) = self.due {
+            if at > Instant::now() {
+                ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+                return;
+            }
+            self.due = None;
+            let Some(id) = id else { return };
+            let sessions = sessions.clone();
+            let query = self.query.clone();
+            let token = Arc::new(());
+            let lease = Arc::downgrade(&token);
+            let task = Job::start(ctx, move || {
+                Results::scan(&sessions.chats()?, id, &query, || lease.strong_count() == 0)
+            });
+            self.pending = Some((token, task));
+        }
+        if let Some(result) = self.pending.as_ref().and_then(|(_, job)| job.poll()) {
+            self.pending = None;
+            match result {
+                Ok(found) => {
+                    // Start on the current page if possible. Later turns append
+                    // to the count without moving the reader on every token.
+                    if self.total() == 0 || self.index >= found.total {
+                        self.index = found
+                            .rows
+                            .iter()
+                            .find(|r| r.turn >= anchor)
+                            .map_or(0, |row| row.first);
+                        self.reveal = found.total > 0;
+                    }
+                    self.width = 0.0;
+                    self.results = Some(found);
+                    self.error = None;
+                }
+                Err(e) => {
+                    self.results = None;
+                    self.error = Some(e.to_string());
+                    self.reveal = false;
+                }
+            }
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.results.as_ref().map_or(0, |r| r.total)
+    }
+
+    fn step(&mut self, forward: bool) {
+        let count = self.total();
+        if count > 0 {
+            self.index = if forward {
+                (self.index + 1) % count
+            } else if self.index == 0 {
+                count - 1
+            } else {
+                self.index - 1
+            };
+            self.reveal = true;
+        }
+    }
+
+    /// The turn to reveal and the history cursor for it. The request stays
+    /// live until the corresponding message has actually been drawn.
+    pub(super) fn destination(&self) -> Option<(u64, Option<u64>)> {
+        if !self.reveal {
+            return None;
+        }
+        let row = self.results.as_ref()?.at(self.index)?;
+        Some((row.turn, row.before))
+    }
+
+    pub(super) fn bar(
+        &mut self,
+        ui: &mut Ui,
+        sessions: &Store,
+        id: Option<Uuid>,
+        anchor: u64,
+        composer: egui::Id,
+    ) {
+        let field = ui.id().with("chat-find");
+        if std::mem::take(&mut self.focus) {
+            ui.memory_mut(|m| m.request_focus(field));
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field) {
+                use egui::text::{CCursor, CCursorRange};
+                state.cursor.set_char_range(Some(CCursorRange::two(
+                    CCursor::new(0),
+                    CCursor::new(self.query.chars().count()),
+                )));
+                state.store(ui.ctx(), field);
+            }
+        }
+        let focused = ui.memory(|m| m.has_focus(field));
+        let composing = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
+        let escape = (focused || ui.memory(|m| m.has_focus(composer) || m.focused().is_none()))
+            && !composing
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let mut close = false;
+        controls::bar(ui, 32.0, 8.0, theme::palette(ui.ctx()).card, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let mut step = None;
+            if focused && !composing {
+                ui.input_mut(|i| {
+                    if i.consume_key(Modifiers::SHIFT, Key::Enter) {
+                        step = Some(false);
+                    } else if i.consume_key(Modifiers::NONE, Key::Enter) {
+                        step = Some(true);
+                    }
+                });
+            }
+            let input = ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .id(field)
+                    .hint_text("Find in chat")
+                    .desired_width((ui.available_width() - 165.0).clamp(50.0, 240.0)),
+            );
+            if input.changed() {
+                self.changed();
+            }
+            self.update(ui.ctx(), sessions, id, anchor);
+            if let Some(forward) = step {
+                self.step(forward);
+            }
+            let n = self.total();
+            if let Some(error) = &self.error {
+                ui.label(egui::RichText::new("Search incomplete").weak().small())
+                    .on_hover_text(error);
+            } else if n > 0 {
+                ui.label(egui::RichText::new(format!("{}/{n}", self.index + 1)).weak());
+            } else if self.due.is_some() || self.pending.is_some() {
+                ui.label(egui::RichText::new("Searching…").weak());
+            } else if !self.query.trim().is_empty() {
+                ui.label(egui::RichText::new("No results").weak());
+            }
+            ui.add_enabled_ui(n > 0, |ui| {
+                for (forward, icon, label, hint) in [
+                    (
+                        false,
+                        Icon::ChevronUp,
+                        "Previous match",
+                        "Previous match (Shift+Enter)",
+                    ),
+                    (true, Icon::ChevronDown, "Next match", "Next match (Enter)"),
+                ] {
+                    if controls::small_icon_button_tip(ui, icon, label, hint).clicked() {
+                        self.step(forward);
+                        input.request_focus();
+                    }
+                }
+            });
+            close =
+                controls::small_icon_button_tip(ui, Icon::Close, "Close find", "Close find (Esc)")
+                    .clicked();
+        });
+        if escape || close {
+            self.close();
+            if focused || close {
+                ui.memory_mut(|m| m.request_focus(composer));
+            }
+        }
+    }
+}
+
+impl Find {
+    fn row(&self, turn: u64) -> Option<&Row> {
+        let rows = &self.results.as_ref()?.rows;
+        rows.binary_search_by_key(&turn, |r| r.turn)
+            .ok()
+            .map(|i| &rows[i])
+    }
+
+    pub(super) fn expand(&self, turn: u64) -> bool {
+        self.row(turn).is_some_and(|row| row.prompt > 0)
+    }
+
+    /// Paint over the existing text, preserving Markdown, links and selection.
+    /// Scope the marks to the body so a timestamp, toolbar or tool output
+    /// cannot become a match.
+    pub(super) fn message(
+        &mut self,
+        ui: &mut Ui,
+        turn: u64,
+        body: Body,
+        mut draw: impl FnMut(&mut Ui) -> egui::Response,
+    ) -> egui::Response {
+        let Some(row) = self.row(turn) else {
+            return draw(ui);
+        };
+        let (first, count) = match body {
+            Body::Reply => (row.first + row.prompt, row.reply),
+            Body::Prompt => (row.first, row.prompt),
+        };
+        if count == 0 {
+            return draw(ui);
+        }
+        let active = self.index.checked_sub(first).filter(|n| *n < count);
+        let pattern = &self.results.as_ref().unwrap().pattern;
+        let bounds = ui.available_rect_before_wrap();
+        let start = ui.painter().add(egui::Shape::Noop).0 + 1;
+        let response = draw(ui);
+        let clip = ui.clip_rect();
+        let visible = response.rect.intersects(clip);
+        if let Some(which) = active
+            && (self.reveal || (visible && self.width != bounds.width()))
+        {
+            // egui culls labels outside the viewport. Measure just the selected
+            // message on a discarded, non-interactive layer to reach an exact
+            // occurrence even at the end of a long, off-screen reply.
+            let layer = egui::LayerId::new(egui::Order::Background, ui.id().with("find-measure"));
+            let mut measure = Ui::new(
+                ui.ctx().clone(),
+                layer.id,
+                egui::UiBuilder::new()
+                    .layer_id(layer)
+                    .layout(*ui.layout())
+                    .style(ui.style().clone())
+                    .max_rect(bounds)
+                    .disabled(),
+            );
+            measure.set_clip_rect(egui::Rect::EVERYTHING);
+            let origin = draw(&mut measure).rect.min;
+            let list = ui.ctx().graphics_mut(|g| std::mem::take(g.entry(layer)));
+            self.marker.clear();
+            marks(&list, 0, pattern, |n, rect| {
+                if n == which {
+                    self.marker.push(rect.translate(-origin.to_vec2()));
+                }
+            });
+            self.width = bounds.width();
+            if self.reveal {
+                let point = self
+                    .marker
+                    .first()
+                    .map_or(response.rect, |m| m.translate(response.rect.min.to_vec2()));
+                ui.scroll_to_rect(point, Some(egui::Align::Center));
+                self.reveal = false;
+            }
+        }
+        if visible {
+            let layer = ui.layer_id();
+            let mut shapes = Vec::new();
+            let gold = egui::Color32::from_rgb(0xfa, 0xcc, 0x15);
+            ui.ctx().graphics(|g| {
+                if let Some(list) = g.get(layer) {
+                    marks(list, start, pattern, |_, rect| {
+                        if clip.intersects(rect) {
+                            shapes.push(egui::Shape::rect_filled(
+                                rect,
+                                2.0,
+                                gold.gamma_multiply(0.28),
+                            ));
+                        }
+                    });
+                }
+            });
+            ui.painter().extend(shapes);
+            if active.is_some() {
+                for mark in &self.marker {
+                    let rect = mark.translate(response.rect.min.to_vec2());
+                    ui.painter().rect_stroke(
+                        rect.expand(1.0),
+                        2.0,
+                        (1.5, theme::palette(ui.ctx()).status_warning),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+            }
+        }
+        response
+    }
+}
+
+/// Turn non-overlapping byte matches into one rectangle per wrapped line.
+/// Walk glyphs once, even for a one-letter query in a large code block.
+fn marks(
+    list: &egui::layers::PaintList,
+    start: usize,
+    pattern: &Regex,
+    mut emit: impl FnMut(usize, egui::Rect),
+) {
+    let mut index = 0;
+    for shape in list.all_entries().skip(start) {
+        let egui::Shape::Text(text) = &shape.shape else {
+            continue;
+        };
+        let mut found = pattern.find_iter(text.galley.text()).peekable();
+        let mut byte = 0;
+        for row in &text.galley.rows {
+            if found.peek().is_none() {
+                break;
+            }
+            let mut mark = egui::Rect::NOTHING;
+            let origin = text.pos.to_vec2() + row.pos.to_vec2();
+            for glyph in &row.glyphs {
+                let Some(hit) = found.peek() else { break };
+                if byte >= hit.start() {
+                    mark = mark.union(glyph.logical_rect());
+                }
+                byte += glyph.chr.len_utf8();
+                if byte >= hit.end() {
+                    emit(index, mark.translate(origin));
+                    mark = egui::Rect::NOTHING;
+                    found.next();
+                    index += 1;
+                }
+            }
+            if mark.is_positive() {
+                emit(index, mark.translate(origin));
+            }
+            byte += usize::from(row.ends_with_newline);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::{Chat, Provider};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// A real imported chat, spanning three pages. The oldest prompt and
+    /// reply each run well past the height of the window.
+    fn transcript(chats: &Chats, root: &std::path::Path, count: usize) -> io::Result<Uuid> {
+        let file = root.join("find.jsonl");
+        let mut lines = String::from(
+            r#"{"type":"session_meta","timestamp":1,"payload":{"id":"1fa59a12-b52f-4e13-b03a-90db40a92038"}}"#,
+        );
+        for i in 1..=count {
+            let prompt = match i {
+                1 => format!("Needle\n{}needle", "line\n".repeat(64)),
+                29 => "find NEEDLE".into(),
+                _ => format!("question {i}"),
+            };
+            let reply = match i {
+                1 => format!(
+                    "**needle**\n\n{}\n\n`Needle`",
+                    "markdown body\n\n".repeat(64)
+                ),
+                56 => "[nEEdle](https://example.com/needle)".into(),
+                57 => "another needle".into(),
+                _ => format!("reply {i}"),
+            };
+            for (kind, message) in [("user_message", prompt), ("agent_message", reply)] {
+                lines.push('\n');
+                lines.push_str(
+                    &serde_json::json!({"type":"event_msg","timestamp":i+1,
+                    "payload":{"type":kind,"message":message}})
+                    .to_string(),
+                );
+            }
+        }
+        std::fs::write(&file, lines)?;
+        chats.import(&file, Some(Provider::Codex), None, root)
+    }
+
+    #[test]
+    fn replacing_a_query_cancels_the_old_read_and_blank_queries_do_not_scan() {
+        let mut find = Find {
+            query: "old".into(),
+            ..Default::default()
+        };
+        find.open();
+        let token = Arc::new(());
+        let lease = Arc::downgrade(&token);
+        find.pending = Some((
+            token,
+            Job::start(&egui::Context::default(), || Err(io::Error::other("stale"))),
+        ));
+        find.query = "  ".into();
+        find.changed();
+        assert!(lease.upgrade().is_none());
+        assert!(find.pending.is_none() && find.due.is_none() && find.error.is_none());
+        find.query = "한".repeat(700);
+        find.changed();
+        assert!(find.error.is_some() && find.due.is_none());
+    }
+
+    #[test]
+    fn counts_visible_runs_without_destinations_or_markdown_delimiters() {
+        let body = "한글 **Åb** [åB](https://ab/åb) ![åb](image)\n\n```rs\nÅb åB\n```";
+        let count = |pattern| {
+            reply_count(
+                body,
+                &RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .unwrap(),
+            )
+        };
+        assert_eq!(count("åb"), 4);
+        assert_eq!(count("https"), 0);
+        assert_eq!(count(r"\*\*"), 0);
+        assert_eq!(count("한글"), 1);
+    }
+
+    fn wait(h: &mut Harness<'_, Chat>, status: &str) {
+        for _ in 0..150 {
+            h.run_steps(2);
+            if h.query_by_label(status).is_some() && !h.state().find.reveal {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!(
+            "waiting for {status}, got {:?} at {} of {}: {:?}",
+            h.state().find.query,
+            h.state().find.index,
+            h.state().find.total(),
+            h.state().find.error
+        );
+    }
+
+    fn selected(h: &mut Harness<'_, Chat>, status: &str) {
+        wait(h, status);
+        h.run_steps(3);
+        let warning = theme::palette(&h.ctx).status_warning;
+        let shapes = &h.output().shapes;
+        let gold = egui::Color32::from_rgb(0xfa, 0xcc, 0x15).gamma_multiply(0.28);
+        let active = shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect)
+                if rect.stroke.color == warning && rect.stroke.width == 1.5
+                && shape.clip_rect.intersects(rect.rect)
+                && shapes.iter().any(|other| matches!(&other.shape, egui::Shape::Rect(found)
+                    if found.fill == gold && found.rect.contains(rect.rect.center()))))
+        });
+        assert!(
+            active,
+            "match {status} was not brought into view: {:?}",
+            h.state().find.marker
+        );
+    }
+
+    #[test]
+    fn find_selects_individual_matches_across_pages_and_keeps_the_draft() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let sessions = Store::at(root.path())?;
+        let cwd = root.path().to_owned();
+        let chats = sessions.chats()?;
+        let id = transcript(&chats, &cwd, 56)?;
+        let other = chats.create(&cwd, Provider::Claude)?;
+        let mut width = "comfortable".to_owned();
+        let mut chat = Chat::of(id);
+        chat.add_to_composer("draft");
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(810.0, 530.0))
+            .build_ui_state(
+                move |ui, chat: &mut Chat| chat.show(ui, &sessions, &cwd, &mut width, None),
+                chat,
+            );
+        h.run_steps(2);
+        assert_eq!(h.state().current, Some(id));
+        assert_eq!(h.state().turns.len(), 25);
+        h.get_by_label("Find in chat").click();
+        h.run_steps(2);
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("needle".into()));
+        selected(&mut h, "6/6");
+        assert!(h.state().before.is_none());
+        h.key_press(Key::Enter);
+        selected(&mut h, "1/6");
+        assert_eq!(h.state().turns.len(), 6);
+        assert!(h.state().turns[0].prompt.lines().count() > 12);
+        assert!(h.query_by_label("Show more").is_none());
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+        selected(&mut h, "6/6");
+        h.key_press(Key::Enter);
+        selected(&mut h, "1/6");
+        for n in 2..=5 {
+            h.key_press(Key::Enter);
+            selected(&mut h, &format!("{n}/6"));
+        }
+        assert_eq!(h.state().turns.len(), 25);
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+        selected(&mut h, "4/6");
+        h.get_by_label("Previous match").click();
+        selected(&mut h, "3/6");
+        h.get_by_label("Next match").click();
+        selected(&mut h, "4/6");
+
+        // Refresh while an older page is open, without moving the selection.
+        transcript(&chats, root.path(), 57)?;
+        h.state_mut().updated = None;
+        selected(&mut h, "4/7");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(!h.state().find.open);
+        assert_eq!(h.state().composer(), "draft");
+        h.get_by_label("Show more");
+        h.get_by_label("Jump to latest").click();
+        h.run_steps(3);
+        assert!(h.state().before.is_none());
+
+        // A reopened search is selected for replacement. Clearing or switching
+        // conversations must not leave pending hits or a stale query.
+        h.state_mut().open_find();
+        h.run_steps(2);
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("missing".into()));
+        wait(&mut h, "No results");
+        assert_eq!(h.state().find.query, "missing");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(1);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        assert!(h.state().find.query.is_empty());
+        assert!(h.query_by_label("No results").is_none());
+        h.state_mut().open(other);
+        h.run_steps(3);
+        assert!(h.state().find.results.is_none());
+        assert!(!h.state().find.open);
+        Ok(())
+    }
+}

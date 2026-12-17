@@ -4108,11 +4108,23 @@ impl Desktop {
                 let down = command == Command::SplitDown;
                 self.start_session(ctx, workspace, vec![], Some((pane, down)));
             }
-            (Command::Find, None) if matches!(tabs.front(), Some(Tab::File(_))) => {
-                // Opening takes the keyboard from the editor so the bar can claim it.
-                self.find.get_or_insert_default();
-                ui_focus_release(ctx);
-            }
+            (Command::Find, None) => match tabs.front() {
+                Some(Tab::File(_)) => {
+                    // Opening takes the keyboard from the editor so the bar can claim it.
+                    self.find.get_or_insert_default();
+                    ui_focus_release(ctx);
+                }
+                Some(Tab::Chat) if self.page == Page::Workbench => {
+                    self.chat_panes.entry(workspace).or_default().open_find();
+                }
+                Some(Tab::Conversation(id, _)) if self.page == Page::Workbench => {
+                    self.conversations
+                        .entry(*id)
+                        .or_insert_with(|| crate::chat::Chat::of(*id))
+                        .open_find();
+                }
+                _ => {}
+            },
             (Command::Find, Some(_)) => {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
                     // Opening takes the keyboard from the terminal so the bar can claim it.

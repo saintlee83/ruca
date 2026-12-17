@@ -5138,6 +5138,43 @@ mod tests {
     }
 
     #[test]
+    fn find_focus_follows_the_active_chat_tab() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let id = harness
+            .state()
+            .sessions
+            .chats()?
+            .create(&workspace, ruca_sessions::chat::Provider::Codex)?;
+        for tab in [Tab::Chat, Tab::Conversation(id, String::new())] {
+            harness
+                .state_mut()
+                .benches
+                .entry(workspace.clone())
+                .or_default()
+                .reveal(tab);
+            harness.run_steps(3);
+            harness
+                .get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .click();
+            harness.run_steps(1);
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+            harness.run_steps(2);
+            harness.get_by_label("Close find");
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text("missing".into()));
+            wait_for(&mut harness, "No results");
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(2);
+            assert!(harness.query_by_label("Close find").is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_chat_opens_in_a_tab_of_its_own() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
