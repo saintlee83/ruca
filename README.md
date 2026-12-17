@@ -8,7 +8,7 @@ Ruca has its own Git history and Cargo workspace. Its source and protocol baseli
 
 ## Desktop UI progress
 
-As of December 10, 2026, the plan tracks 463 tasks across 37 phases. Of those, **162 are complete (35%)**, 131 are partially complete, and 170 have yet to start. Each phase lists its tasks and the gaps in partial implementations. [Desktop UI implementation plan](docs/orca-ui-plan.md)
+On December 17, 2026, **197 of 463 planned desktop UI tasks were complete (42.5%)**. Another 145 were partially implemented and 121 had yet to start. Each task counts once, regardless of size. [Desktop UI implementation plan](docs/orca-ui-plan.md)
 
 Phase 37 covers recent changes to Orca’s desktop UI. It defers upstream changes to mobile, the `orcad` daemon, WSL, accounts and usage, pairing and relays, orchestration, and MCP. The feature audit covers current desktop, CLI, and remote capabilities. [Feature audit](docs/remaining-features.md)
 

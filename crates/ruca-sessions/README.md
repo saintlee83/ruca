@@ -410,7 +410,7 @@ ruca-session chat send "$CHAT" --prompt "Describe the diagram" --attach-image "$
 
 Repeat `--attach-image` in display order for up to four distinct images totaling 8 MiB. You can combine it with `--attach-text`. Ruca checks the committed bytes and SHA-256, decodes each image, limits each side to 8192 pixels and sets a 64 MiB decoder allocation budget. Pending uploads and attachments belonging to another conversation are rejected before a turn starts. An active turn keeps its selected uploads available. History records their UUIDs after completion.
 
-Opening an existing chat database upgrades it to schema 2. Existing turns start with an empty image selection. Use a schema 2 compatible Ruca binary with the upgraded profile.
+Opening the chat database upgrades it to schema 8. Older queued text prompts get an empty image list, and existing turn selections are preserved. Older binaries that only understand schema 7 cannot open the upgraded database. Keep a backup before upgrading if you may need to return to an older release.
 
 | Provider | Image input for initial and resumed turns |
 | --- | --- |
@@ -424,6 +424,15 @@ Gemini image turns use `gemini --acp` with the conversation’s existing working
 Choose a vision-capable provider model. For file-based adapters, Ruca creates UUID-named files inside the private turn directory and removes them when the provider exits. If the worker is interrupted, the session supervisor or subsequent chat reconciliation also attempts cleanup.
 
 ### Queued chat prompts
+
+Queue a prompt with one or more image attachments from the same chat. Use the completed attachment IDs from the upload step above.
+
+```sh
+ruca-session chat queue add "$CHAT" --prompt "Review this diagram" --attach-image "$IMAGE_ID"
+ruca-session chat queue list "$CHAT"
+```
+
+Editing the prompt text preserves the image selection. A queued image cannot be deleted while the prompt still refers to it. If the chat cannot start the turn, the prompt and its images stay queued.
 
 Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply includes an ID and revision. Use `queue list CHAT`, `queue edit CHAT ID --revision N --prompt "…"` and `queue remove CHAT ID --revision N` while it is pending. `queue send CHAT ID --revision N` starts the reviewed revision when the chat is idle. If the chat is busy the message stays pending. Retrying a successful send returns the same turn number.
 

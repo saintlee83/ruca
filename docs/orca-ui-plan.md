@@ -1,5 +1,7 @@
 # Desktop UI implementation plan
 
+On December 17, 2026, **197 of 463 planned desktop UI tasks were complete (42.5%)**. Another 145 were partially implemented and 121 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
 | Area | Features | Complete | Partial | Missing |
@@ -68,7 +70,7 @@ The default view of the app; backend already exists for every item — 13 tasks 
 
 Cards are the main list content; all items reuse existing metadata, lineage and references — 14 tasks (S 5 · M 9 · L 0)
 
-- [M] Dim read cards and add the summary text and project chip — `sidebar.rs worktree_card, Card::of`
+- ◐ [M] Dim read cards and add the summary text and project chip — `sidebar/project_badges.rs` — Project names can appear on the workspace board. Read-card dimming and summaries remain.
 - ✓ [S] Show muted, detached and primary badges on cards — `sidebar.rs worktree_card`
 - ◐ [M] List chat agents on cards with status, unread, overflow line and a row menu — `sidebar.rs AgentLine` — Agent rows can be summarized and collapsed. Unread indicators and row menus are pending.
 - ✓ [M] Turn the card hover into Orca's sectioned hover card — `sidebar.rs card.on_hover_ui`
@@ -279,7 +281,7 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 - ◐ [S] Fold long prompts and show images, Sending and time in user bubbles — `chat.rs` — Times are shown in UTC.
 - ◐ [M] Highlight code blocks with Copy and wrap toggle; open file links in the editor — `chat.rs` — The wrap toggle is pending. File links ignore line numbers.
 - ✓ [S] Add Copy message and Scroll to top hover actions — `chat.rs`
-- ◐ [M] Add Find in chat — `chat.rs, find.rs` — Find jumps to the matching turn. Highlighting the match in the message is pending.
+- ✓ [M] Add Find in chat — `chat/find.rs` — Match and highlight individual occurrences across formatted text.
 - ✓ [M] Add the Your messages rail — `chat.rs`
 - ◐ [S] Add Jump to latest, the New marker and prepend older turns on scroll — `chat.rs` — Jump to latest is available. The New marker and automatic loading of older turns on scroll are pending.
 - ✓ [S] Show a live Working for clock and Failed/Interrupted wording — `chat.rs worked`
@@ -463,7 +465,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 - [M] Record last activity and add Sort by submenu with Recent and Project — `sidebar.rs arrange`
 - [L] Add Group by None/Status/PR/Project with a Pinned section — `sidebar.rs project_list`
 - [M] Record workspace origin and add the filter toggles with a count — `sidebar.rs`
-- [M] Add Card style, display and layout options — `sidebar.rs, settings.rs`
+- ◐ [M] Add Card style, display and layout options — `sidebar/project_badges.rs` — Project icons and names can be toggled independently. Other card styles and layout controls remain.
 - [L] Sleep workspaces: stop their sessions, dim cards, resume on open — `sidebar.rs, split.rs, main.rs`
 - [L] Hide worktrees not made in Ruca with Show/Keep hidden and a visibility dialog — `sidebar.rs, settings.rs`
 - [M] Show a creation progress pane with phases, cancel and retry — `workbench.rs, main.rs`
@@ -507,40 +509,40 @@ Orca hides both entries by default; local discovery and the ruca-artifacts store
 - ◐ [M] Add artifact row actions, multi-select and confirmed delete — `artifacts.rs` — Checkboxes and bulk deletion are available. The row menu is pending.
 - ◐ [M] Add the artifact detail drawer — `artifacts.rs` — HTML artifacts display as source.
 
-### 31. GitHub Tasks lists (needs a GitHub token)
+### 31. GitHub Tasks lists
 
-First account-bound phase: read-only GitHub lists on the existing integration — 14 tasks (S 5 · M 7 · L 2)
+Repository-scoped GitHub lists use the selected workspace account when configured — 14 tasks (S 5 · M 7 · L 2)
 
-- [M] Make the source switch clickable and save the default source — `issues.rs, state.rs`
-- [S] Label the views PRs | Issues and save the mode — `issues.rs`
+- ✓ [M] Make the source switch clickable and save the default source — `issues.rs, state.rs` — The current profile remembers GitHub, GitLab, Linear or Jira.
+- ✓ [S] Label the views PRs | Issues and save the mode — `issues.rs, state.rs` — The GitHub view survives restarts. Projects is available alongside PRs and Issues.
 - [M] Pick one or many projects and merge their lists — `issues.rs, workbench.rs`
-- [M] Search GitHub with qualifiers — `issues.rs`
-- [L] Add filter menu, presets and pills — `issues.rs, pulls.rs`
+- ◐ [M] Search GitHub with qualifiers — `issues/search.rs, github/work_items/tasks.rs` — Common qualifiers and quoted phrases are supported within the selected repository. Cross-repository and grouped Boolean queries are outside this view.
+- ✓ [L] Add filter menu, presets and pills — `issues/search.rs` — Apply presets and remove individual search terms.
 - [M] Turn the lists into Orca's table — `issues.rs, pulls.rs`
-- [M] Link started workspaces to issues and PRs; show Open/Resume and row menu — `issues.rs`
+- ◐ [M] Link started workspaces to issues and PRs; show Open/Resume and row menu — `issues/details.rs` — Issues can prefill a workspace. Matching existing workspaces and the full row menu remain.
 - [S] Show a checks pill on PR rows — `pulls.rs`
-- [S] Show placeholder rows, Retry and guided auth help — `issues.rs, pulls.rs`
-- [S] Add the page bar — `issues.rs`
-- [M] Refresh quietly on return and restore page state — `issues.rs, state.rs`
+- ◐ [S] Show placeholder rows, Retry and guided auth help — `issues.rs, pulls.rs` — Lists show loading, retry and account guidance. Full placeholder rows remain.
+- ✓ [S] Add the page bar — `issues/search.rs` — GitHub lists show 36 results per page.
+- ◐ [M] Refresh quietly on return and restore page state — `issues.rs, pulls.rs` — Switching views keeps their filters and pages in memory. Quiet background refresh and cross-session page restoration remain.
 - [S] Add the Origin / Upstream issue source toggle — `issues.rs`
-- [M] Show GitHub and GitLab API budgets and PR update frequency — `settings.rs`
+- ✓ [M] Show GitHub and GitLab API budgets and PR update frequency — `settings/integrations.rs` — Check REST limits on demand in Integrations. The refresh setting controls the paired host.
 - [L] Search tasks in the jump palette — `sidebar.rs jump_palette`
 
 ### 32. GitHub issue and PR pages
 
 Read and write GitHub items from inside the app, after the lists exist — 14 tasks (S 2 · M 12 · L 0)
 
-- [S] Complete the issue page header — `issues.rs`
-- [M] Show comments and edit the issue description — `issues.rs`
-- [M] Add the comment composer with preview, images and mentions — `issues.rs, pulls.rs`
+- ✓ [S] Complete the issue page header — `issues/details.rs` — The issue header links to GitHub and identifies the issue and author.
+- ✓ [M] Show comments and edit the issue description — `issues/details.rs` — Read comments in pages and save description edits explicitly.
+- ◐ [M] Add the comment composer with preview, images and mentions — `issues/details.rs` — GitHub issue comments have Markdown preview and participant mentions. Image upload and PR thread replies remain.
 - [S] Add reactions on PR comments — `pulls.rs`
 - [M] Edit status, labels and assignees on pages and rows — `issues.rs`
-- [M] Add the New GitHub issue dialog — `issues.rs`
-- [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls.rs`
-- [M] Show PR description and review threads with reply — `pulls.rs`
-- [M] Add the Files tab tree, options and Viewed marks — `pulls.rs, diff.rs`
+- ✓ [M] Add the New GitHub issue dialog — `issues/create.rs` — Check the destination and preview the issue before submitting.
+- ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
+- ◐ [M] Show PR description and review threads with reply — `pulls/conversation.rs` — Description and threads are readable. Replying to a thread remains.
+- ◐ [M] Add the Files tab tree, options and Viewed marks — `pulls/files.rs` — The file tree folds, and Viewed marks follow the selected revision in memory. Additional display options remain.
 - [M] Add review comments on diff lines — `pulls.rs, diff.rs note_menu`
-- [M] Add the Checks tab with details, logs and rerun — `pulls.rs`
+- ◐ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs` — Check results and run details are readable. Reruns and full log access from this tab remain.
 - [M] Request and remove reviewers — `pulls.rs`
 - [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls.rs`
 - [M] Send failing checks to an agent — `pulls.rs`
@@ -549,9 +551,9 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 
 Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (S 3 · M 6 · L 5)
 
-- [S] Put a status dot on the Checks tab — `right_sidebar.rs, checks_panel.rs`
-- [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs`
-- [L] Show check details inline — `checks_panel.rs`
+- ✓ [S] Put a status dot on the Checks tab — `right_sidebar.rs` — The icon also reports status when the tab is in the overflow menu.
+- ✓ [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs` — A missing GitHub origin, a failed lookup and an empty result have distinct states.
+- ✓ [L] Show check details inline — `checks_panel.rs` — Expand a check to see available steps, annotations and log excerpts.
 - [L] Show and act on PR comments in Checks — `checks_panel.rs`
 - [L] Add PR actions to the Checks panel — `checks_panel.rs`
 - [L] Create PRs from Source Control with Push & Create and link/unlink — `review.rs, pulls.rs`
@@ -562,39 +564,39 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - [M] Show opened-PR and CI lines in chat — `chat.rs`
 - [M] Show the workspace's PR and issue on the browser New Tab page — `browser.rs`
 - [M] Show link previews for GitHub links in chat — `chat.rs`
-- [M] Add GitHub and GitLab CLI cards to an Integrations page — `settings.rs`
+- ✓ [M] Add GitHub and GitLab CLI cards to an Integrations page — `settings/integrations.rs` — The Integrations pane shows installed CLI paths and selected account names.
 
 ### 34. GitHub Projects and GitLab
 
 Other read/write sources on existing github::projects and gitlab clients — 10 tasks (S 1 · M 7 · L 2)
 
-- [M] Add the GitHub Projects picker and toolbar — `new projects view in issues.rs`
-- [L] Add the Projects table view with cell editors — `issues.rs`
-- [L] Add Projects board and roadmap views — `issues.rs`
-- [M] Add the GitLab source views in Tasks and the create dialog — `issues.rs, main.rs`
-- [M] Add the GitLab item list — `issues.rs`
-- [S] Add GitLab My Todos — `issues.rs`
-- [M] Add the GitLab item dialog header — `new gitlab view`
-- [M] Add the GitLab Description tab — `gitlab view`
-- [M] Add GitLab Conversation and Files tabs — `gitlab view`
-- [M] Add the GitLab Pipeline tab — `gitlab view`
+- ✓ [M] Add the GitHub Projects picker and toolbar — `issues/projects.rs` — Select a project, choose a saved view and filter results.
+- ◐ [L] Add the Projects table view with cell editors — `issues/projects.rs` — The table is read-only. Cell editors remain.
+- ◐ [L] Add Projects board and roadmap views — `issues/projects.rs` — Board columns are available. Roadmaps use the table with a link to GitHub.
+- ◐ [M] Add the GitLab source views in Tasks and the create dialog — `issues.rs, issues/gitlab.rs` — The source picker and item views are in Tasks. A source picker within New workspace remains.
+- ✓ [M] Add the GitLab item list — `issues/gitlab.rs` — Switch between issues and merge requests. Search by text, #issue or !MR number.
+- ✓ [S] Add GitLab My Todos — `issues/gitlab.rs` — My Todos covers the account, including projects outside the current workspace.
+- ✓ [M] Add the GitLab item dialog header — `issues/gitlab/detail.rs` — The detail view identifies the item and links to GitLab.
+- ✓ [M] Add the GitLab Description tab — `issues/gitlab/detail.rs` — Read the selected description without leaving the list.
+- ✓ [M] Add GitLab Conversation and Files tabs — `issues/gitlab/detail.rs` — The tabs show discussions and revision-checked merge request files.
+- ✓ [M] Add the GitLab Pipeline tab — `issues/gitlab/detail/pipeline.rs` — Inspect the pipeline and its jobs. For fork pipelines, use GitLab for traces.
 
 ### 35. Linear and Jira
 
 Last task sources; clients exist, connection by environment-variable accounts until credential storage is decided — 12 tasks (S 0 · M 7 · L 5)
 
-- [M] Add Linear scope picker and modes — `new linear view`
-- [L] Add Linear issue list and board — `linear view`
-- [L] Add the Linear issue preview with edits — `linear view`
-- [M] Add New Linear issue and project dialogs — `linear view`
+- ✓ [M] Add Linear scope picker and modes — `issues/linear.rs` — Choose a team and a preset for assigned, created, active, completed or all issues.
+- ✓ [L] Add Linear issue list and board — `issues/board.rs` — List and board show the current page. Local calendar dates drive overdue warnings.
+- ◐ [L] Add the Linear issue preview with edits — `issues/board/status.rs` — Open an issue, read its available comments and change status. Editing other fields remains.
+- ✓ [M] Add New Linear issue and project dialogs — `issues/linear/create.rs` — Create an issue or project for a team after checking the destination.
 - [M] Add Linear projects and views lists — `linear view`
-- [M] Create from a Linear issue in the dialog — `main.rs`
-- [L] Add Jira scope, presets and saved JQL filters — `new jira view`
-- [L] Add Jira list and board with transitions — `jira view`
-- [L] Add the Jira issue page — `jira view`
-- [M] Add the New Jira issue dialog — `jira view`
-- [M] Create from a Jira issue in the dialog — `main.rs`
-- [M] Add Task Sources settings cards and Jira key casing — `settings.rs`
+- ◐ [M] Create from a Linear issue in the dialog — `issues/linear.rs, workbench.rs` — Start workspace prefills the existing form. Choosing a Linear issue inside New workspace remains.
+- ✓ [L] Add Jira scope, presets and saved JQL filters — `issues/jira.rs` — Enter a project key, select a preset or run a favorite or custom JQL query.
+- ✓ [L] Add Jira list and board with transitions — `issues/board/status.rs` — Choose and confirm a transition from the issue. Use Jira for transitions requiring another screen.
+- ✓ [L] Add the Jira issue page — `issues/jira.rs` — Read Cloud and Data Center descriptions and the available comments.
+- ✓ [M] Add the New Jira issue dialog — `issues/jira/create.rs` — Choose a project and issue type, review the required fields and submit once.
+- ◐ [M] Create from a Jira issue in the dialog — `issues/jira.rs, workbench.rs` — Start workspace prefills the existing form. Choosing a Jira issue inside New workspace remains.
+- ✓ [M] Add Task Sources settings cards and Jira key casing — `settings/integrations.rs, issues/jira.rs` — Integrations lists task sources. Project keys are normalized to uppercase.
 
 ### 36. App and window behavior
 
@@ -604,20 +606,20 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - [M] 'Quit Completely...' in the app menu and tray: asks 'Stop all terminal sessions and quit Orca?' (Stop & Quit / Cancel, Cancel is the default), shows a 'Stopping terminal sessions, then quitting…' toast, and on failure 'Couldn't stop every terminal session, so Orca stayed open.'; a plain Quit keeps sessions running so the next launch reattaches — There is no way to quit and stop every session in one step, and no confirmation or progress for it.
 - [M] System tray / macOS menu bar icon (on by default) with Open Orca, Settings, Check for Updates..., Quit Completely..., Quit; the icon turns amber with the tooltip 'Orca - activity waiting' when agents need attention — There is no tray or menu bar item, no attention tint and no tray menu.
 - [M] On macOS, closing the main window keeps Orca running in the Dock and clicking the Dock icon reopens it; with 'Minimize to tray on close' set, Windows hides the window instead of quitting — Closing the window quits the app on every platform, and there is no Dock reopen.
-- ◐ [S] Window size, position, maximized and full-screen state come back at launch, with the saved bounds checked against the displays now connected — The window's place, size, maximized and full-screen state are not remembered. — Size, position, maximized and full-screen state are restored. The position is checked only against the displays connected when it was saved.
+- ◐ [S] Window size, position, maximized and full-screen state come back at launch, with the saved bounds checked against the displays now connected — Size, position, maximized and full-screen state are restored. The position is checked only against the displays connected when it was saved.
 - [M] Launching Orca again focuses the running window instead of starting a second instance on the same profile; the second launch hands its arguments (links, files) to the first — A second ruca-desktop starts a second window on the same profile.
 - [L] Opening a .md, .csv or .tsv file from Finder or Explorer ('Open With', a double-click, or a launch argument) opens it in the floating workspace and turns that on if needed; 'Failed to open the file.' toast — The OS cannot hand Ruca a file to open.
 - [L] orca:// links open in the desktop app: skill share and plugin install links, bot chat and home links ('That conversation isn't open on this computer.'), bot share links, bot access-request links, and GitHub/Linear connector links returning from a browser trip — The desktop app has no protocol registration and no link routing.
 - [M] Clicking a desktop notification brings Orca forward, selects its workspace and focuses the exact terminal pane or chat tab, flashing it and scrolling to the new output — A notification has no click action and does not belong to the app.
 - [S] On its first macOS launch Orca sends 'Orca is ready to notify you' ('Allow notifications so Orca can alert you when agents finish or terminals need attention.') once, so macOS asks for permission — There is no first-run notification and no permission prompt.
-- ✓ If saved tabs cannot be restored, a sticky 'Session restore failed' toast says "Changes won't be saved until restart. Your previous tabs are safe on disk." (Restart now), and the app stops saving so the old layout is not overwritten — There is no notice and no write lock, so the next save overwrites the unreadable desktop.json with defaults.
+- ✓ [S] Show the Session restore failed notice, preserve unreadable window state and offer Restart now — `main.rs, state.rs`
 - [M] Profile repair dialogs: 'Orca profile state cannot be opened' (Copy Commands / Quit), 'Choose profile state', 'Repair profile' (restore a backup or start fresh, files on disk untouched), and 'Saving stopped' when writes fail — There is no recovery UI, no backup choice and no notice when saving fails.
 - [S] A one-time 'Terminal shortcut handled' toast names the command and its keys when an Orca shortcut takes a key press from a focused terminal, with an 'Open Shortcuts' button — Nothing tells the user a key went to the app instead of the terminal, and there is no toast system to say it.
-- ◐ [S] Shortcuts settings mark a binding that macOS Mission Control already uses (Switch to Desktop N on Ctrl+digit): 'Blocked by Mission Control. Remap here or change it in System Settings.' — Ruca does not read com.apple.symbolichotkeys and gives no warning. — The warning and a Conflicts filter are in place. The keyboard layout is not checked.
-- ◐ [S] A 'Switch input source / language (native)' shortcut (unbound by default; Shift-only chords such as Shift+Space are allowed) passes the key to macOS so Korean/English switching works while a terminal has focus — There is no such command, and Chord::of rejects Shift-only chords. — Shift-only chords are allowed, and the terminal does not receive the key. Actual input source switching has not been verified.
-- ◐ [S] A shortcut can be a double-tap of a modifier ('Double-tap ⇧'): the recorder records it and keycaps show it — Double-tap bindings are not supported. — Double-tap bindings can be recorded, shown and run. The Super key is not available outside macOS.
-- ◐ [S] Commands with no default keys that users can bind in Shortcuts: Open Tasks, Toggle Sleeping Workspaces, Send Review Notes to Agent, Toggle Changes View, Toggle Workspace Board — These commands are not in Ruca's command list, so they cannot be bound. — Open tasks, Send review notes to agent and Toggle workspace board can be bound. Ruca has nothing for Toggle sleeping workspaces or Toggle changes view to act on.
-- ✓ [S] The app reopens on the page that was open (Tasks, Automations, Settings, Skills…) rather than always on the workspace — The open page is not saved or restored.
+- ◐ [S] Shortcuts settings mark a binding that macOS Mission Control already uses (Switch to Desktop N on Ctrl+digit): 'Blocked by Mission Control. Remap here or change it in System Settings.' — The warning and a Conflicts filter are in place. The keyboard layout is not checked.
+- ◐ [S] A 'Switch input source / language (native)' shortcut (unbound by default; Shift-only chords such as Shift+Space are allowed) passes the key to macOS so Korean/English switching works while a terminal has focus — Shift-only chords are allowed, and the terminal does not receive the key. Actual input source switching has not been verified.
+- ◐ [S] A shortcut can be a double-tap of a modifier ('Double-tap ⇧'): the recorder records it and keycaps show it — Double-tap bindings can be recorded, shown and run. The Super key is not available outside macOS.
+- ◐ [S] Commands with no default keys that users can bind in Shortcuts: Open Tasks, Toggle Sleeping Workspaces, Send Review Notes to Agent, Toggle Changes View, Toggle Workspace Board — Open tasks, Send review notes to agent and Toggle workspace board can be bound. Ruca has nothing for Toggle sleeping workspaces or Toggle changes view to act on.
+- ✓ [S] Reopen the last active page when the app starts — `main.rs, state.rs`
 - [S] GitHub pull request and issue data refresh when the window comes back into view — Nothing refreshes when the window regains focus or becomes visible.
 - [M] Drag explorer or Source Control rows onto a terminal (types the paths), a chat composer (attaches the files), the editor area (opens them), a browser page's file input, or the new-workspace note — Rows cannot be dragged inside the app.
 - [L] The orca CLI drives the running app: `orca open` starts it without taking focus, `orca file open/diff [--line --column] [--focus]` opens a tab in a worktree, and `orca terminal send/close/set-pane-title` act on panes — The CLI cannot open tabs or act on panes in the desktop window.
@@ -664,17 +666,17 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 #### New features
 
-- ◐ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs` — The header button replaces the menu entry. The view mode is not saved.
-- ◐ [M] Explorer: one search field for file names and text — `explorer.rs, search.rs` — One field filters names. The Search text row or ⌘↵ searches contents. Files and Text sections, a status line, and a length-limit notice are in place. File menus on name matches, per-workspace drafts, and the 300 ms delay are pending.
+- ✓ [S] Source Control header button to switch list and tree view (replaces View as tree in the menu) — `review.rs, state.rs` — The profile keeps the chosen layout across workspaces and restarts.
+- ✓ [M] Give Explorer one search field for file names and text — `right_sidebar.rs, search.rs` — Filename results have file actions. The app keeps up to 64 workspace drafts in memory and delays text scans by 300 ms.
 - ◐ [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs` — For a base branch that is not checked out, Ruca supports fast-forward, Sync, Undo, and Stop checking. The setting defaults to off. Fetching before creation, `merge --ff-only` on a checked-out base, a suggestion toast, and Unshallow are pending.
-- [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs`
+- ✓ [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs, activity/inbox.rs` — The terminal thread list supports range selection and scoped keyboard actions. Cleared items return on new activity.
 - [M] Activity answers bot items inline in a side popover — `activity.rs, bots.rs`
-- [M] Chat: reply to a specific message — `chat.rs, ruca-sessions`
-- [M] Chat: find across a chat's whole stored history — `chat.rs, find.rs`
-- [L] Chat composer styles Markdown live; Enter stays in code blocks and continues lists — `chat.rs`
+- ✓ [M] Chat: reply to a specific message — `chat/reply.rs` — Reply from a prompt or answer and review the quote in the composer.
+- ✓ [M] Find across a chat’s stored history — `chat/find.rs` — Search stored prompts and visible Markdown replies across history pages.
+- ✓ [L] Style Markdown live in the composer and continue code blocks and lists with the keyboard — `chat/composer.rs` — Enter adds a line inside a fenced block. Shift+Enter continues a list.
 - [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat.rs, diff.rs`
 - ◐ [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions` — Claude chats show progress, sizes and failures. Codex and idle compaction are pending.
-- [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs`
+- ◐ [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs` — Draft, queued and sent images support zoom and numbered notes. TIFF conversion is local. HEIC and HEIF conversion currently requires macOS.
 - [S] Messages sent while the worktree is being created wait in the queue — `chat.rs, main.rs` — Depends on the creation progress view in phase 28.
 - ◐ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs` — Pasted text, Add to chat and terminal quotes are cleaned, with a warning. Dropped text and turning long pastes into files are pending.
 - [S] Chat line height setting; chat text size also covers bots and automations — `settings.rs, chat.rs` — The Markdown renderer cannot take a line height, and there is no chat text size setting yet.
@@ -687,6 +689,49 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
 - ◐ [S] Agents: Gemini CLI back as a terminal, chat and bot agent; MiniMax Code and Reasonix as terminal agents — `main.rs, settings.rs` — MiniMax Code and Reasonix are added, and Gemini takes its place in the picker order with --yolo. The Gemini model list and logos for the three agents are pending.
 - [M] Continue a Copilot CLI terminal session in chat — `chat.rs, ruca-sessions`
+
+## Using the latest desktop features
+
+### Activity
+
+Open the sidebar bell to browse agent terminal threads. Select a range with Shift-click or filter to **Unreads**. While the list has focus, J/K move, Enter opens the pane, X selects, U toggles read status and E clears finished activity without closing the terminal.
+
+### Tasks
+
+Choose a source in **Tasks**. The selection survives a restart. **Settings → Integrations** shows the active account or environment setup, the local GitHub and GitLab CLIs, on-demand API limits and the paired host’s check frequency.
+
+| Source | What you can do |
+| --- | --- |
+| GitHub | Switch between PRs, Issues and Projects. Type to filter the current page and press Enter to search the repository. Open a PR’s Conversation, Files or Checks. Preview and submit a new issue, edit an issue description or post a comment. Projects tables and boards are read-only. |
+| GitLab | Search issues and merge requests or look up `#123` or `!123`. Read descriptions, discussions, changes and available pipeline details. My Todos covers the selected account. |
+| Linear | Pick a team and filter by assignment, creator or status. Use list or board view, read the issue and check its due date. Create an issue or project for a team. |
+| Jira | Filter by project or preset, run JQL and choose a saved Jira filter. Read Cloud and Data Center issues and available comments. Create issues using the selected project’s supported fields. |
+
+Open a Linear or Jira issue and choose **Change status** to review the account, current status and destination before applying a change. Jira transitions that require an additional screen stay in Jira. **Start workspace** opens a form with an issue-based branch name and prompt for review.
+
+### Chat and queued images
+
+Expand a turn for its duration, files and commands. **Find in chat** searches saved prompts and visible reply text across pages. Use **Reply** on a message to quote it in your next turn. The composer styles Markdown as you type. Enter adds a line inside fenced code and Shift+Enter continues lists. Use the Send button to submit explicitly. The right sidebar’s **Agents** lists conversations in the workspace.
+
+Choose a model for Claude or Codex and attach up to four images totaling 8 MiB. Ruca accepts PNG and JPEG, converts TIFF locally and can convert HEIC and HEIF on macOS. Preview an image, add a numbered note and send a marked copy. Queued prompts keep their image references. Choose Ask for approval, Accept edits or Full access to set the permission mode.
+
+**Profile upgrade.** Opening the chat database upgrades it to schema 8 for queued images. Existing text-only queue entries are retained. Older binaries that support only schema 7 cannot open the upgraded database. If you need to switch back, keep a backup of your profile from before the upgrade.
+
+## December 17 upstream review
+
+The [Orca comparison](https://github.com/stablyai/orca/compare/1e63cf00c51...0db2d054802) covers 5,041 commits since the phase 37 reference. Of these, 360 had a subject beginning with `feat(` or `feat:`. That count describes the upstream history. The task totals above still use the same 463 planned entries.
+
+| Selected upstream change | Where to try it in Ruca |
+| --- | --- |
+| [GitLab search](https://github.com/stablyai/orca/commit/bd8300efc22) | Choose GitLab in Tasks, then search issues or merge requests. |
+| [Linear due dates](https://github.com/stablyai/orca/commit/fad4f5ee13a) | Open a Linear list or board. Overdue labels use the local calendar and exclude completed and canceled issues. |
+| [GitHub close reasons](https://github.com/stablyai/orca/commit/979c7d8f54b) | Search closed issues in Tasks to see the available reason. |
+| [Explorer search](https://github.com/stablyai/orca/commit/1ddc4ff4998) | Focus the file tree and use Find. The toolbar also exposes the search shortcut. |
+| [Shortcut search terms](https://github.com/stablyai/orca/commit/f114136f162) | Search Settings for hotkey, keybind or keymap. |
+| [Project badges](https://github.com/stablyai/orca/commit/d7ecfc4e6d7) | Use the card display controls for project icons and names. Korean and CJK initials use a single character. |
+| [Composer height](https://github.com/stablyai/orca/commit/ed17837e69d) | Type a multiline chat draft. Its growth limit follows the pane height. |
+
+The original protocol comparison stays pinned to `5340578`. Later renderer changes are tracked independently.
 
 ## Open decisions
 
