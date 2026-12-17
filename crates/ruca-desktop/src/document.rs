@@ -255,7 +255,9 @@ impl Document {
         crate::file_metadata::preserve(current.as_file(), replacement.as_file())?;
         replacement.write_all(bytes.as_bytes())?;
         replacement.as_file().sync_all()?;
-        let identity = FileIdentity::from_file(replacement.as_file().try_clone()?.into_std())?;
+        let staged = replacement.as_file().try_clone()?.into_std();
+        #[cfg(unix)]
+        let identity = FileIdentity::from_file(staged)?;
         if read_text(current.as_file())? != encode(&self.saved, self.disk_crlf) {
             return Err(conflict());
         }
@@ -264,6 +266,15 @@ impl Document {
             return Err(conflict());
         }
         replacement.replace(name)?;
+        // Windows can tunnel the destination's creation time onto the replacement.
+        // Read the installed identity from the staged handle, never a fresh path lookup.
+        #[cfg(windows)]
+        let identity = FileIdentity::from_file(staged).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("File saved, but its identity could not be verified. Reload before saving again. {error}"),
+            )
+        })?;
         self.identity = identity;
         self.disk_crlf = self.crlf;
         self.saved.clone_from(&self.text);
@@ -340,6 +351,43 @@ mod tests {
             assert_eq!(fs::read_to_string(&path)?, after);
             assert!(!doc.changed_on_disk(&root));
         }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn consecutive_saves_track_the_installed_creation_time() -> io::Result<()> {
+        use std::os::windows::fs::FileTimesExt;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        let path = tmp.path().join("file");
+        fs::write(&path, "original")?;
+        let created = |seconds| {
+            let times = fs::FileTimes::new().set_created(UNIX_EPOCH + Duration::from_secs(seconds));
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_times(times)
+        };
+        // Make the original creation time distinct from any temporary file's timestamp.
+        created(946_684_800)?;
+        let mut doc = Document::open(&root, "file".into())?;
+        for text in ["first", "second"] {
+            doc.text = text.into();
+            doc.save(&root)?;
+            assert!(!doc.changed_on_disk(&root));
+            assert_eq!(fs::read_to_string(&path)?, text);
+        }
+
+        // A change to creation time alone still invalidates an otherwise identical snapshot.
+        created(978_307_200)?;
+        doc.text.push('!');
+        assert!(doc.changed_on_disk(&root));
+        assert!(doc.save(&root).is_err());
+        assert!(doc.dirty());
+        assert_eq!(fs::read_to_string(&path)?, "second");
         Ok(())
     }
 
