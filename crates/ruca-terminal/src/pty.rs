@@ -360,6 +360,49 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn native_shell_keeps_the_platform_and_distinct_prompt_icons() -> io::Result<()> {
+        // Powerlevel10k uses uname for its OS segment. The Apple and Linux
+        // icons in Nerd Font mode must survive the PTY as distinct code points.
+        #[cfg(target_os = "macos")]
+        let (shell, flags, kernel) = ("/bin/zsh", "-fc", "Darwin");
+        #[cfg(target_os = "linux")]
+        let (shell, flags, kernel) = ("/bin/sh", "-c", "Linux");
+        let icons = "\u{f179} \u{f17c}";
+        // Start the right prompt at column 72 of the default 80-column PTY.
+        let clock = "\u{e0b2}\u{f017} 12:34";
+        let argv = [
+            shell.into(),
+            flags.into(),
+            r#"printf '%s|%s|%s|%s\033[1;72H%s' "$(uname)" "$TERM" "$COLORTERM" "$1" "$2""#.into(),
+            "prompt".into(),
+            icons.into(),
+            clock.into(),
+        ];
+        let dir = tempfile::tempdir()?;
+        let (updates, updated) = mpsc::channel();
+        let mut session = PtySession::open(dir.path(), &argv, move || {
+            let _ = updates.send(());
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.output_finished() {
+            updated
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("shell did not finish publishing its prompt");
+        }
+        assert_eq!(session.child.wait()?.exit_code(), 0);
+        assert_eq!(
+            session.with_screen(|s| s.contents_between(0, 0, 0, 71)),
+            format!("{kernel}|xterm-256color|truecolor|{icons}")
+        );
+        assert_eq!(
+            session.with_screen(|s| s.contents_between(0, 71, 0, 79)),
+            clock
+        );
+        Ok(())
+    }
+
     #[test]
     fn interactive_child_sees_tty_resize_and_input() {
         let (updates, updated) = mpsc::channel();

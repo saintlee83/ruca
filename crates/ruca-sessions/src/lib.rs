@@ -413,7 +413,20 @@ impl Store {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             if interactive_workspace {
-                command.env("RUCA_TERMINAL_HANDLE", id.to_string());
+                // The launcher may be a colorless log client or another agent.
+                // Its output preferences should not disable the workspace PTY.
+                // Startup files and explicit commands still run after this.
+                command
+                    .env("RUCA_TERMINAL_HANDLE", id.to_string())
+                    .env("TERM_PROGRAM", "Ruca")
+                    .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
+                    .env_remove("NO_COLOR")
+                    .env_remove("CODEX_CI");
+                for key in ["FORCE_COLOR", "CLICOLOR"] {
+                    if env::var_os(key).is_some_and(|value| value == "0") {
+                        command.env_remove(key);
+                    }
+                }
             } else {
                 command.env_remove("RUCA_TERMINAL_HANDLE");
             }
