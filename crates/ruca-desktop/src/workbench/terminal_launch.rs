@@ -459,6 +459,23 @@ mod tests {
     }
 
     #[test]
+    fn an_exited_terminal_survives_a_pane_narrower_than_the_card_margins() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (app, path) = window(root.path())?;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(52., 340.))
+            .build_ui_state(
+                |ui, pane: &mut Terminal| {
+                    let _ = pane.show(ui);
+                },
+                terminal(&app, &path)?,
+            );
+        h.run_steps(3);
+        assert!(h.state().ended);
+        Ok(())
+    }
+
+    #[test]
     fn show_beside_keeps_keyboard_input_after_clicking_the_secondary_terminal() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut app, path) = window(root.path())?;
