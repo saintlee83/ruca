@@ -522,6 +522,7 @@ pub enum SavedTab {
     Chat,
     Conversation(Uuid, String),
     Browser,
+    BrowserPage(Uuid, Option<String>),
     Changes,
     Graph,
     Conflicts,

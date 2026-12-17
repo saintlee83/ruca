@@ -877,10 +877,17 @@ impl Desktop {
                     ui.close();
                 }
                 Some(PlusAction::Url(url)) => {
-                    if let Err(e) = self.browser.open(&url, ui.ctx()) {
-                        self.error = Some(e.to_string());
+                    let tabs = self.benches.entry(workspace.to_owned()).or_default();
+                    match tabs
+                        .browser_pages
+                        .create(&url, &self.settings.search_engine, ui.ctx())
+                    {
+                        Ok(id) => reveal = Some(Tab::BrowserPage(id)),
+                        Err(e) => {
+                            self.error = Some(e.to_string());
+                            ui.close();
+                        }
                     }
-                    ui.close();
                 }
                 Some(PlusAction::Create(path)) => {
                     let parent = path.parent().map(Path::to_owned).unwrap_or_default();
@@ -928,7 +935,7 @@ impl Desktop {
         }
         match chosen {
             Some("terminal") => launch = Some(vec![]),
-            Some("browser") => reveal = Some(Tab::Browser),
+            Some("browser") => reveal = Some(Tab::new_browser()),
             Some("chat") => reveal = Some(Tab::Chat),
             Some("changes") => reveal = Some(Tab::Changes),
             // The file is named first, then made and opened: a document lives in a file.
@@ -1060,7 +1067,7 @@ impl Desktop {
                 PlusAction::Open(path),
             ));
         }
-        // An address opens in the browser tab; other words are searched for there.
+        // A URL or a search from the + menu opens a new browser page.
         let spaced = query.contains(char::is_whitespace);
         let address = query.contains("://")
             || query.starts_with("www.")
@@ -1077,14 +1084,16 @@ impl Desktop {
                 PlusAction::Url(query.to_owned()),
             ));
         } else {
-            let url = format!(
-                "https://www.google.com/search?q={}",
-                query.replace(' ', "+")
-            );
+            let engine = &self.settings.search_engine;
+            let name = crate::browser::ENGINES
+                .iter()
+                .find(|(key, _)| key == engine)
+                .map_or("Google", |(_, name)| *name);
+            let url = crate::browser::search_address(query, engine);
             rows.push((
-                format!("Search Google for “{query}”"),
+                format!("Search {name} for “{query}”"),
                 "Open page",
-                PlusAction::Url(url),
+                PlusAction::Url(url.into()),
             ));
         }
         // A file name that is not there yet can be made.
@@ -1610,7 +1619,7 @@ impl Desktop {
                 Tab::Terminal(_) => (Icon::Terminal, "Close tab and stop its sessions"),
                 Tab::NewSession => (Icon::Plus, "Close tab"),
                 Tab::Chat | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
-                Tab::Browser => (Icon::Globe, "Close tab"),
+                Tab::Browser | Tab::BrowserPage(_) => (Icon::Globe, "Close tab"),
                 Tab::Changes => (Icon::Diff, "Close tab"),
                 Tab::Graph => (Icon::GitBranch, "Close tab"),
                 Tab::Conflicts => (Icon::Diff, "Close tab"),
@@ -2620,12 +2629,20 @@ impl Desktop {
                     self.next = Some(Navigation::File(file));
                 }
             }
-            Some(Tab::Browser) => {
-                self.browser.engine = self.settings.search_engine.clone();
+            Some(Tab::Browser | Tab::BrowserPage(_)) => {
+                let (browser, id) = match front {
+                    Some(Tab::BrowserPage(id)) => {
+                        let id = *id;
+                        let tabs = self.benches.get_mut(&path).expect("the tab's workspace");
+                        (tabs.browser_pages.open(id), Some(id))
+                    }
+                    _ => (&mut self.browser, None),
+                };
+                browser.engine = self.settings.search_engine.clone();
                 // shortcut: the ports as the Ports panel last read them, scan here too if the page should list them unasked.
-                self.browser.servers = self.ports.live(&path).iter().map(|l| l.port).collect();
-                self.browser.show(ui);
-                if std::mem::take(&mut self.browser.wants_settings) {
+                browser.servers = self.ports.live(&path).iter().map(|l| l.port).collect();
+                ui.push_id(("browser", &path, id), |ui| browser.show(ui));
+                if std::mem::take(&mut browser.wants_settings) {
                     self.open_settings(ui.ctx(), Some(crate::settings::Pane::General));
                 }
             }
@@ -4092,7 +4109,7 @@ impl Desktop {
             (Command::NewTerminal, _) => {
                 self.start_session(ctx, workspace, vec![], None);
             }
-            (Command::NewBrowser, _) => tabs.reveal(Tab::Browser),
+            (Command::NewBrowser, _) => tabs.reveal(Tab::new_browser()),
             // Closing a pinned tab's last pane closes the tab, which Orca asks about first.
             (Command::CloseTab, Some(_)) if front < tabs.pinned && single(tabs.front()) => {
                 self.close_or_ask(&workspace, front);
@@ -4103,8 +4120,8 @@ impl Desktop {
             (Command::ReopenClosedTab, _) => self.reopen_closed(&workspace),
             (Command::NextSameType | Command::PreviousSameType, _) => {
                 let forward = command == Command::NextSameType;
-                if let Some(kind) = tabs.front().map(std::mem::discriminant) {
-                    tabs.step_where(forward, |tab| std::mem::discriminant(tab) == kind);
+                if let Some(kind) = tabs.front().map(Tab::kind) {
+                    tabs.step_where(forward, |tab| tab.kind() == kind);
                 }
             }
             (Command::NextTerminal | Command::PreviousTerminal, _) => {
@@ -4283,7 +4300,11 @@ impl Desktop {
                 }
             }
             Some(Landing::Terminal) => self.start_session(ui.ctx(), path, vec![], None),
-            Some(Landing::Browser) => self.benches.entry(path).or_default().reveal(Tab::Browser),
+            Some(Landing::Browser) => self
+                .benches
+                .entry(path)
+                .or_default()
+                .reveal(Tab::new_browser()),
             Some(Landing::Markdown) => {
                 self.prompt = Some(crate::sidebar::Prompt::Create {
                     directory: PathBuf::new(),

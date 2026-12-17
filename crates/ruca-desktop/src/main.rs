@@ -1323,6 +1323,7 @@ impl Desktop {
         // The pinned tabs that came back, which stay at the strip's start.
         let mut pinned = 0;
         let colors = saved.colors.clone();
+        let mut browser_pages = browser::Pages::default();
         let (saved_group, saved_group_down, saved_group_before) =
             (saved.group.clone(), saved.group_down, saved.group_before);
         for (index, tab) in saved.tabs.into_iter().enumerate() {
@@ -1371,6 +1372,10 @@ impl Desktop {
                 SavedTab::Chat => list.push(Tab::Chat),
                 SavedTab::Conversation(id, title) => list.push(Tab::Conversation(id, title)),
                 SavedTab::Browser => list.push(Tab::Browser),
+                SavedTab::BrowserPage(id, url) => {
+                    let id = browser_pages.restore(id, url.as_deref());
+                    list.push(Tab::BrowserPage(id));
+                }
                 SavedTab::Changes => list.push(Tab::Changes),
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
@@ -1410,6 +1415,7 @@ impl Desktop {
         strip.side = side;
         strip.pinned = pinned;
         strip.colors = colors;
+        strip.browser_pages = browser_pages;
         if !saved_group.is_empty() {
             strip.group = Some(tabs::Group {
                 members: saved_group,
@@ -1610,6 +1616,10 @@ impl Desktop {
                         Some(SavedTab::Conversation(*id, title.clone()))
                     }
                     Tab::Browser => Some(SavedTab::Browser),
+                    Tab::BrowserPage(id) => Some(SavedTab::BrowserPage(
+                        *id,
+                        tabs.browser_pages.saved_address(*id).map(str::to_owned),
+                    )),
                     Tab::Changes => Some(SavedTab::Changes),
                     Tab::Graph => Some(SavedTab::Graph),
                     Tab::Conflicts => Some(SavedTab::Conflicts),
@@ -1635,7 +1645,7 @@ impl Desktop {
         state::Saved {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
-            browser_url: self.browser.address().map(str::to_owned),
+            browser_url: self.browser.saved_address().map(str::to_owned),
             source_control: self.activity == right_sidebar::Activity::SourceControl,
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
@@ -3206,6 +3216,9 @@ impl eframe::App for Desktop {
             let mut tabs = self.benches.values().flat_map(|tabs| &tabs.list);
             let open = tabs.any(|tab| matches!(tab, Tab::Browser));
             self.browser.embed(ctx, frame, open);
+            for tabs in self.benches.values_mut() {
+                tabs.browser_pages.embed(ctx, frame);
+            }
         }
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
@@ -3218,7 +3231,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     /// A window over a folder project holding one file, driven by label like a user would.
-    fn window(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
+    pub(super) fn window(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
         let folder = root.join("project");
         std::fs::create_dir(&folder)?;
         std::fs::write(folder.join("notes"), "local-only")?;
