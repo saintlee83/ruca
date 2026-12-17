@@ -116,7 +116,8 @@ jobs:
           adb shell am start -W -n dev.ruca.mobile/.MainActivity
           timeout 90 bash -c 'until adb shell uiautomator dump /data/local/tmp/ruca-window.xml > /dev/null && adb shell cat /data/local/tmp/ruca-window.xml | grep -Fq "Pair with a host"; do sleep 2; done'
   ios:
-    runs-on: macos-15
+    runs-on: macos-26
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
       - name: Build and launch in the iOS simulator
@@ -125,18 +126,31 @@ jobs:
         run: |
           arch=$(uname -m)
           case "$arch" in arm64) target=aarch64-apple-ios-sim;; x86_64) target=x86_64-apple-ios;; esac
+          xcodebuild -version
+          # Boot a clean device before compiling, so first-boot work can finish
+          # before SpringBoard is asked to start the WebKit app.
+          udid=$(xcrun simctl create "Ruca CI" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro)
+          cleanup() {
+            if (( $? != 0 )); then
+              tail -n 60 "$RUNNER_TEMP/ruca-ios.log" 2>/dev/null || true
+              xcrun simctl spawn "$udid" log show --last 3m --style compact \
+                --predicate 'process == "ruca" OR eventMessage CONTAINS "dev.ruca.mobile"' | tail -n 60 || true
+            fi
+            xcrun simctl shutdown "$udid" || true
+            xcrun simctl delete "$udid" || true
+          }
+          trap cleanup EXIT
+          xcrun simctl bootstatus "$udid" -b
           rustup toolchain install 1.95.0 --profile minimal --target "$target" --target aarch64-apple-ios
           ./packaging/mobile.sh ios-simulator
           # The simulator Keychain needs Xcode's simulated application identity.
           xcrun otool -l "target/ios-simulator/$arch/ruca.app/ruca" |
             awk '$1 == "sectname" && $2 == "__entitlements" { found = 1 } END { exit !found }'
-          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")))')
-          xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "target/ios-simulator/$arch/ruca.app"
           # SpringBoard can deny the first launch just after a cold boot.
           # Retry only that denial. A crash or any other launch error must fail.
           for attempt in 1 2 3; do
-            if launch=$(xcrun simctl launch "$udid" dev.ruca.mobile 2>&1); then
+            if launch=$(xcrun simctl launch --stderr="$RUNNER_TEMP/ruca-ios.log" "$udid" dev.ruca.mobile 2>&1); then
               echo "$launch"
               pid=${launch##* }
               [[ "$pid" =~ ^[1-9][0-9]*$ ]]
