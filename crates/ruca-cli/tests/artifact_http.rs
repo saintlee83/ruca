@@ -39,6 +39,9 @@ impl Owner {
     fn serve(&self, bind: &str) -> (Server, SocketAddr, String) {
         let mut c = Server(
             self.cmd()
+                // Windows locks a process's working directory against renames.
+                // Keep the server outside the worktree that the test replaces.
+                .current_dir(self.root.parent().unwrap())
                 .args([
                     "artifact",
                     "--worktree",
