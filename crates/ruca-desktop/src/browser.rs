@@ -1,6 +1,8 @@
 //! The browser tab: a page inside the window where that is tried, and a window of its own
 //! elsewhere.
 
+mod creation;
+
 use eframe::egui;
 use ruca_sessions::Uuid;
 use std::{
