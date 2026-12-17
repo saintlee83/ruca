@@ -12,7 +12,7 @@ cargo run --locked -p ruca-desktop
 
 1. Choose **Add project** to open a folder, clone a Git repository, or initialize a repository at a new path. You can also drop a folder onto the sidebar.
 2. Select a workspace in the left sidebar. Open a file from **Explorer** on the right, or choose **New workspace** to work on a separate branch.
-3. Use <kbd>+</kbd> on the tab strip to open a terminal, an installed agent, a chat, or a browser tab. Ruca restores your last workspace, tabs, panes, and open files when you return.
+3. A first visit to an empty workspace opens one shell. Use <kbd>+</kbd> in either group to open a terminal, installed agent, chat, browser or Markdown note there. Ruca restores the last workspace and its selected tabs, panes and open files. A workspace you left empty stays empty.
 
 ### Use the CLI
 
@@ -100,7 +100,11 @@ In **Settings**, choose **Install theme pack…** to select a theme pack directo
 
 ### Panes and tabs
 
-Use **Split right**, **Split down**, or **Show beside** to keep a file or diff visible alongside a terminal. Drag tabs to reorder them or use the tab menu to move, rename, close several, or reopen a tab. The pane menu can expand a pane, equalize pane sizes, clear the terminal, or rename it. Terminal panes also support copy, paste, select all, and split.
+Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. Press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
+
+Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
+
+Reopen a closed tab with Command+Shift+T on macOS or Ctrl+Shift+T elsewhere. Reopening a closed terminal starts a fresh shell. Its previous command and output stay out of the new shell. [Settings and tab workflows](orca-ui-plan.md#settings-and-tab-workflows)
 
 ### Terminal activity
 
@@ -113,6 +117,8 @@ In **Tasks**, choose GitHub, GitLab, Linear, or Jira. Choose **Start** on a GitH
 **Automations** can run a saved prompt on a schedule while the app is open.
 
 ### Settings
+
+Open Settings from the gear menu, or press Command+Comma on macOS. Reopening Settings clears the search while keeping your section. **Back to app** returns to the original page and restores input focus. During text composition the input method handles Enter and Escape.
 
 Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`.
 
