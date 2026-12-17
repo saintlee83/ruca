@@ -8,6 +8,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::{Regex, RegexBuilder};
 use ruca_sessions::chat::Chats;
 use std::{
+    collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     io,
     sync::Arc,
@@ -58,14 +59,14 @@ fn reply_count(body: &str, pattern: &Regex) -> usize {
     pattern.find_iter(&reply_text(body)).count()
 }
 
-// Only keep the searchable text of replies currently being painted. The
-// background scan retains just the counts for the rest of the transcript.
-#[derive(Default)]
-struct Reply;
-impl egui::cache::ComputerMut<&str, Arc<str>> for Reply {
-    fn compute(&mut self, body: &str) -> Arc<str> {
-        reply_text(body).into()
-    }
+// Only messages currently on screen or being navigated to need geometry.
+// Each fragment is relative to the top-left of the message, so scrolling
+// can reuse it without guessing which identical labels egui has culled.
+struct Layout {
+    frame: u64,
+    size: egui::Vec2,
+    width: f32,
+    marks: Vec<(usize, egui::Rect)>,
 }
 
 #[derive(Clone, Copy)]
@@ -165,8 +166,7 @@ pub(super) struct Find {
     error: Option<String>,
     index: usize,
     reveal: bool,
-    marker: Vec<egui::Rect>,
-    width: f32,
+    layouts: HashMap<(u64, bool), Layout>,
 }
 
 impl Find {
@@ -188,6 +188,7 @@ impl Find {
     fn changed(&mut self) {
         self.index = 0;
         self.results = None;
+        self.layouts.clear();
         self.pending = None;
         self.reveal = false;
         self.error = None;
@@ -255,7 +256,7 @@ impl Find {
                             .map_or(0, |row| row.first);
                         self.reveal = found.total > 0;
                     }
-                    self.width = 0.0;
+                    self.layouts.clear();
                     self.results = Some(found);
                     self.error = None;
                 }
@@ -304,6 +305,9 @@ impl Find {
         anchor: u64,
         composer: egui::Id,
     ) {
+        let frame = ui.ctx().cumulative_frame_nr();
+        self.layouts
+            .retain(|_, layout| frame.saturating_sub(layout.frame) <= 1);
         let field = ui.id().with("chat-find");
         if std::mem::take(&mut self.focus) {
             ui.memory_mut(|m| m.request_focus(field));
@@ -423,32 +427,27 @@ impl Find {
         let active = self.index.checked_sub(first).filter(|n| *n < count);
         let pattern = &self.results.as_ref().unwrap().pattern;
         let bounds = ui.available_rect_before_wrap();
-        let start = ui.painter().add(egui::Shape::Noop).0 + 1;
         let response = draw(ui);
         let clip = ui.clip_rect();
         let visible = response.rect.intersects(clip);
         if !(visible || active.is_some() && self.reveal) {
             return response;
         }
-        let reply;
-        let source = match body {
-            Body::Prompt(prompt) => prompt,
-            Body::Reply(raw) => {
-                reply = ui.memory_mut(|m| {
-                    m.caches
-                        .cache::<egui::cache::FrameCache<Arc<str>, Reply>>()
-                        .get(raw)
-                });
-                &reply
-            }
-        };
-        if let Some(which) = active
-            && (self.reveal || (visible && self.width != bounds.width()))
+
+        // Measure the entire body on a discarded layer. In a long reply the
+        // paint list for the visible slice alone loses the source positions
+        // of repeated words. Use this one layout for fills, outlines and jumps.
+        let key = (turn, matches!(body, Body::Reply(_)));
+        let size = response.rect.size();
+        let width = bounds.width();
+        let frame = ui.ctx().cumulative_frame_nr();
+        if self
+            .layouts
+            .get(&key)
+            .is_none_or(|l| l.width != width || l.size != size)
         {
-            // egui culls labels outside the viewport. Measure just the selected
-            // message on a discarded, non-interactive layer to reach an exact
-            // occurrence even at the end of a long, off-screen reply.
-            let layer = egui::LayerId::new(egui::Order::Background, ui.id().with("find-measure"));
+            let layer =
+                egui::LayerId::new(egui::Order::Background, ui.id().with(("find-measure", key)));
             let mut measure = Ui::new(
                 ui.ctx().clone(),
                 layer.id,
@@ -462,47 +461,56 @@ impl Find {
             measure.set_clip_rect(egui::Rect::EVERYTHING);
             let origin = draw(&mut measure).rect.min;
             let list = ui.ctx().graphics_mut(|g| std::mem::take(g.entry(layer)));
-            self.marker.clear();
-            marks(&list, 0, source, pattern, |n, rect| {
-                if n == which {
-                    self.marker.push(rect.translate(-origin.to_vec2()));
+            let rendered;
+            let source = match body {
+                Body::Prompt(text) => text,
+                Body::Reply(raw) => {
+                    rendered = reply_text(raw);
+                    &rendered
                 }
+            };
+            let mut fragments = Vec::new();
+            marks(&list, source, pattern, |n, rect| {
+                fragments.push((n, rect.translate(-origin.to_vec2())));
             });
-            self.width = bounds.width();
-            if self.reveal {
-                let point = self
-                    .marker
-                    .first()
-                    .map_or(response.rect, |m| m.translate(response.rect.min.to_vec2()));
-                ui.scroll_to_rect(point, Some(egui::Align::Center));
-                self.reveal = false;
-            }
+            self.layouts.insert(
+                key,
+                Layout {
+                    frame,
+                    size,
+                    width,
+                    marks: fragments,
+                },
+            );
+        }
+        let layout = self.layouts.get_mut(&key).unwrap();
+        layout.frame = frame;
+        let origin = response.rect.min.to_vec2();
+        if let Some(which) = active
+            && self.reveal
+        {
+            let point = layout
+                .marks
+                .iter()
+                .find(|(n, _)| *n == which)
+                .map_or(response.rect, |(_, rect)| rect.translate(origin));
+            ui.scroll_to_rect(point, Some(egui::Align::Center));
+            self.reveal = false;
         }
         if visible {
-            let layer = ui.layer_id();
-            let mut shapes = Vec::new();
-            let gold = egui::Color32::from_rgb(0xfa, 0xcc, 0x15);
-            ui.ctx().graphics(|g| {
-                if let Some(list) = g.get(layer) {
-                    marks(list, start, source, pattern, |_, rect| {
-                        if clip.intersects(rect) {
-                            shapes.push(egui::Shape::rect_filled(
-                                rect,
-                                2.0,
-                                gold.gamma_multiply(0.28),
-                            ));
-                        }
-                    });
+            let gold = egui::Color32::from_rgb(0xfa, 0xcc, 0x15).gamma_multiply(0.28);
+            let warning = theme::palette(ui.ctx()).status_warning;
+            for &(n, mark) in &layout.marks {
+                let rect = mark.translate(origin);
+                if !clip.intersects(rect) {
+                    continue;
                 }
-            });
-            ui.painter().extend(shapes);
-            if active.is_some() {
-                for mark in &self.marker {
-                    let rect = mark.translate(response.rect.min.to_vec2());
+                ui.painter().rect_filled(rect, 2.0, gold);
+                if active == Some(n) {
                     ui.painter().rect_stroke(
                         rect.expand(1.0),
                         2.0,
-                        (1.5, theme::palette(ui.ctx()).status_warning),
+                        (1.5, warning),
                         egui::StrokeKind::Outside,
                     );
                 }
@@ -516,28 +524,31 @@ impl Find {
 /// Walk glyphs once, even for a one-letter query in a large code block.
 fn marks(
     list: &egui::layers::PaintList,
-    start: usize,
     source: &str,
     pattern: &Regex,
     mut emit: impl FnMut(usize, egui::Rect),
 ) {
     let mut found = pattern.find_iter(source).enumerate().peekable();
     let mut cursor = 0;
-    for shape in list.all_entries().skip(start) {
+    for shape in list.all_entries() {
         let egui::Shape::Text(text) = &shape.shape else {
             continue;
         };
         let run = text.galley.text();
-        // Match the renderer's labels to the same projected text the worker
-        // scanned. A visible slice may start after culled labels and the
-        // renderer can insert its own bullets, newlines and code controls.
+        // Consume labels in order, skipping the paragraph separators in
+        // the projection and decorative controls in the paint list. Never
+        // seek forward to a different occurrence with the same words.
         if run.is_empty() || run == "\n" || text.galley.job.halign == egui::Align::RIGHT {
             continue;
         }
-        let Some(skip) = source[cursor..].find(run) else {
+        let mut remaining = &source[cursor..];
+        if !remaining.starts_with(run) {
+            remaining = remaining.trim_start_matches('\n');
+        }
+        if !remaining.starts_with(run) {
             continue;
-        };
-        let mut byte = cursor + skip;
+        }
+        let mut byte = source.len() - remaining.len();
         cursor = byte + run.len();
         while found.peek().is_some_and(|(_, hit)| hit.end() <= byte) {
             found.next();
@@ -596,7 +607,12 @@ mod tests {
                     "**needle**\n\n{}\n\n`Needle`",
                     "markdown body\n\n".repeat(64)
                 ),
-                55 => "**hello** world. [hello](https://hidden.example) *world*".into(),
+                // The visible "hello" must keep its own offset even when
+                // identical labels higher up have been culled by the viewport.
+                55 => format!(
+                    "{}**hello** world. [hello](https://hidden.example) *world*",
+                    "**hello** there\n\n".repeat(64)
+                ),
                 56 => "[nEEdle](https://example.com/needle)".into(),
                 57 => "another needle".into(),
                 _ => format!("reply {i}"),
@@ -696,13 +712,13 @@ mod tests {
         );
     }
 
-    fn selected(h: &mut Harness<'_, Chat>, status: &str) {
+    fn selected(h: &mut Harness<'_, Chat>, status: &str) -> Vec<egui::Rect> {
         wait(h, status);
         h.run_steps(3);
         let warning = theme::palette(&h.ctx).status_warning;
         let shapes = &h.output().shapes;
         let gold = egui::Color32::from_rgb(0xfa, 0xcc, 0x15).gamma_multiply(0.28);
-        let mut painted = 0;
+        let mut painted = Vec::new();
         for shape in shapes {
             if let egui::Shape::Rect(rect) = &shape.shape
                 && rect.stroke.color == warning
@@ -717,11 +733,14 @@ mod tests {
                     "missing highlight under match {status} at {:?}",
                     rect.rect
                 );
-                painted += 1;
+                painted.push(rect.rect);
             }
         }
-        assert!(painted > 0, "match {status} was not brought into view");
-        assert_eq!(painted, h.state().find.marker.len());
+        assert!(
+            !painted.is_empty(),
+            "match {status} was not brought into view"
+        );
+        painted
     }
 
     #[test]
@@ -824,13 +843,12 @@ mod tests {
         h.input_mut()
             .events
             .push(egui::Event::Text("hello world".into()));
-        selected(&mut h, "1/2");
-        let first = h.state().find.marker.clone();
+        let first = selected(&mut h, "1/2");
         assert_eq!(first.len(), 2);
         h.key_press(Key::Enter);
-        selected(&mut h, "2/2");
-        assert!(h.state().find.marker.len() >= 2);
-        assert_ne!(first, h.state().find.marker);
+        let second = selected(&mut h, "2/2");
+        assert!(second.len() >= 2);
+        assert_ne!(first, second);
         h.state_mut().open(other);
         h.run_steps(3);
         assert!(h.state().find.results.is_none());
