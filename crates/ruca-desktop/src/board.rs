@@ -3,6 +3,7 @@
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
+use crate::sidebar::project_badges;
 use crate::theme;
 use crate::{Desktop, sidebar};
 use eframe::egui::{self, Frame, Margin, RichText, Sense, Ui, pos2, vec2};
@@ -55,6 +56,7 @@ pub fn status_label(id: &str) -> String {
 }
 
 struct Item {
+    project_index: usize,
     project: Project,
     workspace: Workspace,
     title: String,
@@ -145,6 +147,10 @@ impl Desktop {
 
     /// Orca's Board settings: the statuses to rename, color, reorder, remove and add.
     fn board_settings(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Card display").size(12.0).weak());
+        let multiple = project_badges::multiple(&self.projects, &self.settings.hidden_projects);
+        project_badges::options(ui, &mut self.settings, multiple);
+        ui.separator();
         ui.label(RichText::new("Statuses").size(12.0).weak());
         let statuses = &mut self.settings.board_statuses;
         let count = statuses.len();
@@ -204,14 +210,22 @@ impl Desktop {
         ui.add_space(8.0);
         let p = theme::palette(ui.ctx());
         let wanted = self.board_search.trim().to_lowercase();
+        let marks = sidebar::project_marks(&self.projects);
+        let hidden = &self.settings.hidden_projects;
+        let names = self.settings.card_project_name
+            && !self.settings.compact_cards
+            && project_badges::multiple(&self.projects, hidden);
         let items: Vec<Item> = self
             .projects
             .iter()
-            .flat_map(|project| {
+            .enumerate()
+            .filter(|(_, project)| project_badges::visible(project, hidden))
+            .flat_map(|(project_index, project)| {
                 let (workspaces, metadata) = self.listed(project);
                 workspaces.iter().map(move |workspace| {
                     let meta = metadata.get(&workspace.path);
                     Item {
+                        project_index,
                         project: project.clone(),
                         workspace: workspace.clone(),
                         title: sidebar::card_title(workspace, meta).to_owned(),
@@ -241,6 +255,7 @@ impl Desktop {
         // Cards dropped on a lane or on Pinned, or sent there from a menu.
         let mut dropped: Option<(Vec<usize>, Drop)> = None;
         let mut opened = None;
+        let mut edit_project = None;
         let mut toggled = None;
         let mut create: Option<Option<String>> = None;
         let mut card_rects: Vec<(usize, egui::Rect)> = vec![];
@@ -339,19 +354,49 @@ impl Desktop {
                                             format!("{}, {}", item.title, item.project.name);
                                         let selected =
                                             self.board_selected.contains(&item.workspace.path);
-                                        let (rect, card) =
-                                            controls::row(ui, 46.0, selected, true, fill, &label);
+                                        let branch = item.workspace.branch.as_deref().filter(|b| {
+                                            !self.settings.compact_cards
+                                                && !b.is_empty()
+                                                && *b != item.title
+                                        });
+                                        let name = names.then_some(item.project.name.as_str());
+                                        let second = name.is_some() || branch.is_some();
+                                        let (rect, card) = controls::row(
+                                            ui,
+                                            if second { 46.0 } else { 30.0 },
+                                            selected,
+                                            true,
+                                            fill,
+                                            &label,
+                                        );
+                                        let card = card.interact(Sense::click_and_drag());
                                         card_rects.push((at, rect));
-                                        // A card stands out from its column until the pointer
-                                        // gives it the row's own highlight.
                                         if !card.hovered() && !selected {
                                             ui.painter().rect_filled(rect, 6, p.wash(0.05));
                                         }
                                         let left = rect.left() + 10.0;
+                                        let mut title_left = left;
+                                        let mut project_clicked = false;
+                                        if self.settings.card_project_icon {
+                                            let tile = egui::Rect::from_min_size(
+                                                pos2(left, rect.top() + 7.0),
+                                                vec2(16.0, 16.0),
+                                            );
+                                            project_clicked = project_badges::icon(
+                                                ui,
+                                                &card,
+                                                tile,
+                                                &item.project.name,
+                                                &marks[item.project_index],
+                                            );
+                                            title_left += 22.0;
+                                        }
                                         let used = controls::text(
                                             ui,
-                                            pos2(left, rect.top() + 15.0),
-                                            rect.width() - 36.0,
+                                            pos2(title_left, rect.top() + 15.0),
+                                            rect.right()
+                                                - title_left
+                                                - if item.pinned { 26.0 } else { 10.0 },
                                             &item.title,
                                             theme::sans(13.5),
                                             p.foreground,
@@ -360,25 +405,28 @@ impl Desktop {
                                             icons::paint(
                                                 ui.painter(),
                                                 egui::Rect::from_center_size(
-                                                    pos2(left + used + 10.0, rect.top() + 15.0),
+                                                    pos2(
+                                                        title_left + used + 10.0,
+                                                        rect.top() + 15.0,
+                                                    ),
                                                     vec2(11.0, 11.0),
                                                 ),
                                                 Icon::Pin,
                                                 p.muted_foreground,
                                             );
                                         }
-                                        controls::text(
-                                            ui,
-                                            pos2(left, rect.top() + 32.0),
-                                            rect.width() - 20.0,
-                                            &item.project.name,
-                                            theme::sans(12.0),
-                                            p.muted_foreground,
-                                        );
-                                        // The card itself is what is dragged: a drag source
-                                        // laid over it would take its clicks. A selected card
-                                        // takes the whole selection with it.
-                                        let card = card.interact(Sense::click_and_drag());
+                                        if second {
+                                            let metadata = egui::Rect::from_min_max(
+                                                pos2(left, rect.top() + 24.0),
+                                                pos2(rect.right() - 10.0, rect.top() + 40.0),
+                                            );
+                                            project_clicked |= project_badges::metadata(
+                                                ui, &card, metadata, name, branch,
+                                            );
+                                        }
+                                        if project_clicked {
+                                            edit_project = Some(at);
+                                        }
                                         let carried: Vec<usize> = if selected {
                                             (0..items.len())
                                                 .filter(|i| {
@@ -390,7 +438,7 @@ impl Desktop {
                                             vec![at]
                                         };
                                         card.dnd_set_drag_payload(carried.clone());
-                                        if card.clicked() {
+                                        if card.clicked() && !project_clicked {
                                             if command {
                                                 toggled = Some(item.workspace.path.clone());
                                             } else {
@@ -465,7 +513,11 @@ impl Desktop {
         {
             self.board_selected.insert(path);
         }
-        if let Some(at) = opened {
+        if let Some(at) = edit_project {
+            self.settings_project = Some(self.project_page(items[at].project.clone()));
+            self.board_open = false;
+            self.page = crate::Page::Settings;
+        } else if let Some(at) = opened {
             let item = &items[at];
             self.board_selected.clear();
             if self.workspace.as_ref() != Some(&item.workspace.path) {
@@ -521,6 +573,7 @@ mod tests {
     #[test]
     fn columns_are_the_known_statuses_and_then_the_others_in_use() {
         let item = |status: Option<&str>| Item {
+            project_index: 0,
             project: Project {
                 path: "/p".into(),
                 name: "p".into(),
