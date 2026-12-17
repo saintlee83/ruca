@@ -5139,6 +5139,43 @@ mod tests {
     }
 
     #[test]
+    fn find_focus_follows_the_active_chat_tab() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let id = harness
+            .state()
+            .sessions
+            .chats()?
+            .create(&workspace, ruca_sessions::chat::Provider::Codex)?;
+        for tab in [Tab::Chat, Tab::Conversation(id, String::new())] {
+            harness
+                .state_mut()
+                .benches
+                .entry(workspace.clone())
+                .or_default()
+                .reveal(tab);
+            harness.run_steps(3);
+            harness
+                .get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .click();
+            harness.run_steps(1);
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+            harness.run_steps(2);
+            harness.get_by_label("Close find");
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text("missing".into()));
+            wait_for(&mut harness, "No results");
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(2);
+            assert!(harness.query_by_label("Close find").is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_chat_opens_in_a_tab_of_its_own() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
@@ -9479,8 +9516,8 @@ mod tests {
     }
 
     #[test]
-    fn the_checks_panel_is_for_repositories_and_says_when_no_pull_request_offers_the_branch()
-    -> io::Result<()> {
+    fn the_checks_panel_is_for_repositories_and_explains_a_missing_github_remote() -> io::Result<()>
+    {
         // A folder has no pull requests to check.
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
@@ -9489,7 +9526,7 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.state().activity == right_sidebar::Activity::Explorer);
 
-        // A repository GitHub does not know has none for its branch either.
+        // A missing remote cannot establish whether there is an open pull request.
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
         std::fs::create_dir(&repo)?;
@@ -9505,7 +9542,12 @@ mod tests {
         configure_style(&harness.ctx);
         harness.run_steps(2);
         harness.get_by_label("Checks").click();
-        wait_for(&mut harness, "No open pull request offers this branch.");
+        wait_for(
+            &mut harness,
+            "This project needs a GitHub.com origin remote",
+        );
+        harness.get_by_label("Checks unavailable");
+        harness.get_by_label("Retry");
         assert_eq!(harness.state().error, None);
         Ok(())
     }

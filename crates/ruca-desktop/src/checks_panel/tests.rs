@@ -1,0 +1,372 @@
+use super::*;
+use details::Details;
+use egui_kittest::{Harness, kittest::Queryable};
+use serde_json::json;
+
+const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+const PR_URL: &str = "https://github.com/example/demo/pull/23";
+const JOB_URL: &str = "https://github.com/example/demo/actions/runs/42/job/7";
+
+fn branch() -> Branch {
+    Branch {
+        root: "demo".into(),
+        name: "topic".into(),
+        head: Some(HEAD.into()),
+        card_pull: None,
+    }
+}
+
+fn item() -> Value {
+    json!({
+        "number": 23, "title": "Update the guide", "state": "open", "html_url": PR_URL,
+        "base": {"ref": "main"}, "head": {"ref": "topic", "sha": HEAD}
+    })
+}
+
+fn pull() -> Box<Pull> {
+    Box::new(
+        pull_for(&branch(), &json!({"items": [item()]}))
+            .unwrap()
+            .unwrap(),
+    )
+}
+
+fn failure() -> Row {
+    Row {
+        kind: "check_run",
+        id: 7,
+        workflow: Some(42),
+        name: "Build".into(),
+        status: "failure",
+        url: Some(JOB_URL.into()),
+        started: Some("2026-12-01T12:10:10Z".into()),
+        completed: None,
+        details: None,
+    }
+}
+
+fn failed_view(row: Row) -> View {
+    View::Pull(
+        pull(),
+        Ok(Report {
+            summary: checks::Summary {
+                total: 1,
+                failed: 1,
+                ..Default::default()
+            },
+            rows: vec![row],
+        }),
+    )
+}
+
+fn current(checks: &Checks) -> &Row {
+    let Some((_, View::Pull(_, Ok(report)))) = &checks.observed else {
+        panic!("missing report")
+    };
+    &report.rows[0]
+}
+
+#[test]
+fn an_open_pr_wins_and_an_old_branch_name_cannot_borrow_a_merged_pr() {
+    let mut merged = item();
+    merged["state"] = json!("closed");
+    merged["merged_at"] = json!("2026-12-01T00:00:00Z");
+    let mut draft = item();
+    draft["number"] = json!(24);
+    draft["draft"] = json!(true);
+    let mut target = branch();
+    let pick = |target: &Branch, items| pull_for(target, &json!({"items": items})).unwrap();
+    let selected = pick(&target, json!([merged, draft])).unwrap();
+    assert_eq!((selected.number, selected.state), (24, "Draft"));
+    assert_eq!(pick(&target, json!([merged])).unwrap().state, "Merged");
+    merged["merged_at"] = Value::Null;
+    assert_eq!(pick(&target, json!([merged])).unwrap().state, "Closed");
+    target.head = Some("a".repeat(40));
+    assert!(pick(&target, json!([merged])).is_none());
+    assert!(pull_for(&target, &json!({"items": [], "nextPage": 2})).is_err());
+    assert!(
+        pull_for(
+            &target,
+            &json!({"items": [{"head":{"ref":"topic"},"state":"open"}]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_fork_pull_uses_the_exact_card_number_and_rejects_stale_branches() {
+    let mut target = branch();
+    target.card_pull = Some(23);
+    let mut fork = item();
+    fork["head"]["label"] = json!("contributor:topic");
+    fork["base"]["label"] = json!("example:main");
+    let selected = resolve_pull(
+        &target,
+        |number| {
+            assert_eq!(number, 23);
+            Ok(fork.clone())
+        },
+        || panic!("the origin owner does not own this fork branch"),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(selected.number, 23);
+    assert_eq!(selected.sha, HEAD);
+
+    fork["head"]["ref"] = json!("another");
+    let mut replacement = item();
+    replacement["number"] = json!(37);
+    let selected = resolve_pull(
+        &target,
+        |_| Ok(fork.clone()),
+        || Ok(json!({"items":[replacement]})),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(selected.number, 37);
+    fork["number"] = json!(99);
+    assert!(resolve_pull(&target, |_| Ok(fork), || unreachable!()).is_err());
+}
+
+#[test]
+fn refreshing_an_unfinished_check_requests_fresh_steps_even_when_status_is_unchanged() {
+    for state in ["in_progress", "queued", "pending"] {
+        let mut panel = Checks::default();
+        let mut old = failure();
+        old.status = state;
+        old.details = Some(Details::Ready(
+            json!({"jobs":[{"steps":[{"status":"queued"}]}]}),
+        ));
+        panel.accept(failed_view(old));
+        let mut refreshed = failure();
+        refreshed.status = state;
+        panel.accept(failed_view(refreshed));
+        assert!(matches!(current(&panel).details, Some(Details::Requested)));
+    }
+}
+
+#[test]
+fn checks_count_each_outcome_once_and_only_color_a_known_status() {
+    let mut summary = checks::Summary {
+        total: 8,
+        passed: 2,
+        failed: 3,
+        cancelled: 2,
+        pending: 2,
+        action_required: 1,
+        neutral: 1,
+        ..Default::default()
+    };
+    assert_eq!(status(&summary), Some(Status::Failing));
+    assert_eq!(headline(&summary), "1 check failing");
+    assert_eq!(
+        breakdown(&summary),
+        "2 passing · 1 failing · 2 cancelled · 1 action required · 1 pending · 1 unresolved"
+    );
+    summary.failed = 2;
+    assert_eq!(headline(&summary), "1 check needs action");
+    summary.action_required = 0;
+    assert_eq!(headline(&summary), "2 checks pending");
+    summary.pending = 0;
+    assert_eq!(status(&summary), Some(Status::Cancelled));
+    let mut empty = checks::Summary::default();
+    assert_eq!(headline(&empty), "No checks configured");
+    assert_eq!(status(&empty), None);
+    empty.total = 1;
+    empty.neutral = 1;
+    assert_eq!(status(&empty), None);
+    empty.neutral = 0;
+    empty.passed = 1;
+    assert_eq!(headline(&empty), "All checks passing");
+    assert_eq!(status(&empty), Some(Status::Passing));
+}
+
+#[test]
+fn details_stay_with_their_run_and_old_workers_cannot_publish_to_a_new_branch() {
+    let ctx = egui::Context::default();
+    let mut panel = Checks {
+        branch: Some(branch()),
+        ..Default::default()
+    };
+    let mut row = failure();
+    row.details = Some(Details::Ready(json!({"summary":"Compiler error"})));
+    panel.accept(failed_view(row));
+    panel.accept(failed_view(failure()));
+    assert!(
+        matches!(&current(&panel).details, Some(Details::Ready(data)) if data["summary"] == "Compiler error")
+    );
+    let mut newer = failure();
+    newer.status = "success";
+    panel.accept(failed_view(newer));
+    assert!(matches!(current(&panel).details, Some(Details::Requested)));
+    let mut changed = failed_view(failure());
+    if let View::Pull(pull, _) = &mut changed {
+        pull.sha = "b".repeat(40);
+    }
+    panel.accept(changed);
+    assert!(current(&panel).details.is_none());
+    panel.job = Some(Job::start(&ctx, || Ok(failed_view(failure()))));
+    let mut other = branch();
+    other.name = "another".into();
+    panel.update(&ctx, Some(other), false);
+    assert!(panel.observed.is_none() && panel.job.is_none() && panel.indicator().is_none());
+}
+
+#[derive(Default)]
+struct Fixture {
+    checks: Checks,
+    opened: Option<String>,
+}
+
+fn fixture() -> Harness<'static, Fixture> {
+    let mut state = Fixture::default();
+    state.checks.branch = Some(branch());
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(280.0, 800.0))
+        .build_state(
+            |ctx, state: &mut Fixture| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(link) = state.checks.show(ui) {
+                        state.opened = Some(link);
+                    }
+                });
+            },
+            state,
+        );
+    crate::configure_style(&harness.ctx);
+    harness.run_steps(2);
+    harness
+}
+
+#[test]
+fn loading_absent_blocked_and_empty_are_distinct() {
+    let mut panel = fixture();
+    panel.get_by_label("Checking pull request status…");
+    panel.state_mut().checks.accept(View::NoPull);
+    panel.run_steps(2);
+    panel.get_by_label("No pull request found for this branch.");
+    panel.state_mut().checks.accept(View::Failed(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Access denied",
+    )));
+    panel.run_steps(2);
+    panel.get_by_label("GitHub access required");
+    panel.get_by_label("Retry");
+    assert!(
+        panel
+            .query_by_label("No pull request found for this branch.")
+            .is_none()
+    );
+    panel.state_mut().checks.accept(View::Pull(
+        pull(),
+        Ok(Report {
+            summary: checks::Summary::default(),
+            rows: vec![],
+        }),
+    ));
+    panel.run_steps(2);
+    panel.get_by_label("Open");
+    panel.get_by_label("No checks configured");
+    panel.state_mut().checks.branch = None;
+    panel.run_steps(2);
+    panel.get_by_label("Check out a branch to see pull request checks.");
+    assert!(panel.query_by_label("#23").is_none());
+}
+
+#[test]
+fn the_panel_opens_links_and_discloses_job_steps_annotations_and_log_excerpts() {
+    let mut panel = fixture();
+    let mut row = failure();
+    row.details = Some(Details::Ready(json!({
+        "title": "Compile failed", "summary":"One error",
+        "annotations":[{"path":"src/lib.rs","startLine":7,"message":"Expected an identifier"}],
+        "jobs":[{"id":7, "name":"Build", "conclusion":"failure","url":JOB_URL,
+            "steps":[{"name":"Compile","conclusion":"failure"}],
+            "logState":"available","logTail":"error: compile failed"}]
+    })));
+    panel.state_mut().checks.accept(failed_view(row));
+    panel.run_steps(3);
+    panel.get_by_label("#23").click();
+    panel.run_steps(2);
+    assert_eq!(panel.state().opened.as_deref(), Some(PR_URL));
+    panel.get_by_label("1 check failing");
+    panel.get_by_label("src/lib.rs:7");
+    panel.get_by_label("Expected an identifier");
+    panel.get_by_label("Compile · failure");
+    panel.get_by_label("error: compile failed");
+    panel.get_by_label("Open job").click();
+    panel.run_steps(2);
+    assert_eq!(panel.state().opened.as_deref(), Some(JOB_URL));
+    panel.get_by_label("Build, failure").click();
+    panel.run_steps(2);
+    assert!(panel.query_by_label("Compile failed").is_none());
+    panel.state_mut().opened = None;
+    panel.get_by_label("Open check details").click();
+    panel.run_steps(2);
+    assert_eq!(panel.state().opened.as_deref(), Some(JOB_URL));
+    assert!(current(&panel.state().checks).details.is_none());
+    assert!(web_link("file:///tmp/report").is_none());
+    assert!(web_link("https://user:pass@example.org").is_none());
+}
+
+#[test]
+fn approval_only_suites_expand_without_a_run_lookup() {
+    let mut panel = fixture();
+    let mut row = failure();
+    row.kind = "check_suite";
+    row.status = "action_required";
+    row.workflow = None;
+    row.url = None;
+    panel.state_mut().checks.accept(View::Pull(
+        pull(),
+        Ok(Report {
+            summary: checks::Summary {
+                total: 1,
+                pending: 1,
+                action_required: 1,
+                ..Default::default()
+            },
+            rows: vec![row],
+        }),
+    ));
+    panel.run_steps(2);
+    panel.get_by_label("Build, action required").click();
+    panel.run_steps(2);
+    panel.get_by_label("Open the pull request on GitHub to review the required action.");
+    assert!(matches!(
+        current(&panel.state().checks).details,
+        Some(Details::Local)
+    ));
+}
+
+#[test]
+fn the_checks_tab_announces_its_dot_and_drops_it_after_a_branch_switch() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Desktop::new(ruca_workspace::Store::new(root.path().to_owned()))?;
+    let target = branch();
+    app.workspace = Some(target.root.clone());
+    app.project = Some(ruca_workspace::Project {
+        path: target.root.clone(),
+        name: "demo".into(),
+        kind: ruca_workspace::ProjectKind::Git,
+    });
+    app.workspaces.push(ruca_workspace::Workspace {
+        path: target.root.clone(),
+        branch: Some(target.name.clone()),
+        head: target.head.clone(),
+        is_main: true,
+    });
+    app.checks.branch = Some(target);
+    app.checks.accept(failed_view(failure()));
+    let mut panel = Harness::builder()
+        .with_size(egui::vec2(1100.0, 800.0))
+        .build_state(|ctx, app: &mut Desktop| app.right_sidebar(ctx), app);
+    crate::configure_style(&panel.ctx);
+    panel.run_steps(3);
+    panel.get_by_label("Checks — failing");
+    panel.state_mut().workspaces[0].branch = Some("other".into());
+    panel.run_steps(2);
+    panel.get_by_label("Checks");
+    assert!(panel.state().checks.observed.is_none());
+    Ok(())
+}
