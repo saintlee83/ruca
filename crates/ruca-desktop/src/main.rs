@@ -4682,8 +4682,21 @@ mod tests {
         app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         app.agents = offered(&app.installed_agents, &app.agent_preferences);
         let workspace = app.workspace.clone().unwrap();
-        app.open_agent_launch(workspace);
-        harness.run_steps(2);
+        let mut tabs = tabs::Tabs::new(vec![Tab::Chat, Tab::Browser], 0);
+        tabs.move_to_group(1, true, false, false);
+        tabs.focus(0);
+        app.benches.insert(workspace.clone(), tabs);
+        harness.run_steps(3);
+        // Open the picker from the inactive strip. Configuring an agent must
+        // not silently change its destination to the globally focused strip.
+        harness
+            .get_all_by_label("New tab")
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .unwrap()
+            .click();
+        harness.run_steps(3);
+        harness.get_by_label("Select agent…").click();
+        harness.run_steps(3);
         harness.get_by_label("Blank Terminal");
         // The search narrows the agents.
         // The search field has the keyboard as the picker opens.
@@ -4704,6 +4717,9 @@ mod tests {
         let app = harness.state();
         assert!(app.agent_launch.is_none());
         assert!(matches!(app.front_tab(), Some(Tab::Draft(_))));
+        let tabs = &app.benches[&workspace];
+        assert_eq!(tabs.group_fronts(), Some((0, 2)));
+        assert_eq!(tabs.front, 2);
         assert!(app.session_starts.is_empty());
         Ok(())
     }

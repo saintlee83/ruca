@@ -51,13 +51,7 @@ fn permission_arguments(agent: &str, mode: &str) -> &'static str {
 }
 
 impl Desktop {
-    /// Opens Orca's agent launch picker for the workspace.
-    #[cfg(test)]
-    pub(crate) fn open_agent_launch(&mut self, workspace: PathBuf) {
-        let second = self.active_group(&workspace);
-        self.open_agent_launch_in_group(workspace, second);
-    }
-
+    /// Preserve the strip that opened the picker while the user configures an agent.
     pub(crate) fn open_agent_launch_in_group(&mut self, workspace: PathBuf, second: bool) {
         let mut launch = AgentLaunch::new(workspace);
         launch.second = Some(second);
