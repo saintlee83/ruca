@@ -3282,6 +3282,9 @@ mod tests {
         assert_eq!(git(&repo, &["rev-parse", "topic/new"])?, head);
 
         // The history lists the commit, and choosing it shows what it changed.
+        // Source Control loads the same commit asynchronously with an identical
+        // label. Only the History tab should be able to satisfy this assertion.
+        harness.state_mut().right_sidebar_open = false;
         let workspace = harness.state().workspace.clone().unwrap();
         let tabs = harness.state_mut().benches.get_mut(&workspace).unwrap();
         tabs.reveal(Tab::Changes);
