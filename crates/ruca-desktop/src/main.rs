@@ -45,6 +45,7 @@ mod shortcuts;
 mod sidebar;
 mod skills;
 mod split;
+mod startup;
 mod state;
 mod status_bar;
 mod tabs;
@@ -1283,7 +1284,7 @@ impl Desktop {
     }
 
     /// Builds the workspace's tab strip the first time it is opened: the strip of the last run
-    /// without what is gone since, then sessions started elsewhere, then any missing tool.
+    /// without what is gone since, followed by sessions started elsewhere.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
         use state::SavedTab;
         if let Some(tabs) = self.benches.get(workspace) {
@@ -1401,16 +1402,14 @@ impl Desktop {
                 }
             }
         }
-        // A workspace seen for the first time opens with its tools; after that the strip is
-        // whatever the user left. Sessions start from the plus menu, or the empty strip's page.
-        if first_visit {
-            list.extend([Tab::Chat, Tab::Browser]);
-            if self.is_git() {
-                list.push(Tab::Changes);
-            }
-        }
         let front = front.min(list.len().saturating_sub(1));
         let mut strip = tabs::Tabs::new(list, front);
+        // A saved empty strip records a deliberate close. A launch already requested
+        // while creating a worktree also owns its first tab.
+        strip.initial_shell = first_visit
+            && !self.save_locked
+            && strip.list.is_empty()
+            && !self.opening_terminal(workspace);
         // A tab that did not come back leaves the side empty; `beside` checks the rest.
         strip.side = side;
         strip.pinned = pinned;
@@ -1587,6 +1586,11 @@ impl Desktop {
         let mut workspaces = self.saved.workspaces.clone();
         for (path, tabs) in &self.benches {
             let Some(key) = path.to_str() else { continue };
+            // Preserve a pending first visit across restarts until its terminal arrives.
+            if tabs.list.is_empty() && !workspaces.contains_key(key) && self.opening_terminal(path)
+            {
+                continue;
+            }
             let mut saved = SavedTabs {
                 colors: tabs.colors.clone(),
                 group: tabs
@@ -1804,6 +1808,12 @@ impl Desktop {
             self.form = self.last_draft.take();
         }
         let Some(job) = &self.creation else { return };
+        // The explicit worktree command needs the single launch slot. Leave its
+        // result queued while a previous workspace's terminal is still starting.
+        if self.session_start.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
         let Some(result) = job.result.poll() else {
             return;
         };
@@ -3211,6 +3221,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.show(ctx);
+        self.activate_initial_terminal(ctx, Desktop::start_terminal);
         #[cfg(target_os = "macos")]
         {
             let mut tabs = self.benches.values().flat_map(|tabs| &tabs.list);
@@ -3230,6 +3241,25 @@ mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
 
+    /// A previously used strip for fixtures that switch between the two tool tabs.
+    fn save_tool_tabs(store: &Store) -> io::Result<()> {
+        let (mut saved, unreadable) = state::Saved::load(store.profile_dir());
+        if unreadable {
+            return Ok(());
+        }
+        for project in store.list()? {
+            let key = project.path.to_str().unwrap().to_owned();
+            saved
+                .workspaces
+                .entry(key)
+                .or_insert_with(|| state::SavedTabs {
+                    tabs: vec![state::SavedTab::Chat, state::SavedTab::Browser],
+                    ..Default::default()
+                });
+        }
+        saved.store(store.profile_dir())
+    }
+
     /// A window over a folder project holding one file, driven by label like a user would.
     pub(super) fn window(root: &Path) -> io::Result<egui_kittest::Harness<'static, Desktop>> {
         let folder = root.join("project");
@@ -3237,6 +3267,7 @@ mod tests {
         std::fs::write(folder.join("notes"), "local-only")?;
         let store = Store::new(root.join("state"));
         store.add(&folder)?;
+        save_tool_tabs(&store)?;
         let app = Desktop::new(store)?;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
@@ -8274,7 +8305,7 @@ mod tests {
     fn a_file_opens_in_a_tab_in_front_and_closes_onto_its_neighbor() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
-        // A new workspace opens on its tools; no page that starts a session is a tab.
+        // The saved workspace opens on Chat, with no launcher tab added.
         assert!(matches!(harness.state().front_tab(), Some(Tab::Chat)));
         assert!(harness.query_by_label("New session").is_none());
 
@@ -8541,6 +8572,7 @@ mod tests {
             std::fs::write(root.join(name).join("notes"), format!("needle in {name}\n"))?;
             store.add(&root.join(name))?;
         }
+        save_tool_tabs(&store)?;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
             .build_state(|ctx, app: &mut Desktop| app.show(ctx), Desktop::new(store)?);
