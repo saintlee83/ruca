@@ -1,6 +1,8 @@
 //! Tasks keeps each provider's lists separate and discards them on workspace changes.
 
+mod board;
 mod gitlab;
+mod linear;
 pub(crate) mod search;
 
 use crate::controls::{self, RowFill};
@@ -125,6 +127,7 @@ pub(crate) enum View {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Source {
+    Linear,
     GitLab,
     #[default]
     #[serde(other)]
@@ -135,6 +138,7 @@ impl Source {
     fn name(self) -> &'static str {
         match self {
             Self::GitHub => "GitHub",
+            Self::Linear => "Linear",
             Self::GitLab => "GitLab",
         }
     }
@@ -143,6 +147,7 @@ impl Source {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
         let color = theme::palette(ui.ctx()).foreground;
         match self {
+            Self::Linear => icons::paint_brand(ui.painter(), rect, "linear", color),
             Self::GitHub => icons::paint_brand(ui.painter(), rect, "github", color),
             Self::GitLab => icons::paint(ui.painter(), rect, Icon::Gitlab, color),
         }
@@ -150,7 +155,7 @@ impl Source {
             .selected_text(self.name())
             .width(86.0)
             .show_ui(ui, |ui| {
-                for source in [Self::GitHub, Self::GitLab] {
+                for source in [Self::GitHub, Self::GitLab, Self::Linear] {
                     ui.selectable_value(self, source, source.name());
                 }
             })
@@ -169,6 +174,7 @@ impl Source {
 pub(super) struct Tasks {
     pub source: Source,
     gitlab: gitlab::Tasks,
+    linear: linear::Tasks,
     pub view: View,
     path: PathBuf,
     issues: Option<Issues>,
@@ -180,6 +186,7 @@ impl Tasks {
         Self {
             source,
             gitlab: Default::default(),
+            linear: Default::default(),
             view,
             path: PathBuf::new(),
             issues: None,
@@ -198,15 +205,17 @@ impl Tasks {
         if self.path != path {
             self.path = path.to_owned();
             self.gitlab = Default::default();
+            self.linear = Default::default();
             self.issues = None;
             self.pulls = None;
         }
         let p = theme::palette(ui.ctx());
         controls::toolbar(ui, p.card, |ui| {
             self.source.picker(ui);
-            if self.source == Source::GitLab {
-                self.gitlab.toolbar(ui, path);
-                return;
+            match self.source {
+                Source::GitLab => return self.gitlab.toolbar(ui, path),
+                Source::Linear => return self.linear.toolbar(ui, path),
+                Source::GitHub => {}
             }
             let views = [(View::PRs, "PRs"), (View::Issues, "Issues")];
             if let Some(view) = controls::segmented(ui, self.view, &views) {
@@ -237,8 +246,10 @@ impl Tasks {
                 }
             }
         });
-        if self.source == Source::GitLab {
-            return self.gitlab.show(ui, path, markdown);
+        match self.source {
+            Source::GitLab => return self.gitlab.show(ui, path, markdown),
+            Source::Linear => return self.linear.show(ui, path, markdown),
+            Source::GitHub => {}
         }
         match self.view {
             View::PRs => (None, self.pulls.as_mut().unwrap().show(ui, false)),
