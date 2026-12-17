@@ -140,6 +140,50 @@ fn selecting_a_git_repo_adds_it_once_after_the_sheet_completes() -> io::Result<(
 }
 
 #[test]
+fn the_import_picker_works_wherever_the_project_sidebar_is_visible() -> io::Result<()> {
+    for (page, hide_sidebar) in [
+        (Page::Tasks, false),
+        (Page::Automations, false),
+        (Page::Skills, false),
+        (Page::Artifacts, false),
+        (Page::Workbench, false),
+        (Page::Tasks, true),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut h = window(root.path())?;
+        h.state_mut().skills.home = None;
+        h.state_mut().settings.app_rail = page == Page::Workbench;
+        h.state_mut().page = page;
+        h.run_steps(3);
+        h.get_by_label("Add project").click();
+        h.run_steps(3);
+        h.get_by_label("Import repositories from folder…").click();
+        h.run_steps(2);
+        let tx = start(&mut h);
+        if hide_sidebar {
+            // Switching back to the rail hides the project list on Tasks.
+            h.state_mut().settings.app_rail = true;
+            h.run_steps(2);
+            assert!(h.query_by_label("Add project").is_none());
+        }
+        let folder = root.path().join("repositories");
+        fs::create_dir(&folder)?;
+        tx.send(vec![folder]).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().page, page);
+        assert!(h.state().native_picker.is_none());
+        assert_eq!(h.state().nested.is_some(), !hide_sidebar, "{page:?}");
+        assert_eq!(
+            h.query_by_label("Import repositories from folder")
+                .is_some(),
+            !hide_sidebar,
+            "{page:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_markdown_sheet_keeps_the_invoking_group_and_rejects_another_workspace() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = window(root.path())?;

@@ -290,6 +290,7 @@ impl Desktop {
             }
             _ => false,
         });
+        let sidebar_visible = self.project_sidebar_visible();
         let Some(picker) = self.native_picker.as_mut() else {
             return;
         };
@@ -300,7 +301,9 @@ impl Desktop {
                     || self.next.is_some()
                     || self.page != Page::Workbench
             }
-            Target::Import => self.page != Page::Workbench,
+            // Import belongs to the project sidebar, also present on other
+            // pages when the app rail is off. Its menu closes on selection.
+            Target::Import => !sidebar_visible,
             Target::Discard => true,
         };
         if stale {

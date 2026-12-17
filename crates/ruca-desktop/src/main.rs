@@ -3040,6 +3040,12 @@ impl Desktop {
         }
     }
 
+    fn project_sidebar_visible(&self) -> bool {
+        self.sidebar_open
+            && self.page != Page::Settings
+            && (!self.settings.app_rail || self.page == Page::Workbench)
+    }
+
     fn show(&mut self, ctx: &egui::Context) {
         self.poll_picker(ctx);
         self.settings_frame(ctx);
@@ -3203,8 +3209,7 @@ impl Desktop {
         if self.settings.app_rail {
             self.app_rail(ctx);
         }
-        let list_hidden = self.settings.app_rail && self.page != Page::Workbench;
-        if self.sidebar_open && self.page != Page::Settings && !list_hidden {
+        if self.project_sidebar_visible() {
             self.sidebar(ctx);
         }
         if self.page == Page::Workbench {
