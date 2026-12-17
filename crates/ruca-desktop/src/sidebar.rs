@@ -2079,6 +2079,7 @@ impl Desktop {
                 }
                 if bell.clicked() {
                     self.activity_view = !self.activity_view;
+                    self.inbox.toggle(self.activity_view);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(8.0);

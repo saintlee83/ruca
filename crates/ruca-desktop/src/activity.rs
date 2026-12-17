@@ -1,6 +1,7 @@
 //! Orca's Activity: the agent threads of every workspace in one list, in place of the
 //! projects, with what each is doing and whether it holds something unread.
 
+mod inbox;
 use crate::Desktop;
 use crate::controls;
 use crate::icons::{self, Icon};
@@ -8,6 +9,8 @@ use crate::navigation::Navigation;
 use crate::tabs::Tab;
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
+pub(crate) use inbox::Inbox;
+use ruca_sessions::Uuid;
 use std::path::PathBuf;
 
 /// How the threads are grouped: Orca's Group by.
@@ -20,6 +23,7 @@ pub enum Group {
 }
 
 /// One agent's thread: where it runs, and what it is doing.
+#[derive(Clone)]
 struct Thread {
     workspace: PathBuf,
     tab: usize,
@@ -28,14 +32,25 @@ struct Thread {
     title: String,
     status: &'static str,
     unread: bool,
+    quiet_since: Option<std::time::Instant>,
+}
+
+impl Thread {
+    fn open(&self) -> Ask {
+        Ask::Open(self.workspace.clone(), self.tab, self.pane)
+    }
+
+    fn clearable(&self) -> bool {
+        matches!(self.status, "Idle" | "Done")
+    }
 }
 
 /// What a thread's row asked for.
 enum Ask {
-    Open(PathBuf, usize),
+    Open(PathBuf, usize, Uuid),
     Workspace(PathBuf),
-    Read(ruca_sessions::Uuid, bool),
-    AllRead,
+    Read(Vec<Uuid>, bool),
+    Clear(Vec<Uuid>),
 }
 
 /// Orca's word for what an agent's terminal is doing.
@@ -70,7 +85,10 @@ impl Desktop {
                         agent,
                         title: terminal.label().to_owned(),
                         status: status(terminal),
-                        unread: terminal.unseen || terminal.rung,
+                        unread: terminal.unseen
+                            || terminal.rung
+                            || self.inbox.marked_unread.contains(&terminal.id()),
+                        quiet_since: terminal.idle_since,
                     });
                 }
             }
@@ -88,6 +106,9 @@ impl Desktop {
     pub(crate) fn activity_list(&mut self, ui: &mut Ui) {
         let p = theme::palette(ui.ctx());
         let mut asked = None;
+        let mut threads = self.threads();
+        let any = !threads.is_empty();
+        let all = threads.iter().map(|t| t.pane).collect::<Vec<_>>();
         // Orca's Thread list options.
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -97,6 +118,14 @@ impl Desktop {
                     .color(p.muted_foreground),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .selectable_label(self.inbox.unread_only, "Unreads")
+                    .on_hover_text("Show unread only")
+                    .clicked()
+                {
+                    self.inbox.unread_only = !self.inbox.unread_only;
+                    self.inbox.filter();
+                }
                 let options = controls::small_icon_button(ui, Icon::Sliders, "Thread list options");
                 egui::Popup::menu(&options)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -107,21 +136,14 @@ impl Desktop {
                         ui.radio_value(group, Group::Workspace, "Worktree");
                         ui.radio_value(group, Group::Status, "Status");
                         ui.separator();
-                        ui.label(RichText::new("Filters").size(11.0).weak());
-                        ui.checkbox(&mut self.activity_unread_only, "Show unread only");
-                        ui.separator();
                         if ui.button("Mark all read").clicked() {
-                            asked = Some(Ask::AllRead);
+                            asked = Some(Ask::Read(all, true));
                             ui.close();
                         }
                     });
             });
         });
-        let mut threads = self.threads();
-        let any = !threads.is_empty();
-        if self.activity_unread_only {
-            threads.retain(|t| t.unread);
-        }
+        self.inbox.visible(&mut threads);
         if threads.is_empty() {
             let said = if any {
                 "You’re all caught up"
@@ -148,6 +170,59 @@ impl Desktop {
             };
             threads.sort_by_key(|t| rank(t.status));
         }
+        let (focused, key_action) = self.inbox.keys(ui, &threads);
+        asked = asked.or(key_action);
+        if !threads.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                let count = self.inbox.selected.len();
+                let label = if count > 0 {
+                    format!("{count} selected")
+                } else {
+                    "Select".to_owned()
+                };
+                ui.menu_button(label, |ui| {
+                    for (name, filter) in [
+                        ("Select all", None),
+                        ("Select read", Some(false)),
+                        ("Select unread", Some(true)),
+                    ] {
+                        if ui.button(name).clicked() {
+                            self.inbox.select(&threads, filter);
+                            self.inbox.focus = true;
+                            ui.close();
+                        }
+                    }
+                    if ui.button("Select none").clicked() {
+                        self.inbox.selected.clear();
+                        self.inbox.focus = true;
+                        ui.close();
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "J/K to move · Enter to open · X to select · U to toggle read · E to clear",
+                );
+                if count > 0 {
+                    for (name, read) in [("Read", true), ("Unread", false)] {
+                        if controls::ghost_button(ui, true, name).clicked() {
+                            asked = Some(Ask::Read(
+                                self.inbox.selected.iter().copied().collect(),
+                                read,
+                            ));
+                        }
+                    }
+                    let clearable = threads
+                        .iter()
+                        .any(|t| self.inbox.selected.contains(&t.pane) && t.clearable());
+                    if controls::ghost_button(ui, clearable, "Clear")
+                        .on_hover_text("Clear selected finished activity without closing terminals")
+                        .clicked()
+                    {
+                        asked = Some(Ask::Clear(self.inbox.selected.iter().copied().collect()));
+                    }
+                }
+            });
+        }
         let fill = controls::RowFill {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
@@ -168,8 +243,45 @@ impl Desktop {
                         .workspace
                         .file_name()
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    let (rect, response) =
-                        controls::row(ui, 40.0, false, true, fill, &thread.title);
+                    let current = focused && self.inbox.cursor == Some(thread.pane);
+                    let mut checked = self.inbox.selected.contains(&thread.pane);
+                    let (rect, response) = ui
+                        .push_id(thread.pane, |ui| {
+                            ui.horizontal(|ui| {
+                                let checkbox = ui
+                                    .add(egui::Checkbox::without_text(&mut checked))
+                                    .on_hover_text("Select · Shift-click for a range");
+                                checkbox.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::WidgetType::Checkbox,
+                                        true,
+                                        checked,
+                                        format!("Select {}", thread.title),
+                                    )
+                                });
+                                if checkbox.changed() {
+                                    self.inbox.pick(
+                                        &threads,
+                                        thread.pane,
+                                        ui.input(|i| i.modifiers.shift),
+                                    );
+                                    self.inbox.focus = true;
+                                }
+                                controls::row(
+                                    ui,
+                                    40.0,
+                                    current || checked,
+                                    true,
+                                    fill,
+                                    &thread.title,
+                                )
+                            })
+                            .inner
+                        })
+                        .inner;
+                    if current && std::mem::take(&mut self.inbox.scroll) {
+                        response.scroll_to_me(None);
+                    }
                     let glyph = egui::Rect::from_center_size(
                         egui::pos2(rect.left() + 14.0, rect.top() + 13.0),
                         egui::vec2(14.0, 14.0),
@@ -217,12 +329,16 @@ impl Desktop {
                         );
                     });
                     if response.clicked() {
-                        asked = Some(Ask::Open(thread.workspace.clone(), thread.tab));
+                        asked = Some(thread.open());
                     }
                     // Orca's thread menu.
                     response.context_menu(|ui| {
                         if ui.button("Open").clicked() {
-                            asked = Some(Ask::Open(thread.workspace.clone(), thread.tab));
+                            asked = Some(thread.open());
+                            ui.close();
+                        }
+                        if thread.clearable() && ui.button("Clear").clicked() {
+                            asked = Some(Ask::Clear(vec![thread.pane]));
                             ui.close();
                         }
                         let (label, read) = if thread.unread {
@@ -231,7 +347,7 @@ impl Desktop {
                             ("Mark Unread", false)
                         };
                         if ui.button(label).clicked() {
-                            asked = Some(Ask::Read(thread.pane, read));
+                            asked = Some(Ask::Read(vec![thread.pane], read));
                             ui.close();
                         }
                         if ui.button("Go to Workspace").clicked() {
@@ -255,40 +371,70 @@ impl Desktop {
                 }
             });
         match asked {
-            Some(Ask::Open(workspace, tab)) => {
+            Some(Ask::Open(workspace, tab, pane)) => {
+                self.inbox.cursor = Some(pane);
+                self.inbox.keep_opened(pane);
                 if let Some(tabs) = self.benches.get_mut(&workspace) {
                     tabs.focus(tab);
+                    if let Some(Tab::Terminal(split)) = tabs.list.get_mut(tab) {
+                        for leaf in split.leaves_mut() {
+                            if leaf.id() == pane {
+                                leaf.unseen = false;
+                                leaf.rung = false;
+                                leaf.grab_focus();
+                            } else {
+                                leaf.expanded = false;
+                            }
+                        }
+                    }
                 }
                 self.next = Some(Navigation::Workspace(workspace));
             }
             Some(Ask::Workspace(workspace)) => self.next = Some(Navigation::Workspace(workspace)),
-            Some(Ask::Read(pane, read)) => {
-                for terminal in self
-                    .benches
-                    .values_mut()
-                    .flat_map(|tabs| tabs.terminals_mut())
-                    .flat_map(|split| split.leaves_mut())
-                {
-                    if terminal.id() == pane {
-                        terminal.unseen = !read;
-                        if read {
-                            terminal.rung = false;
-                        }
-                    }
-                }
+            Some(Ask::Read(ids, read)) => {
+                self.mark_threads(&ids, read);
+                self.inbox.selected.clear();
+                self.inbox.focus = true;
             }
-            Some(Ask::AllRead) => {
-                for terminal in self
-                    .benches
-                    .values_mut()
-                    .flat_map(|tabs| tabs.terminals_mut())
-                    .flat_map(|split| split.leaves_mut())
+            Some(Ask::Clear(ids)) => {
+                let mut cleared = Vec::new();
+                for row in threads
+                    .iter()
+                    .filter(|t| ids.contains(&t.pane) && t.clearable())
                 {
-                    terminal.unseen = false;
+                    self.inbox.clear(row);
+                    cleared.push(row.pane);
+                }
+                self.mark_threads(&cleared, true);
+                self.inbox.focus = true;
+            }
+            None => {}
+        }
+    }
+
+    fn mark_threads(&mut self, panes: &[Uuid], read: bool) {
+        // A visible terminal drops its automatic unread flag on every paint.
+        // An explicit Activity mark lasts until the user reads or opens that row.
+        let panes: std::collections::HashSet<_> = panes.iter().copied().collect();
+        if read {
+            self.inbox
+                .marked_unread
+                .retain(|pane| !panes.contains(pane));
+        } else {
+            self.inbox.marked_unread.extend(&panes);
+        }
+        for terminal in self
+            .benches
+            .values_mut()
+            .flat_map(|tabs| tabs.terminals_mut())
+            .flat_map(|split| split.leaves_mut())
+        {
+            if panes.contains(&terminal.id()) {
+                terminal.unseen = !read;
+                if read {
                     terminal.rung = false;
                 }
             }
-            None => {}
         }
     }
 }

@@ -928,7 +928,7 @@ struct Desktop {
     /// and whether it shows only the unread ones.
     activity_view: bool,
     activity_group: activity::Group,
-    activity_unread_only: bool,
+    inbox: activity::Inbox,
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
     creation: Option<Creation>,
@@ -1118,7 +1118,7 @@ impl Desktop {
             new_bot: None,
             renaming_bot: None,
             activity_group: Default::default(),
-            activity_unread_only: false,
+            inbox: Default::default(),
             agent_search: String::new(),
             agent_hits: None,
             agent_more: None,
