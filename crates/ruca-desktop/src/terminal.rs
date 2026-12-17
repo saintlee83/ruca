@@ -63,6 +63,8 @@ pub struct Terminal {
     pub idle_since: Option<Instant>,
     shown_at: Option<Instant>,
     pub focused: bool,
+    /// Keep the tab's choice while a sidebar, popup or other group has the keyboard.
+    pub last_active: bool,
     focus: bool,
     selection: Option<(CellPos, CellPos)>,
     /// The cell last reported to a program that follows a drag.
@@ -217,6 +219,7 @@ impl Terminal {
             idle_since: None,
             shown_at: None,
             focused: false,
+            last_active: false,
             focus: true,
             selection: None,
             dragged: None,

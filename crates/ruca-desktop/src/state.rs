@@ -502,6 +502,9 @@ impl Default for Settings {
 pub struct SavedTabs {
     pub tabs: Vec<SavedTab>,
     pub front: usize,
+    /// One session per split terminal tab, mapped to whether its pane was expanded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active_panes: BTreeMap<Uuid, bool>,
     /// The tab shown beside the front one.
     #[serde(default)]
     pub side: Option<usize>,
@@ -698,6 +701,7 @@ mod tests {
                         SavedTab::File("src/한글.rs".into()),
                     ],
                     front: 1,
+                    active_panes: BTreeMap::from([(pane, true)]),
                     side: Some(0),
                     pinned: 1,
                     colors: BTreeMap::from([(pane.to_string(), "#3b82f6".to_owned())]),
