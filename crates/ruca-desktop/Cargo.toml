@@ -46,6 +46,7 @@ unicode-segmentation = "1"
 base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 
 [target.'cfg(unix)'.dependencies]

@@ -128,6 +128,8 @@ pub struct Tabs {
     /// Orca's preview tab: the file opened last by browsing, which the next one browsed
     /// replaces until it is edited.
     pub preview: Option<PathBuf>,
+    /// Untitled notes created by this window, including while another workspace is active.
+    pub(crate) untitled: std::collections::HashMap<PathBuf, crate::new_markdown::Note>,
     /// How many tabs at the start of the strip are pinned, as Orca's Pin Tab keeps them.
     pub pinned: usize,
     /// The tabs by who they are, the one in front last first: Orca's Most recent order.

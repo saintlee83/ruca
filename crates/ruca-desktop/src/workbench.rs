@@ -526,6 +526,9 @@ impl Desktop {
         let git = self.is_git();
         let tabs = self.benches.entry(workspace.clone()).or_default();
         let documents = self.explorer.as_ref().map_or(&[][..], |e| &e.documents);
+        // A renamed, removed or externally replaced note no longer belongs to the creator.
+        tabs.untitled
+            .retain(|path, note| documents.iter().any(|d| &d.path == path && note.owns(d)));
         tabs.retain(|tab| match tab {
             Tab::File(path) => documents.iter().any(|d| &d.path == path),
             Tab::Changes => git,
@@ -576,9 +579,20 @@ impl Desktop {
         };
         match tabs.list.get(index) {
             Some(Tab::File(path)) => {
-                if self.explorer.as_mut().is_some_and(|e| e.close_saved(path)) {
+                if let Some(explorer) = &mut self.explorer
+                    && explorer.close_saved(path)
+                {
+                    let path = path.clone();
                     let closed = tabs.close(index);
-                    tabs.closed.push(closed);
+                    let removed = tabs.untitled.remove(&path).is_some_and(|note| {
+                        note.close(explorer, &path).unwrap_or_else(|err| {
+                            self.error = Some(err.to_string());
+                            false
+                        })
+                    });
+                    if !removed {
+                        tabs.closed.push(closed);
+                    }
                 } else {
                     self.next = Some(Navigation::CloseFile {
                         workspace: workspace.to_owned(),
@@ -751,13 +765,8 @@ impl Desktop {
             Some("browser") => reveal = Some(Tab::new_browser()),
             Some("chat") => reveal = Some(Tab::new_chat()),
             Some("changes") => reveal = Some(Tab::Changes),
-            // The file is named first, then made and opened: a document lives in a file.
             Some("markdown-new") => {
-                self.prompt = Some(crate::sidebar::Prompt::Create {
-                    directory: PathBuf::new(),
-                    folder: false,
-                    name: "Untitled.md".to_owned(),
-                });
+                self.new_markdown_in_group(workspace, false);
                 ui.close();
             }
             Some("markdown-open") => {
@@ -2567,6 +2576,12 @@ impl Desktop {
             return;
         };
         let mut save = false;
+        let untitled = self
+            .workspace
+            .as_ref()
+            .and_then(|w| self.benches.get(w))
+            .and_then(|tabs| tabs.untitled.get(&doc.path))
+            .is_some_and(|note| note.owns(doc));
         let markdown = doc
             .path
             .extension()
@@ -2588,7 +2603,7 @@ impl Desktop {
         let (mut header_rename, mut header_renamed) = (None::<String>, None::<bool>);
         let title = controls::toolbar(ui, p.card, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                save = controls::primary_button(ui, doc.dirty(), "Save").clicked();
+                save = controls::primary_button(ui, doc.dirty() || untitled, "Save").clicked();
                 if controls::ghost_button(ui, true, "Reload").clicked() {
                     self.next = Some(Navigation::Reload);
                 }
@@ -3472,6 +3487,7 @@ impl Desktop {
         }
         if self.form.is_some()
             || self.prompt.is_some()
+            || self.markdown_dialog.is_some()
             || self.palette.is_some()
             || self.quick_open.is_some()
             || self.closing.is_some()
@@ -3830,11 +3846,8 @@ impl Desktop {
                 });
             }
             (Command::NewMarkdown, _) => {
-                self.prompt = Some(crate::sidebar::Prompt::Create {
-                    directory: PathBuf::new(),
-                    folder: false,
-                    name: "Untitled.md".to_owned(),
-                });
+                let second = tabs.in_group(front);
+                self.new_markdown_in_group(&workspace, second);
             }
             (Command::OpenMarkdown, _) => self.open_markdown(&workspace),
             // Orca's Send Review Notes to Agent opens where they are sent from, the changes
@@ -4031,13 +4044,7 @@ impl Desktop {
                 .entry(path)
                 .or_default()
                 .reveal(Tab::new_browser()),
-            Some(Landing::Markdown) => {
-                self.prompt = Some(crate::sidebar::Prompt::Create {
-                    directory: PathBuf::new(),
-                    folder: false,
-                    name: "Untitled.md".to_owned(),
-                });
-            }
+            Some(Landing::Markdown) => self.new_markdown_in_group(&path, false),
             Some(Landing::File(file)) => self.next = Some(Navigation::File(file)),
             None => {}
         }

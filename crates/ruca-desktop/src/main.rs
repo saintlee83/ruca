@@ -29,6 +29,7 @@ mod lucide;
 mod markdown;
 use ruca_workspace::file_metadata;
 mod navigation;
+mod new_markdown;
 mod notify;
 mod onboarding;
 mod plugins;
@@ -779,6 +780,7 @@ struct Desktop {
     agent_preferences: Preferences,
     form: Option<Form>,
     prompt: Option<sidebar::Prompt>,
+    markdown_dialog: Option<new_markdown::Dialog>,
     /// The worktrees of every project, by project path, as last read in the background.
     listings: HashMap<PathBuf, sidebar::Listing>,
     listings_job: Option<job::Job<HashMap<PathBuf, sidebar::Listing>>>,
@@ -1051,6 +1053,7 @@ impl Desktop {
             agent_preferences,
             form: None,
             prompt: None,
+            markdown_dialog: None,
             listings: HashMap::new(),
             listings_job: None,
             ordering: None,
@@ -2999,7 +3002,18 @@ impl Desktop {
         self.edited_at = None;
         self.prepare_save();
         if let Some(explorer) = &mut self.explorer {
-            match explorer.save_all() {
+            let mut tabs = self
+                .workspace
+                .as_ref()
+                .and_then(|w| self.benches.get_mut(w));
+            match explorer.save_all(|doc, previous| {
+                if let Some(note) = tabs
+                    .as_mut()
+                    .and_then(|tabs| tabs.untitled.get_mut(&doc.path))
+                {
+                    note.autosaved(doc, previous);
+                }
+            }) {
                 Ok(()) => self.review.invalidate(),
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -3209,6 +3223,7 @@ impl Desktop {
         self.updates.show(ctx);
         self.dialog(ctx);
         self.prompt_dialog(ctx);
+        self.markdown_dialog(ctx);
         self.jump_palette(ctx);
         self.quick_open(ctx);
         self.finish_navigation(ctx);
@@ -8654,26 +8669,24 @@ mod tests {
     }
 
     #[test]
-    fn new_markdown_names_a_file_makes_it_and_opens_it() -> io::Result<()> {
+    fn new_markdown_opens_immediately_and_cleans_up_the_untouched_file() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = pair(root.path())?;
         visit(&mut harness, 0);
         harness.get_by_label("New tab").click();
         harness.run_steps(2);
         harness.get_by_label("New Markdown").click();
-        harness.run_steps(2);
-        harness.get_by_label("Create").click();
         harness.run_steps(4);
         let workspace = harness.state().workspace.clone().unwrap();
-        assert!(workspace.join("Untitled.md").is_file());
+        assert!(workspace.join("untitled.md").is_file());
         assert!(matches!(
             harness.state().front_tab(),
-            Some(Tab::File(path)) if path.as_os_str() == "Untitled.md"
+            Some(Tab::File(path)) if path.as_os_str() == "untitled.md"
         ));
         // Its tab's menu has Orca's editor items. The explorer and the editor name the file
         // too; the tab is the top-most.
         let tab = |harness: &egui_kittest::Harness<'_, Desktop>| {
-            let named = harness.get_all_by_label("Untitled.md");
+            let named = harness.get_all_by_label("untitled.md");
             let top = named.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
             top.unwrap().rect().center()
         };
@@ -8696,13 +8709,14 @@ mod tests {
         menu(&mut harness);
         harness.get_by_label("Open Markdown Preview").click();
         harness.run_steps(2);
-        assert!(harness.state().previews.contains(Path::new("Untitled.md")));
+        assert!(harness.state().previews.contains(Path::new("untitled.md")));
         menu(&mut harness);
         harness.run_steps(2);
         harness.get_by_label("Close All Editor Tabs").click();
         harness.run_steps(3);
         let tabs = &harness.state().benches[&workspace];
         assert!(!tabs.list.iter().any(|tab| matches!(tab, Tab::File(_))));
+        assert!(!workspace.join("untitled.md").exists());
         Ok(())
     }
 

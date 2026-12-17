@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 const MAX_ENTRIES: usize = 512;
+pub(crate) const MAX_DOCUMENTS: usize = 64;
 
 pub struct Entry {
     pub name: OsString,
@@ -50,7 +51,7 @@ pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 }
 
 pub struct Explorer {
-    root: Dir,
+    pub(crate) root: Dir,
     /// The workspace's folder, where Git is asked what it ignores.
     path: PathBuf,
     /// Orca's file explorer options: Git-ignored entries left out, and symlinked folders
@@ -526,7 +527,7 @@ impl Explorer {
             self.active = i;
             return Ok(());
         }
-        if self.documents.len() >= 64 {
+        if self.documents.len() >= MAX_DOCUMENTS {
             return Err(io::Error::other(
                 "Close an editor tab before opening another file.",
             ));
@@ -609,13 +610,17 @@ impl Explorer {
 
     /// Saves every document with edits. One that cannot be saved keeps its edits and does
     /// not stop the others; the first refusal is reported.
-    pub fn save_all(&mut self) -> io::Result<()> {
+    pub fn save_all(
+        &mut self,
+        mut saved: impl FnMut(&Document, &crate::document::FileIdentity),
+    ) -> io::Result<()> {
         let mut first = Ok(());
-        for doc in &mut self.documents {
-            if let Err(refused) = doc.save(&self.root)
-                && first.is_ok()
-            {
-                first = Err(refused);
+        for doc in self.documents.iter_mut().filter(|doc| doc.dirty()) {
+            let previous = doc.identity.clone();
+            match doc.save(&self.root) {
+                Ok(()) => saved(doc, &previous),
+                Err(refused) if first.is_ok() => first = Err(refused),
+                Err(_) => {}
             }
         }
         first

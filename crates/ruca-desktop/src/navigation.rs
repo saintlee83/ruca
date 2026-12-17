@@ -26,6 +26,13 @@ impl Desktop {
     }
 
     pub fn save_file(&mut self) -> bool {
+        if self.request_markdown_name() {
+            return false;
+        }
+        self.save_file_now()
+    }
+
+    pub(crate) fn save_file_now(&mut self) -> bool {
         let unformatted = if self.settings.format_on_save {
             self.format_file().err()
         } else {
@@ -85,6 +92,9 @@ impl Desktop {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.form = None;
             self.next = Some(Navigation::Close);
+        }
+        if self.markdown_dialog.is_some() {
+            return;
         }
         let Some(nav) = self.next.as_ref() else {
             return;
