@@ -180,13 +180,23 @@ pub(crate) fn summarize(summary: &checks::Summary) -> String {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Pulls {
     pub path: PathBuf,
     rows: Vec<PullRequest>,
+    filter: String,
     patch: Option<Patch>,
     draft: Option<Draft>,
     pending: Option<Job<Reply>>,
-    error: Option<String>,
+    error: Option<std::io::Error>,
+    /// Only reads can be repeated after an error. In particular, never replay Create.
+    read: Option<Read>,
+}
+
+#[derive(Clone, Copy)]
+enum Read {
+    List,
+    Diff(u64),
 }
 
 enum Reply {
@@ -206,21 +216,18 @@ impl Pulls {
     pub fn open(path: &Path, ctx: &egui::Context) -> Self {
         let mut pane = Self {
             path: path.to_owned(),
-            rows: vec![],
-            patch: None,
-            draft: None,
-            pending: None,
-            error: None,
+            ..Self::default()
         };
-        pane.load(None, ctx);
+        pane.load(Read::List, ctx);
         pane
     }
-    fn load(&mut self, number: Option<u64>, ctx: &egui::Context) {
+    fn load(&mut self, read: Read, ctx: &egui::Context) {
         self.error = None;
+        self.read = Some(read);
         let path = self.path.clone();
-        self.pending = Some(Job::start(ctx, move || match number {
-            None => pulls(&path).map(Reply::List),
-            Some(n) => pull_diff(&path, n).map(|diff| {
+        self.pending = Some(Job::start(ctx, move || match read {
+            Read::List => pulls(&path).map(Reply::List),
+            Read::Diff(n) => pull_diff(&path, n).map(|diff| {
                 // The diff is worth showing even when the checks cannot be read.
                 let checks = checks::read(&path, n, None).map_err(|e| e.to_string());
                 let list = |comments| review(&path, n, ReviewAction::List { comments, page: 1 });
@@ -235,6 +242,7 @@ impl Pulls {
     /// Reads what a new pull request starts from: the checked-out branch and its last commit.
     fn start_draft(&mut self, ctx: &egui::Context) {
         self.error = None;
+        self.read = None;
         let path = self.path.clone();
         self.pending = Some(Job::start(ctx, move || {
             let branches = inspect_git(&path, GitInspect::Branches)?;
@@ -268,6 +276,7 @@ impl Pulls {
     fn create(&mut self, ctx: &egui::Context) {
         let Some(draft) = &self.draft else { return };
         self.error = None;
+        self.read = None;
         let path = self.path.clone();
         let (head, base) = (draft.head.clone(), draft.base.trim().to_owned());
         let (title, body) = (draft.title.trim().to_owned(), draft.body.clone());
@@ -290,9 +299,20 @@ impl Pulls {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
+    pub fn can_refresh(&self) -> bool {
+        !self.busy() && self.draft.is_none()
+    }
+    /// The Tasks filter only applies to list rows. Keep it when inspecting a diff.
+    pub fn list_filter(&mut self) -> Option<&mut String> {
+        (self.patch.is_none() && self.draft.is_none()).then_some(&mut self.filter)
+    }
     /// Reads the open pull request again, or the list when none is open.
     pub fn reload(&mut self, ctx: &egui::Context) {
-        self.load(self.patch.as_ref().map(|patch| patch.number), ctx);
+        let read = self
+            .patch
+            .as_ref()
+            .map_or(Read::List, |patch| Read::Diff(patch.number));
+        self.load(read, ctx);
     }
     /// Draws the pane. Reports a page to open in the browser.
     pub fn show(&mut self, ui: &mut egui::Ui, split: bool) -> Option<String> {
@@ -323,15 +343,23 @@ impl Pulls {
                 Ok(Reply::Draft(draft)) => self.draft = Some(draft),
                 Ok(Reply::Created(number)) => {
                     self.draft = None;
-                    self.load(Some(number), ui.ctx());
+                    self.load(Read::Diff(number), ui.ctx());
+                    return None;
                 }
-                Err(e) => self.error = Some(e.to_string()),
+                Err(e) => self.error = Some(e),
             }
         }
         if let Some(error) = &self.error {
-            egui::Frame::new()
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| ui.colored_label(p.destructive, error));
+            if let Some(read) = self.read {
+                if crate::issues::read_error(ui, error) {
+                    self.load(read, ui.ctx());
+                    return None;
+                }
+            } else {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| ui.colored_label(p.destructive, error.to_string()));
+            }
         }
         if let Some(patch) = &mut self.patch {
             let back = controls::toolbar(ui, p.card, |ui| {
@@ -341,6 +369,7 @@ impl Pulls {
             });
             if back {
                 self.patch = None;
+                self.error = None;
                 return None;
             }
             let fill = RowFill {
@@ -504,9 +533,31 @@ impl Pulls {
         });
         if new {
             self.start_draft(ui.ctx());
+            return None;
         }
-        if self.rows.is_empty() && self.error.is_none() {
-            controls::empty_state(ui, "No open pull requests.");
+        if self.rows.is_empty() {
+            if self.error.is_none() {
+                controls::empty_state(ui, "No open pull requests.");
+            }
+            return None;
+        }
+        let wanted = self.filter.trim().to_lowercase();
+        let mut rows = self
+            .rows
+            .iter()
+            .filter(|row| {
+                wanted.is_empty()
+                    || format!(
+                        "#{} {} {} {}",
+                        row.number, row.title, row.head_ref_name, row.base_ref_name
+                    )
+                    .to_lowercase()
+                    .contains(&wanted)
+            })
+            .peekable();
+        if rows.peek().is_none() {
+            controls::empty_state(ui, "No matching pull requests.");
+            return None;
         }
         let fill = RowFill {
             hover: p.hover(p.background),
@@ -514,13 +565,14 @@ impl Pulls {
         };
         let mut selection = None;
         egui::ScrollArea::vertical()
+            .id_salt(("pull-requests", &self.path))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(8, 8))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        for row in &self.rows {
+                        for row in rows {
                             let label = format!("#{} {}", row.number, row.title);
                             let (rect, response) =
                                 controls::row(ui, 30.0, false, true, fill, &label);
@@ -559,7 +611,7 @@ impl Pulls {
                     });
             });
         if let Some(n) = selection {
-            self.load(Some(n), ui.ctx());
+            self.load(Read::Diff(n), ui.ctx());
         }
         None
     }
@@ -568,6 +620,36 @@ impl Pulls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tasks_pr_filter_matches_numbers_titles_and_branches_and_distinguishes_empty_lists() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(760.0, 400.0))
+            .build_ui_state(
+                |ui, pulls: &mut Pulls| {
+                    pulls.show(ui, false);
+                },
+                Pulls::default(),
+            );
+        harness.get_by_label("No open pull requests.");
+        harness.state_mut().rows.push(PullRequest {
+            number: 42,
+            title: "Save files".into(),
+            head_ref_name: "fix/editor".into(),
+            base_ref_name: "trunk".into(),
+            is_draft: false,
+        });
+        for filter in ["#42", " SAVE ", "editor", "trunk"] {
+            *harness.state_mut().list_filter().unwrap() = filter.into();
+            harness.run_steps(2);
+            harness.get_by_label("#42 Save files");
+        }
+        *harness.state_mut().list_filter().unwrap() = "#43".into();
+        harness.run_steps(2);
+        harness.get_by_label("No matching pull requests.");
+        assert!(harness.query_by_label("#42 Save files").is_none());
+    }
 
     #[test]
     fn reviews_come_before_comments_and_an_empty_review_is_left_out() {

@@ -30,6 +30,8 @@ pub struct Saved {
     /// Orca's active view: the page the window showed, opened again at launch.
     #[serde(deserialize_with = "known_page")]
     pub page: crate::Page,
+    /// The last GitHub list chosen in Tasks. Its rows stay in memory only.
+    pub task_view: crate::issues::View,
     /// Projects folded in the sidebar.
     pub collapsed: Vec<String>,
     pub settings: Settings,
@@ -681,6 +683,7 @@ mod tests {
                 fullscreen: false,
             },
             page: crate::Page::Skills,
+            task_view: crate::issues::View::Issues,
             ..Default::default()
         };
         saved.store(profile.path())?;
@@ -696,14 +699,16 @@ mod tests {
         assert!(old.sidebar_hidden);
         assert_eq!(old.window, WindowState::default());
         assert_eq!(old.page, crate::Page::Workbench);
+        assert_eq!(old.task_view, crate::issues::View::PRs);
         // A page of a later build opens the workspaces too, rather than nothing loading.
         std::fs::write(
             profile.path().join(FILE),
-            r#"{"sidebar_hidden":true,"page":{"Mobile":1}}"#,
+            r#"{"sidebar_hidden":true,"page":{"Mobile":1},"task_view":"Projects"}"#,
         )?;
         let (later, unreadable) = Saved::load(profile.path());
         assert!(later.sidebar_hidden && !unreadable);
         assert_eq!(later.page, crate::Page::Workbench);
+        assert_eq!(later.task_view, crate::issues::View::PRs);
         // One that cannot be read is said to be so, so it is kept rather than written over.
         std::fs::write(profile.path().join(FILE), "not json")?;
         assert!(Saved::load(profile.path()) == (Saved::default(), true));
