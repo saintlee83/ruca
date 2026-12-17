@@ -112,16 +112,18 @@ impl Desktop {
         if !shortcuts {
             self.settings_visit.confirm_escape = None;
         }
-        if self.rebinding.is_some()
+        let covered = self.rebinding.is_some()
             || self.form.is_some()
             || self.prompt.is_some()
             || self.palette.is_some()
             || self.quick_open.is_some()
             || egui::Popup::is_any_open(ui.ctx())
-            || ui.ctx().memory(|m| m.top_modal_layer().is_some())
-            || crate::controls::ime_navigation(ui, &mut self.settings_visit.composing)
-            || !ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-        {
+            || ui.ctx().memory(|m| m.top_modal_layer().is_some());
+        // Commit and Disabled can arrive while a popup owns the keyboard.
+        // Always update composition state, but leave the popup's keys intact.
+        let composing =
+            crate::controls::ime_navigation(ui, &mut self.settings_visit.composing, !covered);
+        if covered || composing || !ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             return;
         }
         if !self.settings_search.is_empty() {
@@ -313,6 +315,43 @@ mod tests {
         h.key_press(Key::Escape);
         h.run_steps(3);
         assert_eq!(h.state().page, Page::Workbench);
+        Ok(())
+    }
+
+    #[test]
+    fn ime_completion_behind_a_popup_releases_settings_navigation() -> io::Result<()> {
+        for ending in [
+            egui::ImeEvent::Disabled,
+            egui::ImeEvent::Commit("한".into()),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let mut h = window(temp.path(), true)?;
+            settings(&mut h);
+            h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+            h.run_steps(2);
+            h.input_mut().events.extend([
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit("한".into())),
+            ]);
+            h.run_steps(2);
+            assert!(h.state().settings_visit.composing);
+            h.get_by_label("Account").click();
+            h.run_steps(3);
+            assert!(egui::Popup::is_any_open(&h.ctx));
+            h.input_mut().events.push(egui::Event::Ime(ending));
+            h.run_steps(2);
+            assert!(!h.state().settings_visit.composing);
+            assert_eq!(h.state().page, Page::Settings);
+            egui::Popup::close_all(&h.ctx);
+            h.run_steps(2);
+            h.key_press(Key::Escape);
+            h.run_steps(2);
+            assert!(h.state().settings_search.is_empty());
+            assert_eq!(h.state().page, Page::Settings);
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+            assert_eq!(h.state().page, Page::Workbench);
+        }
         Ok(())
     }
 

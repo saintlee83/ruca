@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 /// An IME may report its closing key before or in the same frame as
 /// Commit. Do not let that key submit the entry or dismiss its container.
-pub(crate) fn ime_navigation(ui: &Ui, composing: &mut bool) -> bool {
+pub(crate) fn ime_navigation(ui: &Ui, composing: &mut bool, owns_keyboard: bool) -> bool {
     ui.input_mut(|input| {
         let mut owned = *composing;
         for event in &input.events {
             if let egui::Event::Ime(ime) = event {
                 match ime {
-                    egui::ImeEvent::Preedit(text) => *composing = !text.is_empty(),
+                    egui::ImeEvent::Preedit(text) => *composing = owns_keyboard && !text.is_empty(),
                     egui::ImeEvent::Commit(_) => {
                         owned = true;
                         *composing = false;
@@ -27,7 +27,7 @@ pub(crate) fn ime_navigation(ui: &Ui, composing: &mut bool) -> bool {
                 owned |= *composing;
             }
         }
-        if owned {
+        if owned && owns_keyboard {
             for key in [egui::Key::Escape, egui::Key::Enter] {
                 input.consume_key(egui::Modifiers::NONE, key);
             }

@@ -107,7 +107,7 @@ impl Desktop {
         opening: bool,
     ) -> Option<Action> {
         ui.set_width(304.0);
-        let composing = controls::ime_navigation(ui, &mut state.composing);
+        let composing = controls::ime_navigation(ui, &mut state.composing, true);
         let take = |key| !composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         let enter = take(Key::Enter);
         let up = take(Key::ArrowUp);
