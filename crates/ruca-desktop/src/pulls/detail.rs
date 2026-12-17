@@ -1,0 +1,365 @@
+//! The three detail tabs share one immutable GitHub revision. A header refresh
+//! replaces all tab data, including receivers for reads that have not finished.
+
+use super::{
+    conversation::Conversation,
+    files::{Files, Viewed},
+    runs::Runs,
+};
+use crate::{controls, icons::Icon, job::Job, theme, toast};
+use eframe::egui::{self, RichText, Ui};
+use ruca_workspace::github::pull_details::{Collection, Header, Page, Revision};
+use serde_json::Value;
+use std::{io, path::Path};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum Tab {
+    #[default]
+    Conversation,
+    Files,
+    Checks,
+}
+
+pub(super) struct Detail {
+    header: Header,
+    pub tab: Tab,
+    conversation: Conversation,
+    files: Files,
+    runs: Runs,
+}
+
+impl Detail {
+    pub fn new(header: Header, tab: Tab) -> Self {
+        Self {
+            header,
+            tab,
+            conversation: Conversation::default(),
+            files: Files::default(),
+            runs: Runs::default(),
+        }
+    }
+
+    pub fn revision(&self) -> &Revision {
+        &self.header.revision
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        split: Option<bool>,
+        viewed: &mut Viewed,
+    ) -> (bool, Option<String>) {
+        let p = theme::palette(ui.ctx());
+        let rev = &self.header.revision;
+        let item = &self.header.item;
+        let mut url = None;
+        let back = controls::toolbar(ui, p.card, |ui| {
+            let back = controls::ghost_button(ui, true, "Pull requests").clicked();
+            let label = format!("{} #{}", rev.repo, rev.number);
+            ui.add_sized(
+                [(ui.available_width() - 100.0).clamp(100.0, 320.0), 24.0],
+                egui::Label::new(RichText::new(&label).monospace().size(12.0)).truncate(),
+            )
+            .on_hover_text(label);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if controls::icon_button(ui, Icon::ExternalLink, "Open on GitHub").clicked() {
+                    url = Some(rev.url());
+                }
+                if controls::icon_button(ui, Icon::Copy, "Copy GitHub link").clicked() {
+                    toast::copy(ui.ctx(), rev.url(), "GitHub link");
+                }
+            });
+            back
+        });
+        if back {
+            return (true, None);
+        }
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                let title = item["title"].as_str().unwrap_or("Pull request");
+                ui.add(egui::Label::new(RichText::new(title).size(18.0).strong()).truncate())
+                    .on_hover_text(title);
+                ui.horizontal_wrapped(|ui| {
+                    let (state, color) = if item["merged"] == true || item["merged_at"].is_string()
+                    {
+                        ("Merged", p.link)
+                    } else if item["state"] == "closed" {
+                        ("Closed", p.destructive)
+                    } else if item["draft"] == true {
+                        ("Draft", p.muted_foreground)
+                    } else {
+                        ("Open", p.status_success)
+                    };
+                    ui.colored_label(color, state);
+                    if let Some(author) = item["user"]["login"].as_str() {
+                        ui.label(format!("@{author}"));
+                    }
+                    let head = item["head"]["label"]
+                        .as_str()
+                        .or_else(|| item["head"]["ref"].as_str())
+                        .unwrap_or("head");
+                    let base = item["base"]["ref"].as_str().unwrap_or("base");
+                    ui.monospace(format!("{head} → {base}"));
+                    if ui
+                        .link(&rev.head[..8])
+                        .on_hover_text(format!("Copy head commit {}", rev.head))
+                        .clicked()
+                    {
+                        toast::copy(ui.ctx(), &rev.head, "head commit");
+                    }
+                    if let Some(n) = item["changed_files"].as_u64() {
+                        ui.weak(format!("{n} files"));
+                    }
+                    if let Some(n) = item["additions"].as_u64() {
+                        ui.colored_label(p.git_added, format!("+{n}"));
+                    }
+                    if let Some(n) = item["deletions"].as_u64() {
+                        ui.colored_label(p.git_deleted, format!("−{n}"));
+                    }
+                });
+            });
+        controls::toolbar(ui, p.card, |ui| {
+            if let Some(tab) = controls::segmented(
+                ui,
+                self.tab,
+                &[
+                    (Tab::Conversation, "Conversation"),
+                    (Tab::Files, "Files"),
+                    (Tab::Checks, "Checks"),
+                ],
+            ) {
+                self.tab = tab;
+            }
+        });
+        ui.push_id(rev, |ui| match self.tab {
+            Tab::Conversation => {
+                if let Some(file) = self.conversation.show(ui, path, &self.header) {
+                    self.files.reveal(file);
+                    self.tab = Tab::Files;
+                }
+            }
+            Tab::Files => {
+                url = self
+                    .files
+                    .show(ui, path, &self.header, split, viewed)
+                    .or(url.take())
+            }
+            Tab::Checks => url = self.runs.show(ui, path, rev).or(url.take()),
+        });
+        (false, url)
+    }
+}
+
+/// Independent pages let the overview remain usable when one GitHub endpoint is unavailable.
+#[derive(Default)]
+pub(super) struct Pages {
+    pub rows: Vec<Value>,
+    pub next: Option<u32>,
+    pub pending: Option<Job<Page>>,
+    pub error: Option<io::Error>,
+    pub loaded: bool,
+}
+
+impl Pages {
+    fn start(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, kind: Collection) {
+        let (path, rev, page) = (path.to_owned(), rev.clone(), self.next.unwrap_or(1));
+        self.error = None;
+        self.pending = Some(Job::start(ctx, move || rev.page(&path, kind, page)));
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, kind: Collection) {
+        if !self.loaded && self.error.is_none() && self.pending.is_none() {
+            self.start(ctx, path, rev, kind);
+        }
+        if let Some(result) = self.pending.as_ref().and_then(Job::poll) {
+            self.pending = None;
+            match result {
+                Ok(page) => {
+                    // Pagination can shift as new comments arrive. Keep each item once.
+                    let key = if kind == Collection::Files {
+                        "filename"
+                    } else {
+                        "id"
+                    };
+                    let seen = self
+                        .rows
+                        .iter()
+                        .map(|v| &v[key])
+                        .collect::<std::collections::HashSet<_>>();
+                    let fresh = page
+                        .items
+                        .into_iter()
+                        .filter(|row| !seen.contains(&row[key]))
+                        .collect::<Vec<_>>();
+                    self.rows.extend(fresh);
+                    self.next = page.next;
+                    self.loaded = true;
+                }
+                Err(error) => self.error = Some(error),
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn controls(&mut self, ui: &mut Ui, path: &Path, rev: &Revision, kind: Collection) {
+        let name = match kind {
+            Collection::Comments => "comments",
+            Collection::Reviews => "reviews",
+            Collection::Threads => "review comments",
+            Collection::Files => "files",
+        };
+        if self.pending.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak(format!("Loading {name}…"));
+            });
+        } else if let Some(error) = &self.error {
+            ui.colored_label(
+                theme::palette(ui.ctx()).destructive,
+                format!("Could not load {name}. {error}"),
+            );
+            if controls::ghost_button(ui, true, &format!("Retry {name}")).clicked() {
+                self.start(ui.ctx(), path, rev, kind);
+            }
+        } else if self.next.is_some()
+            && controls::ghost_button(ui, true, &format!("Load more {name}")).clicked()
+        {
+            self.start(ui.ctx(), path, rev, kind);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::json;
+
+    struct Fixture {
+        detail: Detail,
+        viewed: Viewed,
+        back: bool,
+        url: Option<String>,
+    }
+
+    fn sample(head: char) -> Detail {
+        let item = json!({
+            "title":"Adjust the parser","number":7,"id":123,
+            "body":"Read the parser changes.","user":{"login":"sam"},
+            "base":{"repo":{"full_name":"owner/repo"},"sha":"b".repeat(40),"ref":"main"},
+            "head":{"sha":head.to_string().repeat(40),"ref":"feature"},"changed_files":3,
+        });
+        let revision = Revision::from_item("owner/repo", 7, &item).unwrap();
+        let conversation = Conversation::fixture(vec![
+            json!({"id":11,"path":"src/b.rs","line":2,"side":"RIGHT","commit_id":revision.head,
+                "body":"Check this","diff_hunk":"@@ -1 +1 @@","user":{"login":"ada"}}),
+            json!({"id":12,"path":"src/a.rs","line":3,"commit_id":"e".repeat(40),"body":"Old line"}),
+        ]);
+        let files = Files::fixture(vec![
+            json!({"filename":"src/a.rs","patch":"@@ -1 +1 @@\n-hi\n+hello\n"}),
+            json!({"filename":"src/b.rs","patch":"@@ -1 +1 @@\n-world\n+there\n"}),
+            json!({"filename":"icon.png"}),
+        ]);
+        let runs = Runs::fixture(&revision);
+        Detail {
+            header: Header { item, revision },
+            tab: Tab::Conversation,
+            conversation,
+            files,
+            runs,
+        }
+    }
+
+    fn window() -> Harness<'static, Fixture> {
+        Harness::builder()
+            .with_size(egui::vec2(960.0, 680.0))
+            .build_ui_state(
+                |ui, fixture: &mut Fixture| {
+                    (fixture.back, fixture.url) =
+                        fixture
+                            .detail
+                            .show(ui, Path::new("offline"), None, &mut fixture.viewed);
+                },
+                Fixture {
+                    detail: sample('a'),
+                    viewed: Default::default(),
+                    back: false,
+                    url: None,
+                },
+            )
+    }
+
+    #[test]
+    fn a_current_thread_opens_its_file_and_the_three_tabs_share_one_header() {
+        let mut ui = window();
+        ui.get_by_label("Adjust the parser");
+        ui.get_by_label("owner/repo #7");
+        ui.get_by_label("Open on GitHub").click();
+        ui.run_steps(1);
+        assert_eq!(
+            ui.state().url.as_deref(),
+            Some("https://github.com/owner/repo/pull/7")
+        );
+        ui.get_by_label("Copy GitHub link").click();
+        ui.run_steps(1);
+        assert!(
+            ui.output()
+                .platform_output
+                .commands
+                .contains(&egui::OutputCommand::CopyText(
+                    "https://github.com/owner/repo/pull/7".into()
+                ))
+        );
+        ui.get_by_label("Earlier revision");
+        ui.get_by_label("src/b.rs:2").click();
+        ui.run_steps(3);
+        assert_eq!(ui.state().detail.tab, Tab::Files);
+        ui.get_by_label("src/b.rs");
+        ui.get_by_label("Next file").click();
+        ui.run_steps(3);
+        assert_eq!(ui.get_all_by_label("icon.png").count(), 2);
+        ui.get_by_label(
+            "GitHub omitted the text patch for this file. Open files on GitHub for details.",
+        );
+        ui.get_by_label("Checks").click();
+        ui.run_steps(3);
+        ui.get_by_label("No checks");
+        ui.get_by_label("Head aaaaaaaa");
+        ui.get_by_label("Conversation").click();
+        ui.run_steps(3);
+        ui.get_by_label("Description");
+        ui.get_by_label("Pull requests").click();
+        ui.run_steps(1);
+        assert!(ui.state().back);
+    }
+
+    #[test]
+    fn folders_fold_and_viewed_marks_survive_refresh_only_for_the_reviewed_revision() {
+        let mut ui = window();
+        ui.get_by_label("Files").click();
+        ui.run_steps(3);
+        ui.get_by_label("a.rs");
+        ui.get_by_label("Collapse all").click();
+        ui.run_steps(3);
+        assert!(ui.query_by_label("a.rs").is_none());
+        ui.get_by_label("Expand all").click();
+        ui.run_steps(3);
+        ui.get_by_label("Viewed").click();
+        ui.run_steps(3);
+        ui.get_by_label("✓ a.rs");
+        ui.get_by_label("1 / 3 files viewed");
+        ui.get_by_label("Hide file tree").click();
+        ui.run_steps(3);
+        assert!(ui.query_by_label("✓ a.rs").is_none());
+        ui.get_by_label("Show file tree").click();
+        ui.run_steps(3);
+        for (head, label) in [('a', "1 / 3 files viewed"), ('c', "0 / 3 files viewed")] {
+            ui.state_mut().detail = sample(head);
+            ui.state_mut().detail.tab = Tab::Files;
+            ui.run_steps(3);
+            ui.get_by_label(label);
+        }
+    }
+}

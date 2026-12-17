@@ -1,0 +1,335 @@
+//! Read-only pages for a pull request selected in the desktop app.
+//! A page belongs to the repository, PR, base and head that were shown in the header.
+
+use super::{
+    PullAction, PullRequest, checks, invalid, pulls_at, read_json, repository_url, request, token,
+};
+use reqwest::{Method, header::LINK};
+use serde_json::Value;
+use std::{collections::HashSet, io, path::Path};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Revision {
+    pub repo: String,
+    pub number: u64,
+    pub head: String,
+    base: String,
+    id: u64,
+}
+
+pub struct Header {
+    pub revision: Revision,
+    pub item: Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Collection {
+    Comments,
+    Reviews,
+    Threads,
+    Files,
+}
+
+pub struct Page {
+    pub items: Vec<Value>,
+    pub next: Option<u32>,
+}
+
+fn repository(base: &str) -> io::Result<&str> {
+    base.rsplit_once("/repos/")
+        .map(|(_, name)| name)
+        .ok_or_else(|| invalid("Expected a GitHub repository"))
+}
+
+/// Preserve the source of the Changes list so a remote change cannot silently
+/// substitute the same PR number in a different project when its row is opened.
+pub fn list(path: &Path) -> io::Result<(String, Vec<PullRequest>)> {
+    let base = repository_url(path)?;
+    let rows = pulls_at(&format!("{base}/pulls"), token(path)?.as_deref())?;
+    Ok((repository(&base)?.to_owned(), rows))
+}
+
+impl Header {
+    pub fn read(path: &Path, number: u64, expected_repo: Option<&str>) -> io::Result<Self> {
+        let base = repository_url(path)?;
+        let selected = repository(&base)?;
+        if expected_repo.is_some_and(|repo| !selected.eq_ignore_ascii_case(repo)) {
+            return Err(invalid(
+                "The GitHub origin changed. Refresh the pull requests list.",
+            ));
+        }
+        Self::read_at(&base, number, token(path)?.as_deref())
+    }
+
+    fn read_at(base: &str, number: u64, token: Option<&str>) -> io::Result<Self> {
+        let item = PullAction::Show(number).send(&format!("{base}/pulls"), token)?;
+        let revision = Revision::from_item(repository(base)?, number, &item)?;
+        Ok(Self { revision, item })
+    }
+}
+
+impl Revision {
+    pub fn from_item(repo: &str, number: u64, item: &Value) -> io::Result<Self> {
+        let mismatch = || invalid("GitHub returned a different or incomplete pull request.");
+        if number == 0
+            || item["number"].as_u64() != Some(number)
+            || !item["base"]["repo"]["full_name"]
+                .as_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(repo))
+        {
+            return Err(mismatch());
+        }
+        let sha = |side: &str| {
+            item[side]["sha"]
+                .as_str()
+                .filter(|sha| checks::valid_check_head(sha))
+                .map(str::to_ascii_lowercase)
+                .ok_or_else(mismatch)
+        };
+        Ok(Self {
+            repo: repo.to_ascii_lowercase(),
+            number,
+            id: item["id"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .ok_or_else(mismatch)?,
+            head: sha("head")?,
+            base: sha("base")?,
+        })
+    }
+
+    pub fn url(&self) -> String {
+        format!("https://github.com/{}/pull/{}", self.repo, self.number)
+    }
+
+    fn origin(&self, path: &Path) -> io::Result<String> {
+        let base = repository_url(path)?;
+        if !repository(&base)?.eq_ignore_ascii_case(&self.repo) {
+            return Err(invalid(
+                "The GitHub origin changed. Refresh the pull requests list.",
+            ));
+        }
+        Ok(base)
+    }
+
+    pub fn page(&self, path: &Path, source: Collection, page: u32) -> io::Result<Page> {
+        self.page_at(&self.origin(path)?, token(path)?.as_deref(), source, page)
+    }
+
+    fn page_at(
+        &self,
+        base: &str,
+        token: Option<&str>,
+        source: Collection,
+        page: u32,
+    ) -> io::Result<Page> {
+        use Collection::*;
+        if page == 0 || source == Files && page > 30 {
+            return Err(invalid("Invalid GitHub pull request page."));
+        }
+        let number = self.number;
+        let suffix = match source {
+            Comments => format!("/issues/{number}/comments"),
+            Reviews => format!("/pulls/{number}/reviews"),
+            Threads => format!("/pulls/{number}/comments"),
+            Files => format!("/pulls/{number}/files"),
+        };
+        let response = request(
+            Method::GET,
+            base,
+            &format!("{suffix}?per_page=100&page={page}"),
+            "application/vnd.github+json",
+            None,
+            token,
+        )?;
+        let more = response
+            .headers()
+            .get(LINK)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.split(',').any(|part| part.contains("rel=\"next\"")));
+        let items: Vec<Value> = read_json(response)?;
+        if items.len() > 100 || (more && items.is_empty()) {
+            return Err(invalid("Unexpected GitHub pull request page size."));
+        }
+        let api = format!("https://api.github.com/repos/{}", self.repo);
+        let (field, expected) = if source == Comments {
+            ("issue_url", format!("{api}/issues/{number}"))
+        } else {
+            ("pull_request_url", format!("{api}/pulls/{number}"))
+        };
+        let mut seen = HashSet::new();
+        let mut files = HashSet::new();
+        for item in &items {
+            if source == Files {
+                let file = item["filename"]
+                    .as_str()
+                    .ok_or_else(|| invalid("Missing pull request file name."))?;
+                if file.split('/').any(|part| matches!(part, "" | "." | ".."))
+                    || !files.insert(file)
+                {
+                    return Err(invalid("Invalid or repeated pull request file."));
+                }
+            } else if !item[field]
+                .as_str()
+                .is_some_and(|url| url.eq_ignore_ascii_case(&expected))
+                || item["id"]
+                    .as_u64()
+                    .is_none_or(|id| id == 0 || !seen.insert(id))
+            {
+                return Err(invalid(
+                    "GitHub returned comments or reviews outside this pull request.",
+                ));
+            }
+        }
+        // File pages do not carry the PR head. Verify again before publishing the page.
+        if Header::read_at(base, number, token)?.revision != *self {
+            return Err(invalid(
+                "The pull request changed. Refresh to review the new revision.",
+            ));
+        }
+        let next = if more && (source != Files || page < 30) {
+            page.checked_add(1)
+        } else {
+            None
+        };
+        Ok(Page { items, next })
+    }
+
+    pub fn checks(&self, path: &Path) -> io::Result<checks::Report> {
+        self.origin(path)?;
+        let report = checks::read(path, self.number, Some(&self.head))?;
+        self.origin(path)?;
+        if report.number != self.number || !report.head_sha.eq_ignore_ascii_case(&self.head) {
+            return Err(invalid(
+                "The checks belong to another pull request revision.",
+            ));
+        }
+        Ok(report)
+    }
+
+    pub fn check_details(
+        &self,
+        path: &Path,
+        run: checks::details::RunSelection<'_>,
+    ) -> io::Result<Value> {
+        self.origin(path)?;
+        let details = checks::details::read(
+            path,
+            checks::details::Selection {
+                number: self.number,
+                commit: Some(&self.head),
+                check_run: run.check_run,
+                workflow_run: run.workflow_run,
+                name: run.name,
+                url: run.url,
+            },
+        )?;
+        self.origin(path)?;
+        Ok(details)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github::service_test::{serve, serve_raw};
+    use serde_json::json;
+
+    fn item() -> Value {
+        json!({"id":42,"number":7,"title":"Fix search","head":{"sha":"a".repeat(40)},"base":{"sha":"b".repeat(40),"repo":{"full_name":"Owner/Repo"}}})
+    }
+    fn selected() -> Revision {
+        Revision::from_item("owner/repo", 7, &item()).unwrap()
+    }
+
+    #[test]
+    fn only_the_selected_repository_and_full_commit_ids_form_a_revision() {
+        assert_eq!(selected().url(), "https://github.com/owner/repo/pull/7");
+        assert!(Revision::from_item("other/repo", 7, &item()).is_err());
+        assert!(Revision::from_item("owner/repo", 8, &item()).is_err());
+        let mut incomplete = item();
+        incomplete["head"]["sha"] = "abcdef".into();
+        assert!(Revision::from_item("owner/repo", 7, &incomplete).is_err());
+    }
+
+    #[test]
+    fn page_reads_are_get_only_and_recheck_the_reviewed_revision() {
+        let body = json!([{"id":99,"pull_request_url":"https://api.github.com/repos/owner/repo/pulls/7","path":"src/main.rs","line":34,"body":"Check the first branch."}]);
+        let responses = vec![
+            (
+                200,
+                vec![(
+                    "Link".into(),
+                    r#"<https://example.invalid/interloper>; rel="next""#.into(),
+                )],
+                body.to_string().into_bytes(),
+            ),
+            (200, vec![], item().to_string().into_bytes()),
+        ];
+        let (result, requests) = serve_raw(responses, |origin| {
+            selected().page_at(
+                &format!("{origin}/repos/owner/repo"),
+                None,
+                Collection::Threads,
+                2,
+            )
+        });
+        let page = result.unwrap();
+        assert_eq!(page.next, Some(3));
+        assert_eq!(page.items[0]["line"], 34);
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.method == "GET"));
+        assert_eq!(
+            requests[0].target,
+            "/repos/owner/repo/pulls/7/comments?per_page=100&page=2"
+        );
+        assert_eq!(requests[1].target, "/repos/owner/repo/pulls/7");
+    }
+
+    #[test]
+    fn refusing_unrelated_comments_and_files_of_a_moved_head_or_base() {
+        let (_, requests) = serve(
+            vec![(
+                200,
+                json!([{"id":10,"issue_url":"https://api.github.com/repos/owner/repo/issues/8"}])
+                    .to_string(),
+            )],
+            |origin| {
+                assert!(
+                    selected()
+                        .page_at(
+                            &format!("{origin}/repos/owner/repo"),
+                            None,
+                            Collection::Comments,
+                            1
+                        )
+                        .is_err()
+                );
+            },
+        );
+        assert_eq!(requests.len(), 1);
+        for side in ["head", "base"] {
+            let mut changed = item();
+            changed[side]["sha"] = "c".repeat(40).into();
+            let (_, requests) = serve(
+                vec![
+                    (200, json!([{"filename":"a/file.rs"}]).to_string()),
+                    (200, changed.to_string()),
+                ],
+                |origin| {
+                    let err = selected()
+                        .page_at(
+                            &format!("{origin}/repos/owner/repo"),
+                            None,
+                            Collection::Files,
+                            1,
+                        )
+                        .err()
+                        .unwrap();
+                    assert!(err.to_string().contains("changed"));
+                },
+            );
+            assert_eq!(requests.len(), 2);
+        }
+    }
+}
