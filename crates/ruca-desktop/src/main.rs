@@ -24,6 +24,8 @@ mod icons;
 mod issues;
 mod job;
 mod launch;
+#[cfg(target_os = "macos")]
+mod lifecycle;
 mod local_base;
 mod lucide;
 mod markdown;
@@ -83,6 +85,15 @@ fn main() -> eframe::Result {
     if ruca_sessions::run_worker_if_requested() {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    {
+        lifecycle::run(run_desktop)
+    }
+    #[cfg(not(target_os = "macos"))]
+    run_desktop()
+}
+
+fn run_desktop() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ruca.png"))
         .expect("embedded ruca icon must be a PNG");
     let mut options = eframe::NativeOptions {
@@ -3246,6 +3257,12 @@ impl Desktop {
 }
 
 impl eframe::App for Desktop {
+    // On macOS Command-Q can reach this callback without returning from run_native.
+    #[cfg(target_os = "macos")]
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        lifecycle::record(c"shutdown callback");
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.show(ctx);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);
