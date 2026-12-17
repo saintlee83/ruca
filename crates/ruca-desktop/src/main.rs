@@ -1200,6 +1200,15 @@ impl Desktop {
     }
 
     fn select_workspace(&mut self, path: PathBuf) {
+        let project = self
+            .project
+            .as_ref()
+            .map_or(path.as_path(), |project| &project.path);
+        if self.search.select(project, &path) {
+            self.plus_files = None;
+            self.renaming_entry = None;
+            self.tree_scroll = None;
+        }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
         self.explorer = match Explorer::open(&path) {
@@ -8994,14 +9003,14 @@ mod tests {
         let mut harness = window(root.path())?;
         std::fs::create_dir_all(folder.join("docs/deep"))?;
         std::fs::write(folder.join("docs/deep/plan.md"), "# plan")?;
-        harness.state_mut().search.query = "plan".into();
+        harness.state_mut().search.draft.query = "plan".into();
         wait_for(&mut harness, "plan.md");
         assert!(harness.query_by_label("notes").is_none());
         harness.get_by_label("plan.md").click();
         harness.run_steps(3);
         let front = harness.state().front_tab();
         assert!(matches!(front, Some(Tab::File(path)) if path == Path::new("docs/deep/plan.md")));
-        harness.state_mut().search.query = "nothing like it".into();
+        harness.state_mut().search.draft.query = "nothing like it".into();
         wait_for(&mut harness, "No files");
         Ok(())
     }
@@ -9222,7 +9231,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_that_ends_in_another_workspace_is_dropped() -> io::Result<()> {
+    fn explorer_drafts_restore_each_workspaces_query_and_text_intent() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = pair(root.path())?;
         harness.key_press_modifiers(
@@ -9236,13 +9245,82 @@ mod tests {
             .push(egui::Event::Text("alpha".into()));
         // No name holds it: once the names are in, Enter asks for the text.
         wait_for(&mut harness, "No files");
-        // The search starts in the frame that ends in the other workspace, where it is read.
+        // Leave during the debounce. Beta starts with an empty field and no text results.
         harness.key_press(egui::Key::Enter);
-        let beta = harness.state().projects[1].clone();
-        harness.state_mut().next = Some(Navigation::Open(beta.clone(), beta.path));
-        wait_for(&mut harness, "Search text for \"alpha\"");
-        assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
+        visit(&mut harness, 1);
+        wait_for(&mut harness, "Explorer background");
+        assert!(harness.state().search.draft.query.is_empty());
         assert!(harness.query_by_label_contains("needle in alpha").is_none());
+        harness.state_mut().search.draft.query = "notes".into();
+        wait_for(&mut harness, "Search text for \"notes\"");
+
+        // The suspended text search resumes in alpha. Beta keeps its name-only filter.
+        visit(&mut harness, 0);
+        wait_for(&mut harness, "Line 1: needle in alpha");
+        assert!(harness.query_by_label_contains("needle in beta").is_none());
+        harness.get_by_label("Clear search").click();
+        wait_for(&mut harness, "Explorer background");
+        visit(&mut harness, 1);
+        wait_for(&mut harness, "Search text for \"notes\"");
+        visit(&mut harness, 0);
+        wait_for(&mut harness, "Explorer background");
+        Ok(())
+    }
+
+    #[test]
+    fn explorer_name_menus_act_on_one_match_and_reveal_it_for_rename() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project/deep");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(folder.join("guide.md"), "# Hello")?;
+        harness.state_mut().tree_selection = vec!["notes".into(), "deep/guide.md".into()];
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::F,
+        );
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("guide".into()));
+        wait_for(&mut harness, "guide.md");
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+        wait_for(&mut harness, "Copy Relative Path");
+        harness.get_by_label("Open Markdown Preview");
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        assert!(
+            matches!(&harness.state().prompt, Some(sidebar::Prompt::Trash(path)) if path == Path::new("deep/guide.md"))
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        harness.get_by_label("guide.md").click_secondary();
+        wait_for(&mut harness, "Duplicate");
+        harness.get_by_label("Duplicate").click();
+        wait_for(&mut harness, "guide copy.md");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("guide copy.md"))?,
+            "# Hello"
+        );
+
+        harness.get_by_label("guide.md").click_secondary();
+        wait_for(&mut harness, "Move to…");
+        harness.get_by_label_contains("Rename").click();
+        harness.run_steps(3);
+        assert!(harness.state().search.draft.query.is_empty());
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("intro.md".into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(folder.join("intro.md").is_file());
+        assert!(!folder.join("guide.md").exists());
+        assert_eq!(harness.state().error, None);
         Ok(())
     }
 
