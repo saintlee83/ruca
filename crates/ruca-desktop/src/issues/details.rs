@@ -1,0 +1,724 @@
+//! GitHub issue conversation. Only the two submit buttons can queue a write.
+//! Reading another page or refreshing an issue leaves unsent text alone.
+
+use super::{Issue, Job, Start, controls, start, theme};
+use crate::{icons::Icon, toast};
+use eframe::egui::{self, RichText, Ui};
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use ruca_workspace::github::{
+    MAX_REVIEW_BODY,
+    issues::{COMMENTS_PER_PAGE, Operation},
+};
+use serde_json::Value;
+use std::{io, path::Path};
+
+#[derive(Default)]
+pub(super) struct Outcome {
+    pub back: bool,
+    pub start: Option<Start>,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Read(u32),
+    Save,
+    Post,
+}
+
+#[derive(Default)]
+struct Editor {
+    text: String,
+    preview: bool,
+}
+
+struct Edit {
+    original: String,
+    editor: Editor,
+}
+
+pub(super) struct Details {
+    pub at: usize,
+    page: u32,
+    next: Option<u32>,
+    comments: Vec<Value>,
+    /// A new comment can land after several unread pages. Show the confirmed response
+    /// immediately and remove its copy once that page is read.
+    posted: Vec<Value>,
+    edit: Option<Edit>,
+    comment: Editor,
+    leaving: bool,
+    pending: Option<(Action, Job<Value>)>,
+    error: Option<(Action, io::Error)>,
+}
+
+impl Details {
+    pub fn open(at: usize, issue: &Issue, path: &Path, ctx: &egui::Context) -> Self {
+        let mut detail = Self::new(at);
+        detail.refresh(issue, path, ctx);
+        detail
+    }
+
+    fn new(at: usize) -> Self {
+        Self {
+            at,
+            page: 1,
+            next: None,
+            comments: vec![],
+            posted: vec![],
+            edit: None,
+            comment: Editor::default(),
+            leaving: false,
+            pending: None,
+            error: None,
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn refresh(&mut self, issue: &Issue, path: &Path, ctx: &egui::Context) {
+        self.submit(Action::Read(self.page), issue, path, ctx);
+    }
+
+    fn submit(&mut self, action: Action, issue: &Issue, path: &Path, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        let Some(target) = issue.target.clone() else {
+            return;
+        };
+        let path = path.to_owned();
+        let job = match action {
+            Action::Read(page) => Job::start(ctx, move || {
+                target.run(&path, Operation::Conversation(page))
+            }),
+            Action::Save => {
+                let Some(edit) = &self.edit else { return };
+                if !edit.can_save(issue) {
+                    return;
+                }
+                let before = edit.original.clone();
+                let body = edit.editor.text.clone();
+                Job::start(ctx, move || {
+                    target.run(
+                        &path,
+                        Operation::EditDescription {
+                            before: &before,
+                            body: &body,
+                        },
+                    )
+                })
+            }
+            Action::Post => {
+                if !self.comment.valid(false) {
+                    return;
+                }
+                let body = self.comment.text.clone();
+                Job::start(ctx, move || target.run(&path, Operation::Comment(&body)))
+            }
+        };
+        self.error = None;
+        self.pending = Some((action, job));
+    }
+
+    fn accept(&mut self, action: Action, mut value: Value, issue: &mut Issue) -> io::Result<()> {
+        match action {
+            Action::Read(page) => {
+                let refreshed = Issue::from_item(&value["issue"])
+                    .ok_or_else(|| io::Error::other("Missing issue."))?;
+                let items = value["items"]
+                    .as_array_mut()
+                    .ok_or_else(|| io::Error::other("Missing issue comments."))?;
+                self.comments = std::mem::take(items);
+                self.posted
+                    .retain(|new| !self.comments.iter().any(|c| c["id"] == new["id"]));
+                self.page = page;
+                self.next = value["nextPage"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok());
+                *issue = refreshed;
+            }
+            Action::Save => {
+                *issue = Issue::from_item(&value)
+                    .ok_or_else(|| io::Error::other("Missing updated issue."))?;
+                self.edit = None;
+            }
+            Action::Post => {
+                if self.next.is_none() && self.comments.len() < usize::from(COMMENTS_PER_PAGE) {
+                    self.comments.push(value);
+                } else {
+                    self.next = self.page.checked_add(1);
+                    self.posted.push(value);
+                }
+                issue.comments = issue.comments.saturating_add(1);
+                self.comment = Editor::default();
+            }
+        }
+        Ok(())
+    }
+
+    fn poll(&mut self, issue: &mut Issue, ctx: &egui::Context) {
+        let Some((action, job)) = &self.pending else {
+            return;
+        };
+        let Some(result) = job.poll() else { return };
+        let action = *action;
+        self.pending = None;
+        match result.and_then(|value| self.accept(action, value, issue)) {
+            Ok(()) => match action {
+                Action::Save => toast::info(ctx, "Description saved"),
+                Action::Post => toast::info(ctx, "Comment posted"),
+                Action::Read(_) => {}
+            },
+            Err(error) => self.error = Some((action, error)),
+        }
+        ctx.request_repaint();
+    }
+
+    fn dirty(&self) -> bool {
+        !self.comment.text.is_empty()
+            || self
+                .edit
+                .as_ref()
+                .is_some_and(|edit| edit.original != edit.editor.text)
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        issue: &mut Issue,
+        markdown: &mut CommonMarkCache,
+    ) -> Outcome {
+        self.poll(issue, ui.ctx());
+        let p = theme::palette(ui.ctx());
+        let mut outcome = Outcome::default();
+        let writing = matches!(self.pending, Some((Action::Save | Action::Post, _)));
+        controls::toolbar(ui, p.card, |ui| {
+            if controls::ghost_button(ui, !writing, "Back").clicked() {
+                self.leaving = self.dirty();
+                outcome.back = !self.leaving;
+            }
+            if let Some(target) = &issue.target {
+                let repo = target.repository();
+                let width = (ui.available_width() - 340.0).clamp(60.0, 360.0);
+                ui.add_sized(
+                    [
+                        width.min(ui.fonts(|fonts| {
+                            fonts
+                                .layout_no_wrap(repo.to_owned(), theme::sans(13.0), p.foreground)
+                                .size()
+                                .x
+                        })),
+                        22.0,
+                    ],
+                    egui::Label::new(RichText::new(repo).size(13.0)).truncate(),
+                )
+                .on_hover_text(repo);
+            }
+            ui.label(
+                RichText::new(format!("Issue #{}", issue.number))
+                    .monospace()
+                    .size(12.0),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if controls::primary_button(ui, !writing, "Start workspace").clicked() {
+                    outcome.start = Some(start(issue));
+                }
+                if let Some(target) = &issue.target {
+                    if controls::icon_button(ui, Icon::ExternalLink, "Open on GitHub").clicked() {
+                        outcome.url = Some(target.url());
+                    }
+                    if controls::icon_button(ui, Icon::Copy, "Copy GitHub link").clicked() {
+                        toast::copy(ui.ctx(), target.url(), "GitHub link");
+                    }
+                }
+            });
+        });
+        if self.leaving {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Discard unsent changes to this issue?");
+                if controls::ghost_button(ui, true, "Keep editing").clicked() {
+                    self.leaving = false;
+                }
+                outcome.back =
+                    controls::destructive_button(ui, !writing, "Discard drafts").clicked();
+            });
+            return outcome;
+        }
+
+        let mut action = None;
+        if let Some((failed, error)) = &self.error {
+            if let Action::Read(_) = failed {
+                if super::read_error(ui, error) {
+                    action = Some(*failed);
+                }
+            } else {
+                egui::Frame::new().inner_margin(12).show(ui, |ui| {
+                    ui.colored_label(p.destructive, error.to_string());
+                    ui.weak("Your draft is still here. Check GitHub before submitting again.");
+                });
+            }
+        }
+        let repo = issue.target.as_ref().map(|t| t.repository());
+        ui.push_id(("github-issue", path, repo, issue.number), |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    controls::column(ui, 820.0, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.add_space(12.0);
+                        ui.heading(&issue.title);
+                        ui.horizontal_wrapped(|ui| {
+                            let color = if issue.state == "Open" {
+                                p.status_success
+                            } else {
+                                p.muted_foreground
+                            };
+                            egui::Frame::new()
+                                .corner_radius(10)
+                                .fill(p.secondary)
+                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(issue.state).color(color).size(12.0));
+                                });
+                            if !issue.author.is_empty() {
+                                ui.label(format!("@{} opened this issue", issue.author));
+                            }
+                            if !issue.updated.is_empty() {
+                                ui.weak(format!("Updated {}", timestamp(&issue.updated)));
+                            }
+                        });
+                        if !issue.labels.is_empty() {
+                            ui.label(format!("Labels  {}", issue.labels.join(" · ")));
+                        }
+                        if !issue.assignees.is_empty() {
+                            ui.label(format!("Assignees  @{}", issue.assignees.join("  @")));
+                        }
+                        ui.separator();
+                        if self.description(ui, issue, markdown) {
+                            action = Some(Action::Save);
+                        }
+                        if issue.target.is_some() {
+                            ui.separator();
+                            if let Some(choice) = self.discussion(ui, issue, markdown) {
+                                action = Some(choice);
+                            }
+                        }
+                        ui.add_space(12.0);
+                    });
+                });
+        });
+        if let Some(action) = action {
+            self.submit(action, issue, path, ui.ctx());
+        }
+        outcome
+    }
+
+    fn description(&mut self, ui: &mut Ui, issue: &Issue, markdown: &mut CommonMarkCache) -> bool {
+        let busy = self.busy();
+        ui.horizontal(|ui| {
+            ui.strong("Description");
+            if issue.target.is_some()
+                && self.edit.is_none()
+                && controls::ghost_button(ui, !busy, "Edit description").clicked()
+            {
+                self.edit = Some(Edit {
+                    original: issue.body.clone(),
+                    editor: Editor {
+                        text: issue.body.clone(),
+                        preview: false,
+                    },
+                });
+            }
+        });
+        let Some(edit) = &mut self.edit else {
+            if issue.body.trim().is_empty() {
+                ui.weak("No description.");
+            } else {
+                render(ui, markdown, &issue.body);
+            }
+            return false;
+        };
+        if edit.original != issue.body {
+            ui.colored_label(
+                theme::palette(ui.ctx()).status_warning,
+                "GitHub has a different description. Copy your draft before cancelling to edit the latest version.",
+            );
+            ui.collapsing("Latest description", |ui| render(ui, markdown, &issue.body));
+        }
+        ui.push_id("description", |ui| {
+            edit.editor.show(ui, markdown, busy, "Issue description")
+        });
+        let (save, cancel) = ui
+            .horizontal_wrapped(|ui| {
+                let save =
+                    controls::primary_button(ui, !busy && edit.can_save(issue), "Save description")
+                        .clicked();
+                let cancel = controls::ghost_button(ui, !busy, "Cancel edit").clicked();
+                destination(ui, issue);
+                (save, cancel)
+            })
+            .inner;
+        if cancel {
+            self.edit = None;
+            if matches!(self.error, Some((Action::Save, _))) {
+                self.error = None;
+            }
+        }
+        save
+    }
+
+    fn discussion(
+        &mut self,
+        ui: &mut Ui,
+        issue: &Issue,
+        markdown: &mut CommonMarkCache,
+    ) -> Option<Action> {
+        let mut action = None;
+        let busy = self.busy();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("Comments ({})", issue.comments));
+            if self.page > 1 || self.next.is_some() {
+                if controls::ghost_button(ui, !busy && self.page > 1, "Previous comments").clicked()
+                {
+                    action = Some(Action::Read(self.page - 1));
+                }
+                ui.weak(format!("Page {}", self.page));
+                if controls::ghost_button(ui, !busy && self.next.is_some(), "Next comments")
+                    .clicked()
+                {
+                    action = self.next.map(Action::Read);
+                }
+            }
+            if let Some((intent, _)) = &self.pending {
+                ui.spinner();
+                ui.weak(match intent {
+                    Action::Read(_) => "Loading conversation…",
+                    Action::Save => "Saving description…",
+                    Action::Post => "Posting comment…",
+                });
+            }
+        });
+        if self.comments.is_empty() && !busy && self.error.is_none() {
+            ui.weak(if self.page == 1 {
+                "No comments yet."
+            } else {
+                "No comments on this page."
+            });
+        }
+        for comment in &self.comments {
+            comment_card(ui, markdown, comment);
+        }
+        if !self.posted.is_empty() {
+            ui.weak("Posted on a later page");
+            for comment in &self.posted {
+                comment_card(ui, markdown, comment);
+            }
+        }
+        ui.separator();
+        ui.strong("Add a comment");
+        ui.push_id("comment", |ui| {
+            self.comment.show(ui, markdown, busy, "Comment body")
+        });
+        ui.horizontal_wrapped(|ui| {
+            if controls::primary_button(ui, !busy && self.comment.valid(false), "Post comment")
+                .clicked()
+            {
+                action = Some(Action::Post);
+            }
+            let users = std::iter::once(issue.author.as_str())
+                .chain(issue.assignees.iter().map(String::as_str))
+                .chain(
+                    self.comments
+                        .iter()
+                        .filter_map(|c| c["user"]["login"].as_str()),
+                )
+                .filter(|login| !login.is_empty())
+                .collect::<std::collections::BTreeSet<_>>();
+            if !users.is_empty() {
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.menu_button("@ Mention", |ui| {
+                        for login in users {
+                            if ui.button(format!("@{login}")).clicked() {
+                                let text = &mut self.comment.text;
+                                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                                    text.push(' ');
+                                }
+                                text.push_str(&format!("@{login} "));
+                                self.comment.preview = false;
+                                ui.close();
+                            }
+                        }
+                    })
+                });
+            }
+            destination(ui, issue);
+        });
+        action
+    }
+}
+
+/// Keep the destination visible beside each write action, even on long threads.
+fn destination(ui: &mut Ui, issue: &Issue) {
+    if let Some(target) = &issue.target {
+        ui.weak(format!("GitHub · {}#{}", target.repository(), issue.number));
+    }
+}
+
+impl Edit {
+    fn can_save(&self, issue: &Issue) -> bool {
+        self.original == issue.body && self.editor.text != self.original && self.editor.valid(true)
+    }
+}
+
+impl Editor {
+    fn valid(&self, allow_empty: bool) -> bool {
+        (allow_empty || !self.text.trim().is_empty())
+            && self.text.len() <= MAX_REVIEW_BODY
+            && !self.text.contains('\0')
+    }
+
+    fn show(&mut self, ui: &mut Ui, markdown: &mut CommonMarkCache, busy: bool, label: &str) {
+        if let Some(mode) =
+            controls::segmented(ui, self.preview, &[(false, "Write"), (true, "Preview")])
+        {
+            self.preview = mode;
+        }
+        if self.preview {
+            if self.text.trim().is_empty() {
+                ui.weak("Nothing to preview.");
+            } else {
+                render(ui, markdown, &self.text);
+            }
+        } else {
+            ui.add_enabled(
+                !busy,
+                egui::TextEdit::multiline(&mut self.text)
+                    .id_salt(label)
+                    .hint_text(label)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+        }
+        if !self.valid(true) {
+            ui.colored_label(
+                theme::palette(ui.ctx()).destructive,
+                "Use up to 64 KiB of Markdown without null characters.",
+            );
+        }
+    }
+}
+
+fn timestamp(value: &str) -> String {
+    value.strip_suffix('Z').map_or_else(
+        || value.to_owned(),
+        |s| format!("{} UTC", s.replace('T', " ")),
+    )
+}
+
+fn comment_card(ui: &mut Ui, markdown: &mut CommonMarkCache, comment: &Value) {
+    let p = theme::palette(ui.ctx());
+    controls::card(p.card, p.border)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let author = comment["user"]["login"].as_str().unwrap_or("unknown");
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("@{author}"));
+                if let Some(created) = comment["created_at"].as_str() {
+                    ui.weak(timestamp(created));
+                }
+            });
+            render(ui, markdown, comment["body"].as_str().unwrap_or_default());
+        });
+}
+
+fn render(ui: &mut Ui, markdown: &mut CommonMarkCache, body: &str) {
+    CommonMarkViewer::new()
+        .explicit_image_uri_scheme(true)
+        .show(ui, markdown, body);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::json;
+
+    fn item(body: &str) -> Value {
+        json!({
+            "id":84,"number":7,"title":"File picker","body":body,"state":"open",
+            "user":{"login":"ada"},"assignees":[{"login":"lin"}],"labels":[{"name":"bug"}],
+            "repository_url":"https://api.github.com/repos/owner/repo",
+            "comments":1,"updated_at":"2026-01-01T08:30:00Z"
+        })
+    }
+
+    fn comment(id: u64) -> Value {
+        json!({"id":id,"body":"A reply","user":{"login":"bob"},"created_at":"2026-01-01T09:00:00Z"})
+    }
+
+    struct Fixture {
+        issue: Issue,
+        detail: Details,
+        outcome: Outcome,
+    }
+
+    fn fixture() -> Harness<'static, Fixture> {
+        let issue = Issue::from_item(&item("Original")).unwrap();
+        let mut detail = Details::new(0);
+        detail.comments.push(comment(1));
+        let mut markdown = CommonMarkCache::default();
+        Harness::builder()
+            .with_size(egui::vec2(800.0, 900.0))
+            .build_ui_state(
+                move |ui, data: &mut Fixture| {
+                    data.outcome = data.detail.show(
+                        ui,
+                        Path::new("missing-checkout"),
+                        &mut data.issue,
+                        &mut markdown,
+                    );
+                },
+                Fixture {
+                    issue,
+                    detail,
+                    outcome: Outcome::default(),
+                },
+            )
+    }
+
+    #[test]
+    fn issue_header_and_preview_keep_the_comment_local_until_submission() {
+        let mut ui = fixture();
+        ui.get_by_label("Issue #7");
+        ui.get_by_label("owner/repo");
+        ui.get_by_label("@ada opened this issue");
+        ui.get_by_label("@bob");
+        ui.get_by_label("Comments (1)");
+        ui.get_by_label("GitHub · owner/repo#7");
+        ui.get_by_label("Copy GitHub link").click();
+        ui.run_steps(1);
+        let link = "https://github.com/owner/repo/issues/7";
+        assert!(
+            ui.output()
+                .platform_output
+                .commands
+                .contains(&egui::OutputCommand::CopyText(link.into()))
+        );
+        ui.get_by_label("Open on GitHub").click();
+        ui.run_steps(1);
+        assert_eq!(ui.state().outcome.url.as_deref(), Some(link));
+        ui.get_by_label("Start workspace").click();
+        ui.run_steps(1);
+        assert_eq!(
+            ui.state().outcome.start.as_ref().unwrap().branch,
+            "issue-7-file-picker"
+        );
+
+        ui.get_by_label("@ Mention").click();
+        ui.run_steps(2);
+        ui.get_by_label("@lin").click();
+        ui.run_steps(2);
+        assert_eq!(ui.state().detail.comment.text, "@lin ");
+        ui.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        ui.run_steps(2);
+        ui.input_mut()
+            .events
+            .push(egui::Event::Text("**Hello**".to_owned()));
+        ui.key_press(egui::Key::Enter);
+        ui.run_steps(2);
+        ui.get_by_label("Preview").click();
+        ui.run_steps(2);
+        assert!(ui.state().detail.comment.preview);
+        assert!(ui.state().detail.comment.text.contains("**Hello**"));
+        assert!(!ui.state().detail.busy());
+        ui.get_by_label("Back").click();
+        ui.run_steps(2);
+        ui.get_by_label("Keep editing").click();
+        ui.run_steps(2);
+        assert!(ui.state().detail.dirty());
+        assert!(!ui.state().detail.busy());
+    }
+
+    #[test]
+    fn editing_and_refreshing_preserve_unsaved_text_and_surface_remote_changes() {
+        let mut ui = fixture();
+        ui.get_by_label("Edit description").click();
+        ui.run_steps(2);
+        let data = ui.state_mut();
+        let detail = &mut data.detail;
+        let edit = detail.edit.as_mut().unwrap();
+        assert!(!edit.can_save(&data.issue));
+        edit.editor.text = "My draft".into();
+        assert!(edit.can_save(&data.issue));
+        detail.comment.text = "Not submitted".into();
+        detail
+            .accept(
+                Action::Read(2),
+                json!({"issue":item("Updated elsewhere"),"items":[comment(2)],"nextPage":3}),
+                &mut data.issue,
+            )
+            .unwrap();
+        let edit = detail.edit.as_ref().unwrap();
+        assert!(!edit.can_save(&data.issue));
+        assert_eq!(edit.editor.text, "My draft");
+        assert_eq!(detail.comment.text, "Not submitted");
+        ui.run_steps(2);
+        ui.get_by_label("Latest description");
+        ui.get_by_label("Page 2");
+        ui.get_by_label("Next comments");
+        ui.get_by_label("Previous comments");
+        ui.get_by_label("Cancel edit").click();
+        ui.run_steps(2);
+        assert!(ui.state().detail.edit.is_none());
+        assert_eq!(ui.state().issue.body, "Updated elsewhere");
+        assert_eq!(ui.state().detail.comment.text, "Not submitted");
+    }
+
+    #[test]
+    fn failed_writes_keep_the_draft_and_offer_no_retry_and_success_uses_the_returned_comment() {
+        let mut ui = fixture();
+        ui.state_mut().detail.comment.text = "My draft".into();
+        ui.state_mut().detail.error = Some((Action::Post, io::Error::other("Unconfirmed comment")));
+        ui.run_steps(2);
+        ui.get_by_label("Unconfirmed comment");
+        assert!(ui.query_by_label("Retry").is_none());
+        assert_eq!(ui.state().detail.comment.text, "My draft");
+        let data = ui.state_mut();
+        data.detail.error = None;
+        data.detail.next = Some(2);
+        data.detail
+            .accept(Action::Post, comment(2), &mut data.issue)
+            .unwrap();
+        assert!(data.detail.comment.text.is_empty());
+        assert_eq!(data.detail.posted, [comment(2)]);
+        assert_eq!(data.issue.comments, 2);
+        data.detail
+            .accept(
+                Action::Read(2),
+                json!({"issue":item("Original"),"items":[comment(2)],"nextPage":null}),
+                &mut data.issue,
+            )
+            .unwrap();
+        assert!(data.detail.posted.is_empty());
+        assert_eq!(data.detail.comments, [comment(2)]);
+    }
+
+    #[test]
+    fn an_empty_description_is_allowed_but_comments_must_have_text_and_fit_the_byte_limit() {
+        let mut editor = Editor::default();
+        assert!(editor.valid(true));
+        assert!(!editor.valid(false));
+        editor.text = "  \n".into();
+        assert!(!editor.valid(false));
+        editor.text = "é".repeat(MAX_REVIEW_BODY / 2);
+        assert!(editor.valid(false));
+        editor.text.push('x');
+        assert!(!editor.valid(true));
+    }
+}

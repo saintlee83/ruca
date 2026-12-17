@@ -1,3 +1,6 @@
+mod conversation;
+pub use conversation::{COMMENTS_PER_PAGE, Operation, Target};
+
 use super::{check_body, read_json, repository_url, request, token};
 use crate::invalid;
 use reqwest::{Method, header::LINK};
@@ -85,6 +88,16 @@ fn check_issue(value: Value, number: Option<u64>) -> io::Result<Value> {
 
 impl Action<'_> {
     fn send(&self, base: &str, token: Option<&str>) -> io::Result<Value> {
+        self.send_checked(base, token, None, None)
+    }
+
+    fn send_checked(
+        &self,
+        base: &str,
+        token: Option<&str>,
+        target: Option<&Target>,
+        previous_body: Option<&str>,
+    ) -> io::Result<Value> {
         if token.is_none()
             && matches!(
                 self,
@@ -117,7 +130,14 @@ impl Action<'_> {
             return Err(invalid("Supply a positive issue number"));
         }
         let path = number.map(|n| format!("/{n}")).unwrap_or_default();
-        let current = || check_issue(read_json(api(Method::GET, &path, None)?)?, number);
+        let checked = |value| {
+            let issue = check_issue(value, number)?;
+            if let Some(target) = target {
+                target.check_issue(&issue)?;
+            }
+            Ok::<_, io::Error>(issue)
+        };
+        let current = || checked(read_json(api(Method::GET, &path, None)?)?);
         match self {
             Self::List { page, limit, .. } | Self::Comments { page, limit, .. } => {
                 if *page == 0 || !(1..=100).contains(limit) {
@@ -125,12 +145,13 @@ impl Action<'_> {
                         "Supply a positive page and 1 to 100 results per page",
                     ));
                 }
+                let mut issue = None;
                 let endpoint = match self {
                     Self::List { state, .. } => {
                         format!("?state={}&per_page={limit}&page={page}", state.as_str())
                     }
                     _ => {
-                        current()?;
+                        issue = Some(current()?);
                         format!("{path}/comments?per_page={limit}&page={page}")
                     }
                 };
@@ -144,7 +165,13 @@ impl Action<'_> {
                 if matches!(self, Self::List { .. }) {
                     items.retain(|i| i.get("pull_request").is_none());
                 }
-                Ok(json!({"items":items,"nextPage":if has_next {page.checked_add(1)} else {None}}))
+                let mut result = json!({"nextPage":if has_next {page.checked_add(1)} else {None}});
+                if let (Some(target), Some(issue)) = (target, issue) {
+                    target.check_comments(&items)?;
+                    result["issue"] = issue;
+                }
+                result["items"] = Value::Array(items);
+                Ok(result)
             }
             Self::Show(_) => current(),
             Self::Create { title, body } => check_issue(
@@ -165,8 +192,15 @@ impl Action<'_> {
                 if data.as_object().unwrap().is_empty() {
                     return Err(invalid("Supply an issue change"));
                 }
-                current()?;
-                check_issue(read_json(api(Method::PATCH, &path, Some(data))?)?, number)
+                let original = current()?;
+                if previous_body
+                    .is_some_and(|before| original["body"].as_str().unwrap_or_default() != before)
+                {
+                    return Err(invalid(
+                        "The issue description changed on GitHub. Refresh the issue and compare your draft before saving.",
+                    ));
+                }
+                checked(read_json(api(Method::PATCH, &path, Some(data))?)?)
             }
             Self::Comment { body, .. } => {
                 check_body(body, false)?;
@@ -178,6 +212,9 @@ impl Action<'_> {
                 )?)?;
                 if comment["id"].as_u64().is_none_or(|id| id == 0) {
                     return Err(invalid("GitHub did not confirm the comment"));
+                }
+                if let Some(target) = target {
+                    target.check_comments(std::slice::from_ref(&comment))?;
                 }
                 Ok(comment)
             }
