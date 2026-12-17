@@ -613,10 +613,32 @@ pub fn pressed(
         bindings
             .filter(|(command, ..)| !terminal_first || command.in_terminal())
             .find_map(|(command, modifiers, key)| {
+                let key = key?;
+                // A held shortcut must not keep starting shells or closing tabs.
+                // Consume the repeat too, so a less-specific binding cannot take it.
+                let once = matches!(
+                    command,
+                    Command::NewTerminal
+                        | Command::NewAgent
+                        | Command::NewBrowser
+                        | Command::NewMarkdown
+                        | Command::OpenMarkdown
+                        | Command::CloseTab
+                        | Command::CloseAllTabs
+                        | Command::ReopenClosedTab
+                );
+                let first = !once
+                    || input.events.iter().any(|event| {
+                        matches!(event,
+                            Event::Key { key: k, pressed: true, repeat: false, modifiers: m, .. }
+                            if *k == key && m.matches_logically(modifiers)
+                        )
+                    });
                 input
-                    .consume_shortcut(&KeyboardShortcut::new(modifiers, key?))
-                    .then_some(command)
+                    .consume_shortcut(&KeyboardShortcut::new(modifiers, key))
+                    .then_some(first.then_some(command))
             })
+            .flatten()
     })
 }
 

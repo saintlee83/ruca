@@ -10,13 +10,12 @@ use std::{
 
 impl Desktop {
     pub(crate) fn opening_terminal(&self, workspace: &Path) -> bool {
-        self.benches
-            .get(workspace)
-            .is_some_and(|tabs| tabs.initial_shell)
-            || self
-                .session_start
-                .as_ref()
-                .is_some_and(|launch| launch.workspace == workspace)
+        self.benches.get(workspace).is_some_and(|tabs| {
+            tabs.initial_shell
+                || self.session_starts.iter().any(|launch| {
+                    launch.workspace == workspace && launch.target.index(tabs).is_some()
+                })
+        })
     }
 
     pub(crate) fn activate_initial_terminal(
@@ -35,15 +34,15 @@ impl Desktop {
         }
         if !tabs.list.is_empty()
             || self
-                .session_start
-                .as_ref()
-                .is_some_and(|job| job.workspace == *workspace)
+                .session_starts
+                .iter()
+                .any(|job| job.workspace == *workspace)
         {
             tabs.initial_shell = false;
             return;
         }
         // A launch elsewhere delays this request. It does not consume it.
-        if self.session_start.is_some()
+        if !self.session_starts.is_empty()
             || self.creation.is_some()
             || self.next.is_some()
             || self.explorer.is_none()
@@ -145,9 +144,9 @@ mod tests {
         let second = store.add(&second)?;
         let ctx = egui::Context::default();
         // An explicit worktree command is already starting. No terminal is run in this test.
-        app.session_start = Some(Launch {
+        app.session_starts.push(Launch {
             workspace: first.path.clone(),
-            beside: None,
+            target: crate::workbench::LaunchTarget::Tab(Uuid::new_v4()),
             replaces: false,
             title: Some("Agent".to_owned()),
             result: Job::start(&ctx, || Err(io::Error::other("test launch"))),
@@ -161,7 +160,7 @@ mod tests {
         );
         app.select_project(Some(first), None);
         assert_eq!(request(&mut app, &ctx), None);
-        app.session_start = None;
+        app.session_starts.clear();
         assert_eq!(request(&mut app, &ctx), None);
         app.select_project(Some(second.clone()), None);
         assert_eq!(request(&mut app, &ctx), Some(second.path));
@@ -234,7 +233,7 @@ mod tests {
             app.error.take(),
             Some(format!("Shell not found: {missing}"))
         );
-        assert!(app.session_start.is_none());
+        assert!(app.session_starts.is_empty());
         assert_eq!(request(&mut app, &ctx), None);
         Ok(())
     }

@@ -673,8 +673,8 @@ fn running_in(mut sessions: Vec<ruca_sessions::Info>, cwd: &Path) -> Vec<ruca_se
 /// A session being started on a worker thread.
 struct Launch {
     workspace: PathBuf,
-    /// The pane to split and whether the new one goes below it; `None` opens a tab.
-    beside: Option<(ruca_sessions::Uuid, bool)>,
+    /// A new tab is reserved immediately. A split follows its original pane.
+    target: workbench::LaunchTarget,
     /// The new pane takes the place of the one it is started beside, whose session ended.
     replaces: bool,
     /// The name the pane goes by instead of its program's.
@@ -772,7 +772,7 @@ struct Desktop {
     next: Option<Navigation>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
     history: terminal_session::History,
-    session_start: Option<Launch>,
+    session_starts: Vec<Launch>,
     /// The agents the menus offer, and every agent found installed.
     agents: Vec<Agent>,
     installed_agents: Vec<Agent>,
@@ -1045,7 +1045,7 @@ impl Desktop {
             next: None,
             chat_panes: HashMap::new(),
             history: terminal_session::History::default(),
-            session_start: None,
+            session_starts: Vec::new(),
             agents: offered(&installed_agents, &agent_preferences),
             installed_agents,
             agent_preferences,
@@ -1587,7 +1587,9 @@ impl Desktop {
         for (path, tabs) in &self.benches {
             let Some(key) = path.to_str() else { continue };
             // Preserve a pending first visit across restarts until its terminal arrives.
-            if tabs.list.is_empty() && !workspaces.contains_key(key) && self.opening_terminal(path)
+            if tabs.list.iter().all(|tab| matches!(tab, Tab::Starting(_)))
+                && !workspaces.contains_key(key)
+                && self.opening_terminal(path)
             {
                 continue;
             }
@@ -1615,7 +1617,7 @@ impl Desktop {
                 }
                 saved.tabs.extend(match tab {
                     Tab::Terminal(split) => Some(SavedTab::Terminal(split.map(&Terminal::id))),
-                    Tab::NewSession => None,
+                    Tab::Starting(_) | Tab::NewSession => None,
                     Tab::Draft(id) => Some(SavedTab::Draft(*id)),
                     Tab::Chat => Some(SavedTab::Chat),
                     Tab::Conversation(id, title) => {
@@ -1810,9 +1812,9 @@ impl Desktop {
             self.form = self.last_draft.take();
         }
         let Some(job) = &self.creation else { return };
-        // The explicit worktree command needs the single launch slot. Leave its
+        // Keep the explicit worktree launch behind a pending startup. Leave its
         // result queued while a previous workspace's terminal is still starting.
-        if self.session_start.is_some() {
+        if !self.session_starts.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
@@ -1833,7 +1835,7 @@ impl Desktop {
                     self.listings_stale = true;
                     self.next = Some(Navigation::Open(project, workspace.path.clone()));
                     self.start_session(ctx, workspace.path, argv, None);
-                    if let Some(launch) = &mut self.session_start {
+                    if let Some(launch) = self.session_starts.last_mut() {
                         launch.title = title;
                     }
                 } else {
@@ -1845,7 +1847,7 @@ impl Desktop {
                                 let (argv, title) = (job.argv.clone(), job.title.clone());
                                 self.select_workspace(workspace.path.clone());
                                 self.start_session(ctx, workspace.path, argv, None);
-                                if let Some(launch) = &mut self.session_start {
+                                if let Some(launch) = self.session_starts.last_mut() {
                                     launch.title = title;
                                 }
                             }
@@ -4680,7 +4682,7 @@ mod tests {
         let app = harness.state();
         assert!(app.agent_launch.is_none());
         assert!(matches!(app.front_tab(), Some(Tab::Draft(_))));
-        assert!(app.session_start.is_none());
+        assert!(app.session_starts.is_empty());
         Ok(())
     }
 
@@ -5295,7 +5297,7 @@ mod tests {
             .start_session(&ctx, workspace, claude, None);
         harness.run_steps(2);
         assert!(matches!(harness.state().front_tab(), Some(Tab::Draft(_))));
-        assert!(harness.state().session_start.is_none());
+        assert!(harness.state().session_starts.is_empty());
         Ok(())
     }
 

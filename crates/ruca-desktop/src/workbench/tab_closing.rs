@@ -37,6 +37,16 @@ pub(crate) struct ClosingTabs {
     pin_confirmed: bool,
 }
 
+impl ClosingTabs {
+    pub(super) fn remap(&mut self, workspace: &Path, old: &str, new: &str) {
+        if self.workspace == workspace
+            && let Some(key) = self.keys.iter_mut().find(|k| *k == old)
+        {
+            *key = new.to_owned();
+        }
+    }
+}
+
 impl Desktop {
     pub(crate) fn close_or_ask(&mut self, workspace: &Path, index: usize) {
         if self.closing.is_some() || self.next.is_some() {

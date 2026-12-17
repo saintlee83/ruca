@@ -12,6 +12,8 @@ use std::path::PathBuf;
 )]
 pub enum Tab {
     Terminal(Split<Terminal>),
+    /// A requested terminal occupies its final position while the worker starts.
+    Starting(Uuid),
     /// A placeholder while a terminal tab is rebuilt; never added to a strip on purpose.
     NewSession,
     Chat,
@@ -47,6 +49,7 @@ impl Tab {
     pub fn kind(&self) -> std::mem::Discriminant<Self> {
         match self {
             Self::BrowserPage(_) => std::mem::discriminant(&Self::Browser),
+            Self::Terminal(_) => std::mem::discriminant(&Self::Starting(Uuid::nil())),
             Self::Draft(_) | Self::Conversation(..) => std::mem::discriminant(&Self::Chat),
             _ => std::mem::discriminant(self),
         }
@@ -56,6 +59,7 @@ impl Tab {
     pub fn title(&self) -> String {
         match self {
             Tab::Terminal(split) => split.title(),
+            Tab::Starting(_) => "Terminal".to_owned(),
             Tab::NewSession => "New session".to_owned(),
             Tab::Chat => "Chat".to_owned(),
             Tab::Draft(_) => "New chat".to_owned(),
@@ -82,6 +86,7 @@ impl Tab {
                 .first()
                 .map_or_else(String::new, |t| t.id().to_string()),
             Tab::File(path) | Tab::Image(path) => format!("file:{}", path.display()),
+            Tab::Starting(id) => format!("starting:{id}"),
             Tab::Draft(id) => format!("draft:{id}"),
             Tab::Conversation(id, _) => format!("chat:{id}"),
             Tab::BrowserPage(id) => format!("browser:{id}"),
@@ -99,7 +104,8 @@ impl Tab {
         match (self, other) {
             (Tab::Terminal(_), _) => false,
             (Tab::File(a), Tab::File(b)) | (Tab::Image(a), Tab::Image(b)) => a == b,
-            (Tab::Draft(a), Tab::Draft(b))
+            (Tab::Starting(a), Tab::Starting(b))
+            | (Tab::Draft(a), Tab::Draft(b))
             | (Tab::Conversation(a, _), Tab::Conversation(b, _))
             | (Tab::BrowserPage(a), Tab::BrowserPage(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
@@ -467,11 +473,18 @@ impl Tabs {
                 }
             }
             self.front = index;
+            self.focus_terminal();
         }
         if self.side == Some(self.front) {
             self.side = None;
         }
         self.seen();
+    }
+
+    fn focus_terminal(&mut self) {
+        if let Some(Tab::Terminal(split)) = self.list.get_mut(self.front) {
+            split.focused_mut().grab_focus();
+        }
     }
 
     pub fn beside(&self) -> Option<usize> {
@@ -651,6 +664,7 @@ impl Tabs {
         self.side = self.side.filter(|side| *side != index).map(shift);
         if self.front == index {
             self.front = next.or(other).map(shift).unwrap_or(0);
+            self.focus_terminal();
         } else {
             self.front = shift(self.front);
             if visible == index

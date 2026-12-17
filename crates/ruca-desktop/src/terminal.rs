@@ -213,6 +213,11 @@ impl Terminal {
     pub(super) fn stop(&self) -> io::Result<()> {
         self.session.session.stop()
     }
+    /// An inactive strip can also be visible while its terminal finishes starting.
+    pub(crate) fn defer_focus(&mut self) {
+        self.focus = false;
+    }
+
     /// Takes the keyboard the next time the terminal is shown.
     pub fn grab_focus(&mut self) {
         self.focus = true;
