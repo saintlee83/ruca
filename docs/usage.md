@@ -14,6 +14,16 @@ cargo run --locked -p ruca-desktop
 2. Select a workspace in the left sidebar. Open a file from **Explorer** on the right, or choose **New workspace** to work on a separate branch.
 3. A first visit to an empty workspace opens one shell. Use <kbd>+</kbd> in either group to open a terminal, installed agent, chat, browser or Markdown note there. Ruca restores the last workspace and its selected tabs, panes and open files. A workspace you left empty stays empty.
 
+### If Ruca closes unexpectedly on macOS
+
+Check recent desktop events in the macOS system log with this command.
+
+```sh
+/usr/bin/log show --last 30m --style compact --predicate 'process == "ruca-desktop" AND eventMessage BEGINSWITH "Ruca lifecycle "'
+```
+
+`window close accepted` means Ruca allowed the window to close. Command-Q can reach `shutdown callback` without a later `returned normally`. A `panel panic caught` event means Ruca handled the failure inside a panel. If the events stop abruptly, compare their timestamps with Crash Reports in Console. The last event alone cannot establish the cause.
+
 ### Use the CLI
 
 The CLI uses the same project list. These commands create a branch and checkout in the current repository and inspect its changes. Use a path such as `../ruca-demo` that does not exist yet. If you omit `--path`, Ruca creates the checkout in its data directory.

@@ -216,10 +216,17 @@ impl Desktop {
     }
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && self.has_edits() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.form = None;
-            self.next = Some(Navigation::Close);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            let dirty = self.has_edits();
+            #[cfg(target_os = "macos")]
+            if !dirty {
+                crate::lifecycle::record(c"window close accepted");
+            }
+            if dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.form = None;
+                self.next = Some(Navigation::Close);
+            }
         }
         if self.markdown_dialog.is_some() {
             return;

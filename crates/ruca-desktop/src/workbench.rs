@@ -960,6 +960,8 @@ impl Desktop {
         }
         let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(self, ui)));
         if let Err(panic) = drawn {
+            #[cfg(target_os = "macos")]
+            crate::lifecycle::record(c"panel panic caught");
             let message = panic
                 .downcast_ref::<String>()
                 .cloned()
