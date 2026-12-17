@@ -699,8 +699,8 @@ struct Desktop {
     zoom_pending: bool,
     activity: right_sidebar::Activity,
     review: review::Review,
-    /// The issues pane, read for the workspace it was last shown in.
-    issues: Option<issues::Issues>,
+    /// The task lists for the workspace last shown in Tasks.
+    tasks: issues::Tasks,
     /// The editor's find bar while it is open.
     find: Option<find::Find>,
     quick_open: Option<search::QuickOpen>,
@@ -974,6 +974,7 @@ impl Desktop {
                 right_sidebar::Activity::Explorer
             },
             settings: saved.settings.clone(),
+            tasks: issues::Tasks::new(saved.task_view, saved.task_source),
             // Orca's onboarding opens by itself once, on the first launch.
             onboarding: (!cfg!(test) && !saved.settings.onboarded)
                 .then(onboarding::Onboarding::new),
@@ -987,7 +988,6 @@ impl Desktop {
                 review.notes = notes;
                 review
             },
-            issues: None,
             find: None,
             quick_open: None,
             search: search::Search::default(),
@@ -1200,6 +1200,15 @@ impl Desktop {
     }
 
     fn select_workspace(&mut self, path: PathBuf) {
+        let project = self
+            .project
+            .as_ref()
+            .map_or(path.as_path(), |project| &project.path);
+        if self.search.select(project, &path) {
+            self.plus_files = None;
+            self.renaming_entry = None;
+            self.tree_scroll = None;
+        }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
         self.explorer = match Explorer::open(&path) {
@@ -1615,6 +1624,8 @@ impl Desktop {
             zoom: Some(zoom),
             window: ctx.input(|i| self.saved.window.seen(i.viewport(), zoom)),
             page: self.page,
+            task_view: self.tasks.view,
+            task_source: self.tasks.source,
             collapsed: self
                 .collapsed
                 .iter()
@@ -3282,6 +3293,9 @@ mod tests {
         assert_eq!(git(&repo, &["rev-parse", "topic/new"])?, head);
 
         // The history lists the commit, and choosing it shows what it changed.
+        // Source Control loads the same commit asynchronously with an identical
+        // label. Only the History tab should be able to satisfy this assertion.
+        harness.state_mut().right_sidebar_open = false;
         let workspace = harness.state().workspace.clone().unwrap();
         let tabs = harness.state_mut().benches.get_mut(&workspace).unwrap();
         tabs.reveal(Tab::Changes);
@@ -4024,6 +4038,33 @@ mod tests {
             &mut harness,
             "This project needs a GitHub.com origin remote",
         );
+        assert_eq!(harness.state().tasks.view, issues::View::PRs);
+        assert!(
+            harness.get_by_label("PRs").rect().right()
+                < harness.get_by_label("Issues").rect().left()
+        );
+        harness.get_by_label("Retry").click();
+        wait_for(
+            &mut harness,
+            "This project needs a GitHub.com origin remote",
+        );
+
+        // A draft is local. Switching lists must neither submit it nor drop it.
+        harness.get_by_label("New pull request").click();
+        wait_for(&mut harness, "Create pull request");
+        harness.get_by_label("Issues").click();
+        harness.run_steps(2);
+        wait_for(&mut harness, "Retry");
+        assert!(harness.query_by_label("Create pull request").is_none());
+        assert_eq!(harness.state().tasks.view, issues::View::Issues);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().save_state(&ctx);
+        let reopened = Desktop::new(Store::new(root.path().join("state")))?;
+        assert_eq!(reopened.page, Page::Tasks);
+        assert_eq!(reopened.tasks.view, issues::View::Issues);
+        harness.get_by_label("PRs").click();
+        harness.run_steps(2);
+        harness.get_by_label("Create pull request");
         // With Orca's app rail the page hides the workspace list; Close goes back to it.
         assert!(
             harness
@@ -5094,6 +5135,43 @@ mod tests {
                 .iter()
                 .any(|tab| matches!(tab, Tab::Conversation(..)))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn find_focus_follows_the_active_chat_tab() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let workspace = harness.state().workspace.clone().unwrap();
+        let id = harness
+            .state()
+            .sessions
+            .chats()?
+            .create(&workspace, ruca_sessions::chat::Provider::Codex)?;
+        for tab in [Tab::Chat, Tab::Conversation(id, String::new())] {
+            harness
+                .state_mut()
+                .benches
+                .entry(workspace.clone())
+                .or_default()
+                .reveal(tab);
+            harness.run_steps(3);
+            harness
+                .get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .click();
+            harness.run_steps(1);
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+            harness.run_steps(2);
+            harness.get_by_label("Close find");
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text("missing".into()));
+            wait_for(&mut harness, "No results");
+            harness.key_press(egui::Key::Escape);
+            harness.run_steps(2);
+            assert!(harness.query_by_label("Close find").is_none());
+        }
         Ok(())
     }
 
@@ -6586,9 +6664,16 @@ mod tests {
         git(&repo, &["add", "."])?;
         git(&repo, &["commit", "-q", "-m", "init"])?;
         std::fs::write(repo.join("src/lib.rs"), "two\n")?;
+        let other = root.path().join("other");
+        std::fs::create_dir_all(other.join("docs"))?;
+        git(&other, &["init", "-q", "-b", "main"])?;
+        git(&other, &["commit", "--allow-empty", "-q", "-m", "init"])?;
+        std::fs::write(other.join("docs/plan.md"), "# Plan")?;
+        git(&other, &["add", "docs/plan.md"])?;
         let store = Store::new(root.path().join("state"));
         store.add(&repo)?;
-        let mut app = Desktop::new(store)?;
+        store.add(&other)?;
+        let mut app = Desktop::new(store.clone())?;
         app.activity = right_sidebar::Activity::SourceControl;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
@@ -6608,9 +6693,23 @@ mod tests {
         switch(&mut harness, "View as tree");
         harness.get_by_label("src");
         assert!(harness.query_by_label("View as tree").is_none());
+        // The preference survives both an in-memory worktree change and a new Desktop.
+        visit(&mut harness, 1);
+        wait_for(&mut harness, "docs");
+        let ctx = harness.ctx.clone();
+        harness.state_mut().save_state(&ctx);
+        *harness.state_mut() = Desktop::new(store.clone())?;
+        wait_for(&mut harness, "docs");
+        harness.get_by_label("View as list");
+        visit(&mut harness, 0);
+        wait_for(&mut harness, "src");
         switch(&mut harness, "View as list");
         assert!(harness.query_by_label("src").is_none());
         assert!(harness.query_by_label("View as list").is_none());
+        harness.state_mut().save_state(&ctx);
+        *harness.state_mut() = Desktop::new(store)?;
+        wait_for(&mut harness, "src/lib.rs");
+        assert!(harness.query_by_label("src").is_none());
 
         // The menu no longer has the entry: the header button is the only one.
         harness.get_by_label("More source control actions").click();
@@ -8966,14 +9065,14 @@ mod tests {
         let mut harness = window(root.path())?;
         std::fs::create_dir_all(folder.join("docs/deep"))?;
         std::fs::write(folder.join("docs/deep/plan.md"), "# plan")?;
-        harness.state_mut().search.query = "plan".into();
+        harness.state_mut().search.draft.query = "plan".into();
         wait_for(&mut harness, "plan.md");
         assert!(harness.query_by_label("notes").is_none());
         harness.get_by_label("plan.md").click();
         harness.run_steps(3);
         let front = harness.state().front_tab();
         assert!(matches!(front, Some(Tab::File(path)) if path == Path::new("docs/deep/plan.md")));
-        harness.state_mut().search.query = "nothing like it".into();
+        harness.state_mut().search.draft.query = "nothing like it".into();
         wait_for(&mut harness, "No files");
         Ok(())
     }
@@ -9194,7 +9293,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_that_ends_in_another_workspace_is_dropped() -> io::Result<()> {
+    fn explorer_drafts_restore_each_workspaces_query_and_text_intent() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut harness = pair(root.path())?;
         harness.key_press_modifiers(
@@ -9208,13 +9307,82 @@ mod tests {
             .push(egui::Event::Text("alpha".into()));
         // No name holds it: once the names are in, Enter asks for the text.
         wait_for(&mut harness, "No files");
-        // The search starts in the frame that ends in the other workspace, where it is read.
+        // Leave during the debounce. Beta starts with an empty field and no text results.
         harness.key_press(egui::Key::Enter);
-        let beta = harness.state().projects[1].clone();
-        harness.state_mut().next = Some(Navigation::Open(beta.clone(), beta.path));
-        wait_for(&mut harness, "Search text for \"alpha\"");
-        assert_eq!(harness.state().project.as_ref().unwrap().name, "beta");
+        visit(&mut harness, 1);
+        wait_for(&mut harness, "Explorer background");
+        assert!(harness.state().search.draft.query.is_empty());
         assert!(harness.query_by_label_contains("needle in alpha").is_none());
+        harness.state_mut().search.draft.query = "notes".into();
+        wait_for(&mut harness, "Search text for \"notes\"");
+
+        // The suspended text search resumes in alpha. Beta keeps its name-only filter.
+        visit(&mut harness, 0);
+        wait_for(&mut harness, "Line 1: needle in alpha");
+        assert!(harness.query_by_label_contains("needle in beta").is_none());
+        harness.get_by_label("Clear search").click();
+        wait_for(&mut harness, "Explorer background");
+        visit(&mut harness, 1);
+        wait_for(&mut harness, "Search text for \"notes\"");
+        visit(&mut harness, 0);
+        wait_for(&mut harness, "Explorer background");
+        Ok(())
+    }
+
+    #[test]
+    fn explorer_name_menus_act_on_one_match_and_reveal_it_for_rename() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut harness = window(root.path())?;
+        let folder = root.path().join("project/deep");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(folder.join("guide.md"), "# Hello")?;
+        harness.state_mut().tree_selection = vec!["notes".into(), "deep/guide.md".into()];
+        harness.key_press_modifiers(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            egui::Key::F,
+        );
+        harness.run_steps(2);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("guide".into()));
+        wait_for(&mut harness, "guide.md");
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+        wait_for(&mut harness, "Copy Relative Path");
+        harness.get_by_label("Open Markdown Preview");
+        harness.get_by_label("Delete").click();
+        harness.run_steps(2);
+        assert!(
+            matches!(&harness.state().prompt, Some(sidebar::Prompt::Trash(path)) if path == Path::new("deep/guide.md"))
+        );
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        harness.get_by_label("guide.md").click_secondary();
+        wait_for(&mut harness, "Duplicate");
+        harness.get_by_label("Duplicate").click();
+        wait_for(&mut harness, "guide copy.md");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("guide copy.md"))?,
+            "# Hello"
+        );
+
+        harness.get_by_label("guide.md").click_secondary();
+        wait_for(&mut harness, "Move to…");
+        harness.get_by_label_contains("Rename").click();
+        harness.run_steps(3);
+        assert!(harness.state().search.draft.query.is_empty());
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.run_steps(1);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("intro.md".into()));
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(3);
+        assert!(folder.join("intro.md").is_file());
+        assert!(!folder.join("guide.md").exists());
+        assert_eq!(harness.state().error, None);
         Ok(())
     }
 
@@ -9348,8 +9516,8 @@ mod tests {
     }
 
     #[test]
-    fn the_checks_panel_is_for_repositories_and_says_when_no_pull_request_offers_the_branch()
-    -> io::Result<()> {
+    fn the_checks_panel_is_for_repositories_and_explains_a_missing_github_remote() -> io::Result<()>
+    {
         // A folder has no pull requests to check.
         let root = tempfile::tempdir()?;
         let mut harness = window(root.path())?;
@@ -9358,7 +9526,7 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.state().activity == right_sidebar::Activity::Explorer);
 
-        // A repository GitHub does not know has none for its branch either.
+        // A missing remote cannot establish whether there is an open pull request.
         let root = tempfile::tempdir()?;
         let repo = root.path().join("repo");
         std::fs::create_dir(&repo)?;
@@ -9374,7 +9542,12 @@ mod tests {
         configure_style(&harness.ctx);
         harness.run_steps(2);
         harness.get_by_label("Checks").click();
-        wait_for(&mut harness, "No open pull request offers this branch.");
+        wait_for(
+            &mut harness,
+            "This project needs a GitHub.com origin remote",
+        );
+        harness.get_by_label("Checks unavailable");
+        harness.get_by_label("Retry");
         assert_eq!(harness.state().error, None);
         Ok(())
     }

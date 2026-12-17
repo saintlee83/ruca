@@ -4115,6 +4115,7 @@ impl Desktop {
                     .map(|groups| self.groups = groups)
             }
             Some(Prompt::RemoveProject(project)) => self.store.remove(&project.path).map(|_| {
+                self.search.forget(&project.path);
                 self.next = Some(Navigation::Refresh);
             }),
             Some(prompt) => self.change_entry(prompt),
@@ -4304,6 +4305,7 @@ impl Desktop {
             ));
         };
         self.store.remove_linked_worktree(project, path, head)?;
+        self.search.forget(path);
         // Only after the checkout is gone: a refused removal leaves its sessions running.
         if let Some(tabs) = self.benches.remove(path) {
             for terminal in tabs.terminals().flat_map(|split| split.leaves()) {

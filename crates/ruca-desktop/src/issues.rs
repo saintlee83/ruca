@@ -1,17 +1,19 @@
-//! The Tasks page: the open issues of the project's GitHub repository, and a worktree
-//! started from one.
+//! Tasks keeps each provider's lists separate and discards them on workspace changes.
+
+mod gitlab;
+pub(crate) mod search;
 
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::job::Job;
+use crate::pulls::Pulls;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
-use ruca_workspace::github::issues::{Action, State, run};
+use ruca_workspace::github::work_items::tasks::{Kind, Page};
+use search::Search;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// The issues listed; the rest are a search on GitHub away.
-const LIMIT: u16 = 100;
 /// The longest prompt an issue turns into: it travels as one argument of the agent's command.
 const PROMPT_LIMIT: usize = 16 * 1024;
 
@@ -22,12 +24,24 @@ struct Issue {
     body: String,
     author: String,
     labels: Vec<String>,
+    state: &'static str,
+}
+
+fn issue_state(item: &Value) -> &'static str {
+    if item["state"] != "closed" {
+        return "Open";
+    }
+    match item["state_reason"].as_str() {
+        Some("completed") => "Completed",
+        Some("not_planned") => "Not planned",
+        Some("duplicate") => "Duplicate",
+        _ => "Closed",
+    }
 }
 
 /// Reads the rows GitHub lists: number, title, body, author and label names.
-fn parse(listing: &Value) -> Vec<Issue> {
+fn parse(items: &[Value]) -> Vec<Issue> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    let items = listing["items"].as_array().map_or(&[][..], Vec::as_slice);
     items
         .iter()
         .filter_map(|item| {
@@ -35,6 +49,7 @@ fn parse(listing: &Value) -> Vec<Issue> {
                 number: item["number"].as_u64()?,
                 title: text(&item["title"]),
                 body: text(&item["body"]),
+                state: issue_state(item),
                 author: text(&item["user"]["login"]),
                 labels: item["labels"]
                     .as_array()
@@ -88,78 +103,203 @@ fn start(issue: &Issue) -> Start {
     }
 }
 
-pub(super) struct Issues {
-    pub path: PathBuf,
+/// Orca opens PRs first until the user chooses another list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum View {
+    Issues,
+    #[default]
+    #[serde(other)]
+    PRs,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Source {
+    GitLab,
+    #[default]
+    #[serde(other)]
+    GitHub,
+}
+
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::GitLab => "GitLab",
+        }
+    }
+
+    fn picker(&mut self, ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+        let color = theme::palette(ui.ctx()).foreground;
+        match self {
+            Self::GitHub => icons::paint_brand(ui.painter(), rect, "github", color),
+            Self::GitLab => icons::paint(ui.painter(), rect, Icon::Gitlab, color),
+        }
+        egui::ComboBox::from_id_salt("task_source")
+            .selected_text(self.name())
+            .width(86.0)
+            .show_ui(ui, |ui| {
+                for source in [Self::GitHub, Self::GitLab] {
+                    ui.selectable_value(self, source, source.name());
+                }
+            })
+            .response
+            .on_hover_text("Task source")
+            .widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::ComboBox,
+                    true,
+                    format!("Task source: {}", self.name()),
+                )
+            });
+    }
+}
+
+pub(super) struct Tasks {
+    pub source: Source,
+    gitlab: gitlab::Tasks,
+    pub view: View,
+    path: PathBuf,
+    issues: Option<Issues>,
+    pulls: Option<Pulls>,
+}
+
+impl Tasks {
+    pub fn new(view: View, source: Source) -> Self {
+        Self {
+            source,
+            gitlab: Default::default(),
+            view,
+            path: PathBuf::new(),
+            issues: None,
+            pulls: None,
+        }
+    }
+
+    /// The choice of list follows the window. Each list loads only when first shown, and
+    /// switching between them keeps the filters, open issue and any pull request draft.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &Path,
+        markdown: &mut egui_commonmark::CommonMarkCache,
+    ) -> (Option<Start>, Option<String>) {
+        if self.path != path {
+            self.path = path.to_owned();
+            self.gitlab = Default::default();
+            self.issues = None;
+            self.pulls = None;
+        }
+        let p = theme::palette(ui.ctx());
+        controls::toolbar(ui, p.card, |ui| {
+            self.source.picker(ui);
+            if self.source == Source::GitLab {
+                self.gitlab.toolbar(ui, path);
+                return;
+            }
+            let views = [(View::PRs, "PRs"), (View::Issues, "Issues")];
+            if let Some(view) = controls::segmented(ui, self.view, &views) {
+                self.view = view;
+            }
+            match self.view {
+                View::PRs => {
+                    let pulls = self
+                        .pulls
+                        .get_or_insert_with(|| Pulls::tasks(path, ui.ctx()));
+                    let ready = pulls.can_refresh();
+                    let submit = pulls
+                        .search()
+                        .is_some_and(|search| search.field(ui, path, ready));
+                    if refresh(ui, ready) || submit {
+                        pulls.reload(ui.ctx());
+                    }
+                }
+                View::Issues => {
+                    let issues = self
+                        .issues
+                        .get_or_insert_with(|| Issues::open(path, ui.ctx()));
+                    let ready = issues.pending.is_none();
+                    let submit = issues.open.is_none() && issues.search.field(ui, path, ready);
+                    if refresh(ui, ready) || submit {
+                        issues.reload(path, ui.ctx());
+                    }
+                }
+            }
+        });
+        if self.source == Source::GitLab {
+            return self.gitlab.show(ui, path, markdown);
+        }
+        match self.view {
+            View::PRs => (None, self.pulls.as_mut().unwrap().show(ui, false)),
+            View::Issues => (self.issues.as_mut().unwrap().show(ui, path, markdown), None),
+        }
+    }
+}
+
+fn refresh(ui: &mut egui::Ui, enabled: bool) -> bool {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            controls::icon_button(ui, Icon::Refresh, "Refresh").clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
+/// Offer retries only for reads. A PR submission is handled by its own form.
+pub(super) fn read_error(ui: &mut egui::Ui, error: &std::io::Error) -> bool {
+    let p = theme::palette(ui.ctx());
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.colored_label(p.destructive, error.to_string());
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                ui.label("Check that your GitHub account or GH_TOKEN / GITHUB_TOKEN has read access to this repository.");
+            }
+            controls::ghost_button(ui, true, "Retry").clicked()
+        })
+        .inner
+}
+
+struct Issues {
     rows: Vec<Issue>,
     /// The issue being read, by its place in `rows`.
     open: Option<usize>,
-    pending: Option<Job<Vec<Issue>>>,
-    error: Option<String>,
-    /// Narrows the list to issues whose number, title, author or labels hold it.
-    search: String,
-    /// Orca's Pull requests mode, the pane the Changes tab also shows.
-    pulls: Option<crate::pulls::Pulls>,
+    pending: Option<Job<Page>>,
+    error: Option<std::io::Error>,
+    search: Search,
 }
 
-impl Issues {
-    pub fn open(path: &Path, ctx: &egui::Context) -> Self {
-        let mut pane = Self {
-            path: path.to_owned(),
+impl Default for Issues {
+    fn default() -> Self {
+        Self {
             rows: vec![],
             open: None,
             pending: None,
             error: None,
-            search: String::new(),
-            pulls: None,
-        };
-        pane.reload(ctx);
+            search: Search::new(Kind::Issue),
+        }
+    }
+}
+
+impl Issues {
+    fn open(path: &Path, ctx: &egui::Context) -> Self {
+        let mut pane = Self::default();
+        pane.reload(path, ctx);
         pane
     }
 
-    pub fn reload(&mut self, ctx: &egui::Context) {
+    fn reload(&mut self, path: &Path, ctx: &egui::Context) {
         self.error = None;
-        let path = self.path.clone();
-        self.pending = Some(Job::start(ctx, move || {
-            let list = Action::List {
-                state: State::Open,
-                page: 1,
-                limit: LIMIT,
-            };
-            run(&path, list).map(|listing| parse(&listing))
-        }));
+        let path = path.to_owned();
+        let (query, page) = self.search.request();
+        self.pending = Some(Job::start(ctx, move || query.read(&path, page)));
     }
 
-    /// Draws the list or the open issue, or the pull requests. Reports a worktree to start
-    /// from an issue, or a page to open in the browser.
-    pub fn show(
+    fn show(
         &mut self,
         ui: &mut egui::Ui,
-        markdown: &mut egui_commonmark::CommonMarkCache,
-    ) -> (Option<Start>, Option<String>) {
-        let p = theme::palette(ui.ctx());
-        // Orca's mode switch: Issues or Pull requests.
-        let mut mode = self.pulls.is_some();
-        controls::toolbar(ui, p.card, |ui| {
-            if let Some(chosen) =
-                controls::segmented(ui, mode, &[(false, "Issues"), (true, "Pull requests")])
-            {
-                mode = chosen;
-            }
-        });
-        match (mode, self.pulls.is_some()) {
-            (true, false) => self.pulls = Some(crate::pulls::Pulls::open(&self.path, ui.ctx())),
-            (false, true) => self.pulls = None,
-            _ => {}
-        }
-        if let Some(pulls) = &mut self.pulls {
-            return (None, pulls.show(ui, false));
-        }
-        (self.issue_list(ui, markdown), None)
-    }
-
-    fn issue_list(
-        &mut self,
-        ui: &mut egui::Ui,
+        path: &Path,
         markdown: &mut egui_commonmark::CommonMarkCache,
     ) -> Option<Start> {
         let p = theme::palette(ui.ctx());
@@ -167,67 +307,51 @@ impl Issues {
             self.pending = None;
             self.open = None;
             match result {
-                Ok(rows) => self.rows = rows,
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
-        let busy = self.pending.is_some();
-        let mut started = None;
-        let (back, refresh) = controls::toolbar(ui, p.card, |ui| {
-            let back = self.open.is_some() && controls::ghost_button(ui, true, "Back").clicked();
-            if let Some(issue) = self.open.and_then(|at| self.rows.get(at)) {
-                ui.label(egui::RichText::new(format!("Issue #{}", issue.number)).size(13.0));
-                if controls::primary_button(ui, true, "Start workspace").clicked() {
-                    started = Some(start(issue));
+                Ok(page) => {
+                    self.search.loaded(&page);
+                    self.rows = parse(&page.rows);
                 }
-            } else {
-                ui.label(egui::RichText::new("Tasks").size(14.0).color(p.foreground));
-                // Orca's source switch; GitHub is the source this build reads.
-                egui::Frame::new()
-                    .stroke((1.0, p.border))
-                    .corner_radius(6)
-                    .inner_margin(Margin::symmetric(6, 2))
-                    .show(ui, |ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                        icons::paint_brand(ui.painter(), rect, "github", p.foreground);
-                        ui.label(egui::RichText::new("GitHub").size(12.0));
-                    });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("Search issues")
-                        .desired_width(220.0),
-                );
+                Err(e) => {
+                    self.rows.clear();
+                    self.error = Some(e);
+                }
             }
-            let refresh = ui
-                .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        controls::icon_button(ui, Icon::Refresh, "Refresh").clicked()
-                    })
-                    .inner
-                })
-                .inner;
-            (back, refresh)
-        });
-        if back {
-            self.open = None;
+            ui.ctx().request_repaint();
         }
-        if refresh {
-            self.reload(ui.ctx());
+        if self.pending.is_none() && self.open.is_none() && self.search.navigation(ui) {
+            self.reload(path, ui.ctx());
         }
-        if let Some(error) = &self.error {
-            egui::Frame::new()
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| ui.colored_label(p.destructive, error));
+        if let Some(error) = &self.error
+            && read_error(ui, error)
+        {
+            self.reload(path, ui.ctx());
         }
-        if busy {
+        if self.pending.is_some() {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| ui.spinner());
             return None;
         }
+        let mut started = None;
         if let Some(issue) = self.open.and_then(|at| self.rows.get(at)) {
+            let back = controls::toolbar(ui, p.card, |ui| {
+                let back = controls::ghost_button(ui, true, "Back").clicked();
+                ui.label(egui::RichText::new(format!("Issue #{}", issue.number)).size(13.0));
+                ui.label(
+                    egui::RichText::new(issue.state)
+                        .size(12.0)
+                        .color(p.muted_foreground),
+                );
+                if controls::primary_button(ui, true, "Start workspace").clicked() {
+                    started = Some(start(issue));
+                }
+                back
+            });
+            if back {
+                self.open = None;
+                return None;
+            }
             egui::ScrollArea::vertical()
-                .id_salt(("issue", issue.number))
+                .id_salt(("issue", path, issue.number))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     controls::column(ui, 820.0, |ui| {
@@ -247,14 +371,24 @@ impl Issues {
                 });
             return started;
         }
-        if self.rows.is_empty() && self.error.is_none() {
-            controls::empty_state(ui, "No open issues.");
+        if self.rows.is_empty() {
+            if self.error.is_none() {
+                controls::empty_state(
+                    ui,
+                    if self.search.filtered() {
+                        "No matching issues."
+                    } else {
+                        "No open issues."
+                    },
+                );
+            }
+            return None;
         }
         let fill = RowFill {
             hover: p.hover(p.background),
             current: p.accent,
         };
-        let wanted = self.search.trim().to_lowercase();
+        let wanted = self.search.local_filter();
         let shown = |issue: &&Issue| {
             wanted.is_empty()
                 || format!(
@@ -267,14 +401,25 @@ impl Issues {
                 .to_lowercase()
                 .contains(&wanted)
         };
+        let mut rows = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, issue)| shown(issue))
+            .peekable();
+        if rows.peek().is_none() {
+            controls::empty_state(ui, "No matching issues.");
+            return None;
+        }
         egui::ScrollArea::vertical()
+            .id_salt(("tasks-issues", path, self.search.list_key()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(16, 8))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        for (at, issue) in self.rows.iter().enumerate().filter(|(_, i)| shown(i)) {
+                        for (at, issue) in rows {
                             let label = format!("#{} {}", issue.number, issue.title);
                             let (rect, row) = controls::row(ui, 52.0, false, true, fill, &label);
                             // Orca's row: the number in a pill, the title, its labels, the
@@ -294,7 +439,22 @@ impl Issues {
                                 )
                             });
                             let top = rect.top() + 17.0;
-                            let pill_text = format!("#{}", issue.number);
+                            let (icon, color) = match issue.state {
+                                "Completed" => (Icon::CircleCheck, p.link),
+                                "Duplicate" => (Icon::Copy, p.muted_foreground),
+                                "Not planned" => (Icon::named("CircleSlash"), p.muted_foreground),
+                                "Closed" => (Icon::named("CircleX"), p.destructive),
+                                _ => (Icon::CircleDot, p.status_success),
+                            };
+                            let pill_text = if issue.state == "Open" {
+                                format!("#{}", issue.number)
+                            } else {
+                                format!("#{} · {}", issue.number, issue.state)
+                            };
+                            let row = row.on_hover_text(format!(
+                                "#{} {} · {}",
+                                issue.number, issue.title, issue.state
+                            ));
                             let galley = controls::truncated(
                                 ui,
                                 &pill_text,
@@ -318,8 +478,8 @@ impl Issues {
                                     pos2(pill.left() + 10.0, top),
                                     egui::vec2(12.0, 12.0),
                                 ),
-                                Icon::CircleDot,
-                                p.status_success,
+                                icon,
+                                color,
                             );
                             ui.painter().galley(
                                 pos2(pill.left() + 19.0, top - galley.size().y / 2.0),
@@ -415,6 +575,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_issue_filter_and_open_item_survive_switches_but_never_follow_another_workspace() {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_owned();
+        let mut markdown = egui_commonmark::CommonMarkCache::default();
+        let mut tasks = Tasks::new(View::Issues, Source::GitHub);
+        tasks.path = path.clone();
+        tasks.issues = Some(Issues::default());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(760.0, 400.0))
+            .build_ui_state(
+                move |ui, tasks: &mut Tasks| {
+                    tasks.show(ui, &path, &mut markdown);
+                },
+                tasks,
+            );
+        harness.get_by_label("No open issues.");
+        assert!(harness.state().pulls.is_none());
+        let issues = harness.state_mut().issues.as_mut().unwrap();
+        issues.rows = parse(
+            serde_json::json!([
+                {"number": 8, "title": "Save", "user": {"login": "ada"}},
+                {"number": 9, "title": "Open", "user": {"login": "lin"}}
+            ])
+            .as_array()
+            .unwrap(),
+        );
+        issues.search.draft = "missing".into();
+        harness.run_steps(2);
+        harness.get_by_label("No matching issues.");
+        harness.state_mut().issues.as_mut().unwrap().search.draft = "LIN".into();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("#8 Save").is_none());
+        harness.get_by_label("#9 Open").click();
+        harness.run_steps(2);
+        harness.get_by_label("Start workspace");
+        harness.get_by_label("PRs").click();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Start workspace").is_none());
+        harness.get_by_label("Issues").click();
+        harness.run_steps(2);
+        harness.get_by_label("Issue #9");
+        harness.get_by_label("Back").click();
+        harness.run_steps(2);
+        harness.get_by_label("#9 Open");
+        assert!(harness.query_by_label("#8 Save").is_none());
+
+        harness.state_mut().path = root.path().join("other");
+        harness.run_steps(2);
+        assert_eq!(harness.state().view, View::Issues);
+        assert!(harness.state().pulls.is_none());
+        assert!(
+            harness
+                .state()
+                .issues
+                .as_ref()
+                .unwrap()
+                .search
+                .draft
+                .is_empty()
+        );
+        assert!(harness.query_by_label("#9 Open").is_none());
+    }
+
+    #[test]
+    fn only_closed_issues_show_their_reported_close_reason() {
+        for (reason, expected) in [
+            ("completed", "Completed"),
+            ("not_planned", "Not planned"),
+            ("duplicate", "Duplicate"),
+            ("unknown", "Closed"),
+        ] {
+            let mut row = serde_json::json!({"state":"closed","state_reason":reason});
+            assert_eq!(issue_state(&row), expected);
+            row["state"] = "open".into();
+            assert_eq!(issue_state(&row), "Open");
+        }
+    }
+
+    #[test]
     fn an_issue_becomes_a_branch_name_and_a_first_prompt() {
         let listing = serde_json::json!({"items": [
             {"number": 12, "title": "Fix: the “Save” button — crashes on ünïcode paths!",
@@ -423,7 +663,7 @@ mod tests {
             {"title": "no number"},
             {"number": 13, "title": "Empty", "body": null, "user": null, "labels": []},
         ], "nextPage": null});
-        let issues = parse(&listing);
+        let issues = parse(listing["items"].as_array().unwrap());
         assert_eq!(issues.len(), 2);
         assert_eq!(issues[0].labels, ["bug", "editor"]);
         assert_eq!(issues[0].author, "ada");
@@ -447,6 +687,7 @@ mod tests {
             body: "é".repeat(PROMPT_LIMIT),
             author: String::new(),
             labels: vec![],
+            state: "Open",
         };
         assert!(start(&long).prompt.len() <= PROMPT_LIMIT);
     }

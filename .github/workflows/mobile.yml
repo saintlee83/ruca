@@ -81,14 +81,36 @@ jobs:
         run: |
           image="system-images;android-35;google_apis;x86_64"
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
-          "$sdk/sdkmanager" emulator "$image" < /dev/null
+          "$sdk/sdkmanager" platform-tools emulator "$image" < /dev/null
+          # Both timeout and its nested boot/UI polling shells need this SDK's adb.
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
+          # avdmanager and emulator can use different defaults on hosted runners.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/ruca-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd --name ruca --package "$image" --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx ruca
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          "$ANDROID_HOME/emulator/emulator" -avd ruca -no-window -no-audio -no-snapshot -gpu software > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb start-server
+          log="$RUNNER_TEMP/emulator.log"
+          "$ANDROID_HOME/emulator/emulator" -avd ruca -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader > "$log" 2>&1 &
           emulator_pid=$!
-          trap 'kill "$emulator_pid" || true' EXIT
-          timeout 300 adb wait-for-device
-          timeout 240 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+          cleanup() {
+            result=$?
+            if (( result != 0 )); then tail -n 120 "$log" >&2; fi
+            kill "$emulator_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          # A stopped emulator cannot satisfy adb wait-for-device. Check both
+          # the process and Android's boot state while the device comes online.
+          deadline=$((SECONDS + 300))
+          until timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q '^1'; do
+            kill -0 "$emulator_pid" || { echo "Emulator exited during startup" >&2; exit 1; }
+            if (( SECONDS >= deadline )); then echo "Android boot timed out" >&2; exit 1; fi
+            sleep 2
+          done
           adb shell wm dismiss-keyguard
           adb install ./*.apk
           adb shell am start -W -n dev.ruca.mobile/.MainActivity
@@ -109,10 +131,23 @@ jobs:
           xcrun otool -l "target/ios-simulator/$arch/ruca.app/ruca" |
             awk '$1 == "sectname" && $2 == "__entitlements" { found = 1 } END { exit !found }'
           udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime, devices in json.load(sys.stdin)["devices"].items() if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")))')
-          xcrun simctl boot "$udid" || xcrun simctl bootstatus "$udid" -b
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "target/ios-simulator/$arch/ruca.app"
-          xcrun simctl launch "$udid" dev.ruca.mobile
+          # SpringBoard can deny the first launch just after a cold boot.
+          # Retry only that denial. A crash or any other launch error must fail.
+          for attempt in 1 2 3; do
+            if launch=$(xcrun simctl launch "$udid" dev.ruca.mobile 2>&1); then
+              echo "$launch"
+              pid=${launch##* }
+              [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+              sleep 5
+              kill -0 "$pid"
+              break
+            fi
+            echo "$launch" >&2
+            if [[ "$launch" != *SBMainWorkspace* || "$attempt" == 3 ]]; then exit 1; fi
+            sleep 5
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ruca-mobile-ios-simulator

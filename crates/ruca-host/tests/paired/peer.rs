@@ -39,7 +39,7 @@ impl Peer {
         // Durable file and checkout operations wait for disk synchronization before replying.
         // Their ordinary one-shot CLI requests have a 15-second send-to-reply deadline.
         let seconds = match method {
-            "files.delete" | "worktree.archive" | "worktree.restore" => 15,
+            "files.delete" | "repo.create" | "worktree.archive" | "worktree.restore" => 15,
             _ => 4,
         };
         tokio::time::timeout(Duration::from_secs(seconds), async {

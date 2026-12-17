@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGES = [
     Path("README.md"),
     Path("BUILD.md"),
+    Path("docs/orca-ui-plan.md"),
     Path("docs/remaining-features.md"),
     Path("docs/legacy-migration.md"),
     Path("deploy/gcp/relay-cell/README.md"),

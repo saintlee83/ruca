@@ -738,8 +738,7 @@ pub struct Review {
     branch_query: String,
     /// When Abort was pressed once: Orca's Abort asks for a second press.
     abort_armed: Option<std::time::Instant>,
-    /// Orca's View as tree, and its Filter files.
-    tree: bool,
+    /// Orca's Filter files.
     filter: String,
     /// The repository change in flight.
     op: Option<(Job<String>, After)>,
@@ -836,7 +835,6 @@ impl Default for Review {
             attempt: None,
             failed: None,
             folded: Default::default(),
-            tree: false,
             abort_armed: None,
             branch_query: String::new(),
             commits: vec![],
@@ -1041,7 +1039,13 @@ impl Review {
         }
     }
 
-    pub fn panel(&mut self, ui: &mut Ui, worktree: &Path, store: &Store) -> Option<Activation> {
+    pub fn panel(
+        &mut self,
+        ui: &mut Ui,
+        worktree: &Path,
+        store: &Store,
+        show_tree: &mut bool,
+    ) -> Option<Activation> {
         self.enter(worktree);
         let p = theme::palette(ui.ctx());
         let mut switched = None;
@@ -1101,13 +1105,13 @@ impl Review {
                     }
                 });
                 // Orca's view mode toggle: a header button beside the menu, no longer in it.
-                let (icon, view) = if self.tree {
+                let (icon, view) = if *show_tree {
                     (Icon::List, "View as list")
                 } else {
                     (Icon::ListTree, "View as tree")
                 };
                 if controls::small_icon_button(ui, icon, view).clicked() {
-                    self.tree = !self.tree;
+                    *show_tree = !*show_tree;
                 }
                 ui.add_enabled_ui(!busy, |ui| {
                     controls::small_icon_button(ui, Icon::Refresh, "Refresh changes").clicked()
@@ -1940,7 +1944,7 @@ impl Review {
                             for entry in entries.iter().take(MAX_ROWS) {
                                 // Orca's tree: a row for each folder ahead of its files.
                                 let folder = entry.path.rsplit_once('/').map_or("", |(d, _)| d);
-                                if self.tree && !folder.is_empty() && last_folder != Some(folder) {
+                                if *show_tree && !folder.is_empty() && last_folder != Some(folder) {
                                     last_folder = Some(folder);
                                     let (rect, _) = controls::row(ui, 22.0, false, true, fill, folder);
                                     let middle = rect.center().y;
@@ -2010,7 +2014,7 @@ impl Review {
                                     }
                                     _ => ("", entry.path.as_str()),
                                 };
-                                let nested = self.tree && !directory.is_empty();
+                                let nested = *show_tree && !directory.is_empty();
                                 let left = rect.left() + 8.0 + if nested { 18.0 } else { 0.0 };
                                 // The row's own actions appear while the pointer is on it.
                                 let hot = ui.rect_contains_pointer(rect);

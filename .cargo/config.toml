@@ -27,3 +27,8 @@ backend-release = [
     "build", "--locked", "--workspace", "--release", "--bins",
     "--exclude", "ruca-desktop", "--exclude", "ruca-mobile", "--exclude", "ruca-web",
 ]
+
+# Debug builds of the nested Clap commands can exhaust the 1 MiB MSVC
+# executable stack before dispatch. Reserve 8 MiB, committed on demand.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/STACK:8388608"]

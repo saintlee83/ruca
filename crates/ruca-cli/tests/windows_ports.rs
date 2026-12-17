@@ -93,7 +93,9 @@ impl Drop for Server {
 #[test]
 fn owner_worktree_list_and_verified_loopback_check() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    // TEMP can use an 8.3 alias on Windows runners. Launch the fixtures with
+    // the same canonical path the workspace catalog and assertions use.
+    let root = ruca_workspace::canonical_path(tmp.path()).unwrap();
     let cli = PathBuf::from(env!("CARGO_BIN_EXE_ruca"));
     // Cross-built tests and the CLI can also be staged side by side on the Windows runner.
     let cli = if cli.is_absolute() {
@@ -103,7 +105,7 @@ fn owner_worktree_list_and_verified_loopback_check() {
     };
     let run = |args: &[&str]| {
         Command::new(&cli)
-            .current_dir(root)
+            .current_dir(&root)
             .env("RUCA_HOME", root.join("profile"))
             .arg("--json")
             .args(args)
