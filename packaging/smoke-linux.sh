@@ -3,7 +3,15 @@
 set -eu
 bin=$(realpath "${1:?pass path to the release bin directory}")
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+cleanup_profile() {
+    # The document portal can leave its private FUSE mount behind as the
+    # session bus exits. Detach only this test's mount before walking the tree.
+    if command -v fusermount3 >/dev/null 2>&1; then
+        fusermount3 -uz "$tmp/runtime/doc" 2>/dev/null || true
+    fi
+    rm -rf "$tmp"
+}
+trap cleanup_profile EXIT
 mkdir -m 700 "$tmp/work" "$tmp/runtime"
 RUCA_HOME="$tmp/profile" "$bin/ruca" repo add --kind folder --path "$tmp/work" >/dev/null
 cat > "$tmp/serve.py" <<'PY'
