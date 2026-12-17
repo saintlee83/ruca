@@ -1,3 +1,5 @@
+mod create;
+
 use super::{
     Job, Start,
     board::{Card, Detail, Page, Pages, field, link, text},
@@ -29,7 +31,11 @@ fn cursor(list: &Value) -> io::Result<Option<String>> {
 
 fn teams(path: &Path, after: Option<&str>) -> io::Result<(Vec<Team>, Option<String>)> {
     let data = Linear::for_path(path)?.teams(100, after)?;
-    let entries = nodes(&data)?
+    team_page(&data)
+}
+
+fn team_page(data: &Value) -> io::Result<(Vec<Team>, Option<String>)> {
+    let entries = nodes(data)?
         .iter()
         .map(|t| {
             Ok(Team {
@@ -38,7 +44,7 @@ fn teams(path: &Path, after: Option<&str>) -> io::Result<(Vec<Team>, Option<Stri
             })
         })
         .collect::<io::Result<_>>()?;
-    Ok((entries, cursor(&data)?))
+    Ok((entries, cursor(data)?))
 }
 
 fn card(v: &Value) -> io::Result<Card> {
@@ -134,6 +140,7 @@ pub(super) struct Tasks {
     initialized: bool,
     mode: Mode,
     pages: Pages,
+    creation: create::Creation,
 }
 
 impl Tasks {
@@ -209,6 +216,7 @@ impl Tasks {
                 self.pages.reset();
             }
             self.pages.layout.picker(ui);
+            self.creation.toolbar(ui, self.team.as_deref());
         }
         if super::refresh(ui, !self.pages.busy()) {
             self.pages.refresh();
@@ -220,9 +228,13 @@ impl Tasks {
         path: &Path,
         markdown: &mut egui_commonmark::CommonMarkCache,
     ) -> (Option<Start>, Option<String>) {
+        let (created_issue, opened) = self.creation.show(ui.ctx(), path);
+        if created_issue {
+            self.pages.reset();
+        }
         let team = self.team.clone();
         let mode = self.mode;
-        self.pages.show(
+        let (start, link) = self.pages.show(
             ui,
             path,
             markdown,
@@ -239,7 +251,8 @@ impl Tasks {
                 })
             },
             detail,
-        )
+        );
+        (start, opened.or(link))
     }
 }
 
