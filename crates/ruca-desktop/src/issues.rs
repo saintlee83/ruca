@@ -25,6 +25,10 @@ struct Issue {
     author: String,
     labels: Vec<String>,
     state: &'static str,
+    target: Option<ruca_workspace::github::issues::Target>,
+    updated: String,
+    assignees: Vec<String>,
+    comments: u64,
 }
 
 fn issue_state(item: &Value) -> &'static str {
@@ -39,27 +43,34 @@ fn issue_state(item: &Value) -> &'static str {
     }
 }
 
-/// Reads the rows GitHub lists: number, title, body, author and label names.
 fn parse(items: &[Value]) -> Vec<Issue> {
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    items
-        .iter()
-        .filter_map(|item| {
-            Some(Issue {
-                number: item["number"].as_u64()?,
-                title: text(&item["title"]),
-                body: text(&item["body"]),
-                state: issue_state(item),
-                author: text(&item["user"]["login"]),
-                labels: item["labels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|label| text(&label["name"]))
-                    .collect(),
-            })
+    items.iter().filter_map(Issue::from_item).collect()
+}
+
+impl Issue {
+    fn from_item(item: &Value) -> Option<Self> {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let names = |items: &Value, key: &str| {
+            items
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value[key].as_str().map(str::to_owned))
+                .collect()
+        };
+        Some(Self {
+            number: item["number"].as_u64()?,
+            title: text(&item["title"]),
+            body: text(&item["body"]),
+            state: issue_state(item),
+            author: text(&item["user"]["login"]),
+            labels: names(&item["labels"], "name"),
+            target: ruca_workspace::github::issues::Target::from_item(item),
+            updated: text(&item["updated_at"]),
+            assignees: names(&item["assignees"], "login"),
+            comments: item["comments"].as_u64().unwrap_or_default(),
         })
-        .collect()
+    }
 }
 
 /// What a worktree for an issue starts with.
@@ -218,7 +229,7 @@ impl Tasks {
                     let issues = self
                         .issues
                         .get_or_insert_with(|| Issues::open(path, ui.ctx()));
-                    let ready = issues.pending.is_none();
+                    let ready = issues.can_refresh();
                     let submit = issues.open.is_none() && issues.search.field(ui, path, ready);
                     if refresh(ui, ready) || submit {
                         issues.reload(path, ui.ctx());
@@ -231,7 +242,7 @@ impl Tasks {
         }
         match self.view {
             View::PRs => (None, self.pulls.as_mut().unwrap().show(ui, false)),
-            View::Issues => (self.issues.as_mut().unwrap().show(ui, path, markdown), None),
+            View::Issues => self.issues.as_mut().unwrap().show(ui, path, markdown),
         }
     }
 }
@@ -261,10 +272,11 @@ pub(super) fn read_error(ui: &mut egui::Ui, error: &std::io::Error) -> bool {
         .inner
 }
 
+mod details;
+
 struct Issues {
     rows: Vec<Issue>,
-    /// The issue being read, by its place in `rows`.
-    open: Option<usize>,
+    open: Option<details::Details>,
     pending: Option<Job<Page>>,
     error: Option<std::io::Error>,
     search: Search,
@@ -289,7 +301,19 @@ impl Issues {
         pane
     }
 
+    fn can_refresh(&self) -> bool {
+        self.pending.is_none()
+            && self
+                .open
+                .as_ref()
+                .is_none_or(|detail| !detail.busy() && self.rows[detail.at].target.is_some())
+    }
+
     fn reload(&mut self, path: &Path, ctx: &egui::Context) {
+        if let Some(details) = &mut self.open {
+            details.refresh(&self.rows[details.at], path, ctx);
+            return;
+        }
         self.error = None;
         let path = path.to_owned();
         let (query, page) = self.search.request();
@@ -301,11 +325,21 @@ impl Issues {
         ui: &mut egui::Ui,
         path: &Path,
         markdown: &mut egui_commonmark::CommonMarkCache,
-    ) -> Option<Start> {
+    ) -> (Option<Start>, Option<String>) {
+        if let Some(details) = &mut self.open {
+            let outcome = details.show(ui, path, &mut self.rows[details.at], markdown);
+            if outcome.back {
+                self.open = None;
+            }
+            return (outcome.start, outcome.url);
+        }
+        (self.show_list(ui, path), None)
+    }
+
+    fn show_list(&mut self, ui: &mut egui::Ui, path: &Path) -> Option<Start> {
         let p = theme::palette(ui.ctx());
         if let Some(result) = self.pending.as_ref().and_then(|job| job.poll()) {
             self.pending = None;
-            self.open = None;
             match result {
                 Ok(page) => {
                     self.search.loaded(&page);
@@ -318,7 +352,7 @@ impl Issues {
             }
             ui.ctx().request_repaint();
         }
-        if self.pending.is_none() && self.open.is_none() && self.search.navigation(ui) {
+        if self.pending.is_none() && self.search.navigation(ui) {
             self.reload(path, ui.ctx());
         }
         if let Some(error) = &self.error
@@ -332,45 +366,6 @@ impl Issues {
             return None;
         }
         let mut started = None;
-        if let Some(issue) = self.open.and_then(|at| self.rows.get(at)) {
-            let back = controls::toolbar(ui, p.card, |ui| {
-                let back = controls::ghost_button(ui, true, "Back").clicked();
-                ui.label(egui::RichText::new(format!("Issue #{}", issue.number)).size(13.0));
-                ui.label(
-                    egui::RichText::new(issue.state)
-                        .size(12.0)
-                        .color(p.muted_foreground),
-                );
-                if controls::primary_button(ui, true, "Start workspace").clicked() {
-                    started = Some(start(issue));
-                }
-                back
-            });
-            if back {
-                self.open = None;
-                return None;
-            }
-            egui::ScrollArea::vertical()
-                .id_salt(("issue", path, issue.number))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    controls::column(ui, 820.0, |ui| {
-                        ui.add_space(16.0);
-                        ui.heading(&issue.title);
-                        let mut facts = vec![format!("opened by {}", issue.author)];
-                        facts.extend(issue.labels.iter().cloned());
-                        ui.label(
-                            egui::RichText::new(facts.join(" · "))
-                                .size(12.5)
-                                .color(p.muted_foreground),
-                        );
-                        ui.add_space(8.0);
-                        egui_commonmark::CommonMarkViewer::new().show(ui, markdown, &issue.body);
-                        ui.add_space(16.0);
-                    });
-                });
-            return started;
-        }
         if self.rows.is_empty() {
             if self.error.is_none() {
                 controls::empty_state(
@@ -561,7 +556,7 @@ impl Issues {
                             if start_button.clicked() {
                                 started = Some(start(issue));
                             } else if row.clicked() {
-                                self.open = Some(at);
+                                self.open = Some(details::Details::open(at, issue, path, ui.ctx()));
                             }
                         }
                     });
@@ -688,6 +683,10 @@ mod tests {
             author: String::new(),
             labels: vec![],
             state: "Open",
+            target: None,
+            updated: String::new(),
+            assignees: vec![],
+            comments: 0,
         };
         assert!(start(&long).prompt.len() <= PROMPT_LIMIT);
     }
