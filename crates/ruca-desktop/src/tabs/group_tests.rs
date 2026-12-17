@@ -302,3 +302,43 @@ fn closing_the_last_tab_has_no_phantom_selection_and_a_normal_open_is_fresh() {
     assert_eq!(tabs.front, 1);
     assert_eq!(tabs.pinned, 0);
 }
+
+#[test]
+fn the_first_and_last_terminal_panes_keep_their_strip_and_its_successor() -> std::io::Result<()> {
+    // A directory cannot run a worker. The two failed sessions give us actual
+    // terminal identities without launching a shell or depending on a PTY.
+    let root = tempfile::tempdir()?;
+    let sessions = ruca_sessions::Store::at(root.path())?;
+    for _ in 0..2 {
+        assert!(sessions.start(root.path(), &[], root.path()).is_err());
+    }
+    let ids = sessions.list()?;
+    assert_eq!(ids.len(), 2);
+    let leaf = |id| -> std::io::Result<_> {
+        Ok(Box::new(Split::Leaf(Terminal::attach(sessions.open(id)?)?)))
+    };
+    let (left, right) = (ids[0].id, ids[1].id);
+    let mut tabs = Tabs::new(vec![file("a"), file("b"), file("c")], 0);
+    tabs.move_to_group(2, true, false, false);
+    let slot = tabs.insert_in_group(
+        Tab::Terminal(Split::Branch {
+            down: false,
+            first: leaf(left)?,
+            second: leaf(right)?,
+        }),
+        true,
+        None,
+    );
+    tabs.colors.insert(left.to_string(), "ink".into());
+    tabs.focus(1);
+    assert_eq!(tabs.remove_pane(slot, left).unwrap().id(), left);
+    assert_eq!(tabs.group_fronts(), Some((1, slot)));
+    assert_eq!(tabs.colors[&right.to_string()], "ink");
+    assert!(tabs.in_group(slot));
+    tabs.focus(slot);
+    assert_eq!(tabs.remove_pane(slot, right).unwrap().id(), right);
+    assert_eq!(tabs.front, 2);
+    assert_eq!(shown(&tabs), ("b".into(), "c".into()));
+    assert!(tabs.colors.is_empty());
+    Ok(())
+}

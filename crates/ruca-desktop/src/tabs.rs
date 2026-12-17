@@ -715,6 +715,29 @@ impl Tabs {
         self.side = self.side.map(moved);
     }
 
+    /// Choose the successor while the last pane still identifies its group. A
+    /// surviving split inherits the old key's metadata if its first pane left.
+    pub fn remove_pane(&mut self, index: usize, pane: Uuid) -> Option<Terminal> {
+        let tab = self.list.get(index)?;
+        if !tab.has_session(pane) {
+            return None;
+        }
+        if matches!(tab, Tab::Terminal(Split::Leaf(_))) {
+            let Tab::Terminal(Split::Leaf(terminal)) = self.close(index) else {
+                unreachable!()
+            };
+            return Some(terminal);
+        }
+        let old = tab.key();
+        let Tab::Terminal(split) = std::mem::replace(&mut self.list[index], Tab::NewSession) else {
+            unreachable!()
+        };
+        let (rest, removed) = split.remove(&|t: &Terminal| t.id() == pane);
+        self.list[index] = Tab::Terminal(rest.expect("a split has another pane"));
+        self.remap_key(&old, &self.list[index].key());
+        removed
+    }
+
     pub fn open_terminal(&mut self, terminal: Terminal) {
         self.open_terminal_in_group(terminal, self.in_group(self.front));
     }
