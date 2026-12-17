@@ -194,6 +194,8 @@ impl Pane {
                 "Font family",
                 "Line height",
                 "Scrollback rows",
+                #[cfg(target_os = "macos")]
+                crate::workbench::terminal_app::LABEL,
                 "Terminal shell",
                 "Shell arguments",
                 "Window",
@@ -257,6 +259,16 @@ impl Pane {
         }
     }
 
+    fn matches_setting(setting: &str, wanted: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        if setting == crate::workbench::terminal_app::LABEL
+            && crate::workbench::terminal_app::matches(wanted)
+        {
+            return true;
+        }
+        setting.to_lowercase().contains(wanted)
+    }
+
     /// Whether the section's name or the settings it holds mention `wanted`, in lower case.
     fn matches(self, wanted: &str) -> bool {
         let words = match self {
@@ -296,7 +308,7 @@ impl Pane {
             || self
                 .settings()
                 .iter()
-                .any(|s| s.to_lowercase().contains(wanted))
+                .any(|s| Self::matches_setting(s, wanted))
     }
 
     fn icon(self) -> Icon {
@@ -911,7 +923,7 @@ impl Desktop {
                                 ui.add_space(4.0);
                                 // Orca's single settings the search finds, under their section.
                                 let found = pane.settings().iter().filter(|s| {
-                                    !wanted.is_empty() && s.to_lowercase().contains(&wanted)
+                                    !wanted.is_empty() && Pane::matches_setting(s, &wanted)
                                 });
                                 for setting in found {
                                     let (rect, response) =
@@ -1313,6 +1325,8 @@ impl Desktop {
                 );
             }
             Pane::Terminal => {
+                #[cfg(target_os = "macos")]
+                crate::workbench::terminal_app::picker(ui, &mut self.settings.terminal_application);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Cursor shape").size(14.0));
                     for (shape, label) in [
