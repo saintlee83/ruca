@@ -699,7 +699,7 @@ struct Desktop {
     zoom_pending: bool,
     activity: right_sidebar::Activity,
     review: review::Review,
-    /// The two GitHub lists for the workspace last shown in Tasks.
+    /// The task lists for the workspace last shown in Tasks.
     tasks: issues::Tasks,
     /// The editor's find bar while it is open.
     find: Option<find::Find>,
@@ -974,7 +974,7 @@ impl Desktop {
                 right_sidebar::Activity::Explorer
             },
             settings: saved.settings.clone(),
-            tasks: issues::Tasks::new(saved.task_view),
+            tasks: issues::Tasks::new(saved.task_view, saved.task_source),
             // Orca's onboarding opens by itself once, on the first launch.
             onboarding: (!cfg!(test) && !saved.settings.onboarded)
                 .then(onboarding::Onboarding::new),
@@ -1625,6 +1625,7 @@ impl Desktop {
             window: ctx.input(|i| self.saved.window.seen(i.viewport(), zoom)),
             page: self.page,
             task_view: self.tasks.view,
+            task_source: self.tasks.source,
             collapsed: self
                 .collapsed
                 .iter()

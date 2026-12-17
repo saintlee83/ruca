@@ -32,6 +32,7 @@ pub struct Saved {
     pub page: crate::Page,
     /// The last GitHub list chosen in Tasks. Its rows stay in memory only.
     pub task_view: crate::issues::View,
+    pub task_source: crate::issues::Source,
     /// Projects folded in the sidebar.
     pub collapsed: Vec<String>,
     pub settings: Settings,
@@ -687,6 +688,7 @@ mod tests {
             },
             page: crate::Page::Skills,
             task_view: crate::issues::View::Issues,
+            task_source: crate::issues::Source::GitLab,
             ..Default::default()
         };
         saved.store(profile.path())?;
@@ -703,15 +705,17 @@ mod tests {
         assert_eq!(old.window, WindowState::default());
         assert_eq!(old.page, crate::Page::Workbench);
         assert_eq!(old.task_view, crate::issues::View::PRs);
+        assert_eq!(old.task_source, crate::issues::Source::GitHub);
         // A page of a later build opens the workspaces too, rather than nothing loading.
         std::fs::write(
             profile.path().join(FILE),
-            r#"{"sidebar_hidden":true,"page":{"Mobile":1},"task_view":"Projects"}"#,
+            r#"{"sidebar_hidden":true,"page":{"Mobile":1},"task_view":"Projects","task_source":"Future"}"#,
         )?;
         let (later, unreadable) = Saved::load(profile.path());
         assert!(later.sidebar_hidden && !unreadable);
         assert_eq!(later.page, crate::Page::Workbench);
         assert_eq!(later.task_view, crate::issues::View::PRs);
+        assert_eq!(later.task_source, crate::issues::Source::GitHub);
         // One that cannot be read is said to be so, so it is kept rather than written over.
         std::fs::write(profile.path().join(FILE), "not json")?;
         assert!(Saved::load(profile.path()) == (Saved::default(), true));
