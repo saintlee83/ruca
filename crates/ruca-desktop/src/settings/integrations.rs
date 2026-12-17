@@ -1,0 +1,375 @@
+//! Local profile and tool discovery. The two provider requests require a separate click.
+use super::{Desktop, Icon, Ui, controls, egui, icons, section, theme};
+use crate::job::Job;
+use ruca_workspace::{
+    Store,
+    accounts::{Accounts, Service},
+    diagnostics,
+    github::{
+        checks::refresh::{Cadence, Policy},
+        lookup::{self, Lookup},
+    },
+    gitlab::GitLab,
+};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Default)]
+pub(crate) struct Integrations {
+    scope: Option<(Option<PathBuf>, Option<PathBuf>)>,
+    loading: Option<Job<Snapshot>>,
+    snapshot: Option<io::Result<Snapshot>>,
+    github: Quota,
+    gitlab: Quota,
+    saving: Option<Job<Policy>>,
+    save_error: Option<io::Error>,
+}
+
+struct Snapshot {
+    accounts: BTreeMap<Service, String>,
+    gh: Option<PathBuf>,
+    glab: Option<PathBuf>,
+    policy: Policy,
+}
+
+const PROVIDERS: [(Service, &str, &str); 4] = [
+    (Service::Github, "GitHub", "GH_TOKEN or GITHUB_TOKEN"),
+    (Service::Gitlab, "GitLab", "GITLAB_TOKEN"),
+    (Service::Linear, "Linear", "LINEAR_API_KEY"),
+    (
+        Service::Jira,
+        "Jira",
+        "JIRA_SITE, JIRA_EMAIL and JIRA_API_TOKEN",
+    ),
+];
+
+fn account_label(accounts: &Accounts, project: Option<&Path>) -> Option<String> {
+    if let Some(name) = project.and_then(|p| accounts.repositories.get(p)) {
+        return Some(format!("Repository account · {name}"));
+    }
+    accounts
+        .selected
+        .as_ref()
+        .map(|name| format!("Profile account · {name}"))
+}
+
+fn snapshot(store: &Store, project: Option<&Path>) -> io::Result<Snapshot> {
+    let search = diagnostics::search_path()?;
+    let accounts = store
+        .accounts()?
+        .into_iter()
+        .filter_map(|(service, a)| account_label(&a, project).map(|s| (service, s)))
+        .collect();
+    Ok(Snapshot {
+        accounts,
+        gh: diagnostics::locate("gh", &search),
+        glab: diagnostics::locate("glab", &search),
+        policy: store.github_check_policy()?,
+    })
+}
+
+#[derive(Default)]
+struct Quota {
+    reading: Option<Job<String>>,
+    result: Option<io::Result<String>>,
+}
+
+fn quota(values: &Value) -> io::Result<String> {
+    let (Some(remaining), Some(limit)) = (values["remaining"].as_u64(), values["limit"].as_u64())
+    else {
+        return Err(io::Error::other(
+            "The provider did not report the REST API limit.",
+        ));
+    };
+    Ok(format!("{remaining} of {limit} REST requests left"))
+}
+
+impl Quota {
+    fn show(&mut self, ui: &mut Ui, path: Option<&Path>, service: Service) {
+        if let Some(result) = self.reading.as_ref().and_then(Job::poll) {
+            self.reading = None;
+            self.result = Some(result);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if controls::ghost_button(
+                ui,
+                path.is_some() && self.reading.is_none(),
+                "Check API limit",
+            )
+            .on_hover_text("Request the current limit for this workspace from the provider")
+            .clicked()
+                && let Some(path) = path.map(Path::to_owned)
+            {
+                self.result = None;
+                self.reading = Some(Job::start(ui.ctx(), move || match service {
+                    Service::Github => {
+                        quota(&lookup::run(&path, Lookup::Rate)?["resources"]["core"])
+                    }
+                    Service::Gitlab => quota(&GitLab::account_rate_limit(&path, None)?["rest"]),
+                    _ => unreachable!(),
+                }));
+            }
+            if self.reading.is_some() {
+                ui.spinner();
+            }
+            if let Some(result) = &self.result {
+                match result {
+                    Ok(label) => ui.label(label),
+                    Err(error) => {
+                        ui.colored_label(theme::palette(ui.ctx()).destructive, error.to_string())
+                    }
+                };
+            }
+        });
+    }
+}
+
+fn cadence_name(value: Option<Cadence>) -> &'static str {
+    match value {
+        None => "Use host setting",
+        Some(Cadence::Default) => "Default",
+        Some(Cadence::Reduced) => "Reduced",
+        Some(Cadence::Minimal) => "Minimal",
+        Some(Cadence::Off) => "Off",
+    }
+}
+
+impl Integrations {
+    fn load(
+        &mut self,
+        ctx: &egui::Context,
+        store: &Store,
+        workspace: Option<&Path>,
+        project: Option<&Path>,
+    ) {
+        let store = store.clone();
+        let project = project.map(Path::to_owned);
+        self.scope = Some((workspace.map(Path::to_owned), project.clone()));
+        self.github = Quota::default();
+        self.gitlab = Quota::default();
+        self.snapshot = None;
+        self.loading = Some(Job::start(ctx, move || {
+            snapshot(&store, project.as_deref())
+        }));
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        store: &Store,
+        workspace: Option<&Path>,
+        project: Option<&Path>,
+    ) {
+        let p = theme::palette(ui.ctx());
+        if self
+            .scope
+            .as_ref()
+            .is_none_or(|(w, r)| w.as_deref() != workspace || r.as_deref() != project)
+        {
+            self.load(ui.ctx(), store, workspace, project);
+        }
+        if let Some(result) = self.saving.as_ref().and_then(Job::poll) {
+            self.saving = None;
+            self.save_error = result.err();
+            self.load(ui.ctx(), store, workspace, project);
+        }
+        if let Some(result) = self.loading.as_ref().and_then(Job::poll) {
+            self.loading = None;
+            self.snapshot = Some(result);
+        }
+        ui.horizontal(|ui| {
+            section(ui, "Task sources");
+            if controls::icon_button(ui, Icon::Refresh, "Refresh integrations").clicked() {
+                self.load(ui.ctx(), store, workspace, project);
+            }
+        });
+        ui.weak("Ruca uses the workspace’s account settings. CLI detection only checks the local search path.");
+        let snapshot = match &self.snapshot {
+            Some(Ok(snapshot)) => snapshot,
+            Some(Err(e)) => {
+                ui.colored_label(p.destructive, e.to_string());
+                return;
+            }
+            None => {
+                ui.spinner();
+                return;
+            }
+        };
+        for (provider, name, vars) in PROVIDERS {
+            ui.push_id(name, |ui| {
+                ui.add_space(10.0);
+                egui::Frame::new()
+                    .fill(p.card)
+                    .corner_radius(8)
+                    .inner_margin(12)
+                    .stroke((1.0, p.border))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                            if provider == Service::Gitlab {
+                                icons::paint(ui.painter(), rect, Icon::Gitlab, p.foreground);
+                            } else {
+                                icons::paint_brand(
+                                    ui.painter(),
+                                    rect,
+                                    &name.to_ascii_lowercase(),
+                                    p.foreground,
+                                );
+                            }
+                            ui.strong(name);
+                        });
+                        if let Some(label) = snapshot.accounts.get(&provider) {
+                            ui.label(label);
+                        } else {
+                            ui.weak(format!("Environment · {vars}"));
+                        }
+                        let command = match provider {
+                            Service::Github => Some(("gh", &snapshot.gh, &mut self.github)),
+                            Service::Gitlab => Some(("glab", &snapshot.glab, &mut self.gitlab)),
+                            _ => None,
+                        };
+                        if let Some((tool, location, quota)) = command {
+                            if let Some(path) = location {
+                                ui.add(
+                                    egui::Label::new(format!("{name} CLI · {}", path.display()))
+                                        .truncate(),
+                                )
+                                .on_hover_text(path.display().to_string());
+                            } else {
+                                ui.weak(format!("{name} CLI · {tool} not found on PATH"));
+                            }
+                            quota.show(ui, workspace, provider);
+                        }
+                    });
+            });
+        }
+        if workspace.is_none() {
+            ui.weak("Choose a workspace to check API limits.");
+        }
+        section(ui, "PR check frequency");
+        ui.label("Choose how often the paired host refreshes GitHub pull request checks. Manual refresh stays available.");
+        let current = snapshot.policy.cadence;
+        let mut selected = current;
+        ui.add_enabled_ui(self.saving.is_none(), |ui| {
+            egui::ComboBox::from_id_salt("checks-cadence")
+                .selected_text(cadence_name(current))
+                .show_ui(ui, |ui| {
+                    for item in [
+                        Cadence::Default,
+                        Cadence::Reduced,
+                        Cadence::Minimal,
+                        Cadence::Off,
+                    ] {
+                        ui.selectable_value(&mut selected, Some(item), cadence_name(Some(item)));
+                    }
+                })
+                .response
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::ComboBox,
+                        true,
+                        "PR check frequency",
+                    )
+                });
+        });
+        if selected != current {
+            let store = store.clone();
+            self.save_error = None;
+            self.saving = Some(Job::start(ui.ctx(), move || {
+                store.set_github_check_policy(selected, None)
+            }));
+        }
+        if self.saving.is_some() {
+            ui.spinner();
+        }
+        if let Some(error) = &self.save_error {
+            ui.colored_label(p.destructive, error.to_string());
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn integration_settings(&mut self, ui: &mut Ui) {
+        let project = self
+            .project
+            .as_ref()
+            .filter(|p| p.kind == ruca_workspace::ProjectKind::Git)
+            .map(|p| p.path.as_path());
+        self.integrations
+            .show(ui, &self.store, self.workspace.as_deref(), project);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+    #[test]
+    fn repository_account_precedes_profile_without_rendering_credentials() {
+        let mut accounts = Accounts {
+            selected: Some("personal".into()),
+            ..Default::default()
+        };
+        accounts.repositories.insert("/work".into(), "team".into());
+        assert_eq!(
+            account_label(&accounts, Some(Path::new("/work"))).as_deref(),
+            Some("Repository account · team")
+        );
+        assert_eq!(
+            account_label(&accounts, None).as_deref(),
+            Some("Profile account · personal")
+        );
+        assert_eq!(
+            quota(&json!({"limit":5000,"remaining":0})).unwrap(),
+            "0 of 5000 REST requests left"
+        );
+        assert!(quota(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn integrations_do_not_read_remote_limits_on_open_and_keep_the_reuse_policy() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("profile"));
+        store.set_github_check_policy(None, Some(22))?;
+        let profile = store.clone();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(820.0, 840.0))
+            .build_ui_state(
+                move |ui, state: &mut Integrations| state.show(ui, &profile, None, None),
+                Integrations::default(),
+            );
+        for _ in 0..60 {
+            h.run_steps(2);
+            if h.state().snapshot.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for label in ["GitHub", "GitLab", "Linear", "Jira"] {
+            h.get_by_label(label);
+        }
+        assert!(h.state().github.reading.is_none() && h.state().gitlab.reading.is_none());
+        h.get_by_role(egui::accesskit::Role::ComboBox).click();
+        h.run_steps(3);
+        h.get_by_label("Reduced").click();
+        for _ in 0..60 {
+            h.run_steps(2);
+            if h.state().saving.is_none() && h.state().loading.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let policy = store.github_check_policy()?;
+        assert_eq!(policy.cadence, Some(Cadence::Reduced));
+        assert_eq!(policy.reuse_seconds, 22);
+        Ok(())
+    }
+}

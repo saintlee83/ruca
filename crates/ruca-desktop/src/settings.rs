@@ -1,5 +1,6 @@
 //! The settings tab.
 
+mod integrations;
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -7,6 +8,7 @@ use crate::shortcuts::{self, Command};
 use crate::theme;
 use crate::updates::Updates;
 use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
+pub(crate) use integrations::Integrations;
 use std::path::Path;
 
 /// One line of the diagnostics: `pass`, `warn` or `fail`, and what was found.
@@ -68,6 +70,7 @@ pub(crate) enum Pane {
     #[default]
     General,
     Agents,
+    Integrations,
     Git,
     Terminal,
     QuickCommands,
@@ -83,7 +86,7 @@ pub(crate) enum Pane {
 /// Orca's groups, in its order, with the pages of each that Ruca has.
 const GROUPS: &[(&str, &[Pane])] = &[
     ("AI Capabilities", &[Pane::Agents]),
-    ("Set Up", &[Pane::General]),
+    ("Set Up", &[Pane::General, Pane::Integrations]),
     (
         "Workflows",
         &[Pane::Git, Pane::Terminal, Pane::QuickCommands],
@@ -109,6 +112,7 @@ impl Pane {
 
     pub(crate) fn title(self) -> &'static str {
         match self {
+            Self::Integrations => "Integrations",
             Self::General => "General",
             Self::Agents => "Agents",
             Self::Git => "Git & Source Control",
@@ -127,6 +131,7 @@ impl Pane {
     /// Orca's line under the section's title.
     fn description(self) -> &'static str {
         match self {
+            Self::Integrations => "Task sources, command-line tools and pull request updates.",
             Self::General => "Workspace defaults, app setup, and maintenance.",
             Self::Agents => "Manage AI agents, set a default, and customize commands.",
             Self::Git => "Branch naming, base refs, and Source Control order.",
@@ -148,6 +153,14 @@ impl Pane {
     /// scrolls to the one drawn with its name.
     fn settings(self) -> &'static [&'static str] {
         match self {
+            Self::Integrations => &[
+                "Task sources",
+                "GitHub",
+                "GitLab",
+                "Linear",
+                "Jira",
+                "PR check frequency",
+            ],
             Self::General => &[
                 "Workspace folder",
                 "Open in apps",
@@ -266,6 +279,9 @@ impl Pane {
                 "editor autosave save wrap lines preview tabs delay format newline end of line eol"
             }
             Self::Notifications => "notify background quiet agent task complete bell test",
+            Self::Integrations => {
+                "task sources github gitlab gh glab linear jira api rate limits budget cli accounts pr check frequency"
+            }
             Self::Shortcuts => "keyboard keys bindings",
             Self::Stats => "activity usage agents started time",
             Self::Advanced => "diagnostics doctor git token disk",
@@ -289,6 +305,7 @@ impl Pane {
             Self::Appearance => Icon::Palette,
             Self::Input => Icon::TextCursorInput,
             Self::Notifications => Icon::Bell,
+            Self::Integrations => Icon::Plug,
             Self::Shortcuts => Icon::Keyboard,
             Self::Stats => Icon::BarChart,
             Self::Advanced => Icon::Wrench,
@@ -1912,6 +1929,7 @@ impl Desktop {
                         });
                 }
             }
+            Pane::Integrations => self.integration_settings(ui),
             Pane::Plugins => self.plugins_settings(ui),
             Pane::Advanced => {
                 // Orca's Experimental: Terminal attention.
