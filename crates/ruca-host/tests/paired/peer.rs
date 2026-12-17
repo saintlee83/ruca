@@ -36,10 +36,12 @@ impl Peer {
         })
     }
     pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        // Durable file and checkout operations wait for disk synchronization before replying.
-        // Their ordinary one-shot CLI requests have a 15-second send-to-reply deadline.
+        // Directory pages may enumerate and sort over 10,000 entries. Durable
+        // mutations wait for disk sync. Use the one-shot client's 15-second
+        // request budget for these calls, including on slower CI filesystems.
         let seconds = match method {
-            "files.delete" | "repo.create" | "worktree.archive" | "worktree.restore" => 15,
+            "files.readDir" | "files.delete" | "repo.create" | "worktree.archive"
+            | "worktree.restore" => 15,
             _ => 4,
         };
         tokio::time::timeout(Duration::from_secs(seconds), async {
