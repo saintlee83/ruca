@@ -99,13 +99,30 @@ async fn folder_receipts_require_both_grants_and_pin_every_created_directory() -
     let temp = saved.remove("relativePath").unwrap();
     saved.insert("tempRelativePath".into(), temp);
     saved.insert("finalRelativePath".into(), "chosen/nested/resumed".into());
+    let commit = "files.commitUpload";
     assert_eq!(
-        peer.call("files.commitUpload", status).await?["result"]["ok"],
+        peer.call(commit, status.clone()).await?["result"]["ok"],
         true
     );
-    assert_eq!(fs::read(root.join("chosen/nested/resumed"))?, b"xy");
-    fs::rename(root.join("chosen/nested"), root.join("original"))?;
-    fs::create_dir(root.join("chosen/nested"))?;
+    let chosen = root.join("chosen");
+    let nested = chosen.join("nested");
+    let resumed = nested.join("resumed");
+    let parked = root.join("published");
+    let original = root.join("original");
+    let moved = root.join("moved");
+    assert_eq!(fs::read(&resumed)?, b"xy");
+
+    // The receipt keeps the published file open. Windows permits moving that file
+    // itself, but blocks renaming a directory containing an open descendant.
+    // Put the very same file under the substitute so only the parent differs.
+    fs::rename(&resumed, &parked)?;
+    fs::rename(&nested, &original)?;
+    fs::create_dir(&nested)?;
+    fs::rename(&parked, &resumed)?;
+    assert_eq!(
+        peer.call(commit, status.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
     assert_eq!(
         peer.call(method, mk("chosen/nested/new")).await?["ok"],
         false
@@ -115,14 +132,44 @@ async fn folder_receipts_require_both_grants_and_pin_every_created_directory() -
         progress.as_object_mut().unwrap().remove(k);
     }
     assert_eq!(
-        peer.call("ruca.files.uploadProgress", progress).await?["ok"],
+        peer.call("ruca.files.uploadProgress", progress.clone())
+            .await?["ok"],
         false
     );
     assert!(!root.join("chosen/nested/new").exists() && !root.join("chosen/nested/data").exists());
-    fs::rename(root.join("chosen"), root.join("moved"))?;
-    fs::create_dir(root.join("chosen"))?;
+
+    // Now only the outer directory changes. Even the original nested directory
+    // and published file cannot authorize a path through the new parent.
+    fs::rename(&resumed, &parked)?;
+    fs::remove_dir(&nested)?;
+    fs::rename(&chosen, &moved)?;
+    fs::create_dir(&chosen)?;
+    fs::rename(&original, &nested)?;
+    fs::rename(&parked, &resumed)?;
     assert_eq!(peer.call(method, mk("chosen")).await?["ok"], false);
     assert_eq!(peer.call(method, mk("chosen/new")).await?["ok"], false);
     assert!(!root.join("chosen/new").exists());
+    assert_eq!(
+        peer.call(commit, status.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call("ruca.files.uploadProgress", progress.clone())
+            .await?["ok"],
+        false
+    );
+
+    // Both receipts work again after restoring every original object.
+    fs::rename(&resumed, &parked)?;
+    fs::rename(&nested, &original)?;
+    fs::remove_dir(&chosen)?;
+    fs::rename(&moved, &chosen)?;
+    fs::rename(&original, &nested)?;
+    fs::rename(&parked, &resumed)?;
+    assert_eq!(peer.call(commit, status).await?["result"]["ok"], true);
+    assert_eq!(fs::read(&resumed)?, b"xy");
+    let staged = peer.call("ruca.files.uploadProgress", progress).await?;
+    assert_eq!(staged["result"]["state"], "receiving");
+    assert_eq!(staged["result"]["bytesReceived"], 1);
     Ok(())
 }
