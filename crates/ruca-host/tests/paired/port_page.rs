@@ -91,9 +91,10 @@ async fn port_page_grant_binds_process_and_routes_before_get() -> Result<()> {
         return Ok(());
     }
     let tmp = tempdir()?;
-    let home = tmp.path().join("profile");
-    let work = tmp.path().join("root");
-    let control = tmp.path().join("server");
+    let base = ruca_workspace::canonical_path(tmp.path())?;
+    let home = base.join("profile");
+    let work = base.join("root");
+    let control = base.join("server");
     for d in [&home, &work, &control] {
         fs::create_dir(d)?;
     }

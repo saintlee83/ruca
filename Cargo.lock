@@ -5131,6 +5131,7 @@ dependencies = [
  "cap-tempfile",
  "clap",
  "dom_query",
+ "dunce",
  "form_urlencoded",
  "futures-util",
  "git2",

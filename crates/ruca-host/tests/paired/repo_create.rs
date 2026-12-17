@@ -23,7 +23,7 @@ async fn destination_creation_preserves_existing_folders_and_rejects_revoked_or_
 -> Result<()> {
     let owner = tempdir()?;
     let root = tempdir()?;
-    let dir = root.path().canonicalize()?;
+    let dir = ruca_workspace::canonical_path(root.path())?;
     let home = owner.path();
     let store = Store::new(home.to_owned());
     let empty = dir.join("existing");

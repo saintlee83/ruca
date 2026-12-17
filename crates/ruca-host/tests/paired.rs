@@ -161,11 +161,17 @@ async fn pair_read_restart_revoke() -> Result<()> {
     let chats = ruca_sessions::Store::at(home)?.chats()?;
     chats.create(folder.path(), ruca_sessions::chat::Provider::Codex)?;
     chats.create(home, ruca_sessions::chat::Provider::Claude)?;
+    // Only an exact workspace root is shared. A child is not a second
+    // spelling of that root, even if its parent is registered.
+    let child = folder.path().join("unregistered-child");
+    fs::create_dir(&child)?;
+    chats.create(&child, ruca_sessions::chat::Provider::Gemini)?;
     let paired: MobileProfile = serde_json::from_str(&profile)?;
     let activity = paired.inspect(Query::Activity).await?;
     assert_eq!(activity["result"]["totalCount"], 1);
     let row = &activity["result"]["items"][0];
     assert_eq!(row["displayName"], "codex");
+    assert_eq!(row["path"], repository["path"]);
     assert!(row.get("title").is_none() && row.get("prompt").is_none());
     assert_eq!(
         paired.inspect(Query::Status).await?["result"]["runtimeId"],
