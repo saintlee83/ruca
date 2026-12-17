@@ -414,13 +414,14 @@ mod tests {
     #[test]
     fn cards_pin_site_number_and_key_and_preserve_the_server_context() -> io::Result<()> {
         let site = "https://tracker.example.org/jira";
-        let mut record = json!({"key":"dev-31","id":"42","fields":{"summary":"Hello","status":{"name":"Closed","statusCategory":{"key":"done"}}}});
+        let mut record = json!({"key":"dev-31","id":"42","fields":{"summary":"Hello","duedate":"2026-12-17","status":{"name":"Closed","statusCategory":{"key":"done"}}}});
         let listing = parse_page(
             &json!({"issues":[record.clone()],"nextPageToken":"next"}),
             site,
         )?;
         let row = &listing.cards[0];
         assert_eq!(row.key, "DEV-31");
+        assert_eq!(row.due.unwrap().to_string(), "2026-12-17");
         assert_eq!(row.assignee, "Unassigned");
         assert!(row.finished);
         assert_eq!(

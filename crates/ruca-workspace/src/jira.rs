@@ -342,7 +342,7 @@ impl Jira {
                 "Expected a nonempty JQL query no longer than 64 KiB",
             ));
         }
-        let mut data = json!({"jql":jql,"maxResults":limit.clamp(1,100),"fields":["summary","status","assignee","reporter","updated","project","priority","labels","issuetype"]});
+        let mut data = json!({"jql":jql,"maxResults":limit.clamp(1,100),"fields":["summary","status","assignee","reporter","updated","project","priority","labels","issuetype","duedate"]});
         if self.is_server() {
             let start = cursor
                 .unwrap_or("0")
