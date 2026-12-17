@@ -294,7 +294,7 @@ async fn session_history_limits_previews_and_tracks_only_the_shared_list() -> Re
     let data = history_tempdir()?;
     let profile = data.path().join("profile");
     let chats = Sessions::at(&profile)?.chats()?;
-    let root = data.path().join("project");
+    let root = ruca_workspace::canonical_path(data.path())?.join("project");
     let child = root.join("sub");
     let sibling = data.path().join("project-old");
     fs::create_dir_all(&child)?;

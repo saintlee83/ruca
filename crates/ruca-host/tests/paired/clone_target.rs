@@ -6,7 +6,7 @@ use serde_json::json;
 async fn destination_preflight_pins_parent_and_preserves_original_conflict_shapes() -> Result<()> {
     let owner = tempdir()?;
     let data = tempdir()?;
-    let parent = data.path().canonicalize()?.join("parent");
+    let parent = ruca_workspace::canonical_path(data.path())?.join("parent");
     fs::create_dir(&parent)?;
     let link = owner.path().join("runtime");
     let mobile = owner.path().join("mobile");
@@ -118,7 +118,7 @@ async fn destination_preflight_pins_parent_and_preserves_original_conflict_shape
 async fn saved_checkout_proof_uses_one_local_origin_and_bounded_nofollow_tracking() -> Result<()> {
     let owner = tempdir()?;
     let data = tempdir()?;
-    let parent = data.path().canonicalize()?;
+    let parent = ruca_workspace::canonical_path(data.path())?;
     let repo = parent.join("tools");
     fs::create_dir(&repo)?;
     let git = |args: &[&str]| -> Result<()> {

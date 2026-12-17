@@ -20,12 +20,13 @@ async fn nested_project_scan_and_import_use_distinct_live_roots_and_per_row_resu
 {
     let profile = tempdir()?;
     let work = tempdir()?;
-    let base = fs::canonicalize(work.path())?;
+    let base = ruca_workspace::canonical_path(work.path())?;
     let root = base.join("group");
     let read = base.join("read");
     let outside = base.join("outside");
-    let one = root.join("team/one");
-    let two = root.join("team/둘");
+    let team = root.join("team");
+    let one = team.join("one");
+    let two = team.join("둘");
     let bad = root.join("malformed");
     let private = root.join(".ssh/private");
     let ignored = root.join("ignored/repo");
@@ -155,14 +156,15 @@ async fn nested_project_linked_checkouts_must_prove_their_primary_and_back_point
 -> Result<()> {
     let home = tempdir()?;
     let temp = tempdir()?;
-    let base = fs::canonicalize(temp.path())?;
+    let base = ruca_workspace::canonical_path(temp.path())?;
     let root = base.join("scope");
     let main = root.join("primary");
     let outside = base.join("foreign");
-    let linked = root.join("team/link");
-    let external = root.join("team/external");
+    let team = root.join("team");
+    let linked = team.join("link");
+    let external = team.join("external");
     let ignored = root.join("not-selected");
-    let ignored_link = root.join("team/ignored-primary");
+    let ignored_link = team.join("ignored-primary");
     for p in [&main, &outside, &ignored] {
         init(p)?;
         anyhow::ensure!(
@@ -186,7 +188,7 @@ async fn nested_project_linked_checkouts_must_prove_their_primary_and_back_point
             "fixture commit"
         );
     }
-    fs::create_dir_all(root.join("team"))?;
+    fs::create_dir_all(team)?;
     fs::write(root.join(".gitignore"), "not-selected/\n")?;
     for (p, link) in [
         (&main, &linked),

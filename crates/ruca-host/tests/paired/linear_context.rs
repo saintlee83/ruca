@@ -7,7 +7,7 @@ const METHOD: &str = "linear.resolveCurrentIssue";
 #[tokio::test]
 async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
     let tmp = tempdir()?;
-    let path = tmp.path().canonicalize()?;
+    let path = ruca_workspace::canonical_path(tmp.path())?;
     let home = path.join("profile");
     let store = Store::new(home.clone());
     fs::create_dir(&home)?;
@@ -160,7 +160,7 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
         json!({"cwd":repo,"terminalHandle":uuid::Uuid::new_v4(),"worktreeId":expected["worktreeId"]}),
         json!({"cwd":nested}),
         json!({"cwd":repo.join(".git")}),
-        json!({"cwd":repo.join("sub/../sub")}),
+        json!({"cwd":repo.join("sub").join("..").join("sub")}),
         json!({"cwd":home}),
         json!({"cwd":repo.join("absent")}),
     ] {

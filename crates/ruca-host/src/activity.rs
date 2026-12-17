@@ -1,6 +1,20 @@
 use ruca_workspace::Store;
 use serde_json::{Value, json};
-use std::{collections::HashSet, io};
+use std::{
+    collections::HashSet,
+    io,
+    path::{Path, PathBuf},
+};
+
+/// Session cwd values are already canonical. Match the workspace's Windows
+/// spelling without resolving a path that may have since been replaced.
+fn registered<'a>(paths: &'a HashSet<PathBuf>, cwd: &Path) -> Option<&'a PathBuf> {
+    #[cfg(windows)]
+    if let Some(path) = paths.get(dunce::simplified(cwd)) {
+        return Some(path);
+    }
+    paths.get(cwd)
+}
 
 pub(super) fn list(store: &Store) -> io::Result<Value> {
     let mut paths = HashSet::new();
@@ -12,13 +26,13 @@ pub(super) fn list(store: &Store) -> io::Result<Value> {
     let sessions = ruca_sessions::Store::open_default()?;
     let mut items = Vec::new();
     for s in sessions.list()? {
-        if paths.contains(&s.cwd) {
-            items.push(json!({"id":s.id,"displayName":"Terminal","kind":"terminal","path":s.cwd,"state":s.state,"createdAt":s.created_ms}));
+        if let Some(path) = registered(&paths, &s.cwd) {
+            items.push(json!({"id":s.id,"displayName":"Terminal","kind":"terminal","path":path,"state":s.state,"createdAt":s.created_ms}));
         }
     }
     for c in sessions.chats()?.list()? {
-        if paths.contains(&c.cwd) {
-            items.push(json!({"id":c.id,"displayName":c.provider,"kind":"chat","path":c.cwd,"state":"conversation","createdAt":c.created_ms}));
+        if let Some(path) = registered(&paths, &c.cwd) {
+            items.push(json!({"id":c.id,"displayName":c.provider,"kind":"chat","path":path,"state":"conversation","createdAt":c.created_ms}));
         }
     }
     items.sort_by_key(|v| std::cmp::Reverse(v["createdAt"].as_u64()));

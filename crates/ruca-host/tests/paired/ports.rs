@@ -47,10 +47,13 @@ async fn workspace_ports_grant_filters_projects_and_registration_generations() -
         return Ok(());
     }
     let area = tempdir()?;
-    let root = area.path().join("선택");
+    // The listener's observed cwd must use the same long path as the
+    // registered checkout, even when Windows gives TEMP an 8.3 alias.
+    let base = ruca_workspace::canonical_path(area.path())?;
+    let root = base.join("선택");
     let nested = root.join("nested");
-    let private = area.path().join("foreign");
-    let home = area.path().join("profile");
+    let private = base.join("foreign");
+    let home = base.join("profile");
     for dir in [&home, &root.join("src"), &nested, &private] {
         fs::create_dir_all(dir)?;
     }
@@ -156,8 +159,9 @@ async fn stop_grants_bind_a_live_process_port_and_checkout() -> Result<()> {
         return Ok(());
     }
     let area = tempdir()?;
-    let root = area.path().join("checkout");
-    let home = area.path().join("profile");
+    let base = ruca_workspace::canonical_path(area.path())?;
+    let root = base.join("checkout");
+    let home = base.join("profile");
     fs::create_dir(&root)?;
     fs::create_dir(&home)?;
     let store = Store::new(home.clone());

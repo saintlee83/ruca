@@ -6,7 +6,7 @@ use serde_json::json;
 async fn exact_destination_registration_retries_identity_and_legacy_refusal() -> Result<()> {
     let owner = tempdir()?;
     let files = tempdir()?;
-    let paths = files.path().canonicalize()?;
+    let paths = ruca_workspace::canonical_path(files.path())?;
     let repo = paths.join("repo");
     let folder = paths.join("folder");
     let other = paths.join("other");

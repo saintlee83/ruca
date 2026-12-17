@@ -6,7 +6,7 @@ use serde_json::json;
 async fn folder_relink_reconnects_only_the_approved_registration_and_replays_the_receipt()
 -> Result<()> {
     let tmp = tempdir()?;
-    let root = fs::canonicalize(tmp.path())?;
+    let root = ruca_workspace::canonical_path(tmp.path())?;
     let home = root.join("private");
     // The base64url prefix of a valid catalog ID can begin with a hyphen.
     let old = (0..10_000)
