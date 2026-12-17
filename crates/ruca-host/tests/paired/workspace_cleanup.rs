@@ -22,6 +22,7 @@ fn git(cwd: &Path, args: &[&str], home: &Path) -> Result<()> {
     );
     Ok(())
 }
+#[track_caller]
 fn row<'a>(reply: &'a Value, kind: &str, id: &str) -> &'a Value {
     reply["result"][kind]
         .as_array()
@@ -169,8 +170,15 @@ async fn workspace_cleanup_scopes_git_activity_policy_and_editor_reports() -> Re
     let wait = Instant::now();
     loop {
         let r = peer.call(preview, json!({})).await?;
-        if row(&r, "rows", &a)["evaluation"]["action"] == "delete" {
-            break;
+        // Dropping the editor removes its report on the host. A preview that
+        // overlaps that removal is explicitly invalidated and has no rows.
+        match r.get("error") {
+            Some(error) => anyhow::ensure!(
+                error["code"] == "cleanup_changed",
+                "Unexpected preview failure after editor disconnect: {error}"
+            ),
+            None if row(&r, "rows", &a)["evaluation"]["action"] == "delete" => break,
+            None => {}
         }
         anyhow::ensure!(wait.elapsed() < Duration::from_secs(3));
         tokio::time::sleep(Duration::from_millis(15)).await;
