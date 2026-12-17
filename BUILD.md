@@ -99,7 +99,7 @@ Two relay director tests need a PostgreSQL database. With Docker running, run `.
 
 Validate the complete set of Linear request documents against the official SDK schema. Install `graphql-core==3.2.6` in Python, download the pinned `schema.graphql`, and run `python3 packaging/test-linear-schema.py /path/to/schema.graphql`. The verified schema’s SHA-256 is `e1320809eee99cfb76a0d12811d82b96a02381a30d7cef1845a1f92fddbd2658`. [Official Linear schema](https://github.com/linear/linear/blob/2ca00918e3ae699a0aa1a6b07330b433397cd201/packages/sdk/src/schema.graphql)
 
-Git, PTY, SQLite, WebSocket, and TLS integration tests create temporary projects and profiles. Some TLS tests invoke the OpenSSL CLI. To check the Linux desktop and browser on an isolated X11 display, install `xvfb`, `xdotool`, `xauth`, and Python 3, then run the commands below.
+Git, PTY, SQLite, WebSocket, and TLS integration tests create temporary projects and profiles. Some TLS tests invoke the OpenSSL CLI. To check the Linux desktop and browser on an isolated X11 display, install `dbus-daemon`, `fuse3`, `xvfb`, `xdotool`, `xauth`, and Python 3, then run the commands below.
 
 ```sh
 cargo desktop-release
