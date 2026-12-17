@@ -666,8 +666,28 @@ mod tests {
         assert_eq!(h.state().turns.len(), 6);
         assert!(h.state().turns[0].prompt.lines().count() > 12);
         assert!(h.query_by_label("Show more").is_none());
+
+        // This older page still shows a queued prompt that has already
+        // disappeared from storage. Wrapping to the latest page must reload
+        // the live turn and queue before deciding whether to send anything.
+        h.state_mut()
+            .queued
+            .push(ruca_sessions::chat::queued::Queued {
+                id: Uuid::new_v4(),
+                revision: 1,
+                prompt: "already sent".into(),
+            });
+        h.state_mut().updated = Some(Instant::now());
         h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+        h.run_steps(1);
+        assert!(h.state().before.is_none());
+        assert!(
+            h.state().pending.is_none(),
+            "sent from a stale history page"
+        );
         selected(&mut h, "6/6");
+        assert!(h.state().queued.is_empty());
+        assert!(!h.state().stalled);
         h.key_press(Key::Enter);
         selected(&mut h, "1/6");
         for n in 2..=5 {

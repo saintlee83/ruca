@@ -1725,6 +1725,9 @@ impl Chat {
             && !self.stalled
             && self.pending.is_none()
             && self.before.is_none()
+            // Find or Jump to latest can change the cursor after this frame's
+            // load. Wait for the live turn and queue before sending.
+            && self.updated.is_some()
             && let (Some(chat), Some(next)) = (self.current, self.queued.first())
         {
             // shortcut: the queue moves only while its chat is on screen, send from the store's side once chats run without a window.
