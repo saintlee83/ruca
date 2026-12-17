@@ -10,6 +10,7 @@ name = "ruca-desktop"
 path = "src/main.rs"
 
 [dependencies]
+ab_glyph = "0.2"
 ruca-update = { path = "../ruca-update" }
 tao = "0.37"
 wry = { version = "0.57", features = ["devtools"] }
@@ -36,6 +37,7 @@ trash = "5"
 ignore = "0.4"
 notify = "8.2.0"
 egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark", "better_syntax_highlighting"] }
+png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
 emojis = "0.9"
 regex = "1"
@@ -47,6 +49,7 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Already built for wry; named for the one switch WebKit keeps out of its public settings.
 objc2 = "0.6"
+tempfile.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 xattr = "1"

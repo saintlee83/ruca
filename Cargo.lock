@@ -5075,6 +5075,7 @@ dependencies = [
 name = "ruca-desktop"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "base64 0.22.1",
  "cap-fs-ext",
  "cap-std",
@@ -5090,6 +5091,7 @@ dependencies = [
  "libc",
  "notify",
  "objc2 0.6.5",
+ "png 0.18.1",
  "pulldown-cmark",
  "regex",
  "rfd",
