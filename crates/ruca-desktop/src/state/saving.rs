@@ -24,14 +24,25 @@ pub(crate) struct WindowWrites {
     recovery: recovery::Recovery,
 }
 
-fn lock(profile: &Path) -> io::Result<fs::File> {
+struct WindowLock(fs::File);
+
+impl Drop for WindowLock {
+    fn drop(&mut self) {
+        // A concurrent launch can inherit the open file description
+        // between fork and exec. Closing our descriptor alone would leave
+        // the layout locked until the child released its copy.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock(profile: &Path) -> io::Result<WindowLock> {
     let file = fs::File::options()
         .write(true)
         .create(true)
         .truncate(false)
         .open(profile.join(LOCK))?;
     file.try_lock().map_err(io::Error::from)?;
-    Ok(file)
+    Ok(WindowLock(file))
 }
 
 pub(super) fn replace(profile: &Path, bytes: &[u8]) -> io::Result<()> {

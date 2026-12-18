@@ -2,6 +2,8 @@
 
 mod general;
 mod integrations;
+#[cfg(test)]
+mod jira_case;
 mod scrollback;
 mod visit;
 pub(crate) mod worktree_base;
@@ -186,6 +188,7 @@ impl Pane {
                 "Action recipes",
                 "Default compare base",
                 "Source control group order",
+                "Jira issue key case",
             ],
             Self::Terminal => &[
                 "Font size",
@@ -274,6 +277,12 @@ impl Pane {
     }
 
     fn matches_setting(self, setting: &str, wanted: &str) -> bool {
+        if self == Self::Git
+            && setting == "Jira issue key case"
+            && "jira issue key branch naming uppercase lowercase".contains(wanted)
+        {
+            return true;
+        }
         if self == Self::General && general::matches(setting, wanted) {
             return true;
         }
@@ -1228,6 +1237,17 @@ impl Desktop {
                     .size(12.5)
                     .weak(),
                 );
+                ui.add_space(8.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Jira issue key case").size(14.));
+                    let choices = [(false, "Lowercase"), (true, "Uppercase key")];
+                    if let Some(value) =
+                        controls::segmented(ui, self.settings.jira_uppercase_key, &choices)
+                    {
+                        self.settings.jira_uppercase_key = value;
+                    }
+                });
+                ui.label(RichText::new("Suggest proj-123 or PROJ-123 for new Jira workspaces and branches. Existing names and manual edits stay unchanged.").size(12.5).weak());
             }
             Pane::Terminal => {
                 #[cfg(target_os = "macos")]

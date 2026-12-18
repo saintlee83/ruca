@@ -274,17 +274,23 @@ pub(super) struct Detail {
 impl Card {
     fn start(&self, provider: &str, description: &str) -> Start {
         let mut branch = String::new();
-        for word in self
-            .key
-            .split(|ch: char| !ch.is_ascii_alphanumeric())
-            .filter(|s| !s.is_empty())
-        {
-            if !branch.is_empty() {
-                branch.push('-');
+        if provider == super::Source::Jira.name() && self.key.is_ascii() && self.key.len() <= 141 {
+            // The Jira reader already validated the project key and issue
+            // number. A legal underscore is part of the issue identifier.
+            branch = self.key.to_ascii_lowercase();
+        } else {
+            for word in self
+                .key
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .filter(|s| !s.is_empty())
+            {
+                if !branch.is_empty() {
+                    branch.push('-');
+                }
+                branch.push_str(&word.to_ascii_lowercase());
             }
-            branch.push_str(&word.to_ascii_lowercase());
+            branch.truncate(48);
         }
-        branch.truncate(48);
         let mut prompt = format!(
             "Work on {provider} issue {}: {}\n\n{}",
             self.key, self.title, description
@@ -604,6 +610,21 @@ mod interactions {
             finished: false,
             url: None,
         }
+    }
+
+    #[test]
+    fn jira_suggestion_keeps_the_project_identifier_and_complete_issue_number() {
+        let mut issue = demo(8);
+        issue.key = "DEV_12-456".into();
+        let jira = issue.start("Jira", "Details");
+        assert_eq!(jira.branch, "dev_12-456");
+        assert!(jira.prompt.contains("DEV_12-456"));
+        assert_eq!(issue.start("Linear", "Details").branch, "dev-12-456");
+        issue.key = format!("{}-1234", "A".repeat(60));
+        assert_eq!(
+            issue.start("Jira", "Details").branch,
+            issue.key.to_lowercase()
+        );
     }
 
     fn details(_: &Path, id: &str) -> io::Result<Detail> {
