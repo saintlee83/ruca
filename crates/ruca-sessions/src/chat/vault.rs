@@ -1,5 +1,6 @@
 //! Owner-only search and handoff of text already stored in this profile.
 pub mod handoff;
+pub mod lifecycle;
 pub mod listing;
 pub mod runtime_search;
 mod search_control;

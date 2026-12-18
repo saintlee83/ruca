@@ -415,6 +415,34 @@ Start the host with `--share-session-search` to let paired runtimes search the e
 
 Use `--path /absolute/workspace --scope-only` for a directory and its children. Supply the previous `--after-fingerprint` to retrieve only changes, or add `--force` to refresh the full body. Rows identify a stored chat with `ruca-session://chat/UUID`. Times and message counts follow the stored turns. The store currently records no provider token totals or child transcript counts.
 
+## Prepare a native session or remove an imported history copy
+
+Grant `--prepare-session-resume CHAT_ID` only for a specific idle native
+Codex, Claude or Gemini conversation. The runtime may retrieve its workspace
+path, provider thread UUID and the same argument list used by Continue in
+CLI. The host checks the original workspace registration, last turn,
+provider and thread. No provider is started. Named accounts, queued work,
+bot chats, imports, home overrides and fork requests are excluded.
+
+```sh
+ruca-remote --environment lab session-resume "ruca-session://chat/$CHAT" --agent codex
+```
+
+For a read-only import the owner can run
+`ruca-session chat remove-import CHAT_ID` to inspect the exact local copy
+and obtain its version. The separate host grant
+`--delete-imported-session CHAT_ID VERSION` allows removal of that reviewed
+copy from the Ruca chat database and search index. Only the logical file ID
+is accepted. The provider transcript and exported snapshots are preserved.
+
+```sh
+ruca-remote --environment lab session-remove-import "ruca-session://chat/$CHAT" --agent claude --version "$VERSION"
+```
+
+A new import or an extension to the reviewed copy cannot be removed with
+a stale version. Both commands require a runtime credential. History,
+search and handoff privileges do not grant these operations.
+
 ## Prepare a saved conversation for handoff
 
 Grant `--prepare-session-handoff CHAT_ID` to let a paired client prepare a full transcript on the host. Use the logical `filePath` from a shared history row with `ruca-remote --environment lab session-handoff ruca-session://chat/CHAT_ID --agent claude`. Add `--prompts` for focused and full continuation text. The host uses the stored title, directory and conversation, and checks any supplied native session ID. A handoff grant is independent from listing and searching chats.

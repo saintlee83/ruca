@@ -685,6 +685,24 @@ enum Action {
         #[arg(long)]
         disable: bool,
     },
+    /// Return the host's CLI resume arguments without launching a provider.
+    SessionResume {
+        file_path: String,
+        #[arg(long,value_parser=["codex","claude","gemini"])]
+        agent: String,
+        #[arg(long)]
+        session_id: Option<String>,
+    },
+    /// Remove only the host-approved imported copy from the local history database.
+    SessionRemoveImport {
+        file_path: String,
+        #[arg(long,value_parser=["codex","claude","gemini","opencode"])]
+        agent: String,
+        #[arg(long)]
+        session_id: Option<String>,
+        #[arg(long)]
+        version: String,
+    },
     /// Prepare a saved history row for handoff on its execution host.
     SessionHandoff {
         /// Logical filePath returned by history-sessions.
@@ -3217,6 +3235,26 @@ async fn run(cli: Cli) -> Result<bool> {
                 RuntimeRequest::SessionSearchStatus
             }
         }
+        Action::SessionResume {
+            file_path,
+            agent,
+            session_id,
+        } => RuntimeRequest::SessionResume {
+            file_path,
+            agent,
+            session_id,
+        },
+        Action::SessionRemoveImport {
+            file_path,
+            agent,
+            session_id,
+            version,
+        } => RuntimeRequest::RemoveImport {
+            file_path,
+            agent,
+            session_id,
+            version,
+        },
         Action::SessionHandoff {
             file_path,
             agent,

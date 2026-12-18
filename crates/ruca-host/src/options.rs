@@ -302,6 +302,12 @@ pub(super) struct SessionOptions {
     /// Let paired runtimes prepare a full local handoff snapshot and prompts for this saved chat.
     #[arg(long, value_name = "CHAT_ID")]
     pub(super) prepare_session_handoff: Vec<uuid::Uuid>,
+    /// Share the fixed CLI resume arguments and workspace of this exact idle native thread.
+    #[arg(long, value_name = "CHAT_ID")]
+    pub(super) prepare_session_resume: Vec<uuid::Uuid>,
+    /// Permit removal of this one reviewed, read-only import while preserving the source file.
+    #[arg(long,num_args=2,value_names=["CHAT_ID","VERSION"],action=clap::ArgAction::Append)]
+    pub(super) delete_imported_session: Vec<String>,
     /// Share this saved chat's history row, including its workspace, title and recent messages.
     #[arg(long, value_name = "CHAT_ID")]
     pub(super) share_session_history: Vec<uuid::Uuid>,

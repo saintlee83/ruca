@@ -236,6 +236,16 @@ enum ChatAction {
         #[arg(long)]
         wait: bool,
     },
+    /// Prepare the CLI argument list for an idle native thread without starting a process.
+    PrepareResume {
+        id: Uuid,
+    },
+    /// Review an imported transcript. Supply the version to remove only the stored read-only copy.
+    RemoveImport {
+        id: Uuid,
+        #[arg(long)]
+        version: Option<String>,
+    },
     /// Prepare the latest host-local handoff file or continuation prompts from one saved chat.
     PrepareHandoff {
         id: Uuid,
@@ -341,6 +351,19 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             "{}",
             chats.create_with_account(&cwd, provider, account.as_deref())?
         ),
+        ChatAction::PrepareResume { id } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.prepare_session_resume(id)?)?
+        ),
+        ChatAction::RemoveImport { id, version } => {
+            let reply = match version {
+                None => serde_json::to_value(chats.review_import_removal(id)?)?,
+                Some(key) => {
+                    serde_json::json!({"chat":id,"deleted":true,"originalDeleted":false,"replayed":!chats.remove_import(id,&key)?})
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&reply)?);
+        }
         ChatAction::PrepareHandoff { id, prompts } => println!(
             "{}",
             serde_json::to_string_pretty(&chats.history_handoff(id, None, None, prompts)?)?

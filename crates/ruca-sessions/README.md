@@ -70,6 +70,24 @@ ruca-session chat history CHAT_UUID
 - The retrieved conversation is read-only. Check the original session ID in the `chat list`.`imported` field. Store the text of user and assistant messages in turn-by-turn chronological order. Exclude tool data, attached files, reasoning blocks, and account settings. You can also read OpenCode conversations from Orca journal.
 - If the same format and session ID are provided again, the same local ID is returned. A new turn is appended to the existing record. In OpenCode SQLite, turns already retrieved are marked as completed, so modifications to the last response are rejected. For different formats, extensions to the last response are also reflected. If previous content is modified, the file is split, or the file is damaged, the entire retrieval is canceled. Support for JSON and JSONL files, and session text, is up to 64 MiB each, with each JSONL line limited to 4 MiB, and up to 50,000 turns per conversation. Turn-level prompt and response limits match those of local chat.
 
+**Prepare a native CLI resume**
+
+`ruca-session chat prepare-resume CHAT_ID` returns the verified workspace,
+provider thread ID and an argument array for an idle native Codex, Claude
+or Gemini conversation. It starts no process. The command excludes imports,
+named accounts, bot work and pending messages. A provider ID found in a
+transcript is never used to attach to a native session.
+
+**Remove an imported copy**
+
+Run `ruca-session chat remove-import CHAT_ID` to review the local copy's
+identity, number of turns and version. Pass the reviewed value with
+`--version VERSION` to remove that copy and its search entries in one
+transaction. Changes after review require a new version. The original
+provider file, independent handoff exports and other conversations remain.
+Importing the original again creates a new Ruca conversation. An earlier
+removal receipt cannot remove the new copy.
+
 **Local Bot and Manual Work**
 
 The bot executes a specified provider within a designated workspace. The name, purpose, and selected options `--watches`, `--does`, `--reports` are delivered as the first message in a new conversation. You can also select a registered bot from Chat → New conversation on the desktop. A new conversation is created for each task and can be continued using the conversation ID listed in `bot work`, either through the desktop Chat tab or via CLI.

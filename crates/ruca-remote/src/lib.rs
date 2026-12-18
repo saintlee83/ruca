@@ -667,6 +667,17 @@ pub enum RuntimeRequest {
     AutomaticWorkResume,
     HostPlatform,
     ListSessions(Value),
+    SessionResume {
+        file_path: String,
+        agent: String,
+        session_id: Option<String>,
+    },
+    RemoveImport {
+        file_path: String,
+        agent: String,
+        session_id: Option<String>,
+        version: String,
+    },
     SessionHandoff {
         params: Value,
         prompts: bool,
@@ -2083,6 +2094,31 @@ impl RuntimeRequest {
             ),
             Self::ActivityStats => ("stats.summary", None),
             Self::HostMemory => ("diagnostics.memory", None),
+            Self::SessionResume {
+                file_path,
+                agent,
+                session_id,
+            } => {
+                let mut params =
+                    serde_json::json!({"agent":agent,"filePath":file_path,"codexHome":null});
+                if let Some(id) = session_id {
+                    params["sessionId"] = id.into();
+                }
+                ("aiVault.prepareSessionResume", Some(params))
+            }
+            Self::RemoveImport {
+                file_path,
+                agent,
+                session_id,
+                version,
+            } => {
+                let mut params =
+                    serde_json::json!({"agent":agent,"filePath":file_path,"version":version});
+                if let Some(id) = session_id {
+                    params["sessionId"] = id.into();
+                }
+                ("aiVault.deleteSession", Some(params))
+            }
             Self::SessionHandoff { params, prompts } => (
                 if prompts {
                     "aiVault.prepareSessionHandoffPrompt"
@@ -3664,6 +3700,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     "This host does not offer conversation title changes",
                 ))
             }
+            RuntimeRequest::SessionResume { .. } => Some((
+                ruca_transport::catalog::SESSION_RESUME,
+                "Host did not share prepared resume arguments",
+            )),
+            RuntimeRequest::RemoveImport { .. } => Some((
+                ruca_transport::catalog::REMOVE_IMPORT,
+                "Host did not approve removal of an imported copy",
+            )),
             RuntimeRequest::ChatRecovery => Some((
                 agent_chat::CONTINUE,
                 "The host has not enabled chat continuation",

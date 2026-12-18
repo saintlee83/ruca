@@ -45,6 +45,7 @@ mod provider_pages;
 mod relay;
 mod repo_settings;
 mod schedules;
+mod session_archive;
 mod session_handoff;
 mod session_search;
 mod settings;
@@ -583,6 +584,7 @@ struct Host {
     manage_session_search: bool,
     share_session_titles: Vec<uuid::Uuid>,
     prepare_session_handoff: Vec<uuid::Uuid>,
+    session_archive: Option<session_archive::Access>,
     share_session_history: Vec<uuid::Uuid>,
     share_server_asks: Vec<uuid::Uuid>,
     decide_server_asks: Vec<uuid::Uuid>,
@@ -2314,6 +2316,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return session_handoff::query(&worker, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "aiVault.prepareSessionResume" | "aiVault.deleteSession"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.session_archive.as_ref().ok_or(shares::DENIED)?.call(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
                 if method == "aiVault.listSessions" {
                     if caller.is_some() || worker.share_session_history.is_empty() {
                         return Err(shares::DENIED);
@@ -3526,6 +3541,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.manage_session_search {
                             caps.push(json!("aiVault.setSearchEnabled.v1"));
+                        }
+                        if let Some(archive) = &worker.session_archive {
+                            archive.capabilities(caps);
                         }
                         if !worker.prepare_session_handoff.is_empty() {
                             caps.push(json!("aiVault.session-handoff.v1"));
@@ -5000,6 +5018,12 @@ async fn serve_with_token(
             );
         }
     }
+    let session_archive = session_archive::Access::open(
+        &store,
+        &args.sessions.prepare_session_resume,
+        &args.sessions.delete_imported_session,
+        credentials,
+    )?;
     let linear_views = linear_views::Grants::open(&store, &args.linear).await?;
     let preflight = preflight::Checks::open(
         args.check_github_auth.as_deref(),
@@ -5143,6 +5167,7 @@ async fn serve_with_token(
         share_session_titles: args.sessions.share_session_title,
         share_session_history: args.sessions.share_session_history,
         prepare_session_handoff: args.sessions.prepare_session_handoff,
+        session_archive,
         share_chat_attachments: args.sessions.share_chat_attachments,
         sparse_edits,
         base_edits,
