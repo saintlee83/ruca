@@ -637,7 +637,10 @@ impl Desktop {
         };
         let tab = match tabs.closed.pop() {
             Some(ClosedTab::Terminal(snapshot)) => {
-                return self.reopen_terminal(ctx, workspace, snapshot, Terminal::open);
+                let rows = self.settings.scrollback_rows;
+                return self.reopen_terminal(ctx, workspace, snapshot, move |store, cwd, argv| {
+                    Terminal::open(store, cwd, argv, rows)
+                });
             }
             Some(ClosedTab::Tool(tab)) => *tab,
             None => return,
@@ -3899,7 +3902,9 @@ impl Desktop {
             tabs.focus(open);
             return;
         }
-        match self.sessions.open(id).and_then(Terminal::attach) {
+        match self.sessions.open(id).and_then(|session| {
+            Terminal::attach_with_scrollback(session, self.settings.scrollback_rows)
+        }) {
             Ok(terminal) => {
                 tabs.open_terminal_in_group(terminal, second);
                 self.error = None;
