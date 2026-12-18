@@ -56,15 +56,23 @@ fn name(branch: &str) -> Option<&str> {
         .then_some(short)
 }
 
+/// Same UTF-8 query limit as Orca's base-ref picker.
+pub const SEARCH_QUERY_MAX_BYTES: usize = 2 * 1024;
+
 /// Search already available branches, including those checked out by other
 /// worktrees. Keep the query literal and out of Git's option and glob parser.
 pub fn search(worktree: &Path, query: &str) -> io::Result<Vec<String>> {
     const LIMIT: usize = 20;
-    let path = root(worktree)?;
-    let query = query.trim().to_lowercase();
+    if query.len() > SEARCH_QUERY_MAX_BYTES {
+        return Err(invalid("Search text exceeds 2 KiB."));
+    }
+    let query = query.trim();
     if query.chars().count() < 2 {
         return Ok(vec![]);
     }
+    let path = root(worktree)?;
+    let folded = query.to_lowercase();
+    let full = folded.starts_with("refs/heads/") || folded.starts_with("refs/remotes/");
     let mut child = command(&path)
         .args([
             "for-each-ref",
@@ -96,29 +104,38 @@ pub fn search(worktree: &Path, query: &str) -> io::Result<Vec<String>> {
         let Some(short) = name(reference) else {
             continue;
         };
-        let target = if query.starts_with("refs/") {
-            reference
+        let target = if full { reference } else { short };
+        let candidate = target.to_lowercase();
+        // Keep the limit without hiding an exact match behind earlier partial
+        // matches, including a remote branch with a same-named local branch.
+        let rank = if target == query {
+            0
+        } else if candidate == folded {
+            1
+        } else if candidate.starts_with(&folded) {
+            2
+        } else if !full && candidate.contains(&folded) {
+            3
         } else {
-            short
+            continue;
         };
-        if target.to_lowercase().contains(&query) {
-            matches.push(reference.to_owned());
-            if matches.len() == LIMIT {
-                break;
-            }
+        let at = matches.partition_point(|(other, _)| *other <= rank);
+        if at < LIMIT {
+            matches.insert(at, (rank, reference.to_owned()));
+            matches.truncate(LIMIT);
         }
     }
-    if matches.len() == LIMIT || error.is_some() {
+    if error.is_some() {
         let _ = child.kill();
     }
     let status = child.wait()?;
     if let Some(error) = error {
         return Err(error);
     }
-    if matches.len() < LIMIT && !status.success() {
+    if !status.success() {
         return Err(io::Error::other("Could not list branches."));
     }
-    Ok(matches)
+    Ok(matches.into_iter().map(|(_, name)| name).collect())
 }
 
 fn line(path: &Path, args: &[&str]) -> io::Result<String> {
@@ -163,17 +180,26 @@ fn resolve(path: &Path, base: &Base) -> io::Result<(String, String)> {
         .ok_or_else(|| invalid("No default base branch found. Choose a branch to compare."))
 }
 
-/// The default branch named in the picker, even before a comparison is opened.
-pub fn default_ref(worktree: &Path, upstream: bool) -> io::Result<String> {
-    resolve(
-        &root(worktree)?,
-        &if upstream {
-            Base::Upstream
-        } else {
-            Base::Primary
-        },
-    )
-    .map(|(name, _)| name)
+#[derive(Default)]
+pub struct Defaults {
+    pub reference: Option<String>,
+    pub multiple_remotes: bool,
+}
+
+/// A repository can have several remotes even when no primary branch is known.
+/// Reading their names uses only local configuration and never contacts them.
+pub fn defaults(worktree: &Path, upstream: bool) -> io::Result<Defaults> {
+    let path = root(worktree)?;
+    let base = if upstream {
+        Base::Upstream
+    } else {
+        Base::Primary
+    };
+    Ok(Defaults {
+        reference: resolve(&path, &base).ok().map(|(name, _)| name),
+        multiple_remotes: line(&path, &["remote"])
+            .is_ok_and(|names| names.lines().nth(1).is_some()),
+    })
 }
 
 struct Comparison {

@@ -1,3 +1,4 @@
+mod base_ref;
 use crate::controls::{self, RowFill};
 use crate::diff::{DiffView, Note, Preview, preview_of};
 use crate::history::History;
@@ -5,16 +6,17 @@ use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::pulls::Pulls;
 use crate::theme::{self, Palette};
+pub(crate) use base_ref::Selection;
+use base_ref::Target;
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 use ruca_sessions::Uuid;
+use ruca_workspace::comparison::{self, Scope};
 use ruca_workspace::index::conflict::Resolution;
 use ruca_workspace::index::remote::{Operation, transfer};
 use ruca_workspace::index::{
     BranchAction, GitInspect, SequenceOperation, change_branch, inspect_git,
 };
-use ruca_workspace::{
-    ChangeView, Changes, Store, commit_staged, read_changes, read_changes_against, stage_paths,
-};
+use ruca_workspace::{ChangeView, Changes, Store, commit_staged, read_changes, stage_paths};
 use std::{
     collections::HashMap,
     io,
@@ -26,8 +28,9 @@ const MAX_ROWS: usize = 400;
 
 #[derive(Default)]
 struct Load {
-    requested: Option<(PathBuf, ChangeView, bool)>,
-    pending: Option<Job<Changes>>,
+    requested: Option<(PathBuf, ChangeView, Target)>,
+    pending: Option<Job<(Option<String>, Changes)>>,
+    reference: Option<String>,
     result: Option<io::Result<Changes>>,
     /// Counts finished reads, so a view built from a result knows when it was replaced.
     generation: u64,
@@ -39,26 +42,39 @@ impl Load {
         self.pending.is_some()
     }
 
-    /// `upstream` is Orca's Default compare base of the branch view: its upstream.
-    fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView, upstream: bool) {
-        let current = (worktree.to_owned(), view, upstream);
+    /// Include the reference and endpoint when matching in-flight branch reads.
+    fn poll(&mut self, ctx: &egui::Context, worktree: &Path, view: ChangeView, target: Target) {
+        let current = (worktree.to_owned(), view, target);
         let moved = self.requested.as_ref() != Some(&current);
         // A refresh keeps the last result on screen. Another worktree's or view's result
         // must go at once, and with it a read still running: its rows would act on this one.
         if moved {
+            self.reference = None;
             self.result = None;
             self.pending = None;
         }
         if let Some(job) = &self.pending {
             let Some(result) = job.poll() else { return };
-            self.result = Some(result);
+            let resolved = result.as_ref().ok().and_then(|(name, _)| name.clone());
+            if self.reference != resolved {
+                // The header displaying this result is drawn before the rows.
+                self.reference = resolved;
+                ctx.request_repaint();
+            }
+            self.result = Some(result.map(|(_, changes)| changes));
             self.pending = None;
             self.generation += 1;
         }
         if std::mem::take(&mut self.stale) || moved {
             self.requested = Some(current.clone());
             self.pending = Some(Job::start(ctx, move || {
-                read_changes_against(&current.0, current.1, current.2)
+                let (path, view, target) = current;
+                if view == ChangeView::Branch {
+                    comparison::read(&path, &target.base, target.scope)
+                        .map(|(name, patch)| (Some(name), patch))
+                } else {
+                    read_changes(&path, view).map(|patch| (None, patch))
+                }
             }));
         }
     }
@@ -717,8 +733,10 @@ pub struct Review {
     folded: std::collections::HashSet<&'static str>,
     /// Orca's Clear Notes waits to be confirmed.
     clearing_notes: bool,
-    /// Orca's All changes scope in the panel, and what it read.
-    all_changes: bool,
+    /// Local review choices never change the project or a Git branch.
+    pub(crate) comparisons: HashMap<PathBuf, Selection>,
+    base_picker: Option<base_ref::Picker>,
+    committed_only: bool,
     branch_scope: Load,
     /// Orca's line counts by path and whether staged, the read in flight, and the status
     /// generation they were read for.
@@ -840,7 +858,9 @@ impl Default for Review {
             commits: vec![],
             picked: vec![],
             counts: Default::default(),
-            all_changes: false,
+            comparisons: HashMap::new(),
+            base_picker: None,
+            committed_only: false,
             clearing_notes: false,
             branch_scope: Load::default(),
             counts_job: None,
@@ -867,6 +887,10 @@ impl Review {
             // and does nothing more here.
             message: std::mem::take(&mut self.message),
             notes: std::mem::take(&mut self.notes),
+            comparisons: std::mem::take(&mut self.comparisons),
+            upstream: self.upstream,
+            staged_first: self.staged_first,
+            commit_agent: self.commit_agent.take(),
             split: self.split,
             op: self.op.take().map(|(job, _)| (job, After::Nothing)),
             ..Self::default()
@@ -884,10 +908,11 @@ impl Review {
         unsent
     }
 
-    /// Marks both reads out of date, for a change this app made to the worktree.
+    /// Refresh status, the open patch and committed rows after a worktree change.
     pub fn invalidate(&mut self) {
         self.status.stale = true;
         self.diff.stale = true;
+        self.branch_scope.stale = true;
     }
 
     /// The right sidebar panel: branch, pull requests and the changed files.
@@ -1129,6 +1154,11 @@ impl Review {
         let mut draft = false;
         let busy = self.status.busy();
         let (mut graph, mut compare) = (false, false);
+        let mut selection = self.comparisons.get(worktree).cloned().unwrap_or_default();
+        let mut choose_base = false;
+        let mut show_notes = false;
+        let mut uncommitted_matches = false;
+        let note_count = self.notes.get(worktree).map_or(0, Vec::len);
         let refresh = controls::bar(ui, 28.0, 12.0, p.sidebar, |ui| {
             controls::category(ui, "Source Control");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1136,13 +1166,31 @@ impl Review {
                 let more =
                     controls::small_icon_button(ui, Icon::Ellipsis, "More source control actions");
                 egui::Popup::menu(&more).show(|ui| {
-                    if ui.button("Graph").clicked() {
+                    if controls::menu_item(ui, Icon::named("GitGraph"), "Graph").clicked() {
                         graph = true;
                         ui.close();
                     }
-                    if ui.button("Refresh branch compare").clicked() {
+                    if controls::menu_item(ui, Icon::named("Settings2"), "Change Base Ref…")
+                        .clicked()
+                    {
+                        choose_base = true;
+                        ui.close();
+                    }
+                    let item = controls::menu_row(ui, Icon::Refresh, "Refresh branch compare");
+                    let comparing = self.parsed.is_some() && self.branch_scope.busy();
+                    if ui.add_enabled(!comparing, item).clicked() {
                         compare = true;
                         ui.close();
+                    }
+                    if note_count > 0 {
+                        ui.separator();
+                        let notes = controls::menu_row(ui, Icon::Chat, "Notes")
+                            .right_text(note_count.to_string());
+                        if ui.add(notes).clicked() {
+                            self.folded.remove("Notes");
+                            show_notes = true;
+                            ui.close();
+                        }
                     }
                 });
                 // Orca's view mode toggle: a header button beside the menu, no longer in it.
@@ -1162,14 +1210,11 @@ impl Review {
             .inner
         });
 
-        if compare {
+        if compare || refresh {
             self.invalidate();
         }
-        if refresh {
-            self.status.stale = true;
-        }
         self.status
-            .poll(ui.ctx(), worktree, ChangeView::Summary, false);
+            .poll(ui.ctx(), worktree, ChangeView::Summary, Target::default());
         self.poll_status_details(ui.ctx(), worktree);
 
         // Committing and syncing sit above the list, where they stay in view.
@@ -1722,68 +1767,40 @@ impl Review {
                         // left its base.
                         ui.add_space(6.0);
                         let scopes = [(false, "Uncommitted"), (true, "All changes")];
-                        if let Some(all) = controls::segmented(ui, self.all_changes, &scopes) {
-                            self.all_changes = all;
-                        }
-                        if self.all_changes {
-                            self.branch_scope.poll(ui.ctx(), worktree, ChangeView::Branch, self.upstream);
-                            match &self.branch_scope.result {
-                                None => {
-                                    ui.add_space(8.0);
-                                    ui.vertical_centered(|ui| ui.spinner());
-                                }
-                                Some(Err(e)) => {
-                                    ui.colored_label(p.destructive, "Branch compare unavailable");
-                                    ui.label(egui::RichText::new(e.to_string()).size(12.0).weak());
-                                    if ui.button("Retry").clicked() {
-                                        self.branch_scope.stale = true;
-                                    }
-                                }
-                                Some(Ok(patch)) => {
-                                    let files = patch_files(&patch.text);
-                                    if files.is_empty() {
-                                        controls::empty_state(ui, "No changes on this branch");
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new(format!("{} files changed vs base", files.len()))
-                                                .size(12.0)
-                                                .weak(),
-                                        );
-                                    }
-                                    for (path, added, deleted) in &files {
-                                        let (rect, response) = controls::row(ui, 24.0, false, true, fill, path);
-                                        let middle = rect.center().y;
-                                        icons::paint(
-                                            ui.painter(),
-                                            Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(13.0, 13.0)),
-                                            crate::file_icons::for_path(path),
-                                            p.muted_foreground,
-                                        );
-                                        controls::text(
-                                            ui,
-                                            pos2(rect.left() + 26.0, middle),
-                                            rect.width() - 100.0,
-                                            path,
-                                            theme::sans(13.0),
-                                            p.foreground,
-                                        );
-                                        ui.painter().text(
-                                            pos2(rect.right() - 8.0, middle),
-                                            egui::Align2::RIGHT_CENTER,
-                                            format!("+{added} −{deleted}"),
-                                            theme::mono(10.5),
-                                            p.muted_foreground,
-                                        );
-                                        if response.clicked() {
-                                            row_view = Some((ChangeView::Branch, Some(PathBuf::from(path))));
-                                        }
-                                    }
-                                }
+                        if let Some(all) = controls::segmented(ui, selection.all_changes, &scopes) {
+                            selection.all_changes = all;
+                            self.comparisons
+                                .entry(worktree.to_owned())
+                                .or_default()
+                                .all_changes = all;
+                            if !all {
+                                self.branch_scope = Load::default();
                             }
+                            self.picked.clear();
+                            self.picked_anchor = None;
+                        }
+                        if selection.compare_button(ui, self.upstream, &self.branch_scope) {
+                            choose_base = true;
+                        }
+                        let clean = status.staged.is_empty() && status.unstaged.is_empty();
+                        if clean && !selection.all_changes {
+                            controls::empty_state(ui, "No uncommitted changes.");
                             return;
                         }
-                        if status.staged.is_empty() && status.unstaged.is_empty() {
-                            controls::empty_state(ui, "No uncommitted changes.");
+                        // Orca's Filter files…
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let clear = !self.filter.is_empty();
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.filter)
+                                    .hint_text("Filter files…")
+                                    .desired_width(ui.available_width() - if clear { 28.0 } else { 0.0 }),
+                            );
+                            if clear && controls::small_icon_button(ui, Icon::Close, "Clear and close filter").clicked() {
+                                self.filter.clear();
+                            }
+                        });
+                        if clean {
                             return;
                         }
                         // Orca's Conflicts lead; the files in them leave the other sections.
@@ -1798,19 +1815,6 @@ impl Review {
                             list.iter().filter(|e| e.conflict.is_none()).cloned().collect()
                         };
                         let (staged_rest, unstaged_rest) = (rest(&status.staged), rest(&status.unstaged));
-                        // Orca's Filter files…
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            let clear = !self.filter.is_empty();
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.filter)
-                                    .hint_text("Filter files…")
-                                    .desired_width(ui.available_width() - if clear { 28.0 } else { 0.0 }),
-                            );
-                            if clear && controls::small_icon_button(ui, Icon::Close, "Clear and close filter").clicked() {
-                                self.filter.clear();
-                            }
-                        });
                         let wanted = self.filter.trim().to_lowercase();
                         let keep = |list: Vec<Entry>| -> Vec<Entry> {
                             list.into_iter()
@@ -1819,13 +1823,14 @@ impl Review {
                         };
                         let (conflicted, staged_rest, unstaged_rest) =
                             (keep(conflicted), keep(staged_rest), keep(unstaged_rest));
-                        if !wanted.is_empty()
-                            && conflicted.is_empty()
-                            && staged_rest.is_empty()
-                            && unstaged_rest.is_empty()
-                        {
-                            let q = self.filter.trim();
-                            controls::empty_state(ui, &format!("No changed files match \"{q}\""));
+                        uncommitted_matches = !conflicted.is_empty()
+                            || !staged_rest.is_empty()
+                            || !unstaged_rest.is_empty();
+                        if !wanted.is_empty() && !uncommitted_matches {
+                            // All changes waits for committed rows before declaring no match.
+                            if !selection.all_changes {
+                                self.no_matches(ui);
+                            }
                             return;
                         }
                         let mut groups = vec![
@@ -1963,22 +1968,7 @@ impl Review {
                                 let folder = entry.path.rsplit_once('/').map_or("", |(d, _)| d);
                                 if *show_tree && !folder.is_empty() && last_folder != Some(folder) {
                                     last_folder = Some(folder);
-                                    let (rect, _) = controls::row(ui, 22.0, false, true, fill, folder);
-                                    let middle = rect.center().y;
-                                    icons::paint(
-                                        ui.painter(),
-                                        Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(13.0, 13.0)),
-                                        Icon::Folder,
-                                        p.muted_foreground,
-                                    );
-                                    controls::text(
-                                        ui,
-                                        pos2(rect.left() + 26.0, middle),
-                                        rect.width() - 100.0,
-                                        folder,
-                                        theme::sans(12.5),
-                                        p.muted_foreground,
-                                    );
+                                    let rect = Self::folder_row(ui, folder, fill, &p);
                                     if ui.rect_contains_pointer(rect) && !working {
                                         let inside: Vec<PathBuf> = entries
                                             .iter()
@@ -2264,37 +2254,27 @@ impl Review {
                             }
                         }
                     });
-                // Orca's Notes: the review notes of this worktree, to copy or clear.
-                let notes = self.notes.get(worktree).map_or(0, Vec::len);
-                if notes > 0 {
-                    egui::Frame::new()
+                if selection.all_changes
+                    && self.parsed.is_some()
+                    && let Some(row) = self.committed_section(
+                        ui,
+                        worktree,
+                        &selection,
+                        *show_tree,
+                        uncommitted_matches,
+                    )
+                {
+                    row_view = Some(row);
+                }
+                if let Some(notes) = self.notes.get(worktree).filter(|notes| !notes.is_empty()) {
+                    let section = egui::Frame::new()
                         .inner_margin(Margin::symmetric(8, 6))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                controls::category(ui, "Notes");
-                                ui.label(egui::RichText::new(notes.to_string()).size(11.0).weak());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if controls::small_icon_button(ui, Icon::Trash2, "Clear Notes").clicked() {
-                                        self.clearing_notes = true;
-                                    }
-                                    if controls::small_icon_button(ui, Icon::Copy, "Copy notes").clicked()
-                                        && let Some(list) = self.notes.get(worktree)
-                                    {
-                                        crate::toast::copy(ui.ctx(), message(list), "notes");
-                                    }
-                                });
-                            });
-                            if let Some(list) = self.notes.get(worktree) {
-                                for note in list {
-                                    ui.label(
-                                        egui::RichText::new(format!("{}:{}", note.path, note.line))
-                                            .font(theme::mono(11.5))
-                                            .weak(),
-                                    );
-                                    ui.add(egui::Label::new(egui::RichText::new(&note.text).size(12.5)).wrap());
-                                }
-                            }
+                            Self::panel_notes(ui, notes, &mut self.folded, &mut self.clearing_notes);
                         });
+                    if show_notes {
+                        section.response.scroll_to_me(Some(Align::TOP));
+                    }
                 }
                 // Orca's Commits: the branch's recent commits, under the changes.
                 egui::Frame::new()
@@ -2310,6 +2290,9 @@ impl Review {
                         None => {}
                     });
             });
+        if choose_base {
+            self.change_base(ui.ctx(), worktree);
+        }
         if commit_open {
             activation = Some(Activation::Changes);
         }
@@ -2321,6 +2304,7 @@ impl Review {
             activation = Some(Activation::Conflicts);
         }
         if let Some((view, target)) = row_view {
+            self.committed_only = view == ChangeView::Branch;
             self.focus = target.map(|path| path.to_string_lossy().into_owned());
             (self.github, self.history) = (None, None);
             self.view = view;
@@ -2357,6 +2341,7 @@ impl Review {
             activation = Some(Activation::Changes);
         }
         if let Some(view) = open_view {
+            self.committed_only = false;
             (self.github, self.history) = (None, None);
             self.view = view;
             activation = Some(Activation::Changes);
@@ -2423,6 +2408,7 @@ impl Review {
             (chosen, refresh)
         });
         if chosen.is_some() {
+            self.committed_only = false;
             (self.github, self.history) = (None, None);
         }
         match chosen {
@@ -2455,14 +2441,39 @@ impl Review {
         if refresh {
             self.diff.stale = true;
         }
-        self.diff.poll(ui.ctx(), worktree, self.view, self.upstream);
+        let mut target = Target::default();
+        if self.view == ChangeView::Branch {
+            let selection = self.comparisons.get(worktree).cloned().unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                let mut include = !self.committed_only;
+                if ui
+                    .checkbox(&mut include, "Include uncommitted changes")
+                    .changed()
+                {
+                    self.committed_only = !include;
+                    self.focus = None;
+                }
+                if selection.compare_button(ui, self.upstream, &self.diff) {
+                    self.change_base(ui.ctx(), worktree);
+                }
+            });
+            let scope = if self.committed_only {
+                Scope::Committed
+            } else {
+                Scope::WorkingTree
+            };
+            target = selection.target(self.upstream, scope);
+        }
+        self.diff.poll(ui.ctx(), worktree, self.view, target);
         match &self.diff.result {
             Some(Ok(data)) => {
                 if self.patch.as_ref().map(|(at, _)| *at) != Some(self.diff.generation) {
                     let mut view = DiffView::new(data.text.clone());
                     view.notes = true;
-                    // Each of these diffs ends in the working tree, which a preview reads.
-                    view.previews = Some(worktree.to_owned());
+                    // A local preview would show working edits absent from a HEAD patch.
+                    if !self.committed_only {
+                        view.previews = Some(worktree.to_owned());
+                    }
                     self.patch = Some((self.diff.generation, view));
                 }
                 // A file chosen in the panel waits for the diff of its section to arrive.
@@ -2508,6 +2519,84 @@ impl Review {
             }
         }
         sent
+    }
+
+    fn no_matches(&self, ui: &mut Ui) {
+        let q = self.filter.trim();
+        controls::empty_state(ui, &format!("No changed files match \"{q}\""));
+    }
+
+    fn folder_row(ui: &mut Ui, folder: &str, fill: RowFill, p: &Palette) -> Rect {
+        let (rect, _) = controls::row(ui, 22.0, false, true, fill, folder);
+        let middle = rect.center().y;
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(13.0, 13.0)),
+            Icon::Folder,
+            p.muted_foreground,
+        );
+        controls::text(
+            ui,
+            pos2(rect.left() + 26.0, middle),
+            rect.width() - 100.0,
+            folder,
+            theme::sans(12.5),
+            p.muted_foreground,
+        );
+        rect
+    }
+
+    fn fold_button(
+        ui: &mut Ui,
+        folded: &mut std::collections::HashSet<&'static str>,
+        section: &'static str,
+        label: &str,
+    ) {
+        let (icon, action) = if folded.contains(section) {
+            (Icon::ChevronRight, "Expand")
+        } else {
+            (Icon::ChevronDown, "Collapse")
+        };
+        if controls::small_icon_button(ui, icon, &format!("{action} {label}")).clicked()
+            && !folded.remove(section)
+        {
+            folded.insert(section);
+        }
+    }
+
+    fn panel_notes(
+        ui: &mut Ui,
+        notes: &[Note],
+        folded: &mut std::collections::HashSet<&'static str>,
+        clearing: &mut bool,
+    ) {
+        ui.horizontal(|ui| {
+            Self::fold_button(ui, folded, "Notes", "notes");
+            controls::category(ui, "Notes");
+            ui.label(
+                egui::RichText::new(notes.len().to_string())
+                    .size(11.0)
+                    .weak(),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if controls::small_icon_button(ui, Icon::Trash2, "Clear Notes").clicked() {
+                    *clearing = true;
+                }
+                if controls::small_icon_button(ui, Icon::Copy, "Copy notes").clicked() {
+                    crate::toast::copy(ui.ctx(), message(notes), "notes");
+                }
+            });
+        });
+        if !folded.contains("Notes") {
+            for note in notes {
+                ui.label(
+                    egui::RichText::new(format!("{}:{}", note.path, note.line))
+                        .font(theme::mono(11.5))
+                        .weak(),
+                );
+                ui.add(egui::Label::new(egui::RichText::new(&note.text).size(12.5)).wrap());
+            }
+        }
     }
 
     /// The notes written so far, above the diff, with where to send them.
@@ -2754,31 +2843,49 @@ mod tests {
             truncated: false,
         };
         let mut load = Load {
-            requested: Some(("/a".into(), ChangeView::Summary, false)),
+            requested: Some(("/a".into(), ChangeView::Summary, Target::default())),
             // A refresh of the first worktree that is still running.
             pending: Some(Job::start(&ctx, || {
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                Ok(Changes {
-                    text: "M  late".into(),
-                    truncated: false,
-                })
+                Ok((
+                    None,
+                    Changes {
+                        text: "M  late".into(),
+                        truncated: false,
+                    },
+                ))
             })),
             result: Some(Ok(shown)),
             ..Default::default()
         };
         // The same worktree keeps its last result on screen while the refresh runs.
-        load.poll(&ctx, Path::new("/a"), ChangeView::Summary, false);
+        load.poll(
+            &ctx,
+            Path::new("/a"),
+            ChangeView::Summary,
+            Target::default(),
+        );
         assert!(load.result.is_some());
         // Another one must not: its rows would act on this worktree.
-        load.poll(&ctx, Path::new("/b"), ChangeView::Summary, false);
+        load.poll(
+            &ctx,
+            Path::new("/b"),
+            ChangeView::Summary,
+            Target::default(),
+        );
         assert!(load.result.is_none());
         assert_eq!(
             load.requested,
-            Some(("/b".into(), ChangeView::Summary, false))
+            Some(("/b".into(), ChangeView::Summary, Target::default()))
         );
         // The read of "/b" fails at once, there being no such worktree, and is what arrives.
         for _ in 0..200 {
-            load.poll(&ctx, Path::new("/b"), ChangeView::Summary, false);
+            load.poll(
+                &ctx,
+                Path::new("/b"),
+                ChangeView::Summary,
+                Target::default(),
+            );
             if load.result.is_some() {
                 break;
             }

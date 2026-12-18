@@ -3,6 +3,7 @@ use std::{fs, io, path::Path, process::Command};
 
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(path)
         .args([
@@ -60,8 +61,14 @@ fn explicit_branch_controls_both_endpoints_without_touching_the_checkout() -> io
         )
     };
     let original = before();
-    assert_eq!(comparison::default_ref(path, true)?, "refs/heads/release");
-    assert_eq!(comparison::default_ref(path, false)?, "refs/heads/main");
+    assert_eq!(
+        comparison::defaults(path, true)?.reference.unwrap(),
+        "refs/heads/release"
+    );
+    assert_eq!(
+        comparison::defaults(path, false)?.reference.unwrap(),
+        "refs/heads/main"
+    );
     let main = Base::Branch("refs/heads/main".into());
     let (reference, committed) = comparison::read(path, &main, Scope::Committed)?;
     assert_eq!(reference, "refs/heads/main");
@@ -93,6 +100,10 @@ fn search_resolves_live_local_and_remote_refs_unambiguously() -> io::Result<()> 
         ],
     );
     git(path, &["branch", "기능/수정"]);
+    git(path, &["remote", "add", "origin", "first"]);
+    assert!(!comparison::defaults(path, false)?.multiple_remotes);
+    git(path, &["remote", "add", "review", "second"]);
+    assert!(comparison::defaults(path, false)?.multiple_remotes);
     assert_eq!(
         comparison::search(path, "ORIGIN/Release")?,
         ["refs/heads/origin/release", "refs/remotes/origin/release"]
@@ -104,7 +115,7 @@ fn search_resolves_live_local_and_remote_refs_unambiguously() -> io::Result<()> 
     assert_eq!(comparison::search(path, "수정")?, ["refs/heads/기능/수정"]);
     assert!(comparison::search(path, "*").unwrap().is_empty());
     assert_eq!(
-        comparison::default_ref(path, true)?,
+        comparison::defaults(path, true)?.reference.unwrap(),
         "refs/remotes/origin/release"
     );
     let (local, remote) = ("refs/heads/origin/release", "refs/remotes/origin/release");
@@ -145,5 +156,27 @@ fn bad_refs_and_disconnected_histories_do_not_silently_fall_back() -> io::Result
     }
     assert_eq!(git(path, &["branch", "--show-current"]), "topic");
     assert!(git(path, &["status", "--porcelain"]).is_empty());
+    Ok(())
+}
+
+#[test]
+fn exact_matches_survive_the_result_limit_and_shell_metacharacters_are_literal() -> io::Result<()> {
+    let tmp = repo()?;
+    let path = tmp.path();
+    for n in 0..22 {
+        git(path, &["branch", &format!("earlier/{n}/origin/release")]);
+    }
+    git(path, &["branch", "origin/release", "main"]);
+    git(path, &["update-ref", "refs/remotes/origin/release", "HEAD"]);
+    let results = comparison::search(path, "origin/release")?;
+    assert_eq!(results.len(), 20);
+    assert_eq!(
+        &results[..2],
+        ["refs/heads/origin/release", "refs/remotes/origin/release"]
+    );
+    assert!(comparison::search(path, &"한".repeat(700)).is_err());
+    assert!(comparison::search(path, "re*")?.is_empty());
+    assert!(comparison::search(path, "--output=unsafe")?.is_empty());
+    assert!(!path.join("unsafe").exists());
     Ok(())
 }
