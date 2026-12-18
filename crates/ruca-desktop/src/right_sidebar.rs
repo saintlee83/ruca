@@ -547,7 +547,20 @@ impl Desktop {
                             } else {
                                 Tab::Image(now)
                             };
-                            tabs.replace_tab(i, moved);
+                            let source = tabs.editor_id(workspace, open).with("source");
+                            if let Some(old) = tabs.replace_tab(i, moved)
+                                && self.page == crate::Page::Settings
+                                && let Tab::File(now) = &tabs.list[i]
+                            {
+                                self.settings_visit.remap_editor(
+                                    workspace,
+                                    (old.key(), source),
+                                    (
+                                        tabs.list[i].key(),
+                                        tabs.editor_id(workspace, now).with("source"),
+                                    ),
+                                );
+                            }
                         }
                     }
                 })

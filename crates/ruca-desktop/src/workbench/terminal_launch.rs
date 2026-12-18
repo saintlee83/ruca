@@ -215,13 +215,9 @@ impl Desktop {
         if let Some(title) = launch.title {
             terminal.title = title;
         }
-        // A tab can already be taking title input when its worker arrives.
-        if index != tabs.front
-            || tabs
-                .renaming
-                .as_ref()
-                .is_some_and(|edit| edit.key == tabs.list[index].key())
-        {
+        // A title field can own the keyboard even on a background tab.
+        // An arrival must wait for the user to finish typing.
+        if index != tabs.front || tabs.renaming.is_some() {
             terminal.defer_focus();
         }
         if launch.replaces {
@@ -532,6 +528,47 @@ mod tests {
         let tabs = &h.state().benches[&path];
         assert_eq!(tabs.title(tabs.front), "Build");
         assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+        Ok(())
+    }
+
+    #[test]
+    fn background_tab_rename_keeps_the_keyboard_when_the_active_worker_arrives() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let tx = request(&mut app, &path, false);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440., 900.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(3);
+        let tabs = &h.state().benches[&path];
+        let draft = tabs
+            .list
+            .iter()
+            .position(|t| matches!(t, Tab::Draft(_)))
+            .unwrap();
+        h.get_by_label(&tabs.title(draft)).click_secondary();
+        h.run_steps(3);
+        h.get_by_label_contains("Change Title").click();
+        h.run_steps(4);
+        let input = h.ctx.memory(|m| m.focused()).unwrap();
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("Notes".to_owned()));
+        h.run_steps(2);
+        let pane = terminal(h.state(), &path)?;
+        assert!(tx.send(Ok(pane)).is_ok());
+        finish(h.state_mut(), 0);
+        h.run_steps(4);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+        h.input_mut()
+            .events
+            .push(egui::Event::Text(" draft".to_owned()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().benches[&path].title(draft), "Notes draft");
         Ok(())
     }
 

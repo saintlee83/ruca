@@ -388,3 +388,57 @@ fn keyboard_tab_switch_finishes_the_previous_editor() -> io::Result<()> {
     assert_eq!(tabs(&h).titles[&key], "Ready");
     Ok(())
 }
+
+#[test]
+fn context_rename_promotes_the_preview_before_the_next_file_opens() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let app = h.state_mut();
+    let path = app.workspace.clone().unwrap();
+    app.right_sidebar_open = false;
+    fs::write(path.join("preview.rs"), "draft")?;
+    app.open_document_in_group("preview.rs".into(), false, true, false);
+    h.run_steps(3);
+    assert_eq!(tabs(&h).preview.as_deref(), Some(Path::new("preview.rs")));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "preview.rs")
+        .click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Rename").click();
+    h.run_steps(3);
+    assert_eq!(edit(&h).value, "preview.rs");
+    assert!(tabs(&h).preview.is_none());
+    type_text(&mut h, "kept");
+    key(&mut h, Key::Enter);
+    h.state_mut()
+        .open_document_in_group("notes".into(), false, true, false);
+    h.run_steps(3);
+    assert!(tabs(&h).index_of("file:kept.rs").is_some());
+    assert_eq!(tabs(&h).preview.as_deref(), Some(Path::new("notes")));
+    Ok(())
+}
+
+#[test]
+fn settings_returns_to_the_new_editor_key_after_unmounting_a_filename_edit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let app = h.state_mut();
+    let path = app.workspace.clone().unwrap();
+    app.right_sidebar_open = false;
+    app.open_document_in_group("notes".into(), false, false, false);
+    h.run_steps(4);
+    double_click(&mut h, "notes");
+    type_text(&mut h, "renamed.txt");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_settings(&ctx, None);
+    h.run_steps(4);
+    assert_eq!(title(&h), "renamed.txt");
+    h.state_mut().open_settings(&ctx, None);
+    h.run_steps(3);
+    h.state_mut().close_settings(&ctx);
+    h.run_steps(4);
+    let input = tabs(&h)
+        .editor_id(&path, Path::new("renamed.txt"))
+        .with("source");
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+    Ok(())
+}

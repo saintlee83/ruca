@@ -113,6 +113,14 @@ impl Tabs {
             return;
         }
         self.finish_title_edit();
+        // Context-menu Rename is an explicit decision to keep this file,
+        // even when the user later cancels the text edit.
+        if file
+            .as_ref()
+            .is_some_and(|(path, _)| self.preview.as_ref() == Some(path))
+        {
+            self.preview = None;
+        }
         let initial = self.title(index);
         self.renaming = Some(TabRename {
             key,

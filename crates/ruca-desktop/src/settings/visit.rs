@@ -24,6 +24,27 @@ struct ReturnFocus {
     widget: Id,
 }
 
+impl Visit {
+    /// A filename can commit on blur after entering Settings. Both the
+    /// strip key and its source editor's widget ID follow that rename.
+    pub(crate) fn remap_editor(
+        &mut self,
+        workspace: &std::path::Path,
+        old: (String, Id),
+        new: (String, Id),
+    ) {
+        if let Some(saved) = &mut self.focus
+            && saved.page == Page::Workbench
+            && saved.workspace.as_deref() == Some(workspace)
+            && saved.tab.as_ref() == Some(&old.0)
+            && saved.widget == old.1
+        {
+            saved.tab = Some(new.0);
+            saved.widget = new.1;
+        }
+    }
+}
+
 impl Desktop {
     /// Remember text/terminal focus before a click on the rail or a popup takes it.
     pub(crate) fn settings_frame(&mut self, ctx: &egui::Context) {
