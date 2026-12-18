@@ -258,3 +258,5 @@ mod preview_find;
 mod preview_notes;
 
 mod front_matter;
+
+mod brackets;
