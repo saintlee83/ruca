@@ -8,6 +8,8 @@ use std::{
 
 #[derive(Default)]
 pub(crate) struct Inbox {
+    pub(super) query: String,
+    pub(super) composing: bool,
     pub(super) unread_only: bool,
     pub(super) selected: HashSet<Uuid>,
     pub(super) cursor: Option<Uuid>,
@@ -32,7 +34,12 @@ impl Inbox {
         self.cursor = None;
     }
 
+    #[cfg(test)]
     pub(super) fn visible(&mut self, rows: &mut Vec<Thread>) {
+        self.matching(rows, |_| true);
+    }
+
+    pub(super) fn matching(&mut self, rows: &mut Vec<Thread>, matches: impl Fn(&Thread) -> bool) {
         let live: HashSet<_> = rows.iter().map(|t| t.pane).collect();
         self.cleared.retain(|pane, _| live.contains(pane));
         self.kept.retain(|pane| live.contains(pane));
@@ -43,6 +50,7 @@ impl Inbox {
             }
             !self.cleared.contains_key(&t.pane)
                 && (!self.unread_only || t.unread || self.kept.contains(&t.pane))
+                && matches(t)
         });
         let visible: HashSet<_> = rows.iter().map(|t| t.pane).collect();
         self.selected.retain(|pane| visible.contains(pane));

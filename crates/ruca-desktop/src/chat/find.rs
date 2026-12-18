@@ -3,8 +3,8 @@
 
 use super::{HISTORY_PAGE, Job, Store, Turn, Uuid, controls, theme};
 use crate::icons::Icon;
+use crate::markdown::search_text as reply_text;
 use eframe::egui::{self, Key, Modifiers, Ui};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::{Regex, RegexBuilder};
 use ruca_sessions::chat::Chats;
 use std::{
@@ -16,44 +16,6 @@ use std::{
 };
 
 const DEBOUNCE: Duration = Duration::from_millis(100);
-
-/// Text shown by CommonMark. Emphasis, links and inline code can split one
-/// phrase across widgets. Soft breaks draw a space. Block boundaries and
-/// images break continuity without contributing markup or metadata.
-fn reply_text(body: &str) -> String {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_DEFINITION_LIST;
-    let inline = |tag| {
-        matches!(
-            tag,
-            TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link
-        )
-    };
-    let mut images = 0usize;
-    let mut text = String::with_capacity(body.len());
-    for event in Parser::new_ext(body, options) {
-        match event {
-            Event::Start(Tag::Image { .. }) => images += 1,
-            Event::End(TagEnd::Image) => {
-                images = images.saturating_sub(1);
-                text.push('\n');
-            }
-            _ if images > 0 => {}
-            Event::Text(run) | Event::Code(run) | Event::Html(run) | Event::InlineHtml(run) => {
-                text.push_str(&run)
-            }
-            Event::SoftBreak => text.push(' '),
-            Event::Start(tag) if inline(tag.to_end()) => {}
-            Event::End(tag) if inline(tag) => {}
-            _ if !text.is_empty() && !text.ends_with('\n') => text.push('\n'),
-            _ => {}
-        }
-    }
-    text
-}
 
 fn reply_count(body: &str, pattern: &Regex) -> usize {
     pattern.find_iter(&reply_text(body)).count()

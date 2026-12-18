@@ -87,6 +87,7 @@ impl FormatterFields {
 
 /// A question the sidebar asks before it changes a workspace or a project.
 pub(crate) enum Prompt {
+    Notes(Box<crate::activity::Notes>),
     Details {
         workspace: Workspace,
         name: String,
@@ -3824,6 +3825,10 @@ impl Desktop {
                 };
                 // What the affirmative button says, and whether it deletes.
                 let (action, destructive) = match prompt {
+                    Prompt::Notes(notes) => {
+                        notes.show(ui);
+                        (Some("Save"),false)
+                    }
                     Prompt::Details {
                         workspace,
                         name,
@@ -4067,6 +4072,7 @@ impl Desktop {
             return;
         }
         let result = match self.prompt.take() {
+            Some(Prompt::Notes(notes)) => self.save_activity_notes(notes),
             Some(Prompt::Details {
                 workspace,
                 name,
