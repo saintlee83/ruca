@@ -380,6 +380,7 @@ mod tests {
             vec![Note {
                 path: "file".into(),
                 source: None,
+                selected_text: None,
                 start_line: Some(2),
                 line: 4,
                 text: "check this".into(),

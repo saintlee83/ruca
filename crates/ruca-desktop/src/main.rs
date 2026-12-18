@@ -882,7 +882,6 @@ struct Desktop {
     side_previews: std::collections::HashSet<PathBuf>,
     md_images: HashMap<String, image_decode::Link>,
     /// Orca's review note being written on a Markdown selection.
-    selection_note: String,
     /// The editor header's name being edited in place.
     header_rename: Option<String>,
     /// The Explorer row whose name is being edited in place, and what is typed.
@@ -1129,7 +1128,6 @@ impl Desktop {
             agent_fork: None,
             renaming_entry: None,
             header_rename: None,
-            selection_note: String::new(),
             md_toc: false,
             md_scroll_to: None,
             side_previews: Default::default(),
@@ -7365,6 +7363,7 @@ mod tests {
         bind(&mut harness, Command::SendReviewNotes, Key::U);
         let workspace = harness.state().workspace.clone().unwrap();
         let note = |sent| diff::Note {
+            selected_text: None,
             start_line: None,
             source: None,
             path: "file".into(),
