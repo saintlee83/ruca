@@ -4,6 +4,7 @@ mod fonts;
 mod image_paste;
 #[cfg(target_os = "macos")]
 pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
+mod keyboard;
 mod ligatures;
 mod links;
 mod search;
@@ -83,6 +84,7 @@ pub struct Terminal {
     /// The cell last reported to a program that follows a drag.
     dragged: Option<CellPos>,
     preedit: String,
+    keyboard: keyboard::Keyboard,
     error: Option<String>,
     /// What the error's row asked for: true runs the command again, false closes the pane.
     pub retry: Option<bool>,
@@ -253,6 +255,7 @@ impl Terminal {
             selection: None,
             dragged: None,
             preedit: String::new(),
+            keyboard: keyboard::Keyboard::default(),
             error: None,
             retry: None,
             note: None,
@@ -292,6 +295,7 @@ impl Terminal {
 
     /// An inactive strip can also be visible while its terminal finishes starting.
     pub(crate) fn defer_focus(&mut self) {
+        self.keyboard.clear();
         self.focus = false;
     }
 
@@ -359,6 +363,7 @@ impl Terminal {
     }
 
     pub(super) fn reset_input_modes(&mut self) {
+        self.keyboard.clear();
         self.dragged = None;
         self.preedit.clear();
         self.selection = None;
@@ -723,6 +728,9 @@ impl Terminal {
         }
         let focused = response.has_focus();
         self.focused = focused;
+        if !focused {
+            self.keyboard.clear();
+        }
         let dropped = ui.input(|i| i.raw.dropped_files.clone());
         // The pointer stands still during a drop from another app, so the last known place decides.
         let here = ui
@@ -778,60 +786,29 @@ impl Terminal {
             let (application_cursor, bracketed) = self
                 .session
                 .with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
-            let kitty = self.session.kitty_flags() > 0;
-            let option_as_alt =
-                cfg!(target_os = "macos") && theme::terminal_prefs(ui.ctx()).option_as_alt;
-            // The character macOS composes for an Option key sent as Alt is not typed too.
-            let mut composed = false;
-            for event in ui.input(|i| i.events.clone()) {
-                // Orca's Option as Alt: Escape, then the key's own character.
-                if let Event::Key {
-                    key,
-                    modifiers,
-                    pressed: true,
-                    ..
-                } = &event
-                    && option_as_alt
-                    && modifiers.alt
-                    && !modifiers.ctrl
-                    && !modifiers.mac_cmd
-                    && let Some(c) = key_char(*key, modifiers.shift)
-                {
-                    composed = true;
-                    let mut bytes = vec![0x1b];
-                    bytes.extend(c.to_string().into_bytes());
-                    if let Err(err) = self.send_input(&bytes) {
-                        self.error = Some(err.to_string());
-                    }
-                    continue;
-                }
+            let mode = keyboard::Mode {
+                flags: self.session.kitty_flags(),
+                application_cursor,
+                option_as_alt: cfg!(target_os = "macos") && prefs.option_as_alt,
+            };
+            let mut events = ui.input(|i| i.events.clone()).into_iter().peekable();
+            while let Some(event) = events.next() {
                 let bytes = match event {
-                    Event::Text(_) if std::mem::take(&mut composed) => continue,
-                    // Orca's Shift+Enter: a new line for an agent, as the kitty protocol has it
-                    // when the program asked for it and as Alt+Enter otherwise.
-                    Event::Key {
-                        key: Key::Enter,
-                        modifiers,
-                        pressed: true,
-                        ..
-                    } if modifiers.shift
-                        && !modifiers.ctrl
-                        && !modifiers.alt
-                        && !modifiers.mac_cmd =>
-                    {
-                        if kitty {
-                            b"\x1b[13;2u".to_vec()
-                        } else {
-                            b"\x1b\r".to_vec()
+                    Event::Copy | Event::Cut => {
+                        let source =
+                            egui_winit::clipboard::take_copy_cut_key(ui.ctx(), response.id);
+                        if event == Event::Copy
+                            && let Some(text) = self.selected_text()
+                        {
+                            ui.ctx().copy_text(text);
+                            continue;
                         }
+                        let Some(press) = source.filter(|_| self.preedit.is_empty()) else {
+                            continue;
+                        };
+                        self.keyboard.control(&event, press, mode)
                     }
-                    Event::Copy if self.selection.is_some() => {
-                        ui.ctx().copy_text(self.selected_text().unwrap_or_default());
-                        continue;
-                    }
-                    Event::Copy if !cfg!(target_os = "macos") => vec![3],
-                    Event::Cut if !cfg!(target_os = "macos") => vec![24],
-                    Event::Text(s) if self.preedit.is_empty() => s.into_bytes(),
+                    Event::Text(s) if self.preedit.is_empty() => mode.text(&s),
                     // egui-winit marks the exact position of an image-only
                     // request, even between two keystrokes in this frame.
                     #[cfg(target_os = "macos")]
@@ -843,12 +820,13 @@ impl Terminal {
                     }
                     Event::Paste(s) => paste(&s, bracketed),
                     Event::Ime(egui::ImeEvent::Preedit(s)) => {
+                        self.keyboard.clear();
                         self.preedit = s;
                         continue;
                     }
                     Event::Ime(egui::ImeEvent::Commit(s)) => {
                         self.preedit.clear();
-                        s.into_bytes()
+                        mode.text(&s)
                     }
                     Event::Ime(egui::ImeEvent::Disabled) => {
                         self.preedit.clear();
@@ -860,8 +838,9 @@ impl Terminal {
                         pressed: true,
                         ..
                     } if modifiers.ctrl && modifiers.shift => {
+                        self.keyboard.clear();
                         response.surrender_focus();
-                        continue;
+                        break;
                     }
                     // `terminal.selectAll`: Cmd+A on macOS, Ctrl+Shift+A elsewhere, where
                     // plain Ctrl+A belongs to the shell.
@@ -870,16 +849,18 @@ impl Terminal {
                         modifiers,
                         pressed: true,
                         ..
-                    } if modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift) => {
+                    } if modifiers.mac_cmd
+                        || (!cfg!(target_os = "macos")
+                            && modifiers.ctrl
+                            && modifiers.shift
+                            && !modifiers.alt) =>
+                    {
                         self.select_all();
                         continue;
                     }
-                    Event::Key {
-                        key,
-                        modifiers,
-                        pressed: true,
-                        ..
-                    } if self.preedit.is_empty() => key_input(key, modifiers, application_cursor),
+                    Event::Key { .. } if self.preedit.is_empty() => {
+                        self.keyboard.key(event, &mut events, mode)
+                    }
                     _ => continue,
                 };
                 if running && !bytes.is_empty() {
@@ -893,8 +874,10 @@ impl Terminal {
                     }
                 }
             }
-            #[cfg(target_os = "macos")]
             if running && self.preedit.is_empty() {
+                #[cfg(any(not(target_os = "macos"), test))]
+                egui_winit::clipboard::retain_copy_cut_keys(ui.ctx(), response.id);
+                #[cfg(target_os = "macos")]
                 image_paste::arm(ui.ctx(), self.input_id());
             }
         }

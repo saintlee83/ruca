@@ -52,9 +52,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         approval.check(Path::new("."), program)?;
         approval.check_catalog(Path::new(&boot.profile))?;
     }
-    let mut pty = PtySession::open_recording(
+    let mut pty = PtySession::open_recording_with_keyboard(
         Path::new("."),
         &boot.argv,
+        boot.interactive_workspace && session.has_keyboard,
         move |bytes| {
             let tx = journal
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -245,29 +246,37 @@ fn snapshot(
     position: &AtomicU64,
     reset: bool,
 ) -> io::Result<()> {
-    let capture = |s: &ruca_terminal::Screen| {
+    let (rows, cols, bytes, position, flags) = pty.with_screen_state(reset, |s, flags| {
         let (rows, cols) = s.size();
         (
             rows.get(),
             cols.get(),
             s.state_formatted().into_bytes(),
             position.load(Ordering::Acquire),
+            flags,
         )
+    });
+    // New attachments need the live keyboard state even after the negotiation
+    // bytes have fallen out of the journal. Keep it atomic with the grid.
+    let sql = match (reset, flags.is_some()) {
+        (true, true) => {
+            "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,
+            revision=revision+1,reset_at=?4,keyboard_flags=?5"
+        }
+        (false, true) => {
+            "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,
+            revision=revision+1,keyboard_flags=?5"
+        }
+        (true, false) => {
+            "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,
+            revision=revision+1,reset_at=?4"
+        }
+        (false, false) => {
+            "UPDATE session SET rows=?,cols=?,screen=?,position=?,revision=revision+1"
+        }
     };
-    let (rows, cols, bytes, position) = if reset {
-        pty.reset_input_modes(capture)
-    } else {
-        pty.with_screen(capture)
-    };
-    // Publish the boundary and its screen atomically. Normal snapshots keep
-    // the previous boundary, including when a resize changes the grid.
-    let sql = if reset {
-        "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,revision=revision+1,
-         reset_at=?4"
-    } else {
-        "UPDATE session SET rows=?,cols=?,screen=?,position=?,revision=revision+1"
-    };
-    db.execute(sql, params![rows, cols, bytes, position])
+    let values = params![rows, cols, bytes, position, flags];
+    db.execute(sql, &values[..if flags.is_some() { 5 } else { 4 }])
         .map_err(db_err)?;
     Ok(())
 }

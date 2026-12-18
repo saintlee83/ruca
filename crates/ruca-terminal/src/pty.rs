@@ -1,4 +1,4 @@
-use crate::foreground_command;
+use crate::{KeyboardModes, foreground_command};
 use portable_pty::PtySize;
 #[cfg(unix)]
 use portable_pty::{Child, CommandBuilder, MasterPty, native_pty_system};
@@ -50,17 +50,36 @@ pub fn reset_input_modes<C: vt100::Callbacks + Clone>(parser: &mut vt100::Parser
 }
 
 #[derive(Clone)]
-struct Replies(SyncSender<Vec<u8>>);
+struct Replies {
+    input: SyncSender<Vec<u8>>,
+    keyboard: Option<KeyboardModes>,
+}
 
 impl vt100::Callbacks for Replies {
+    fn terminal_reset(&mut self, _: &mut vt100::Screen) {
+        if let Some(modes) = &mut self.keyboard {
+            *modes = KeyboardModes::default();
+        }
+    }
+
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
         prefix: Option<u8>,
-        _: Option<u8>,
+        second: Option<u8>,
         params: &[&[u16]],
         op: char,
     ) {
+        // Applications probe ?u and then device attributes in the same read.
+        // The PTY owner must answer both in order, even when the tab is hidden.
+        if op == 'u' && second.is_none() {
+            if let Some(keyboard) = &mut self.keyboard
+                && let Some(flags) = keyboard.command(screen.alternate_screen(), prefix, params)
+            {
+                let _ = self.input.try_send(format!("\x1b[?{flags}u").into_bytes());
+            }
+            return;
+        }
         let param = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
         let reply = match (prefix, param, op) {
             (None, 5, 'n') => b"\x1b[0n".to_vec(),
@@ -71,7 +90,7 @@ impl vt100::Callbacks for Replies {
             (None, 0, 'c') => b"\x1b[?1;2c".to_vec(),
             _ => return,
         };
-        let _ = self.0.try_send(reply);
+        let _ = self.input.try_send(reply);
     }
 }
 
@@ -92,6 +111,17 @@ impl PtySession {
     pub fn open_recording(
         cwd: &Path,
         argv: &[OsString],
+        record: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
+        updated: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::open_recording_with_keyboard(cwd, argv, false, record, updated)
+    }
+
+    /// Only owners that also publish the negotiated flags should answer probes.
+    pub fn open_recording_with_keyboard(
+        cwd: &Path,
+        argv: &[OsString],
+        keyboard: bool,
         mut record: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
         updated: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
@@ -147,7 +177,10 @@ impl PtySession {
             NonZeroU16::new(size.rows).unwrap(),
             NonZeroU16::new(size.cols).unwrap(),
             500,
-            Replies(input.clone()),
+            Replies {
+                input: input.clone(),
+                keyboard: keyboard.then(KeyboardModes::default),
+            },
         );
         let screen = Arc::new(Mutex::new(parser));
         let io_error = Arc::new(Mutex::new(None));
@@ -243,12 +276,30 @@ impl PtySession {
         f(self.screen.lock().unwrap().screen())
     }
 
-    /// Reset and capture under the same output lock, so the published
-    /// position is exactly where subsequent output can enable modes again.
+    /// Reset the emulator and read its resulting grid under the output lock.
     pub fn reset_input_modes<T>(&self, capture: impl FnOnce(&vt100::Screen) -> T) -> T {
+        self.with_screen_state(true, |screen, _| capture(screen))
+    }
+
+    /// Capture the screen, keyboard flags and output offset under one lock.
+    pub fn with_screen_state<T>(
+        &self,
+        reset: bool,
+        capture: impl FnOnce(&vt100::Screen, Option<u8>) -> T,
+    ) -> T {
         let mut parser = self.screen.lock().unwrap();
-        reset_input_modes(&mut parser);
-        capture(parser.screen())
+        if reset {
+            reset_input_modes(&mut parser);
+            if let Some(modes) = &mut parser.callbacks_mut().keyboard {
+                *modes = KeyboardModes::default();
+            }
+        }
+        let keyboard = parser
+            .callbacks()
+            .keyboard
+            .as_ref()
+            .map(|modes| modes.flags(parser.screen().alternate_screen()));
+        capture(parser.screen(), keyboard)
     }
 
     pub fn scroll(&self, delta: isize) {

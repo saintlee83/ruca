@@ -111,6 +111,8 @@ pub struct Snapshot {
     /// Journal offset of the latest input mode reset. The transcript contains
     /// only the bytes emitted by the child.
     pub reset_at: Option<u64>,
+    /// Some when the live PTY owner answers keyboard queries and tracks modes.
+    pub keyboard_flags: Option<u8>,
     pub rows: u16,
     pub cols: u16,
     pub bytes: Vec<u8>,
@@ -138,6 +140,7 @@ pub struct Session {
     directory: PathBuf,
     db: Connection,
     has_mode_reset: bool,
+    has_keyboard: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct Bootstrap {
@@ -374,7 +377,7 @@ impl Store {
             db.execute_batch("PRAGMA journal_mode=WAL;
                 CREATE TABLE session(id INTEGER PRIMARY KEY CHECK(id=1), cwd BLOB NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL, code INTEGER, error TEXT, stop INTEGER NOT NULL DEFAULT 0,
                      rows INTEGER NOT NULL DEFAULT 24, cols INTEGER NOT NULL DEFAULT 80, revision INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, screen BLOB NOT NULL DEFAULT X'',
-                     reset_pending INTEGER, reset_at INTEGER);
+                     reset_pending INTEGER, reset_at INTEGER, keyboard_flags INTEGER);
                 CREATE TABLE output(end INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE input_resets(position INTEGER PRIMARY KEY);
                 CREATE TRIGGER remember_reset AFTER UPDATE OF reset_at ON session
@@ -527,7 +530,12 @@ impl Session {
         let has_mode_reset = db
             .column_exists(None, "session", "reset_at")
             .map_err(db_err)?;
+        let has_keyboard = has_mode_reset
+            && db
+                .column_exists(None, "session", "keyboard_flags")
+                .map_err(db_err)?;
         Ok(Session {
+            has_keyboard,
             has_mode_reset,
             worker: None,
             id,
@@ -627,10 +635,12 @@ impl Session {
             .ok_or_else(|| invalid("missing session screen"))
     }
     pub fn screen_since(&self, revision: u64) -> io::Result<Option<Snapshot>> {
-        let sql = if self.has_mode_reset {
-            "SELECT revision,rows,cols,screen,position,reset_at FROM session WHERE revision<>?"
+        let sql = if self.has_keyboard {
+            "SELECT revision,rows,cols,screen,position,reset_at,keyboard_flags FROM session WHERE revision<>?"
+        } else if self.has_mode_reset {
+            "SELECT revision,rows,cols,screen,position,reset_at,NULL FROM session WHERE revision<>?"
         } else {
-            "SELECT revision,rows,cols,screen,position,NULL FROM session WHERE revision<>?"
+            "SELECT revision,rows,cols,screen,position,NULL,NULL FROM session WHERE revision<>?"
         };
         self.db
             .query_row(sql, [i64::try_from(revision).unwrap_or(-1)], |r| {
@@ -638,6 +648,7 @@ impl Session {
                     revision: r.get(0)?,
                     position: r.get(4)?,
                     reset_at: r.get(5)?,
+                    keyboard_flags: r.get(6)?,
                     rows: r.get(1)?,
                     cols: r.get(2)?,
                     bytes: r.get(3)?,

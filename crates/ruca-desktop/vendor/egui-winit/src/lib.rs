@@ -765,11 +765,14 @@ impl State {
         // See also: https://github.com/emilk/egui/issues/3653
         if let Some(active_key) = logical_key.or(physical_key) {
             if pressed {
-                if is_cut_command(self.egui_input.modifiers, active_key) {
-                    self.egui_input.events.push(egui::Event::Cut);
-                    return;
-                } else if is_copy_command(self.egui_input.modifiers, active_key) {
-                    self.egui_input.events.push(egui::Event::Copy);
+                if let Some(command) = clipboard::copy_cut_event(
+                    &self.egui_ctx,
+                    active_key,
+                    physical_key,
+                    self.egui_input.modifiers,
+                    event.repeat,
+                ) {
+                    self.egui_input.events.push(command);
                     return;
                 } else if is_paste_command(self.egui_input.modifiers, active_key) {
                     #[cfg(target_os = "macos")]
