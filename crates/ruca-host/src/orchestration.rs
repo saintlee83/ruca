@@ -1,7 +1,7 @@
 //! Scoped access to local run plans. Only existing, individually selected tasks
 //! and gate choices may start provider workers.
 use crate::{
-    chat_store::Pinned,
+    chat_store::{Pinned, SessionWorker},
     shares::{DENIED, Fault, INVALID, Shares},
     worktree_ps::Grant,
 };
@@ -57,61 +57,6 @@ fn parse_pair(value: &str) -> Result<(Uuid, Uuid), String> {
     ))
 }
 
-struct Worker {
-    path: PathBuf,
-    file: same_file::Handle,
-    digest: ring::digest::Digest,
-}
-
-impl Worker {
-    fn open(path: &Path, scopes: &[Scope], writes: [&Shares; 4]) -> Result<Self> {
-        ensure!(
-            path.is_absolute(),
-            "Select the absolute path to ruca-session"
-        );
-        let path = path.canonicalize()?;
-        ruca_sessions::approved_installation(&path)?;
-        for dir in scopes
-            .iter()
-            .map(|s| &s.grant.share)
-            .chain(writes.iter().flat_map(|s| &s.0))
-        {
-            ensure!(
-                !path.starts_with(&dir.path),
-                "Install the session worker outside shared writable and run directories"
-            );
-        }
-        let file = same_file::Handle::from_path(&path)?;
-        let digest = Self::hash(&path)?;
-        Ok(Self { path, file, digest })
-    }
-
-    fn hash(path: &Path) -> io::Result<ring::digest::Digest> {
-        use std::io::Read as _;
-        let mut f = std::fs::File::open(path)?;
-        let mut buf = vec![0; 65536];
-        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
-        loop {
-            let count = f.read(&mut buf)?;
-            if count == 0 {
-                break;
-            }
-            digest.update(&buf[..count]);
-        }
-        Ok(digest.finish())
-    }
-
-    fn check(&self) -> Result<&Path, Fault> {
-        ruca_sessions::approved_installation(&self.path).map_err(|_| DENIED)?;
-        if same_file::Handle::from_path(&self.path).map_err(|_| DENIED)? != self.file
-            || Self::hash(&self.path).map_err(|_| DENIED)?.as_ref() != self.digest.as_ref()
-        {
-            return Err(DENIED);
-        }
-        Ok(&self.path)
-    }
-}
-
 struct Scope {
     grant: Grant,
     plan: bool,
@@ -122,7 +67,7 @@ struct Scope {
 pub(super) struct Grants {
     scopes: Vec<Scope>,
     store: Pinned,
-    worker: Option<Worker>,
+    worker: Option<SessionWorker>,
     starts: BTreeSet<(Uuid, Uuid)>,
     gates: BTreeSet<(Uuid, Uuid)>,
 }
@@ -244,7 +189,13 @@ impl Grants {
         let worker = o
             .run_session_worker
             .as_deref()
-            .map(|p| Worker::open(p, &scopes, writes))
+            .map(|p| {
+                SessionWorker::open(
+                    p,
+                    scopes.iter().map(|s| s.grant.share.path.as_path()),
+                    writes,
+                )
+            })
             .transpose()?;
         Ok(Some(Self {
             scopes,
@@ -315,10 +266,10 @@ impl Grants {
             | Gate { bot, .. }
             | Ask { bot, .. }
             | Decide { bot, .. }
-            | Add { bot, .. } => {
-                if chats.bot(*bot).map_err(|_| DENIED)?.cwd != *cwd {
-                    return Err(DENIED);
-                }
+            | Add { bot, .. }
+                if chats.bot(*bot).map_err(|_| DENIED)?.cwd != *cwd =>
+            {
+                return Err(DENIED);
             }
             _ => {}
         }

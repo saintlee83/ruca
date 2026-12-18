@@ -1,4 +1,5 @@
 mod activity;
+mod agent_chat;
 mod agent_path;
 #[cfg(unix)]
 mod agent_teams;
@@ -83,6 +84,8 @@ use tokio_tungstenite::{
 struct Args {
     #[command(flatten)]
     bots: bots::BotOptions,
+    #[command(flatten)]
+    agent_chats: agent_chat::ChatOptions,
     #[command(flatten)]
     runs: orchestration::RunOptions,
     /// Share profile-wide terminal capacity and aggregate counts with runtime clients.
@@ -765,6 +768,7 @@ struct Host {
     receive_chat_attachments: Vec<uuid::Uuid>,
     share_chat_attachments: Vec<uuid::Uuid>,
     runs: Option<orchestration::Grants>,
+    agent_chats: Option<agent_chat::Grants>,
     bots: Option<bots::Grants>,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
@@ -1748,6 +1752,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.base_edits.query(&worker.store, &method, &params);
+                }
+                if agent_chat::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.agent_chats.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
                 }
                 if orchestration::handles(&method) {
                     if caller.is_some() {
@@ -3231,6 +3245,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             ]);
                         }
                     }
+                    if let Some(chats) = &worker.agent_chats
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(chats.capabilities());
+                    }
                     if let Some(runs) = &worker.runs
                         && result["deviceScope"] == "runtime"
                     {
@@ -4287,6 +4309,12 @@ async fn serve_with_token(
         }
     }
     let linear_views = linear_views::Grants::open(&store, &args.linear).await?;
+    let agent_chats = agent_chat::Grants::open(
+        &store,
+        args.agent_chats,
+        credentials,
+        [&edits, &uploads, &creates, &transfers],
+    )?;
     let runs = orchestration::Grants::open(
         &store,
         args.runs,
@@ -4305,6 +4333,7 @@ async fn serve_with_token(
         &args.allow_delete_webhook,
     )?;
     let host = Arc::new(Host {
+        agent_chats,
         runs,
         bots,
         webhooks,

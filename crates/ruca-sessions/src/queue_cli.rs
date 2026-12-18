@@ -17,6 +17,17 @@ pub enum Action {
     List {
         chat: Uuid,
     },
+    /// Move a queued prompt before another message, or to the end.
+    Move {
+        chat: Uuid,
+        id: Uuid,
+        #[arg(long)]
+        revision: u32,
+        #[arg(long, conflicts_with = "end", required_unless_present = "end")]
+        before: Option<Uuid>,
+        #[arg(long)]
+        end: bool,
+    },
     Edit {
         chat: Uuid,
         id: Uuid,
@@ -46,6 +57,13 @@ pub fn run(chats: &Chats, a: Action) -> io::Result<()> {
             images,
         } => json!(chats.queue_add_with_images(chat, read_prompt(prompt)?, &images)?),
         Action::List { chat } => json!(chats.queue_list(chat)?),
+        Action::Move {
+            chat,
+            id,
+            revision,
+            before,
+            ..
+        } => json!({"moved":id,"revision":chats.queue_move(chat,id,revision,before)?}),
         Action::Edit {
             chat,
             id,

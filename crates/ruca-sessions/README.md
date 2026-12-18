@@ -436,6 +436,12 @@ Editing the prompt text preserves the image selection. A queued image cannot be 
 
 Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply includes an ID and revision. Use `queue list CHAT`, `queue edit CHAT ID --revision N --prompt "…"` and `queue remove CHAT ID --revision N` while it is pending. `queue send CHAT ID --revision N` starts the reviewed revision when the chat is idle. If the chat is busy the message stays pending. Retrying a successful send returns the same turn number.
 
+Use `ruca-session chat queue move CHAT ID --revision N --before OTHER_ID` or
+`--end` to reorder pending prompts. Read the queue again before sending. All
+displaced messages receive new revisions, including the previous first message.
+[Paired chat access](../ruca-host/README.md#shared-agent-conversations) uses
+the same queue and revision checks.
+
 Set a model and goal with `ruca-session chat options CHAT --model MODEL --goal "Preserve compatibility"`. Codex and Claude receive the model at launch and on resume. The provider receives the goal with each prompt. Run `chat options CHAT` to inspect the saved values or use `--clear-model` and `--clear-goal` to reset them while the conversation is idle.
 
 An explicit `chat references` request extracts canonical issue and review URLs from one completed or imported assistant answer (up to 1 MiB). Add `--attach` to save the URLs and originating conversation in its exact, registered active workspace. Repeating a request deduplicates by canonical URL and chat identity.

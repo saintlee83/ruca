@@ -1,0 +1,111 @@
+//! Session-specific chat access on paired Ruca hosts.
+use serde_json::Value;
+use uuid::Uuid;
+pub const CAPABILITY: &str = "ruca.agentChat.v1";
+
+#[derive(clap::Args)]
+pub struct Request {
+    /// Host conversation UUID.
+    pub chat: Uuid,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+impl Request {
+    pub(crate) fn into_rpc(self) -> (&'static str, Option<Value>) {
+        let (method, mut params) = self.command.rpc();
+        if let Some(p) = params.as_mut() {
+            p["sessionId"] = Value::String(self.chat.to_string());
+        }
+        (method, params)
+    }
+}
+
+#[derive(Clone, Copy, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Part {
+    Prompt,
+    Answer,
+}
+
+fn page() -> u16 {
+    10
+}
+
+crate::rpc_commands::rpc_commands! {
+    /// Show provider, title, latest state and access permissions.
+    Info => "agentSession.ensure" {}
+    /// Read recent turns, including text previews, in chronological order.
+    History => "agentSession.history" {
+        #[arg(long)] before:Option<u64>,
+        #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
+    /// Read a particular turn's prompt or answer by UTF-8 byte offset.
+    Item => "agentSession.item" {
+        turn:u64,
+        part:Part,
+        #[arg(long,default_value_t=0)] #[serde(default)] offset:usize,
+    }
+    /// Show each turn's first prompt line and state.
+    Outline => "agentSession.conversationOutline" {
+        #[arg(long)] before:Option<u64>,
+        #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
+    /// Inspect the saved model, goal and permission mode.
+    Options => "agentSession.options" {}
+    /// Save a model for subsequent turns, or clear the override.
+    Model => "agentSession.setOption" {
+        #[arg(required_unless_present="clear",conflicts_with="clear")] model:Option<String>,
+        #[arg(long)] #[serde(default)] clear:bool,
+    }
+    /// Set or clear the thread goal.
+    Goal => "agentSession.threadGoal" {
+        #[arg(required_unless_present="clear",conflicts_with="clear")] goal:Option<String>,
+        #[arg(long)] #[serde(default)] clear:bool,
+    }
+    /// List pending prompts. Omit --after for the first page.
+    Queue => "ruca.agentSession.queue" {
+        #[arg(long)] after:Option<Uuid>,
+        #[arg(long,default_value_t=3)] #[serde(default="queue_page")] limit:u16,
+    }
+    /// Queue a message once. A desktop viewing the chat may send it automatically.
+    Enqueue => "ruca.agentSession.enqueue" {
+        #[arg(long)] request_id:Uuid,
+        #[arg(long)] prompt:String,
+        #[arg(long="image")] #[serde(default)] images:Vec<Uuid>,
+    }
+    /// Queue once and request immediate delivery. Reuse the UUID on retry.
+    Send => "agentSession.send" {
+        #[arg(long)] request_id:Uuid,
+        #[arg(long)] prompt:String,
+        #[arg(long="image")] #[serde(default)] images:Vec<Uuid>,
+    }
+    /// Edit a pending message at the reviewed revision.
+    Edit => "agentSession.queuedMessageUpdate" {
+        id:Uuid,
+        #[arg(long)] revision:u32,
+        #[arg(long)] prompt:String,
+    }
+    /// Move a queued prompt before a neighbor or to the end.
+    Move => "agentSession.queuedMessageMove" {
+        id:Uuid,
+        #[arg(long)] revision:u32,
+        #[arg(long,conflicts_with="end",required_unless_present="end")] before:Option<Uuid>,
+        #[arg(long)] #[serde(default)] end:bool,
+    }
+    /// Delete one pending message at the reviewed revision.
+    Remove => "agentSession.queuedMessageDelete" {
+        id:Uuid,
+        #[arg(long)] revision:u32,
+    }
+    /// Submit an existing queued prompt at its reviewed revision.
+    Submit => "agentSession.queuedMessageSend" {
+        id:Uuid,
+        #[arg(long)] revision:u32,
+    }
+    /// Stop this exact turn. Never cancels a newer one.
+    Cancel => "agentSession.cancel" {turn:u64}
+}
+fn queue_page() -> u16 {
+    3
+}

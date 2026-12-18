@@ -3,6 +3,7 @@ use crate::shares::{DENIED, Fault};
 use anyhow::{Context, Result, ensure};
 use ruca_sessions::chat::Chats;
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -61,6 +62,65 @@ impl Pinned {
         Ok(chats)
     }
 }
+pub(super) struct SessionWorker {
+    path: PathBuf,
+    file: same_file::Handle,
+    digest: ring::digest::Digest,
+}
+
+impl SessionWorker {
+    pub(super) fn open<'a>(
+        path: &Path,
+        roots: impl Iterator<Item = &'a Path>,
+        writes: [&'a crate::shares::Shares; 4],
+    ) -> Result<Self> {
+        ensure!(
+            path.is_absolute(),
+            "Select the absolute path to ruca-session"
+        );
+        let path = path.canonicalize()?;
+        ruca_sessions::approved_installation(&path)?;
+        for dir in roots.chain(
+            writes
+                .iter()
+                .flat_map(|s| s.0.iter().map(|d| d.path.as_path())),
+        ) {
+            ensure!(
+                !path.starts_with(dir),
+                "Install the session worker outside shared writable and execution directories"
+            );
+        }
+        let file = same_file::Handle::from_path(&path)?;
+        let digest = Self::hash(&path)?;
+        Ok(Self { path, file, digest })
+    }
+
+    fn hash(path: &Path) -> io::Result<ring::digest::Digest> {
+        use std::io::Read as _;
+        let mut f = std::fs::File::open(path)?;
+        let mut buf = vec![0; 65536];
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        loop {
+            let count = f.read(&mut buf)?;
+            if count == 0 {
+                break;
+            }
+            digest.update(&buf[..count]);
+        }
+        Ok(digest.finish())
+    }
+
+    pub(super) fn check(&self) -> Result<&Path, Fault> {
+        ruca_sessions::approved_installation(&self.path).map_err(|_| DENIED)?;
+        if same_file::Handle::from_path(&self.path).map_err(|_| DENIED)? != self.file
+            || Self::hash(&self.path).map_err(|_| DENIED)?.as_ref() != self.digest.as_ref()
+        {
+            return Err(DENIED);
+        }
+        Ok(&self.path)
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

@@ -19,6 +19,7 @@ pub mod linear_views;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
+pub mod agent_chat;
 pub mod bots;
 mod caller_parent;
 pub mod orchestration;
@@ -513,6 +514,7 @@ pub enum RuntimeRequest {
         params: Value,
         unsaved: Vec<String>,
     },
+    Chat(Box<agent_chat::Request>),
     Run(Box<orchestration::Request>),
     Bot(Box<bots::Command>),
     Webhook(WebhookCommand),
@@ -2024,6 +2026,7 @@ impl RuntimeRequest {
                 "worktree.persistSortOrder",
                 Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),
             ),
+            Self::Chat(request) => request.into_rpc(),
             Self::Run(request) => request.into_rpc(),
             Self::Bot(command) => command.rpc(),
             Self::Webhook(command) => match command {
@@ -3051,6 +3054,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalScrollback { .. } => Some((
                 "ruca.terminal.scrollback.v1",
                 "Host did not enable shared terminal scrollback",
+            )),
+            RuntimeRequest::Chat(_) => Some((
+                agent_chat::CAPABILITY,
+                "Host did not advertise Ruca chat access",
             )),
             RuntimeRequest::Run(_) => Some((
                 orchestration::CAPABILITY,

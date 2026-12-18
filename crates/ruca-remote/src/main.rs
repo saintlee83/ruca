@@ -452,6 +452,8 @@ enum Action {
     FolderCreate(ruca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Inspect or control an explicitly shared provider conversation.
+    Chat(ruca_remote::agent_chat::Request),
     /// Plan and inspect runs, workers and approval gates in a shared workspace.
     Run(ruca_remote::orchestration::Request),
     /// Inspect and manage explicitly shared bot boards, memories and discussions.
@@ -2887,6 +2889,7 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::WorktreeSet(fields) => RuntimeRequest::WorktreeSet(fields),
         Action::WorktreeOrder { ids } => RuntimeRequest::WorktreeOrder(ids),
+        Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
         Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
         Action::Webhook { command } => RuntimeRequest::Webhook(command),

@@ -1,0 +1,337 @@
+//! Exact conversation grants. An open desktop can dispatch pending prompts, so
+//! even edits to a queue require full send permission.
+use crate::{
+    chat_store::{Pinned, SessionWorker},
+    shares::{DENIED, Fault, INVALID, Shares},
+    worktree_ps::Grant,
+};
+use anyhow::{Result, ensure};
+use ruca_remote::agent_chat::{
+    CAPABILITY,
+    Command::{self, *},
+    Part,
+};
+use ruca_sessions::chat::{Chats, Turn};
+use ruca_workspace::Store;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    io,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+#[derive(clap::Args)]
+pub(super) struct ChatOptions {
+    /// Read this conversation's prompts, answers, queue and model settings.
+    #[arg(long, value_name = "CHAT_UUID")]
+    share_agent_chat: Vec<Uuid>,
+    /// Read, send prompts, edit the live queue, cancel turns and set model or goal.
+    #[arg(long, value_name = "CHAT_UUID", requires = "chat_session_worker")]
+    control_agent_chat: Vec<Uuid>,
+    /// Installed ruca-session for controlled chats. Use an absolute path.
+    #[arg(long, value_name = "PATH", requires = "control_agent_chat")]
+    chat_session_worker: Option<PathBuf>,
+}
+
+pub(super) struct Grants {
+    db: Pinned,
+    scopes: Vec<Grant>,
+    ids: BTreeSet<Uuid>,
+    control: Vec<Uuid>,
+    worker: Option<SessionWorker>,
+}
+
+const UNAVAILABLE: Fault = (
+    "chat_unavailable",
+    "Could not access the selected conversation",
+);
+fn invalid() -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidInput)
+}
+
+pub(super) fn handles(method: &str) -> bool {
+    matches!(
+        method,
+        "agentSession.ensure"
+            | "agentSession.history"
+            | "agentSession.conversationOutline"
+            | "agentSession.item"
+            | "agentSession.options"
+            | "agentSession.setOption"
+            | "agentSession.threadGoal"
+            | "agentSession.send"
+            | "ruca.agentSession.queue"
+            | "ruca.agentSession.enqueue"
+            | "agentSession.queuedMessageUpdate"
+            | "agentSession.queuedMessageMove"
+            | "agentSession.queuedMessageDelete"
+            | "agentSession.queuedMessageSend"
+            | "agentSession.cancel"
+    )
+}
+
+impl Grants {
+    pub(super) fn open(
+        store: &Store,
+        o: ChatOptions,
+        credentials: &[Option<&Path>],
+        writes: [&Shares; 4],
+    ) -> Result<Option<Self>> {
+        let ids = o
+            .share_agent_chat
+            .iter()
+            .chain(&o.control_agent_chat)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        ensure!(ids.len() <= 128, "Select at most 128 agent conversations");
+        let mut db = Pinned::open(store.profile_dir())?;
+        let mut paths = BTreeSet::new();
+        for chat in &ids {
+            let info = db.initial().info(*chat)?;
+            ensure!(
+                info.imported.is_none() || !o.control_agent_chat.contains(chat),
+                "Imported conversations are read-only"
+            );
+            paths.insert(info.cwd);
+        }
+        let worker = o
+            .chat_session_worker
+            .as_ref()
+            .map(|p| SessionWorker::open(p, paths.iter().map(|p| p.as_path()), writes))
+            .transpose()?;
+        let scopes = Grant::capture(
+            store,
+            &paths.into_iter().collect::<Vec<_>>(),
+            credentials,
+            true,
+        )?;
+        Ok(Some(Self {
+            db,
+            scopes,
+            ids,
+            control: o.control_agent_chat,
+            worker,
+        }))
+    }
+
+    pub(super) fn capabilities(&self) -> Vec<Value> {
+        let mut caps = vec![json!(CAPABILITY)];
+        if self.worker.is_some() {
+            caps.push(json!("ruca.agentChat.control.v1"))
+        }
+        caps
+    }
+
+    pub(super) fn query(
+        &self,
+        store: &Store,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Value, Fault> {
+        let id: Uuid = serde_json::from_value(
+            params
+                .as_object_mut()
+                .and_then(|p| p.remove("sessionId"))
+                .ok_or(INVALID)?,
+        )
+        .map_err(|_| INVALID)?;
+        if !self.ids.contains(&id) {
+            return Err(DENIED);
+        }
+        let cmd: Command = serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
+        let control = self.control.contains(&id);
+        let read = matches!(
+            cmd,
+            Info {} | History { .. } | Outline { .. } | Item { .. } | Options {} | Queue { .. }
+        );
+        if !read && !control {
+            return Err(DENIED);
+        }
+        let chats = self.db.lock(UNAVAILABLE)?;
+        let info = chats.info(id).map_err(|_| DENIED)?;
+        let grant = self
+            .scopes
+            .iter()
+            .find(|g| g.share.session_cwd == info.cwd)
+            .ok_or(DENIED)?;
+        let _guard = grant.hold_registration(store).map_err(|_| DENIED)?;
+        grant.active(store)?;
+        let worker = if matches!(cmd, Send { .. } | Submit { .. }) {
+            Some(self.worker.as_ref().ok_or(DENIED)?.check()?)
+        } else {
+            None
+        };
+        let response =
+            execute(&chats, store, id, cmd, worker, control).map_err(|err| match err.kind() {
+                io::ErrorKind::InvalidInput => (
+                    "chat_changed",
+                    "Check the chat, queue revision, request UUID and turn state",
+                ),
+                io::ErrorKind::WouldBlock => (
+                    "chat_busy",
+                    "Read the queue and active turn before retrying",
+                ),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => DENIED,
+                _ => UNAVAILABLE,
+            })?;
+        Ok(response)
+    }
+}
+
+fn preview(s: &str) -> &str {
+    &s[..s.floor_char_boundary(8 * 1024)]
+}
+
+fn summary(turn: Turn, outline: bool) -> Value {
+    let mut row = json!({"turn":turn.number,"state":turn.state,"createdMs":turn.created_ms,"finishedMs":turn.finished_ms});
+    if outline {
+        row["title"] = json!(
+            turn.prompt
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(160)
+                .collect::<String>()
+        );
+    } else {
+        row["prompt"] = json!(preview(&turn.prompt));
+        row["answer"] = json!(preview(&turn.answer));
+        row["promptBytes"] = json!(turn.prompt.len());
+        row["answerBytes"] = json!(turn.answer.len());
+        row["images"] = json!(turn.image_attachments);
+    }
+    row
+}
+
+fn execute(
+    chats: &Chats,
+    store: &Store,
+    id: Uuid,
+    cmd: Command,
+    worker: Option<&Path>,
+    control: bool,
+) -> io::Result<Value> {
+    Ok(match cmd {
+        Info {} => {
+            let info = chats.info(id)?;
+            let latest = chats.history(id, None, 1)?.pop().map(|t| summary(t, true));
+            json!({"sessionId":id,"title":info.title,"provider":info.provider,"createdMs":info.created_ms,"latest":latest,"writable":control})
+        }
+        History { before, limit } | Outline { before, limit } => {
+            if !(1..=20).contains(&limit) {
+                return Err(invalid());
+            }
+            let mut turns = chats.history(id, before, limit + 1)?;
+            let next = if turns.len() > usize::from(limit) {
+                turns.remove(0);
+                Some(turns[0].number)
+            } else {
+                None
+            };
+            let outline = matches!(cmd, Outline { .. });
+            json!({"turns":turns.into_iter().map(|t|summary(t,outline)).collect::<Vec<_>>(),"nextBefore":next})
+        }
+        Item { turn, part, offset } => {
+            let t = chats
+                .history(id, Some(turn.checked_add(1).ok_or_else(invalid)?), 1)?
+                .pop()
+                .filter(|t| t.number == turn)
+                .ok_or_else(invalid)?;
+            let text = match part {
+                Part::Prompt => t.prompt,
+                Part::Answer => t.answer,
+            };
+            if !text.is_char_boundary(offset) {
+                return Err(invalid());
+            }
+            let end = text.floor_char_boundary(offset.saturating_add(64 * 1024));
+            json!({"turn":turn,"state":t.state,"text":&text[offset..end],"next":end,"more":end<text.len()})
+        }
+        Options {} => json!(chats.options(id, None, None)?),
+        Model { model, clear } => {
+            if clear == model.is_some() {
+                return Err(invalid());
+            }
+            json!(chats.options(id, Some(model), None)?)
+        }
+        Goal { goal, clear } => {
+            if clear == goal.is_some() {
+                return Err(invalid());
+            }
+            json!(chats.options(id, None, Some(goal))?)
+        }
+        Queue { after, limit } => {
+            if !(1..=4).contains(&limit) {
+                return Err(invalid());
+            }
+            let queue = chats.queue_list(id)?;
+            let start = match after {
+                Some(key) => queue.iter().position(|q| q.id == key).ok_or_else(invalid)? + 1,
+                None => 0,
+            };
+            let end = queue.len().min(start + usize::from(limit));
+            json!({"queue":&queue[start..end],"nextAfter":(end<queue.len()).then(||queue[end-1].id)})
+        }
+        Enqueue {
+            request_id,
+            prompt,
+            images,
+        } => json!({"id":chats.queue_once(id,request_id,prompt,&images)?}),
+        Send {
+            request_id,
+            prompt,
+            images,
+        } => {
+            let item = chats.queue_once(id, request_id, prompt, &images)?;
+            let turn = match chats.queue_send(id, item, 1, worker.ok_or_else(invalid)?) {
+                Ok(n) => Some(n),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+                Err(e) => return Err(e),
+            };
+            json!({"id":item,"turn":turn,"queued":turn.is_none()})
+        }
+        Edit {
+            id: item,
+            revision,
+            prompt,
+        } => {
+            chats.queue_edit(id, item, revision, Some(prompt))?;
+            json!({"id":item,"revision":u64::from(revision)+1})
+        }
+        Move {
+            id: item,
+            revision,
+            before,
+            end,
+        } => {
+            if end == before.is_some() {
+                return Err(invalid());
+            }
+            json!({"id":item,"revision":chats.queue_move(id,item,revision,before)?})
+        }
+        Remove { id: item, revision } => {
+            chats.queue_edit(id, item, revision, None)?;
+            json!({"removed":item})
+        }
+        Submit { id: item, revision } => {
+            json!({"turn":chats.queue_send(id,item,revision,worker.ok_or_else(invalid)?)?})
+        }
+        Cancel { turn } => {
+            // Resolve the exact turn once. A concurrent new turn has a different worker UUID.
+            let t = chats
+                .history(id, None, 1)?
+                .pop()
+                .filter(|t| t.number == turn && matches!(t.state.as_str(), "queued" | "running"))
+                .ok_or_else(invalid)?;
+            ruca_sessions::Store::at(store.profile_dir())?
+                .open(t.session)?
+                .stop()?;
+            json!({"stopRequested":turn})
+        }
+    })
+}

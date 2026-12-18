@@ -1,0 +1,244 @@
+use super::{bots::result, peer::Peer, *};
+use ruca_remote::{
+    RuntimeRequest,
+    agent_chat::{Command as Chat, Request},
+};
+use ruca_sessions::chat::Provider;
+use serde_json::json;
+use uuid::Uuid;
+
+#[tokio::test]
+async fn exact_chat_is_read_only_and_expires_with_its_catalog_registration() -> Result<()> {
+    let temp = tempdir()?;
+    let project = temp.path().join("work");
+    fs::create_dir(&project)?;
+    let profile = temp.path().join("profile");
+    let catalog = Store::new(profile.clone());
+    catalog.add_as(&project, ProjectKind::Folder)?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let chat = chats.create(&project, Provider::Claude)?;
+    let other = chats.create(&project, Provider::Claude)?;
+    chats.queue_add(chat, "selected".into())?;
+    chats.queue_add(other, "private".into())?;
+    let runtime = profile.join("runtime");
+    let mobile = profile.join("mobile");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &runtime,
+        Some(&mobile),
+        false,
+        &[("--share-agent-chat", Path::new(&chat.to_string()))],
+    )?;
+    let mut peer = Peer::open(&runtime).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let info = "agentSession.ensure";
+    let base = json!({"sessionId":chat});
+    let meta = result(&mut peer, info, base.clone()).await?;
+    assert_eq!(meta["writable"], false);
+    assert!(meta.get("cwd").is_none());
+    assert_eq!(
+        phone.call(info, base.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(info, json!({"sessionId":other})).await?["error"]["code"],
+        "permission_denied"
+    );
+    let list = RuntimeRequest::Chat(Box::new(Request {
+        chat,
+        command: Chat::Queue {
+            after: None,
+            limit: 3,
+        },
+    }));
+    let queue = inspect(Offer::read_file(&runtime)?, list).await?;
+    assert_eq!(queue["result"]["queue"][0]["prompt"], "selected", "{queue}");
+    assert!(!queue.to_string().contains("private"));
+    let msg = json!({"sessionId":chat,"requestId":Uuid::new_v4(),"prompt":"deny"});
+    for method in ["agentSession.send", "ruca.agentSession.enqueue"] {
+        assert_eq!(
+            peer.call(method, msg.clone()).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        peer.call(
+            "agentSession.setOption",
+            json!({"sessionId":chat,"permission":"full-access"})
+        )
+        .await?["error"]["code"],
+        "invalid_params"
+    );
+    assert_eq!(
+        peer.call(
+            "agentSession.threadGoal",
+            json!({"sessionId":chat,"goal":"not allowed"})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(chats.queue_list(chat)?.len(), 1);
+    catalog.remove(&project)?;
+    catalog.add_as(&project, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call(info, base).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn control_chat_retries_are_bound_to_the_selected_message_and_turn() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let root = tmp.path().join("project");
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&root)?;
+    fs::create_dir(&bin)?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+    let worker = bin.join("ruca-session");
+    fs::copy(std::env::current_exe()?, &worker)?;
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700))?;
+    let provider = bin.join("claude");
+    fs::write(
+        &provider,
+        r#"#!/bin/sh
+set -eu
+cat > current
+echo run >> count
+if grep -q WAIT_FIXTURE current; then touch waiting; exec sleep 20; fi
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":"완료 verified"}\n'
+"#,
+    )?;
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+    let catalog = Store::new(profile.clone());
+    catalog.add_as(&root, ProjectKind::Folder)?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let chat = chats.create(&root, Provider::Claude)?;
+    let runtime = profile.join("runtime");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command
+        .env(
+            "PATH",
+            std::env::join_paths([bin.as_path(), Path::new("/bin"), Path::new("/usr/bin")])?,
+        )
+        .arg("--control-agent-chat")
+        .arg(chat.to_string())
+        .arg("--chat-session-worker")
+        .arg(&worker);
+    let _host = start_command(command, &profile, "127.0.0.1:0", &runtime, None, &[])?;
+    let mut peer = Peer::open(&runtime).await?;
+    let base = json!({"sessionId":chat});
+    let model = "agentSession.setOption";
+    result(&mut peer, model, json!({"sessionId":chat,"model":"sonnet"})).await?;
+    result(
+        &mut peer,
+        "agentSession.threadGoal",
+        json!({"sessionId":chat,"goal":"Check examples"}),
+    )
+    .await?;
+    assert_eq!(
+        result(&mut peer, "agentSession.options", base.clone()).await?["model"],
+        "sonnet"
+    );
+    let enqueue = "ruca.agentSession.enqueue";
+    let msg = |text: &str| json!({"sessionId":chat,"requestId":Uuid::new_v4(),"prompt":text});
+    let first = msg("first");
+    let item = result(&mut peer, enqueue, first.clone()).await?;
+    assert_eq!(result(&mut peer, enqueue, first).await?, item);
+    let second = result(&mut peer, enqueue, msg("second")).await?;
+    let moved = result(
+        &mut peer,
+        "agentSession.queuedMessageMove",
+        json!({"sessionId":chat,"id":second["id"],"revision":1,"before":item["id"]}),
+    )
+    .await?;
+    assert_eq!(moved["revision"], 2);
+    assert_eq!(
+        result(
+            &mut peer,
+            "ruca.agentSession.queue",
+            json!({"sessionId":chat,"limit":1})
+        )
+        .await?["nextAfter"],
+        second["id"]
+    );
+    let send = "agentSession.queuedMessageSend";
+    let mut selected = json!({"sessionId":chat,"id":item["id"],"revision":1});
+    assert_eq!(peer.call(send, selected.clone()).await?["ok"], false);
+    selected["revision"] = json!(2);
+    result(&mut peer, "agentSession.queuedMessageDelete", selected).await?;
+    let edit = json!({"sessionId":chat,"id":second["id"],"revision":2,"prompt":"new text"});
+    result(&mut peer, "agentSession.queuedMessageUpdate", edit).await?;
+    let reviewed = json!({"sessionId":chat,"id":second["id"],"revision":3});
+    let receipt = result(&mut peer, send, reviewed.clone()).await?;
+    assert_eq!(result(&mut peer, send, reviewed).await?, receipt);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let rows = result(&mut peer, "agentSession.history", base.clone()).await?;
+        let turn = &rows["turns"][0];
+        if turn["state"] == "completed" {
+            assert_eq!(turn["answer"], "완료 verified");
+            assert_eq!(turn["prompt"], "new text");
+            break;
+        }
+        anyhow::ensure!(
+            turn["state"] != "failed" && Instant::now() < deadline,
+            "turn did not complete: {turn}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let read = "agentSession.item";
+    let mut part = json!({"sessionId":chat,"turn":receipt["turn"],"part":"answer","offset":1});
+    assert_eq!(peer.call(read, part.clone()).await?["ok"], false);
+    part["offset"] = json!(6);
+    assert_eq!(result(&mut peer, read, part).await?["text"], " verified");
+    let direct = msg("WAIT_FIXTURE");
+    let active = result(&mut peer, "agentSession.send", direct.clone()).await?;
+    assert_eq!(
+        result(&mut peer, "agentSession.send", direct).await?,
+        active
+    );
+    let until = Instant::now() + Duration::from_secs(8);
+    while !root.join("waiting").exists() {
+        anyhow::ensure!(Instant::now() < until, "second provider turn did not start");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let cancel = "agentSession.cancel";
+    assert_eq!(
+        peer.call(cancel, json!({"sessionId":chat,"turn":receipt["turn"]}))
+            .await?["ok"],
+        false
+    );
+    let waiting = msg("after");
+    let queued = result(&mut peer, "agentSession.send", waiting.clone()).await?;
+    assert_eq!(queued["queued"], true);
+    assert_eq!(
+        result(&mut peer, "agentSession.send", waiting).await?,
+        queued
+    );
+    assert_eq!(chats.queue_list(chat)?.len(), 1);
+    let outline = result(
+        &mut peer,
+        "agentSession.conversationOutline",
+        json!({"sessionId":chat,"limit":1}),
+    )
+    .await?;
+    assert_eq!(outline["nextBefore"], active["turn"]);
+    assert_eq!(outline["turns"][0]["title"], "WAIT_FIXTURE");
+    result(
+        &mut peer,
+        cancel,
+        json!({"sessionId":chat,"turn":active["turn"]}),
+    )
+    .await?;
+    assert_eq!(fs::read_to_string(root.join("count"))?, "run\nrun\n");
+    Ok(())
+}

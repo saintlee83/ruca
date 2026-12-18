@@ -2079,3 +2079,42 @@ ruca-remote --pairing-file "$LINK" run --worktree "$W" decide "$BOT" "$GATE" --r
 
 `output` returns at most 64 KiB per call. While `more` is true, pass `next`
 as the next UTF-8 byte offset. The response carries the worker state.
+
+### Shared agent conversations
+
+Use `--share-agent-chat CHAT_UUID` to share the title, provider, prompt and
+answer text, image IDs, pending messages, and current options of one chat in
+a registered workspace. This includes potentially sensitive conversation text.
+File bytes still need separate attachment permissions. The host checks the
+chat database and workspace registration on each call. Mobile invites have
+no access to these commands.
+
+`--control-agent-chat CHAT_UUID --chat-session-worker /absolute/path/to/ruca-session`
+also permits sending arbitrary instructions to that agent, changing the model
+and goal, editing the queue and stopping the specified active turn. Only grant
+control to trusted clients. The agent runs on the host under its configured
+permissions. These commands cannot change its permission mode. The same
+restrictions on the installed worker apply as for paired runs.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat "$CHAT" info
+ruca-remote --pairing-file "$LINK" chat "$CHAT" history --limit 10
+ruca-remote --pairing-file "$LINK" chat "$CHAT" item 5 answer --offset 0
+ruca-remote --pairing-file "$LINK" chat "$CHAT" send --request-id "$REQUEST" --prompt "Summarize the diff"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" queue
+ruca-remote --pairing-file "$LINK" chat "$CHAT" move "$ITEM" --revision 1 --end
+ruca-remote --pairing-file "$LINK" chat "$CHAT" submit "$ITEM" --revision 2
+```
+
+History previews contain up to 8 KiB per field. Pass `nextBefore` to
+`history --before` for earlier turns. Use `item` for 64 KiB UTF-8 chunks
+and pass `next` as the next offset while `more` is true.
+
+`send` stores the message before attempting delivery. A busy chat returns
+`queued: true`. `enqueue` only adds to the queue. A desktop viewing this
+conversation can automatically dispatch pending messages. With no open
+desktop use `submit` when the chat is idle. Repeat the same request UUID
+and content after a lost admission reply. If delivery fails, check the
+queue and history before resubmitting. Moving prompts invalidates the
+revisions of all displaced rows. Use `cancel TURN` with the observed turn
+number so a late cancellation cannot interrupt the following message.

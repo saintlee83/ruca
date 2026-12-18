@@ -57,11 +57,75 @@ impl Chats {
             return Err(invalid("Imported chats are read-only"));
         }
         super::images::validate(&self.db, chat, images)?;
+        self.insert_queued(chat, prompt, images)
+    }
+
+    /// Idempotent admission for a paired sender. A retry after editing, removal
+    /// or dispatch returns the original ID without ever recreating the prompt.
+    pub fn queue_once(
+        &self,
+        chat: Uuid,
+        request: Uuid,
+        prompt: String,
+        images: &[Uuid],
+    ) -> io::Result<Uuid> {
+        use ring::digest;
+        validate(&prompt)?;
+        self.check_manual(chat)?;
+        if self.info(chat)?.imported.is_some() {
+            return Err(invalid("Imported chats are read-only"));
+        }
+        let fingerprint = digest::digest(&digest::SHA256, &serde_json::to_vec(&(&prompt, images))?);
+        self.db.execute_batch("CREATE TABLE IF NOT EXISTS paired_queue_receipts(
+            chat TEXT NOT NULL, request TEXT NOT NULL, item TEXT NOT NULL, fingerprint BLOB NOT NULL,
+            PRIMARY KEY(chat,request))").map_err(db_err)?;
+        let recorded = || -> io::Result<Option<Uuid>> {
+            let receipt:Option<(String,Vec<u8>)>=self.db.query_row(
+                "SELECT item,fingerprint FROM paired_queue_receipts WHERE chat=?1 AND request=?2",
+                params![chat.to_string(),request.to_string()],|r|Ok((r.get(0)?,r.get(1)?))
+            ).optional().map_err(db_err)?;
+            receipt
+                .map(|(id, old)| {
+                    if old != fingerprint.as_ref() {
+                        return Err(invalid("Request ID belongs to another queued prompt"));
+                    }
+                    id.parse().map_err(io::Error::other)
+                })
+                .transpose()
+        };
+        if let Some(id) = recorded()? {
+            return Ok(id);
+        }
+        super::images::validate(&self.db, chat, images)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(db_err)?;
+        if let Some(id) = recorded()? {
+            return Ok(id);
+        }
+        let id = self.insert_queued(chat, prompt, images)?.id;
+        tx.execute(
+            "INSERT INTO paired_queue_receipts(chat,request,item,fingerprint) VALUES(?,?,?,?)",
+            params![
+                chat.to_string(),
+                request.to_string(),
+                id.to_string(),
+                fingerprint.as_ref()
+            ],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(id)
+    }
+
+    fn insert_queued(&self, chat: Uuid, prompt: String, images: &[Uuid]) -> io::Result<Queued> {
         let id = Uuid::new_v4();
         let stored = serde_json::to_string(images)?;
         let n=self.db.execute(
             "INSERT INTO chat_prompts(id,chat,prompt,revision,created,image_ids)
-             SELECT ?1,?2,?3,1,?4,?5 WHERE (SELECT count(*) FROM chat_prompts WHERE chat=?2)<128
+             SELECT ?1,?2,?3,1,max(?4,coalesce((SELECT max(created)+1 FROM chat_prompts WHERE chat=?2),0)),?5 WHERE (SELECT count(*) FROM chat_prompts WHERE chat=?2)<128
                AND NOT EXISTS(SELECT 1 FROM json_each(?5) i WHERE NOT EXISTS(
                   SELECT 1 FROM chat_attachments a WHERE a.id=i.value AND a.chat=?2 AND a.ready=1))",
             params![id.to_string(),chat.to_string(),&prompt,now(),stored]).map_err(db_err)?;
@@ -91,6 +155,76 @@ impl Chats {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)
     }
+    /// Move before a named neighbor or to the end. Invalidate all displaced
+    /// revisions so a desktop still displaying the previous head cannot send it.
+    pub fn queue_move(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        revision: u32,
+        before: Option<Uuid>,
+    ) -> io::Result<u32> {
+        self.check_manual(chat)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(db_err)?;
+        let mut q = tx
+            .prepare(
+                "SELECT id,revision,created FROM chat_prompts WHERE chat=? ORDER BY created,id",
+            )
+            .map_err(db_err)?;
+        let mut queue = q
+            .query_map([chat.to_string()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, u64>(2)?,
+                ))
+            })
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?;
+        drop(q);
+        let changed = || invalid("Queued prompt or destination changed");
+        let old = queue
+            .iter()
+            .position(|r| r.0 == id.to_string() && r.1 == revision)
+            .ok_or_else(changed)?;
+        let start = queue[0].2;
+        let entry = queue.remove(old);
+        let new = match before {
+            Some(next) => queue
+                .iter()
+                .position(|r| r.0 == next.to_string())
+                .ok_or_else(changed)?,
+            None => queue.len(),
+        };
+        if old == new {
+            return Ok(revision);
+        }
+        queue.insert(new, entry);
+        let moved = old.min(new)..=old.max(new);
+        // created is the existing queue ordering key. Assign distinct values
+        // even for older prompts saved in the same millisecond.
+        for (position, (key, _, _)) in queue.iter().enumerate() {
+            tx.execute(
+                "UPDATE chat_prompts SET created=?1,revision=revision+?2 WHERE chat=?3 AND id=?4",
+                params![
+                    start + position as u64,
+                    moved.contains(&position),
+                    chat.to_string(),
+                    key
+                ],
+            )
+            .map_err(db_err)?;
+        }
+        let next = revision.checked_add(1).ok_or_else(changed)?;
+        tx.commit().map_err(db_err)?;
+        Ok(next)
+    }
+
     pub fn queue_edit(
         &self,
         chat: Uuid,
