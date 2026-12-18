@@ -163,6 +163,9 @@ struct Args {
     /// Allow read-only cleanup scan and preview of this registered active or archived checkout.
     #[arg(long)]
     share_cleanup_worktree: Vec<PathBuf>,
+    /// Permit logical archival at exactly this HEAD when the saved inactivity rule matches.
+    #[arg(long,num_args=2,value_names=["WORKTREE","HEAD"],action=clap::ArgAction::Append,requires="share_cleanup_worktree")]
+    allow_cleanup_archive: Vec<String>,
     /// Share only aggregate rollout file counts and disk usage in this one Codex home.
     #[arg(long, value_name = "CODEX_HOME")]
     share_codex_history_usage: Option<PathBuf>,
@@ -1715,10 +1718,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             tokio::task::spawn_blocking(move || {
                 if matches!(
                     method.as_str(),
-                    "workspaceCleanup.scan" | "workspaceCleanup.preview"
+                    "workspaceCleanup.scan"
+                        | "workspaceCleanup.preview"
+                        | "workspaceCleanup.runNow"
+                        | "workspaceCleanup.report"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
+                    }
+                    if method == "workspaceCleanup.runNow" {
+                        return worker.cleanup.run_now(&worker.store, params);
+                    }
+                    if method == "workspaceCleanup.report" {
+                        return worker.cleanup.last(&worker.store, &params);
                     }
                     return worker.cleanup.query(
                         &worker.store,
@@ -3391,6 +3403,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.bot_admin.is_some() {
                             caps.push(json!(ruca_remote::bot_admin::CAPABILITY));
                         }
+                        if worker.cleanup.runnable() {
+                            caps.push(json!(ruca_remote::cleanup::ARCHIVE));
+                        }
                         if worker.branch_advances.enabled() {
                             caps.push(json!("ruca.git.advance.v1"));
                         }
@@ -4076,7 +4091,11 @@ async fn main() -> Result<()> {
         );
     }
     if let Some(Action::Cleanup { command }) = args.action {
-        return git_inspection::cleanup::owner(command, &args.share_cleanup_worktree);
+        return git_inspection::cleanup::owner(
+            command,
+            &args.share_cleanup_worktree,
+            &args.allow_cleanup_archive,
+        );
     }
     if let Some(Action::Memory { worktrees }) = args.action {
         return memory::owner(&worktrees);
@@ -4309,7 +4328,8 @@ async fn serve_with_token(
         credentials,
     )?;
     let cleanup =
-        git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
+        git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?
+            .approve_archives(&store, &args.allow_cleanup_archive)?;
     if !args.share_clone_parent.is_empty() {
         std::fs::create_dir_all(store.profile_dir())?;
     }

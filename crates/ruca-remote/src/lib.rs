@@ -532,6 +532,11 @@ pub enum RuntimeRequest {
         mutations: Value,
     },
     CleanupScan(Value),
+    CleanupRun {
+        request_id: uuid::Uuid,
+        unsaved: Vec<String>,
+    },
+    CleanupReport,
     CleanupPreview {
         params: Value,
         unsaved: Vec<String>,
@@ -1653,6 +1658,9 @@ impl RuntimeRequest {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         if matches!(self, Self::Skills(_) | Self::ClipboardImage(_)) {
             return Duration::from_secs(180);
+        }
+        if matches!(self, Self::CleanupRun { .. } | Self::CleanupReport) {
+            return Duration::from_secs(90);
         }
         if matches!(
             self,
@@ -2860,6 +2868,11 @@ impl RuntimeRequest {
                 }
                 ("github.prCheckDetails", Some(p))
             }
+            Self::CleanupRun { request_id, .. } => (
+                "workspaceCleanup.runNow",
+                Some(serde_json::json!({"requestId":request_id,"trigger":"cli"})),
+            ),
+            Self::CleanupReport => ("workspaceCleanup.report", None),
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::CleanupPreview { params, .. } => ("workspaceCleanup.preview", Some(params)),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -3391,7 +3404,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             } => *id,
             _ => uuid::Uuid::new_v4(),
         };
-        if let RuntimeRequest::CleanupPreview { unsaved, .. } = &request
+        if let RuntimeRequest::CleanupPreview { unsaved, .. }
+        | RuntimeRequest::CleanupRun { unsaved, .. } = &request
             && !unsaved.is_empty()
         {
             let report = self
@@ -3409,6 +3423,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return self.skills(*request).await;
         }
         let approval = match &request {
+            RuntimeRequest::CleanupRun { .. } | RuntimeRequest::CleanupReport => Some((
+                cleanup::ARCHIVE,
+                "The host has not approved logical cleanup archives",
+            )),
             RuntimeRequest::LinearChange(q) => Some((
                 if matches!(q.command, linear_change::Command::Context { .. }) {
                     linear_change::READ

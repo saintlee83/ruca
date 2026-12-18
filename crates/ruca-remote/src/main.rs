@@ -246,6 +246,15 @@ enum Action {
     CleanupScan(ruca_remote::cleanup::Scan),
     /// Evaluate read-only cleanup rules across the selected host grants.
     CleanupPreview(ruca_remote::cleanup::Preview),
+    /// Apply the host's saved inactive archive policy to approved checkouts, retaining all files.
+    CleanupRun {
+        #[arg(long)]
+        request_id: uuid::Uuid,
+        #[arg(long = "unsaved-worktree", allow_hyphen_values = true)]
+        unsaved: Vec<String>,
+    },
+    /// Read this host process's latest completed cleanup report.
+    CleanupReport,
     /// Read aggregate bytes and rollout count. Ctrl-C releases this consumer on its connection.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     CodexHistoryUsage {
@@ -2722,6 +2731,14 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::Status => Query::Status.into(),
         Action::Repositories => Query::Repositories.into(),
+        Action::CleanupRun {
+            request_id,
+            unsaved,
+        } => RuntimeRequest::CleanupRun {
+            request_id,
+            unsaved,
+        },
+        Action::CleanupReport => RuntimeRequest::CleanupReport,
         Action::CleanupScan(s) => RuntimeRequest::CleanupScan(s.params()),
         Action::CleanupPreview(p) => RuntimeRequest::CleanupPreview {
             params: p.params()?,

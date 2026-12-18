@@ -1,4 +1,4 @@
-//! Read-only cleanup evidence and policy preview for the exact worktrees selected by the owner.
+//! Cleanup evidence, preview and separately approved logical archives.
 use super::{BAD, DENIED, Fault, INVALID, Pinned, Repository};
 use crate::{
     catalog::worktree_name,
@@ -20,6 +20,7 @@ use std::{
 };
 mod evidence;
 mod local;
+mod runner;
 pub(crate) use local::{Owner, owner};
 
 enum Root {
@@ -60,6 +61,8 @@ struct Scan {
 }
 
 pub(crate) struct Grants {
+    archives: HashMap<usize, runner::Target>,
+    history: Mutex<runner::History>,
     report_revision: std::sync::atomic::AtomicU64,
     slot: Mutex<()>,
     list: Vec<Choice>,
@@ -130,6 +133,8 @@ impl Grants {
             }
         }
         Ok(Self {
+            archives: Default::default(),
+            history: Default::default(),
             report_revision: Default::default(),
             slot: Mutex::new(()),
             list,
@@ -208,6 +213,9 @@ impl Grants {
             .slot
             .try_lock()
             .map_err(|_| ("cleanup_busy", "Another cleanup review is in progress"))?;
+        self.review(store, preview, params)
+    }
+    fn review(&self, store: &Store, preview: bool, params: &Value) -> Result<Value, Fault> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let revision = self
             .report_revision
@@ -386,6 +394,7 @@ impl Grants {
             if check.0 != row || check.1 != archived || check.2 != nested {
                 return Err(DENIED);
             }
+            let has_nested = !nested.is_empty();
             checked.push((choice, row.clone(), archived, nested));
             let branch = row.branch.as_deref().unwrap_or("");
             let mut shared = json!({"worktreeId":share.id,"repoId":choice.project.runtime_id(),"repoName":choice.project.name,"path":row.path,"displayName":meta.name.as_deref().unwrap_or_else(||worktree_name(&choice.project,&row)),"branch":branch,"executionHostId":"local"});
@@ -400,6 +409,14 @@ impl Grants {
                 };
                 shared["evaluation"] =
                     rules.evaluate(off, &data.reasons, &data.blockers, elapsed, data.clean);
+                if let Some(target) = self.archives.get(&choice.ordinal) {
+                    target.evaluate(
+                        &row,
+                        archived,
+                        !data.blockers.is_empty() || has_nested,
+                        &mut shared["evaluation"],
+                    );
+                }
                 if data.data["atRiskLocalFiles"]["count"]
                     .as_u64()
                     .is_some_and(|n| n > 0)

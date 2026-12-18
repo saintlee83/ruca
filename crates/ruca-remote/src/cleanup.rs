@@ -1,6 +1,7 @@
 //! Inputs accepted by both the local owner and paired cleanup review commands.
 use anyhow::{Result, ensure};
 use clap::Args;
+pub const ARCHIVE: &str = "ruca.cleanup.archive.v1";
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::PathBuf};
 #[derive(Args)]

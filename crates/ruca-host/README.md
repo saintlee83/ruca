@@ -1443,11 +1443,44 @@ ruca-remote --pairing-file /private/runtime.link cleanup-preview --rules review-
 
 `workspaceCleanup.scan` returns `scannedAt`, `candidates` and `errors`. A broad suggestion scan considers archived checkouts idle for seven days and checkouts idle for thirty days. Use `--all` for the whole approved selection or `--worktree-id ID` for fresh Git evidence of a particular checkout. A targeted request overrides the broad scan's `--skip-git ID` hint. Primary checkouts and plain folders remain protected. Each query refreshes Ruca's recorded terminal and agent activity. Git activity uses the checkout's HEAD reflog and directory timestamps. Scan results include bounded, local Git and ignored-file evidence. The host compares ignored files against the primary checkout only when the primary is also shared. With a single grant it conservatively counts unique-looking ignored files in that checkout.
 
-`workspaceCleanup.preview` returns `evaluatedAt` and `rows` with the applicable action or keep cause. Rules start disabled. A one-hour activity grace period follows a rule match. Current selection, pinned worktrees, live PTYs and agents, unsaved editor reports, dirty or ignored files, missing Git evidence and unpushed work can keep a checkout. A returned `delete` describes the rule decision. No files, branches or sessions are deleted. The pinned upstream policy reports inactive archival as unavailable. The headless classifier has local ancestry and identical-tree evidence. For rewritten branches it compares the current blob identities and modes at up to 64 changed paths. Provider-confirmed merges, automation and worker provenance, and detached GUI tab activity require separate data sources. Submodules or nested registrations that prevent complete inspection produce an unknown Git verdict.
+`workspaceCleanup.preview` returns `evaluatedAt` and `rows` with the applicable action or keep cause. Rules start disabled. A one-hour activity grace period follows a rule match. Current selection, pinned worktrees, live PTYs and agents, unsaved editor reports, dirty or ignored files, missing Git evidence and unpushed work can keep a checkout. A returned `delete` describes the rule decision. No files, branches or sessions are deleted. The read-only policy reports inactive archival as unavailable unless a matching archive grant is supplied. The headless classifier has local ancestry and identical-tree evidence. For rewritten branches it compares the current blob identities and modes at up to 64 changed paths. Provider-confirmed merges, automation and worker provenance, and detached GUI tab activity require separate data sources. Submodules or nested registrations that prevent complete inspection produce an unknown Git verdict.
 
 The local owner can inspect the full rules JSON with `ruca --json cleanup rules`, set a complete rules object with `--file FILE`, or use `--repo PROJECT --file FILE` for a project override. `--repo PROJECT --off` disables that project. `--repo PROJECT --reset` restores inheritance. A preview's `--rules` overrides the global policy for that request only. Project overrides retain precedence.
 
 `workspaceCleanup.reportUnsavedEditors` replaces the reporter's set of worktree IDs on its authenticated connection. Other reporters and sockets retain their own sets. An empty list clears that reporter, and disconnecting clears everything submitted on that socket. Pass `cleanup-preview --unsaved-worktree ID` to exercise this protection from the CLI. Mobile credentials cannot inspect or report cleanup state. Removing and re-registering the project invalidates its grant. The owner command checks the original catalog snapshot without modifying it.
+
+### Archive inactive workspaces without removing files
+
+Set the saved inactive rule to `enabled: true`, choose `action: "archive"` and
+set `afterDays` in the owner policy. Each linked checkout needs both a
+review grant and a separate approval for its exact current commit.
+
+```sh
+ruca-host --share-cleanup-worktree "$W" --allow-cleanup-archive "$W" "$HEAD" cleanup preview
+ruca-host --share-cleanup-worktree "$W" --allow-cleanup-archive "$W" "$HEAD" cleanup run
+```
+
+A local run prints its result and exits. For remote operation, use the
+same flags on a serving host. The built-in preview lists all shared
+worktrees. Runs apply the saved policy to approved targets only.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-cleanup-worktree "$W" --allow-cleanup-archive "$W" "$HEAD"
+ruca-remote --pairing-file "$LINK" cleanup-preview
+ruca-remote --pairing-file "$LINK" cleanup-run --request-id "$REQUEST"
+ruca-remote --pairing-file "$LINK" cleanup-report
+```
+
+Use a new UUID for each run, reusing it only to recover the same result.
+Pass `--unsaved-worktree ID` for any local editor buffers the host cannot
+observe. A busy checkout, changed branch, uncommitted or at-risk files,
+an active selection, a pin, a nested project or incomplete evidence prevents
+archival. A delete decision appears as `deletion-not-authorized`. The host
+rechecks the reviewed catalog and editor reports before saving all changes
+together. Each successful grant can hide its worktree once per host process.
+The process retains up to 128 run receipts and exposes its most recent one.
+A restart requires new approvals. To restore visibility, use
+`ruca worktree restore --worktree "$W"`. The branch and checkout stay on disk.
 
 ### Resuming an interrupted binary upload
 

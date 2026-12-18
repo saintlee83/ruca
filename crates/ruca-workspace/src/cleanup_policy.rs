@@ -209,3 +209,60 @@ impl Store {
         })
     }
 }
+
+impl Store {
+    /// Change visibility only. The runner checks activity, Git evidence and
+    /// live editor reports. Verify the catalog snapshot and all rows again
+    /// under the catalog writer lock, then publish the whole selection once.
+    pub fn archive_inactive_workspaces(
+        &self,
+        rows: &[(&crate::Project, &crate::Workspace)],
+        same_snapshot: impl FnOnce(std::fs::File) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.change_catalog(|catalog| {
+            let changed = || invalid("Review the cleanup candidates again");
+            if !same_snapshot(self.catalog_snapshot()?)? {
+                return Err(changed());
+            }
+            for &(p, w) in rows {
+                let current = &catalog.projects[project_index(&catalog.projects, &p.path)?];
+                let local = catalog
+                    .repo_settings
+                    .get(&p.path)
+                    .and_then(|s| s.cleanup.as_ref());
+                let rules = match local {
+                    Some(Override::Off) => return Err(changed()),
+                    Some(Override::Custom { rules }) => rules,
+                    None => catalog.cleanup_rules.as_ref().ok_or_else(changed)?,
+                };
+                if current != p
+                    || p.kind != crate::ProjectKind::Git
+                    || w.is_main
+                    || !rules.inactive.enabled
+                    || rules.inactive.action != Action::Archive
+                    || catalog
+                        .selected
+                        .as_ref()
+                        .is_some_and(|(project, path)| project == &p.path && path == &w.path)
+                    || catalog
+                        .metadata
+                        .get(&p.path)
+                        .and_then(|m| m.get(&w.path))
+                        .is_some_and(|m| m.pinned)
+                    || !Self::partition_catalog_workspaces(catalog, p)?
+                        .0
+                        .contains(w)
+                {
+                    return Err(changed());
+                }
+            }
+            for &(p, w) in rows {
+                catalog.set_archived(&p.path, &w.path, true);
+            }
+            Ok(())
+        })
+    }
+}
