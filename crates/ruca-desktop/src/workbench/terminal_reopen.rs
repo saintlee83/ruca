@@ -5,7 +5,7 @@ use std::io;
 
 /// Refuse a redirected workspace. A moved or redirected startup directory
 /// falls back to the workspace root, as does an attached session from outside.
-fn reopen_cwd(workspace: &Path, startup: &Path) -> io::Result<PathBuf> {
+pub(super) fn reopen_cwd(workspace: &Path, startup: &Path) -> io::Result<PathBuf> {
     // Session records use std's canonical form, including the Windows verbatim prefix.
     let root = workspace.canonicalize()?;
     if ruca_workspace::canonical_path(&root)? != workspace || !root.is_dir() {
