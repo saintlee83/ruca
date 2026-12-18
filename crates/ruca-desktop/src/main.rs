@@ -1259,6 +1259,13 @@ impl Desktop {
     }
 
     fn select_workspace(&mut self, path: PathBuf) {
+        // Keep the per-tab choice, but release the previous editor's Git
+        // data. Each workspace visit must resolve the current HEAD afresh.
+        for tabs in self.benches.values_mut() {
+            for mode in tabs.changes.values_mut() {
+                *mode = Default::default();
+            }
+        }
         let project = self
             .project
             .as_ref()

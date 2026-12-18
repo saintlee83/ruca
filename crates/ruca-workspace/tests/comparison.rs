@@ -424,3 +424,116 @@ fn review_patches_use_full_object_ids_and_stable_prefixes_without_changing_git_d
     assert_eq!(fs::read(path.join(".git/config"))?, config);
     Ok(())
 }
+
+#[test]
+fn changes_mode_reads_only_the_literal_head_file_without_touching_git_or_the_worktree()
+-> io::Result<()> {
+    let folder = repo()?;
+    let root = folder.path();
+    let path = "docs/한글 [v1].md";
+    fs::create_dir(root.join("docs"))?;
+    let committed = b"\xef\xbb\xbfhead\r\n";
+    fs::write(root.join(path), committed)?;
+    fs::write(root.join("docs/한글 v.md"), "similar")?;
+    git(root, &["-c", "core.autocrlf=false", "add", "docs"]);
+    git(root, &["commit", "-qm", "literal names"]);
+    fs::write(root.join(path), "staged\n")?;
+    git(root, &["--literal-pathspecs", "add", "--", path]);
+    fs::write(root.join(path), "working\n")?;
+    let untouched = || {
+        (
+            git(root, &["rev-parse", "HEAD"]),
+            fs::read(root.join(".git/index")).unwrap(),
+            fs::read(root.join(path)).unwrap(),
+        )
+    };
+    let before = untouched();
+    let original = comparison::editor::read(root, Path::new(path))?;
+    assert_eq!(original.commit.as_ref(), Some(&before.0));
+    assert_eq!(original.bytes.as_deref(), Some(committed.as_slice()));
+    assert!(
+        comparison::editor::read(root, Path::new("new.md"))?
+            .bytes
+            .is_none()
+    );
+    for bad in ["../file", "/file", ".git/config", "docs/../../file", "docs"] {
+        assert!(
+            comparison::editor::read(root, Path::new(bad)).is_err(),
+            "{bad}"
+        );
+    }
+    assert_eq!(untouched(), before);
+    Ok(())
+}
+
+#[test]
+fn changes_mode_distinguishes_an_unborn_branch_from_a_plain_or_wrong_folder() -> io::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let file = Path::new("new");
+    assert!(comparison::editor::read(root, file).is_err());
+    git(root, &["init", "-q", "-b", "main"]);
+    fs::write(root.join(file), "staged")?;
+    git(root, &["add", "new"]);
+    let original = comparison::editor::read(root, file)?;
+    assert!(original.commit.is_none() && original.bytes.is_none());
+    fs::create_dir(root.join("nested"))?;
+    assert!(comparison::editor::read(&root.join("nested"), file).is_err());
+    git(&root.join("nested"), &["init", "-q", "-b", "main"]);
+    assert!(comparison::editor::read(root, Path::new("nested/new")).is_err());
+    Ok(())
+}
+
+#[test]
+fn changes_mode_inside_a_moved_submodule_uses_the_recorded_pointer() -> io::Result<()> {
+    let folder = repo()?;
+    let remote = repo()?;
+    let root = folder.path();
+    git(
+        root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            remote.path().to_str().unwrap(),
+            "deps/library",
+        ],
+    );
+    git(root, &["commit", "-qm", "add module"]);
+    let sub = root.join("deps/library");
+    let old = git(&sub, &["rev-parse", "HEAD"]);
+    git(&sub, &["switch", "-q", "--detach", "HEAD^"]);
+    let new = git(&sub, &["rev-parse", "HEAD"]);
+    let read = || comparison::editor::read(root, Path::new("deps/library/file"));
+    let committed = read()?;
+    assert_eq!(committed.commit, Some(old));
+    assert_eq!(committed.bytes.unwrap(), b"base\ncommitted\n");
+    git(root, &["add", "deps/library"]);
+    let staged = read()?;
+    assert_eq!(staged.commit, Some(new));
+    assert_eq!(staged.bytes.unwrap(), b"base\n");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn changes_mode_rejects_redirected_parents_and_non_file_tree_entries() -> io::Result<()> {
+    let repo = repo()?;
+    let outside = tempfile::tempdir()?;
+    let root = repo.path();
+    std::os::unix::fs::symlink(outside.path(), root.join("redirect"))?;
+    assert!(comparison::editor::read(root, Path::new("redirect/other")).is_err());
+    std::os::unix::fs::symlink("file", root.join("was-a-link"))?;
+    git(root, &["add", "was-a-link"]);
+    git(root, &["commit", "-qm", "symlink"]);
+    fs::remove_file(root.join("was-a-link"))?;
+    fs::write(root.join("was-a-link"), "now a regular file")?;
+    assert!(comparison::editor::read(root, Path::new("was-a-link")).is_err());
+    assert_eq!(
+        fs::read_to_string(root.join("was-a-link"))?,
+        "now a regular file"
+    );
+    Ok(())
+}

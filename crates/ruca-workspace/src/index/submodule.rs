@@ -69,6 +69,8 @@ fn row(path: &str, code: u8, area: &'static str, old: Option<&str>) -> Entry {
 fn listing(path: &Path, args: &[&str]) -> io::Result<(String, bool)> {
     let mut cmd = git::git(path);
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .args(["-c", "core.fsmonitor=false", "--literal-pathspecs"])
         .args(args);
     let out = crate::changes::bounded_output(cmd)?;
@@ -86,15 +88,17 @@ fn admin(path: &Path, what: &str) -> io::Result<PathBuf> {
     canonical_path(&path.join(lines(path, &["rev-parse", what])?))
 }
 fn pointer(parent: &Path, p: &str, index: bool) -> io::Result<Option<String>> {
-    let cmd = if index {
-        vec!["--literal-pathspecs", "ls-files", "--stage", "-z", "--", p]
+    let (listing, truncated) = if index {
+        listing(parent, &["ls-files", "--stage", "-z", "--", p])?
     } else {
-        vec!["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", p]
+        let Some(head) = crate::comparison::current_head(parent)? else {
+            return Ok(None);
+        };
+        listing(parent, &["ls-tree", "-z", &head, "--", p])?
     };
-    if !index && lines(parent, &["rev-parse", "--verify", "HEAD^{commit}"]).is_err() {
-        return Ok(None);
+    if truncated {
+        return Err(invalid("Could not verify submodule ownership."));
     }
-    let listing = lines(parent, &cmd)?;
     for record in listing.split_terminator('\0') {
         let Some((entry, path)) = record.split_once('\t') else {
             continue;
@@ -168,7 +172,16 @@ pub fn expanded_status(worktree: &Path, relative: &Path, staged: bool) -> io::Re
     load(worktree, relative, staged, true)
 }
 
-fn load(worktree: &Path, relative: &Path, staged: bool, expanded: bool) -> io::Result<Status> {
+struct Checkout {
+    sub: PathBuf,
+    own: PathBuf,
+    cached: Option<String>,
+    committed: Option<String>,
+}
+
+/// The editor and the submodule panel must validate the same gitlink and
+/// metadata ownership before running any Git command inside it.
+fn verified(worktree: &Path, relative: &Path) -> io::Result<Checkout> {
     checkout(worktree)?;
     let parts = components(relative)?;
     let name = parts.join("/");
@@ -196,6 +209,48 @@ fn load(worktree: &Path, relative: &Path, staged: bool, expanded: bool) -> io::R
             "Submodule metadata is outside the parent repository",
         ));
     }
+    Ok(Checkout {
+        sub,
+        own,
+        cached,
+        committed,
+    })
+}
+
+/// Find the owner of an editor path without following redirects or
+/// mistaking an unrelated repository for a registered submodule.
+pub(crate) fn editor_owner<'a>(
+    worktree: &Path,
+    name: &'a str,
+) -> io::Result<Option<(PathBuf, String, &'a str)>> {
+    let mut dir = cap_std::fs::Dir::open_ambient_dir(worktree, cap_std::ambient_authority())?;
+    let mut owner = None;
+    let mut start = 0;
+    for (end, _) in name.match_indices('/') {
+        dir = super::local_files::real_dir(&dir, &name[start..end])?;
+        start = end + 1;
+        if super::local_files::child_root(&dir)? {
+            if owner.is_some() {
+                return Err(invalid("Open the nested submodule in its own workspace."));
+            }
+            let child = verified(worktree, Path::new(&name[..end]))?;
+            let id = child
+                .cached
+                .or(child.committed)
+                .ok_or_else(|| invalid("Missing submodule pointer."))?;
+            owner = Some((child.sub, id, &name[start..]));
+        }
+    }
+    Ok(owner)
+}
+
+fn load(worktree: &Path, relative: &Path, staged: bool, expanded: bool) -> io::Result<Status> {
+    let Checkout {
+        sub,
+        own,
+        cached,
+        committed,
+    } = verified(worktree, relative)?;
     let head = lines(&sub, &["rev-parse", "--verify", "HEAD^{commit}"]).ok();
     let (from, to) = if staged {
         (committed, cached)

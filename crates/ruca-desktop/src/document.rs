@@ -104,6 +104,10 @@ pub fn read_file(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 impl Document {
+    pub(crate) fn decode_original(bytes: &[u8]) -> io::Result<String> {
+        Format::decode(bytes).map(|(text, _)| text)
+    }
+
     pub fn open(root: &Dir, path: PathBuf) -> io::Result<Self> {
         let file = regular_file(root, &path, false)?;
         let (text, format) = Format::decode(&read_bytes(&file)?)?;

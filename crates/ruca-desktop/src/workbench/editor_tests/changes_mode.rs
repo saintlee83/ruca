@@ -1,0 +1,488 @@
+//! Drive both file groups, the real shortcut dispatcher and a disposable
+//! local checkout. No editor text is written until an explicit Save.
+use super::*;
+use crate::shortcuts::Chord;
+use std::time::{Duration, Instant};
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+fn bind(h: &mut Window, key: Key, modifiers: Modifiers) {
+    let action = Command::ToggleChangesView;
+    let chord = Chord::of(action, modifiers, key).unwrap();
+    h.state_mut()
+        .settings
+        .shortcuts
+        .insert(shortcuts::name(action), chord.into());
+}
+
+fn fixture(root: &Path) -> io::Result<Window> {
+    let repo = root.join("project");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("left.md"), "# Header\n")?;
+    fs::write(
+        repo.join("right.txt"),
+        "first before\nremoved\nshared\nlast before\n",
+    )?;
+    git(&repo, &["add", "left.md", "right.txt"]);
+    git(&repo, &["commit", "-qm", "initial"]);
+    fs::write(repo.join("right.txt"), "index only\n")?;
+    git(&repo, &["add", "right.txt"]);
+    let mut h = split(
+        root,
+        [("left.md", "# Header\n"), ("right.txt", "disk only\n")],
+        false,
+    )?;
+    // These tests mutate HEAD deliberately. Do not start unrelated blame
+    // readers that may outlive their temporary repository.
+    h.state_mut().settings.status_bar = false;
+    h.state_mut().follows_disk = false;
+    bind(&mut h, Key::F8, Modifiers::NONE);
+    h.run_steps(3);
+    Ok(h)
+}
+
+fn wait(h: &mut Window, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        h.run_steps(2);
+        if h.query_by_label(text).is_some() {
+            return;
+        }
+        if Instant::now() > deadline {
+            h.get_by_label(text);
+            panic!("missing {text}")
+        }
+        std::thread::sleep(Duration::from_millis(12));
+    }
+}
+
+fn toggle(h: &mut Window) {
+    h.key_press(Key::F8);
+    h.run_steps(3);
+}
+
+fn click(h: &mut Window, label: &str, left: bool) {
+    let buttons = h.get_all_by_role_and_label(Role::Button, label);
+    let button = if left {
+        buttons.min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+    } else {
+        buttons.max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+    };
+    button.unwrap_or_else(|| panic!("missing {label}")).click();
+    h.run_steps(3);
+}
+
+fn selection(h: &Window, name: &str) -> std::ops::Range<usize> {
+    egui::TextEdit::load_state(&h.ctx, source(h, name).id)
+        .unwrap()
+        .cursor
+        .char_range()
+        .unwrap()
+        .as_sorted_char_range()
+}
+
+#[test]
+fn changes_mode_keeps_the_actual_buffer_selection_and_save_target_in_both_layouts() -> io::Result<()>
+{
+    for side in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let mut h = fixture(temp.path())?;
+        let root = h.state().workspace.clone().unwrap();
+        let snapshot = || {
+            (
+                git(&root, &["rev-parse", "HEAD"]),
+                fs::read(root.join(".git/index")).unwrap(),
+            )
+        };
+        let original = snapshot();
+        h.state_mut().settings.split_diff = side;
+        click_source(&mut h, "right.txt");
+        let id = source(&h, "right.txt").id;
+        command(&mut h, Key::A);
+        let draft = "실시간 초안\nshared\nlast after\n";
+        type_text(&mut h, draft);
+        command(&mut h, Key::A);
+        toggle(&mut h);
+        wait(&mut h, "first before");
+        h.get_by_label("removed");
+        assert_eq!(texts(&h), ["# Header\n", draft]);
+        assert_eq!(source(&h, "right.txt").id, id);
+        assert!(source(&h, "right.txt").has_focus());
+        assert_eq!(selection(&h, "right.txt"), 0..draft.chars().count());
+        let tabs = &h.state().benches[&root];
+        assert_eq!(tabs.list.len(), 2);
+        assert_eq!(tabs.group_fronts(), Some((0, 1)));
+        assert_eq!(tabs.front, 1);
+        assert_eq!(tabs.changes.len(), 1);
+        assert_eq!(snapshot(), original);
+        assert_eq!(fs::read_to_string(root.join("right.txt"))?, "disk only\n");
+        if side {
+            assert!(
+                h.get_by_label("first before").rect().right()
+                    < source(&h, "right.txt").interact_rect.left()
+            );
+        }
+        type_text(&mut h, "only this edit");
+        assert_eq!(texts(&h), ["# Header\n", "only this edit"]);
+        command(&mut h, Key::A);
+        click(&mut h, "Edit", false);
+        assert!(h.state().benches[&root].changes.is_empty());
+        assert_eq!(selection(&h, "right.txt"), 0..14);
+        toggle(&mut h);
+        wait(&mut h, "first before");
+        command(&mut h, Key::S);
+        assert_eq!(
+            fs::read_to_string(root.join("right.txt"))?,
+            "only this edit"
+        );
+        assert_eq!(fs::read_to_string(root.join("left.md"))?, "# Header\n");
+        assert_eq!(snapshot(), original);
+        assert!(!h.state().has_edits());
+    }
+    Ok(())
+}
+
+#[test]
+fn changes_mode_clicking_the_other_group_keeps_both_views_and_refreshes_the_baseline()
+-> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    let root = h.state().workspace.clone().unwrap();
+    click_source(&mut h, "right.txt");
+    command(&mut h, Key::A);
+    type_text(&mut h, "unsaved");
+    click(&mut h, "Changes", true);
+    wait(&mut h, "No uncommitted changes.");
+    assert!(matches!(h.state().front_tab(),Some(Tab::File(p)) if p==Path::new("left.md")));
+    command(&mut h, Key::A);
+    type_text(&mut h, "# Left draft");
+    click(&mut h, "Changes", false);
+    wait(&mut h, "first before");
+    assert_eq!(h.state().benches[&root].changes.len(), 2);
+    command(&mut h, Key::A);
+    let old_selection = selection(&h, "right.txt");
+    git(&root, &["commit", "-qm", "update baseline"]);
+    h.state_mut().review.invalidate();
+    wait(&mut h, "index only");
+    assert!(h.query_by_label("first before").is_none());
+    assert_eq!(selection(&h, "right.txt"), old_selection);
+    assert_eq!(texts(&h), ["# Left draft", "unsaved"]);
+    command(&mut h, Key::S);
+    assert_eq!(fs::read_to_string(root.join("right.txt"))?, "unsaved");
+    assert_eq!(fs::read_to_string(root.join("left.md"))?, "# Header\n");
+    Ok(())
+}
+
+#[test]
+fn changes_mode_restores_the_markdown_surface_and_routes_find_to_the_live_source() -> io::Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    click_source(&mut h, "left.md");
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    h.run_steps(4);
+    h.get_by_label("Header");
+    toggle(&mut h);
+    wait(&mut h, "No uncommitted changes.");
+    command(&mut h, Key::F);
+    type_text(&mut h, "Header");
+    h.get_by_label("1 found");
+    assert!(h.query_by_label("Find in markdown preview").is_none());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    toggle(&mut h);
+    h.get_by_label("Header");
+    assert!(h.state().previews.contains(Path::new("left.md")));
+    assert!(!h.state().has_edits());
+    Ok(())
+}
+
+#[test]
+fn changes_mode_does_not_steal_a_binding_from_plain_folders_or_another_input() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "first"), ("right.txt", "last")],
+        false,
+    )?;
+    bind(&mut h, Key::A, Modifiers::COMMAND);
+    click_source(&mut h, "right.txt");
+    command(&mut h, Key::A);
+    assert_eq!(selection(&h, "right.txt"), 0..4);
+    assert!(h.query_by_role_and_label(Role::Button, "Changes").is_none());
+    let git_root = tempfile::tempdir()?;
+    let mut h = fixture(git_root.path())?;
+    click_source(&mut h, "right.txt");
+    command(&mut h, Key::F);
+    type_text(&mut h, "disk");
+    toggle(&mut h);
+    h.get_by_label("1 found");
+    let root = h.state().workspace.as_ref().unwrap();
+    assert!(h.state().benches[root].changes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn changes_mode_can_be_bound_from_the_editors_shortcut_list() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    let name = shortcuts::name(Command::ToggleChangesView);
+    let app = h.state_mut();
+    app.settings.shortcuts.remove(&name);
+    app.page = Page::Settings;
+    app.settings_pane = crate::settings::Pane::Shortcuts;
+    app.shortcut_search = "diff viewer".into();
+    h.run_steps(3);
+    h.get_by_label("Editors");
+    h.get_by_label("Editor only");
+    h.get_by_label("Add shortcut for Toggle Changes View")
+        .click();
+    h.run_steps(3);
+    h.key_press(Key::F9);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().settings.shortcuts[&name].chords()[0].keys(),
+        Some((Modifiers::NONE, Some(Key::F9)))
+    );
+    h.state_mut().page = Page::Workbench;
+    h.run_steps(3);
+    click_source(&mut h, "right.txt");
+    h.key_press(Key::F9);
+    wait(&mut h, "first before");
+    assert_eq!(texts(&h)[1], "disk only\n");
+    Ok(())
+}
+
+#[test]
+fn changes_mode_consumes_the_assigned_chord_once_and_preserves_undo() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    let root = h.state().workspace.clone().unwrap();
+    click_source(&mut h, "right.txt");
+    command(&mut h, Key::A);
+    type_text(&mut h, "a new draft");
+    h.run_steps(40);
+    bind(&mut h, Key::Z, Modifiers::COMMAND);
+    for pressed in [true, true, false] {
+        h.input_mut().events.push(Event::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        });
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().benches[&root].changes.len(), 1);
+    assert_eq!(texts(&h)[1], "a new draft");
+    wait(&mut h, "first before");
+    command(&mut h, Key::Z);
+    assert!(h.state().benches[&root].changes.is_empty());
+    assert_eq!(texts(&h)[1], "a new draft");
+    bind(&mut h, Key::F8, Modifiers::NONE);
+    command(&mut h, Key::Z);
+    assert_eq!(texts(&h)[1], "disk only\n");
+    Ok(())
+}
+
+#[test]
+fn changes_mode_does_not_apply_a_pending_read_to_a_reopened_tab() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    click_source(&mut h, "right.txt");
+    let root = h.state().workspace.clone().unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, Command::ToggleChangesView);
+    h.run_steps(1);
+    assert!(
+        h.state().benches[&root]
+            .changes
+            .contains_key(Path::new("right.txt"))
+    );
+    h.state_mut().close_tab(&root, 1);
+    fs::write(root.join("right.txt"), "replacement")?;
+    h.state_mut()
+        .explorer
+        .as_mut()
+        .unwrap()
+        .preview("right.txt".into())?;
+    h.state_mut()
+        .benches
+        .get_mut(&root)
+        .unwrap()
+        .reveal(Tab::File("right.txt".into()));
+    h.run_steps(8);
+    assert!(h.state().benches[&root].changes.is_empty());
+    assert!(h.query_by_label("first before").is_none());
+    assert_eq!(texts(&h)[1], "replacement");
+    Ok(())
+}
+
+#[test]
+fn changes_mode_binary_head_and_new_files_keep_the_unsaved_working_copy() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    let root = h.state().workspace.clone().unwrap();
+    click_source(&mut h, "right.txt");
+    command(&mut h, Key::A);
+    type_text(&mut h, "only the draft");
+    fs::write(root.join("right.txt"), b"binary\0bytes")?;
+    git(&root, &["add", "right.txt"]);
+    git(&root, &["commit", "-qm", "binary"]);
+    fs::write(root.join("right.txt"), "disk only\n")?;
+    toggle(&mut h);
+    wait(
+        &mut h,
+        "Could not compare with Git. This file contains binary data.",
+    );
+    assert_eq!(texts(&h)[1], "only the draft");
+    git(&root, &["rm", "--cached", "right.txt"]);
+    git(&root, &["commit", "-qm", "remove old path"]);
+    click(&mut h, "Refresh changes", false);
+    wait(&mut h, "New file → Unsaved edits");
+    assert_eq!(texts(&h)[1], "only the draft");
+    assert_eq!(fs::read_to_string(root.join("right.txt"))?, "disk only\n");
+    assert_eq!(git(&root, &["status", "--porcelain"]), "?? right.txt");
+    Ok(())
+}
+
+#[test]
+fn changes_mode_original_is_read_only_and_the_modified_cursor_follows_the_padded_rows()
+-> io::Result<()> {
+    for split in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let mut h = fixture(temp.path())?;
+        h.state_mut().settings.split_diff = split;
+        click_source(&mut h, "right.txt");
+        toggle(&mut h);
+        wait(&mut h, "first before");
+        h.get_by_label("first before").click();
+        h.run_steps(3);
+        type_text(&mut h, "discard");
+        assert_eq!(texts(&h)[1], "disk only\n");
+        let pos = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::Shape::Text(text) = &s.shape
+                    && text.galley.text() == "disk only\n"
+                {
+                    return Some(
+                        text.galley
+                            .pos_from_cursor(egui::text::CCursor::new(4))
+                            .center()
+                            + text.pos.to_vec2(),
+                    );
+                }
+                None
+            })
+            .expect("editable text");
+        for pressed in [true, false] {
+            h.input_mut().events.extend([
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            h.run_steps(2);
+        }
+        type_text(&mut h, "!");
+        assert_eq!(texts(&h)[1], "disk! only\n");
+        assert_eq!(selection(&h, "right.txt"), 5..5);
+        toggle(&mut h);
+        assert_eq!(selection(&h, "right.txt"), 5..5);
+        command(&mut h, Key::S);
+        let root = h.state().workspace.as_ref().unwrap();
+        assert_eq!(fs::read_to_string(root.join("right.txt"))?, "disk! only\n");
+    }
+    Ok(())
+}
+
+#[test]
+fn changes_mode_decodes_utf16_head_and_reveals_a_difference_below_the_fold() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = fixture(temp.path())?;
+    let root = h.state().workspace.clone().unwrap();
+    let prefix = "shared line\n".repeat(180);
+    let old = format!("{prefix}원본 텍스트\n");
+    let raw = std::iter::once(0xfeff)
+        .chain(old.replace('\n', "\r\n").encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    fs::write(root.join("right.txt"), &raw)?;
+    git(&root, &["add", "right.txt"]);
+    git(&root, &["commit", "-qm", "UTF-16 baseline"]);
+    click_source(&mut h, "right.txt");
+    command(&mut h, Key::A);
+    let draft = format!("{prefix}바꾸는 중\n");
+    type_text(&mut h, &draft);
+    toggle(&mut h);
+    wait(&mut h, "원본 텍스트");
+    assert_eq!(texts(&h)[1], draft);
+    assert_eq!(fs::read(root.join("right.txt"))?, raw);
+    assert!(
+        source(&h, "right.txt").rect.top() < source(&h, "right.txt").interact_rect.top() - 500.
+    );
+    Ok(())
+}
+
+#[test]
+fn changes_mode_needs_a_named_text_document_and_a_live_worktree_marker() -> io::Result<()> {
+    use crate::{document::Document, workbench::changes_mode::available};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    fs::write(root.join("text"), "content")?;
+    let doc = Document::open(&dir, "text".into())?;
+    assert!(!available(root, &doc, false));
+    git(root, &["init", "-q", "-b", "main"]);
+    assert!(available(root, &doc, false));
+    assert!(!available(root, &doc, true));
+    for (path, expected) in [
+        ("demo.IPYNB", false),
+        ("x.AVIF", false),
+        ("x.m4v", false),
+        ("doc.pdf", false),
+        ("x.svg", true),
+        ("table.csv", true),
+    ] {
+        fs::write(root.join(path), "valid text")?;
+        let doc = Document::open(&dir, path.into())?;
+        assert_eq!(available(root, &doc, false), expected, "{path}");
+    }
+    fs::write(root.join("binary"), b"abc\0def")?;
+    let binary = Document::open_anyway(&dir, "binary".into())?;
+    assert!(!available(root, &binary, false));
+    Ok(())
+}

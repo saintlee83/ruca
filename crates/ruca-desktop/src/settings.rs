@@ -1875,6 +1875,10 @@ impl Desktop {
                             .map(|k| shortcuts::said(ui.ctx(), k).to_lowercase());
                         let found = wanted.is_empty()
                             || command.title().to_lowercase().contains(&wanted)
+                            || (*command == Command::ToggleChangesView
+                                && ["editor", "diff", "diff viewer", "uncommitted"]
+                                    .iter()
+                                    .any(|word| word.contains(&wanted)))
                             || said.into_iter().any(|k| k.contains(&wanted));
                         // Orca lists the board's toggle only where there is a board.
                         let offered =
@@ -1896,7 +1900,13 @@ impl Desktop {
                     quiet(ui, "No shortcuts match those filters.");
                 }
                 let mut change = None;
-                for group in ["Global", "Tabs", "Tab Navigation", "Terminal Panes"] {
+                for group in [
+                    "Global",
+                    "Tabs",
+                    "Tab Navigation",
+                    "Terminal Panes",
+                    "Editors",
+                ] {
                     let mine: Vec<_> = rows.iter().filter(|(c, _)| c.group() == group).collect();
                     if mine.is_empty() {
                         continue;
@@ -2062,7 +2072,12 @@ impl Desktop {
                     .weak(),
                 );
             }
-            let (status, about) = if command == Command::SwitchInputSource {
+            let (status, about) = if command == Command::ToggleChangesView {
+                (
+                    "Editor only",
+                    "Runs in a text editor inside a Git workspace.",
+                )
+            } else if command == Command::SwitchInputSource {
                 ("Terminal", "Runs from terminal panes.")
             } else if command.in_terminal() {
                 (

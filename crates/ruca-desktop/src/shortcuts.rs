@@ -173,6 +173,8 @@ pub enum Command {
     ExpandPane,
     /// `tab.rename`: edit the active tab title or filename
     RenameTab,
+    /// `editor.toggleChangesView`
+    ToggleChangesView,
     /// `terminal.search`
     Find,
     /// `sidebar.left.toggle`
@@ -224,6 +226,7 @@ const UNBOUND: &[Command] = &[
     Command::OpenTasks,
     Command::SendReviewNotes,
     Command::SwitchInputSource,
+    Command::ToggleChangesView,
     // Ctrl+Alt+letter can be AltGr text input on Windows and Linux.
     #[cfg(not(target_os = "macos"))]
     Command::NewBrowserSplitRight,
@@ -262,6 +265,7 @@ impl Command {
             | Self::ExpandPane
             | Self::Find
             | Self::SwitchInputSource => "Terminal Panes",
+            Self::ToggleChangesView => "Editors",
             _ => "Global",
         }
     }
@@ -309,6 +313,7 @@ impl Command {
             Self::PreviousPane => "Previous pane",
             Self::ExpandPane => "Expand or restore pane",
             Self::RenameTab => "Rename active tab",
+            Self::ToggleChangesView => "Toggle Changes View",
             Self::Find => "Find in terminal, file, chat or Explorer",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
@@ -625,6 +630,7 @@ pub fn pressed(
     chords: &Chords,
     terminal_first: bool,
     tapped: Option<Modifiers>,
+    changes_available: bool,
 ) -> Option<Command> {
     // Terminal Find and other editable fields keep their keys while typing.
     let editing = ctx
@@ -634,6 +640,8 @@ pub fn pressed(
     let mut bindings = bindings(chords)
         .into_iter()
         .filter(|(command, ..)| *command != Command::SwitchInputSource)
+        // A shortcut assigned to an editor must not steal input from another surface.
+        .filter(|(command, ..)| changes_available || *command != Command::ToggleChangesView)
         .filter(|(command, ..)| {
             !editing || !matches!(command, Command::NextPane | Command::PreviousPane)
         });
@@ -653,6 +661,29 @@ pub fn pressed(
             .filter(|(command, ..)| !terminal_first || command.in_terminal())
             .find_map(|(command, modifiers, key)| {
                 let key = key?;
+                if command == Command::ToggleChangesView {
+                    // egui accepts extra Shift or Alt. Keep Redo available
+                    // even if the user bound this command to the Undo chord.
+                    let mut matched = None;
+                    input.events.retain(|event| {
+                        let Event::Key {
+                            key: pressed,
+                            pressed: true,
+                            repeat,
+                            modifiers: actual,
+                            ..
+                        } = event
+                        else {
+                            return true;
+                        };
+                        if *pressed != key || held(*actual) != held(modifiers) {
+                            return true;
+                        }
+                        matched = Some(matched.unwrap_or(false) || !repeat);
+                        false
+                    });
+                    return matched.map(|first| first.then_some(command));
+                }
                 if alt_b && key == Key::B && !modifiers.alt {
                     return None;
                 }
@@ -801,7 +832,7 @@ mod tests {
     ) -> Option<Command> {
         let mut found = None;
         let _ = egui::Context::default().run(input, |ctx| {
-            found = pressed(ctx, chords, terminal_first, tapped)
+            found = pressed(ctx, chords, terminal_first, tapped, true)
         });
         found
     }
@@ -825,6 +856,23 @@ mod tests {
     #[test]
     fn every_binding_reaches_its_own_command() {
         each_reaches_its_own(&Chords::new());
+    }
+
+    #[test]
+    fn changes_mode_takes_only_its_exact_binding_in_an_eligible_editor() {
+        let action = Command::ToggleChangesView;
+        let chord = Chord::of(action, Modifiers::COMMAND, Key::Z).unwrap();
+        let keys = Chords::from([(name(action), chord.into())]);
+        for (available, modifiers) in [
+            (false, Modifiers::COMMAND),
+            (true, Modifiers::COMMAND | Modifiers::SHIFT),
+            (true, Modifiers::COMMAND | Modifiers::ALT),
+        ] {
+            let _ = egui::Context::default().run(frame(modifiers, Some(Key::Z)), |ctx| {
+                assert_eq!(pressed(ctx, &keys, false, None, available), None);
+                assert!(ctx.input(|i| i.key_pressed(Key::Z)));
+            });
+        }
     }
 
     #[test]
@@ -864,7 +912,7 @@ mod tests {
         let ctx = egui::Context::default();
         for expected in [cfg!(target_os = "macos").then_some(action), None] {
             let _ = ctx.run(key(), |ctx| {
-                assert_eq!(pressed(ctx, &chords, false, None), expected)
+                assert_eq!(pressed(ctx, &chords, false, None, true), expected)
             });
         }
         let disabled = Chords::from([(name(action), Bound::Many(vec![]))]);
@@ -987,7 +1035,7 @@ mod tests {
             ..Default::default()
         };
         let _ = egui::Context::default().run(frame(ctrl, Some(Key::R)), |ctx| {
-            assert_eq!(pressed(ctx, &chords, false, None), None);
+            assert_eq!(pressed(ctx, &chords, false, None, true), None);
             assert!(ctx.input(|input| input.key_pressed(Key::R)));
         });
 
@@ -1015,12 +1063,14 @@ mod tests {
                 "Open tasks",
                 "Send review notes to agent",
                 "Switch input source / language (native)",
+                "Toggle Changes View",
                 #[cfg(not(target_os = "macos"))]
                 "New browser tab in right split",
                 #[cfg(not(target_os = "macos"))]
                 "Rename active tab",
             ]
         );
+        assert_eq!(Command::ToggleChangesView.group(), "Editors");
         assert_eq!(Command::SwitchInputSource.group(), "Terminal Panes");
         assert_eq!(Command::OpenTasks.group(), "Global");
 
@@ -1097,7 +1147,7 @@ mod tests {
         // Ruca runs nothing on them, and nothing after sees the press, its repeat or its space.
         let mut left = vec![];
         let _ = egui::Context::default().run(input(events.clone()), |ctx| {
-            assert_eq!(pressed(ctx, &chords, false, None), None);
+            assert_eq!(pressed(ctx, &chords, false, None, true), None);
             leave_to_system(ctx, &chords);
             left = ctx.input(|i| i.events.clone());
         });
