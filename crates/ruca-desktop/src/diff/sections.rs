@@ -136,6 +136,8 @@ impl DiffView {
     /// Restore manual folding independently of Viewed, so a reviewed file
     /// deliberately opened for another look stays open on refresh.
     pub(crate) fn restore_sections(&mut self, old: &Self, was_truncated: bool, truncated: bool) {
+        self.initialized = old.initialized;
+        self.tree.closed.clone_from(&old.tree.closed);
         if old.folded.is_empty() && old.viewed.is_empty() {
             return;
         }

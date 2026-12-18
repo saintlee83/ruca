@@ -53,6 +53,7 @@ fn split_marking_folds_both_sides_and_tree_navigation_keeps_the_check() {
     visible(&h, "two", true);
     h.get_by_label("Expand one");
     h.get_by_label("Unmark one as viewed");
+    click(&mut h, "Show file tree");
     click(&mut h, "✔ one  +2 −1");
     visible(&h, "one", true);
     h.get_by_label("Unmark one as viewed");
@@ -174,6 +175,7 @@ fn a_long_section_list_still_routes_overlay_clicks_to_the_right_files() {
         .collect::<String>();
     let mut h = window(&text, true);
     click(&mut h, "Mark part00 as viewed");
+    click(&mut h, "Show file tree");
     let row = h.get_by_label("part12  +2 −1").rect();
     assert!(
         h.ctx.screen_rect().contains(row.center()),
@@ -199,6 +201,7 @@ fn repeated_filenames_in_different_directories_have_separate_paths_and_checks() 
     click(&mut h, "Mark tests/shared.rs as viewed");
     visible(&h, "src/shared.rs", true);
     visible(&h, "tests/shared.rs", false);
+    click(&mut h, "Show file tree");
     h.get_by_label("src/shared.rs  +2 −1");
     click(&mut h, "✔ tests/shared.rs  +2 −1");
     visible(&h, "tests/shared.rs", true);
@@ -213,8 +216,11 @@ fn compact_display_ids_never_allow_a_different_blob_to_inherit_a_check() {
         let text = |tail| A.replace("101..202", &format!("{old}..{common}{tail}"));
         let mut before = DiffView::new(text('1'));
         let mut after = DiffView::new(text('2'));
-        let visible =
-            |view: &DiffView| without_folded(&view.text, &view.lines, &view.files, &view.folded).1;
+        let visible = |view: &DiffView| {
+            view.projection
+                .visible(&view.text, &view.lines, &view.files, &view.folded)
+                .text
+        };
         assert_eq!(visible(&before), visible(&after));
         assert!(visible(&before).contains("index 0000000..fffffff 100644\n"));
         before.set_viewed(0, true);

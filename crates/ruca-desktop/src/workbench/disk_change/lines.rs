@@ -1,13 +1,14 @@
 //! Align the two in-memory buffers without writing the draft to a temporary
 //! file. Only the visible rows are laid out, even for a large generated file.
+use crate::diff::alignment::{key, matches};
 use crate::{egui, theme};
-use std::collections::HashMap;
 
 pub(in crate::workbench) struct Lines {
     // One-based line numbers. A zero pads the shorter side of a change.
     rows: Vec<[u32; 2]>,
     offsets: [Vec<usize>; 2],
     reveal: Option<usize>,
+    show_whitespace: bool,
 }
 
 fn offsets(text: &str) -> Vec<usize> {
@@ -20,51 +21,18 @@ fn line<'a>(text: &'a str, offsets: &[usize], i: usize) -> &'a str {
     &text[offsets[i]..offsets.get(i + 1).map_or(text.len(), |end| end - 1)]
 }
 
-// Hunt–Szymanski: find a longest increasing sequence of matching line
-// positions. Limit very repetitive inputs to avoid a quadratic match list.
-// Unmatched regions still display every line on both sides.
-fn matches(left: &[&str], right: &[&str]) -> Vec<(usize, usize)> {
-    let mut positions = HashMap::<&str, Vec<usize>>::new();
-    for (i, text) in right.iter().enumerate() {
-        positions.entry(text).or_default().push(i);
-    }
-    let mut tails = Vec::<(usize, usize)>::new();
-    let mut nodes = Vec::new();
-    for (i, text) in left.iter().enumerate() {
-        let Some(at) = positions.get(text) else {
-            continue;
-        };
-        if at.len() > 64 || nodes.len() + at.len() > 500_000 {
-            continue;
-        }
-        for &j in at.iter().rev() {
-            let n = tails.partition_point(|&(end, _)| end < j);
-            let previous = n.checked_sub(1).map(|prev| tails[prev].1);
-            let new = (j, nodes.len());
-            nodes.push(((i, j), previous));
-            if n == tails.len() {
-                tails.push(new);
-            } else {
-                tails[n] = new;
-            }
-        }
-    }
-    let mut anchors = Vec::with_capacity(tails.len());
-    let mut next = tails.last().map(|t| t.1);
-    while let Some(n) = next {
-        let (pair, prev) = nodes[n];
-        anchors.push(pair);
-        next = prev;
-    }
-    anchors.reverse();
-    anchors
-}
-
 impl Lines {
     pub(in crate::workbench) fn new(disk: &str, draft: &str) -> Self {
+        // External disk changes include every difference, independent of Git preferences.
+        Self::comparing(disk, draft, true)
+    }
+
+    pub(in crate::workbench) fn comparing(disk: &str, draft: &str, show_whitespace: bool) -> Self {
         let offsets = [offsets(disk), offsets(draft)];
         let [a, b] = offsets.each_ref().map(Vec::len);
-        let equal = |i, j| line(disk, &offsets[0], i) == line(draft, &offsets[1], j);
+        let left_key = |i| key(line(disk, &offsets[0], i), show_whitespace);
+        let right_key = |i| key(line(draft, &offsets[1], i), show_whitespace);
+        let equal = |i, j| left_key(i) == right_key(j);
         let mut first = 0;
         while first < a.min(b) && equal(first, first) {
             first += 1;
@@ -75,10 +43,8 @@ impl Lines {
         }
         let (end_a, end_b) = (a - last, b - last);
         let anchors = if (end_a - first).max(end_b - first) <= 100_000 {
-            let left: Vec<_> = (first..end_a).map(|i| line(disk, &offsets[0], i)).collect();
-            let right: Vec<_> = (first..end_b)
-                .map(|i| line(draft, &offsets[1], i))
-                .collect();
+            let left: Vec<_> = (first..end_a).map(left_key).collect();
+            let right: Vec<_> = (first..end_b).map(right_key).collect();
             matches(&left, &right)
         } else {
             Vec::new()
@@ -113,6 +79,7 @@ impl Lines {
         Self {
             rows,
             offsets,
+            show_whitespace,
             reveal: Some(if a == b && first == a {
                 0
             } else {
@@ -135,9 +102,16 @@ impl Lines {
         new: &'a str,
     ) -> impl Iterator<Item = ([u32; 2], bool)> + 'a {
         self.rows.iter().copied().map(move |row| {
-            let [left, right] = self.text([old, new], row);
+            let [left, right] = self
+                .text([old, new], row)
+                .map(|s| s.map(|s| key(s, self.show_whitespace)));
             (row, left != right)
         })
+    }
+
+    pub(in crate::workbench) fn exact(&self, old: &str, new: &str, row: [u32; 2]) -> bool {
+        let [left, right] = self.text([old, new], row);
+        left == right
     }
 
     pub(in crate::workbench) fn original<'a>(&self, old: &'a str, number: u32) -> &'a str {
@@ -219,6 +193,20 @@ impl Lines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diff_preferences_never_hide_a_whitespace_conflict_with_the_disk() {
+        let (disk, draft) = ("  항목\t\n", "항목 \n");
+        let conflict = Lines::new(disk, draft);
+        assert_eq!(conflict.aligned(disk, draft).next(), Some(([1, 1], true)));
+        let git = Lines::comparing(disk, draft, false);
+        assert_eq!(git.aligned(disk, draft).next(), Some(([1, 1], false)));
+        assert_eq!(
+            git.text([disk, draft], [1, 1]),
+            [Some("  항목\t"), Some("항목 ")]
+        );
+        assert!(!git.exact(disk, draft, [1, 1]));
+    }
 
     #[test]
     fn inserted_and_removed_lines_leave_shared_context_aligned() {

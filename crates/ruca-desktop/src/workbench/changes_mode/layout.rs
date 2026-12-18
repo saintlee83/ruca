@@ -37,7 +37,7 @@ struct Band {
 impl Plan {
     fn new(ui: &Ui, key: Id, old: &str, galley: &Galley, split: bool, wrap: f32) -> Self {
         let new = galley.text();
-        let lines = Lines::new(old, new);
+        let lines = Lines::comparing(old, new, crate::diff::show_whitespace(ui.ctx()));
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let height = ui.fonts(|fonts| fonts.row_height(&font));
         let mut offsets = Vec::with_capacity(galley.rows.len());
@@ -58,7 +58,11 @@ impl Plan {
                 }
                 top(offsets.len()) - y
             };
-            let left_height = if left == 0 || !changed {
+            // A trimmed match can still wrap differently. Avoid laying out
+            // exact matches a second time on every edit.
+            let left_height = if left == 0
+                || (!changed && (!wrap.is_finite() || lines.exact(old, new, [left, right])))
+            {
                 0.
             } else if wrap.is_finite() {
                 let text = lines.original(old, left);
@@ -154,6 +158,7 @@ impl Display {
             galley.rows.len(),
             galley.size().y.to_bits(),
             split,
+            crate::diff::show_whitespace(ui.ctx()),
             wrap.to_bits(),
             egui::TextStyle::Monospace.resolve(ui.style()),
             ui.ctx().pixels_per_point().to_bits(),
@@ -341,6 +346,41 @@ mod tests {
                     assert_eq!(shared.is_some(), split);
                     if let Some(shared) = shared {
                         assert_eq!(shared.top, aligned.rows[1].pos.y)
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn diff_preferences_rebuild_wrapped_comparisons_without_moving_the_text_cursor() {
+        let ctx = Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let head = format!("{}한글\nnext", " ".repeat(80));
+                let draft = "한글\nnext";
+                let mut display = Display::new(head, false);
+                let width = 70.;
+                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                let galley =
+                    ui.fonts(|f| f.layout(draft.into(), font, egui::Color32::WHITE, width));
+                for show in [false, true, false] {
+                    crate::diff::begin_frame(
+                        ctx,
+                        &crate::state::Settings {
+                            diff_show_whitespace: show,
+                            ..Default::default()
+                        },
+                    );
+                    let view = display.layout(ui, galley.clone(), true, width);
+                    let plan = display.plan.as_ref().unwrap();
+                    assert_eq!(plan.bands[0].removed, show);
+                    assert_eq!(plan.bands[0].added, show);
+                    assert!(view.rows[1].pos.y > galley.rows[1].pos.y);
+                    assert_eq!(view.text(), draft);
+                    for index in 0..=draft.chars().count() {
+                        let point = view.pos_from_cursor(CCursor::new(index)).center().to_vec2();
+                        assert_eq!(view.cursor_from_pos(point).index, index);
                     }
                 }
             });

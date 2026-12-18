@@ -252,7 +252,9 @@ impl Pane {
                 "Editor word wrap",
                 "Inline git blame",
                 "Default diff view",
+                "Show whitespace in diffs",
                 "Diff word wrap",
+                "Default diff file tree",
             ],
             Self::Notifications => &[
                 "Enable notifications",
@@ -274,6 +276,19 @@ impl Pane {
     fn matches_setting(self, setting: &str, wanted: &str) -> bool {
         if self == Self::General && general::matches(setting, wanted) {
             return true;
+        }
+        if self == Self::Input {
+            let aliases = match setting {
+                "Default diff view" => "diff inline side-by-side split",
+                "Show whitespace in diffs" => {
+                    "diff whitespace spaces tab characters tabs trim indentation leading whitespace trailing whitespace"
+                }
+                "Default diff file tree" => "combined diff sidebar file tree",
+                _ => "",
+            };
+            if !aliases.is_empty() && aliases.contains(wanted) {
+                return true;
+            }
         }
         if self == Self::Appearance {
             let aliases = match setting {
@@ -1571,10 +1586,36 @@ impl Desktop {
                     ui,
                     "Preferred presentation format for showing git diffs by default.",
                 );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Show whitespace in diffs").size(14.0));
+                    let options = [(false, "Off"), (true, "On")];
+                    if let Some(show) =
+                        controls::segmented(ui, self.settings.diff_show_whitespace, &options)
+                    {
+                        self.settings.diff_show_whitespace = show;
+                    }
+                });
+                quiet(
+                    ui,
+                    "Show leading and trailing whitespace differences in diffs.",
+                );
                 controls::switch_row(ui, &mut self.settings.diff_word_wrap, "Diff word wrap");
                 quiet(
                     ui,
                     "Wrap long lines in diff editors instead of requiring horizontal scrolling.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Default diff file tree").size(14.0));
+                    let options = [(true, "Shown"), (false, "Hidden")];
+                    if let Some(shown) =
+                        controls::segmented(ui, self.settings.diff_tree_visible, &options)
+                    {
+                        self.settings.diff_tree_visible = shown;
+                    }
+                });
+                quiet(
+                    ui,
+                    "Show or hide the file tree when opening combined diff views.",
                 );
             }
             Pane::Notifications => {
