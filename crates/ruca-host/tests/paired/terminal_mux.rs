@@ -282,9 +282,16 @@ async fn an_earlier_grid_catches_up_from_its_journal_offset_exactly_once() -> Re
             .join(id.to_string())
             .join("session.sqlite3"),
     )?;
-    db.execute(
-        "UPDATE session SET screen=X'',position=0,revision=revision+1",
-        [],
+    // The writer can still have a pending notification for READY even
+    // after its first grid was published. Hold only grid publication in
+    // this disposable database until the initial wire snapshot is complete.
+    // Journal records and the running PTY stay live throughout.
+    db.execute_batch(
+        "BEGIN IMMEDIATE;
+         UPDATE session SET screen=X'',position=0,revision=revision+1;
+         CREATE TRIGGER hold_test_grid BEFORE UPDATE OF screen,position ON session
+         BEGIN SELECT RAISE(IGNORE); END;
+         COMMIT;",
     )?;
     assert_eq!(pty.0.screen()?.position, 0);
     assert!(String::from_utf8_lossy(&pty.0.transcript()?).contains("READY"));
@@ -299,6 +306,8 @@ async fn an_earlier_grid_catches_up_from_its_journal_offset_exactly_once() -> Re
     assert_eq!(peer.recv().await?["result"]["type"], "subscribed");
     assert_eq!(peer.binary_reply().await?.0, wire::SNAPSHOT_START);
     assert_eq!(peer.binary_reply().await?.0, wire::SNAPSHOT_END);
+    assert_eq!(pty.0.screen()?.position, 0);
+    db.execute_batch("DROP TRIGGER hold_test_grid")?;
     let mut text = String::new();
     tokio::time::timeout(Duration::from_secs(8), async {
         let mut sent = false;
@@ -323,5 +332,7 @@ async fn an_earlier_grid_catches_up_from_its_journal_offset_exactly_once() -> Re
     .await??;
     assert_eq!(text.matches("READY").count(), 1);
     assert_eq!(text.matches("received:next").count(), 1);
+    peer.binary(wire::UNSUBSCRIBE, 12, 0, &[]).await?;
+    assert_eq!(peer.recv().await?["result"]["type"], "end");
     Ok(())
 }
