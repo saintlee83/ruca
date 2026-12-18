@@ -827,6 +827,7 @@ struct Desktop {
     create_status: Option<String>,
     /// Stable targets while a close waits for a pin, busy terminal or dirty editor.
     closing: Option<workbench::ClosingTabs>,
+    return_input: Option<workbench::ReturnInput>,
     /// A tab dragged out of the strip, and whether it was let go this frame.
     tab_dragging: Option<(usize, bool)>,
     /// Orca's link actions, open at the place a link was clicked; and a link waiting for the
@@ -1087,6 +1088,7 @@ impl Desktop {
             board_selected: Default::default(),
             create_status: None,
             closing: None,
+            return_input: None,
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
