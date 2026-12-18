@@ -22,6 +22,7 @@ mod linear_context;
 mod linear_views;
 mod memory;
 mod nested_worktrees;
+mod orchestration;
 mod peer_box;
 mod peer_desktops;
 mod peer_mail;
@@ -82,6 +83,8 @@ use tokio_tungstenite::{
 struct Args {
     #[command(flatten)]
     bots: bots::BotOptions,
+    #[command(flatten)]
+    runs: orchestration::RunOptions,
     /// Share profile-wide terminal capacity and aggregate counts with runtime clients.
     #[arg(long)]
     share_terminal_limit: bool,
@@ -761,6 +764,7 @@ struct Host {
     decide_server_asks: Vec<uuid::Uuid>,
     receive_chat_attachments: Vec<uuid::Uuid>,
     share_chat_attachments: Vec<uuid::Uuid>,
+    runs: Option<orchestration::Grants>,
     bots: Option<bots::Grants>,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
@@ -1744,6 +1748,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.base_edits.query(&worker.store, &method, &params);
+                }
+                if orchestration::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.runs.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
                 }
                 if bots::handles(&method) {
                     if caller.is_some() {
@@ -3217,6 +3231,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             ]);
                         }
                     }
+                    if let Some(runs) = &worker.runs
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(runs.capabilities());
+                    }
                     if let Some(bots) = &worker.bots
                         && result["deviceScope"] == "runtime"
                     {
@@ -4265,6 +4287,12 @@ async fn serve_with_token(
         }
     }
     let linear_views = linear_views::Grants::open(&store, &args.linear).await?;
+    let runs = orchestration::Grants::open(
+        &store,
+        args.runs,
+        credentials,
+        [&edits, &uploads, &creates, &transfers],
+    )?;
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
     let bots = bots::Grants::open(store.profile_dir(), args.bots)?;
@@ -4277,6 +4305,7 @@ async fn serve_with_token(
         &args.allow_delete_webhook,
     )?;
     let host = Arc::new(Host {
+        runs,
         bots,
         webhooks,
         linear_views,

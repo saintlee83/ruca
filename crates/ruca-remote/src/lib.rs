@@ -21,6 +21,8 @@ pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
 pub mod bots;
 mod caller_parent;
+pub mod orchestration;
+mod rpc_commands;
 mod worktree_set;
 pub use worktree_set::WorktreeSet;
 pub mod cleanup;
@@ -511,6 +513,7 @@ pub enum RuntimeRequest {
         params: Value,
         unsaved: Vec<String>,
     },
+    Run(Box<orchestration::Request>),
     Bot(Box<bots::Command>),
     Webhook(WebhookCommand),
     WorktreeLineageList,
@@ -2021,6 +2024,7 @@ impl RuntimeRequest {
                 "worktree.persistSortOrder",
                 Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),
             ),
+            Self::Run(request) => request.into_rpc(),
             Self::Bot(command) => command.rpc(),
             Self::Webhook(command) => match command {
                 WebhookCommand::Delete { hook } => {
@@ -3047,6 +3051,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalScrollback { .. } => Some((
                 "ruca.terminal.scrollback.v1",
                 "Host did not enable shared terminal scrollback",
+            )),
+            RuntimeRequest::Run(_) => Some((
+                orchestration::CAPABILITY,
+                "The runtime does not share Ruca runs",
             )),
             RuntimeRequest::Bot(_) => {
                 Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))

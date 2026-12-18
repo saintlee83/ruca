@@ -452,6 +452,8 @@ enum Action {
     FolderCreate(ruca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Plan and inspect runs, workers and approval gates in a shared workspace.
+    Run(ruca_remote::orchestration::Request),
     /// Inspect and manage explicitly shared bot boards, memories and discussions.
     Bot {
         #[command(subcommand)]
@@ -2885,6 +2887,7 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::WorktreeSet(fields) => RuntimeRequest::WorktreeSet(fields),
         Action::WorktreeOrder { ids } => RuntimeRequest::WorktreeOrder(ids),
+        Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
         Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
         Action::Webhook { command } => RuntimeRequest::Webhook(command),
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,
@@ -4208,6 +4211,57 @@ mod bot_arguments {
                     "old"
                 ])
                 .is_err()
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod run_arguments {
+    use super::*;
+
+    #[test]
+    fn task_dependencies_survive_cli_and_ambiguous_decisions_are_rejected() {
+        on_cli_stack(|| {
+            let run = uuid::Uuid::new_v4().to_string();
+            let task = uuid::Uuid::new_v4().to_string();
+            let bot = uuid::Uuid::new_v4().to_string();
+            let required = uuid::Uuid::new_v4().to_string();
+            let cli = Cli::try_parse_from([
+                "ruca-remote",
+                "run",
+                "--worktree",
+                "workspace",
+                "add",
+                &run,
+                &task,
+                "--bot",
+                &bot,
+                "--saved",
+                "review",
+                "--requires",
+                &required,
+            ])
+            .unwrap();
+            let Action::Run(request) = cli.query else {
+                panic!()
+            };
+            let (method, params) = request.command.rpc();
+            assert_eq!(method, "orchestration.taskCreate");
+            assert_eq!(params.unwrap()["requires"][0], required);
+            let args = [
+                "ruca-remote",
+                "run",
+                "--worktree",
+                "workspace",
+                "decide",
+                &bot,
+                &task,
+            ];
+            assert!(Cli::try_parse_from(args).is_err());
+            assert!(
+                Cli::try_parse_from(args.into_iter().chain(["--choice", "review", "--reject"]))
+                    .is_err()
             );
         });
     }

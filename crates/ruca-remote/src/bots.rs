@@ -1,7 +1,6 @@
 //! Typed requests shared by the remote CLI and the pairing host.
-use clap::{Subcommand, ValueEnum};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub const CAPABILITY: &str = "ruca.bots.v1";
@@ -25,36 +24,11 @@ pub enum Link {
     Url,
 }
 
-// Use one route per command. The host supplies the tag from the envelope, so
-// fields inside params cannot substitute another operation after authorization.
-macro_rules! commands {
-    ($($(#[$meta:meta])* $name:ident => $method:literal { $($fields:tt)* })*) => {
-        #[derive(Subcommand, Serialize, Deserialize)]
-        #[serde(rename_all_fields="camelCase", deny_unknown_fields)]
-        pub enum Command {
-            $(
-                $(#[$meta])*
-                #[serde(rename=$method)]
-                $name { $($fields)* },
-            )*
-        }
-
-        impl Command {
-            pub fn rpc(self) -> (&'static str, Option<Value>) {
-                let method = match &self {
-                    $(Self::$name { .. } => $method,)*
-                };
-                (method, Some(json!(self)[method].take()))
-            }
-        }
-    };
-}
-
 fn page() -> u16 {
     20
 }
 
-commands! {
+crate::rpc_commands::rpc_commands! {
     /// List only bots selected by the host. Does not include prompts or local paths.
     List => "bots.list" {}
     /// List named conversations without their messages.

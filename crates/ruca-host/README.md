@@ -2034,3 +2034,48 @@ ruca-remote --pairing-file "$LINK" terminal-scrollback --worktree "$WORKTREE" --
 ruca-remote --pairing-file "$LINK" terminal-wait "$PTY" --timeout-ms 3000
 ruca-remote --pairing-file "$LINK" terminal-reset-input-modes "$PTY" --request-id "$REQUEST"
 ```
+
+### Paired runs and approval gates
+
+Select registered workspace paths on the host. The following grants include
+read access to that workspace's objectives, tasks, worker states, gate questions
+and option names. They do not expose the bodies of saved prompts.
+
+| Flag | Additional access |
+| --- | --- |
+| `--share-runs PATH` | Metadata only |
+| `--plan-runs PATH` | Create and select runs, plan tasks and request approvals |
+| `--stop-runs PATH` | Stop an entire run or a worker |
+| `--share-run-output PATH` | Read worker answers, which may contain sensitive text |
+
+The host checks the workspace registration and directory identity on every
+request. The commands accept direct runtime links and SSH environments. They
+do not accept mobile invites. Use a new UUID for each new run, task and gate.
+Reusing the same UUID with the same content returns the existing record.
+
+```sh
+ruca-remote --pairing-file "$LINK" run --worktree "$W" create "$RUN" --objective "Check the release"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" add "$RUN" "$TASK" --bot "$BOT" --saved review
+ruca-remote --pairing-file "$LINK" run --worktree "$W" tasks "$RUN"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" ask "$BOT" "$GATE" --question "Run the review?" --choice review
+```
+
+Use `--requires TASK` on a later task for each predecessor. Planning grants
+never authorize execution. To allow a start, the operator must select the
+existing pair with `--start-run-task RUN:TASK` or `--decide-run-gate BOT:GATE`
+and provide `--run-session-worker /absolute/path/to/ruca-session` alongside
+a workspace grant. A gate decision can be limited to rejection by omitting
+the worker. Only install trusted workers and provider CLIs. The worker must
+be installed outside the shared workspaces. A replaced binary, a changed
+saved prompt or an unmet dependency blocks a new start. Retry the same
+task or decision after a lost reply. Each starts at most one provider turn.
+
+```sh
+ruca-remote --pairing-file "$LINK" run --worktree "$W" start "$RUN" "$TASK"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" worker "$RUN" "$TASK"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" output "$RUN" "$TASK" --offset 0
+ruca-remote --pairing-file "$LINK" run --worktree "$W" decide "$BOT" "$GATE" --reject
+```
+
+`output` returns at most 64 KiB per call. While `more` is true, pass `next`
+as the next UTF-8 byte offset. The response carries the worker state.

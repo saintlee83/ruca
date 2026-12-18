@@ -4,7 +4,7 @@ use ruca_sessions::chat::{Chats, Provider, bots::Role};
 use serde_json::json;
 use uuid::Uuid;
 
-fn register(chats: &Chats, root: &Path, name: &str) -> Result<Uuid> {
+pub(super) fn register(chats: &Chats, root: &Path, name: &str) -> Result<Uuid> {
     Ok(chats.register_bot(
         root,
         Provider::Claude,
@@ -18,7 +18,7 @@ fn register(chats: &Chats, root: &Path, name: &str) -> Result<Uuid> {
     )?)
 }
 
-async fn result(peer: &mut Peer, method: &str, params: Value) -> Result<Value> {
+pub(super) async fn result(peer: &mut Peer, method: &str, params: Value) -> Result<Value> {
     let response = peer.call(method, params).await?;
     anyhow::ensure!(response["ok"] == true, "{method}: {response}");
     Ok(response["result"].clone())

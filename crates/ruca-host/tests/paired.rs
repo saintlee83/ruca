@@ -1494,6 +1494,8 @@ mod ports;
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;
 
+#[path = "paired/orchestration.rs"]
+mod orchestration;
 #[path = "paired/terminal_policy.rs"]
 mod terminal_policy;
 
