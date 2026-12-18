@@ -1,5 +1,6 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
+pub(crate) mod agent_drop;
 mod create_menu;
 #[cfg(test)]
 mod editor_tests;
@@ -2073,6 +2074,9 @@ impl Desktop {
         groups: bool,
         above: bool,
     ) {
+        if self.session_drop(ui, &path, index) {
+            return;
+        }
         let p = theme::palette(ui.ctx());
         let gap = egui::Margin {
             right: theme::GUTTER as i8,

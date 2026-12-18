@@ -160,8 +160,11 @@ impl Chat {
         &self.prompt
     }
 
+    pub(crate) fn focus_after_resume(&mut self) {
+        self.focus_composer = true;
+    }
+
     /// The conversation shown, none for a new one.
-    #[cfg(test)]
     pub(crate) fn conversation(&self) -> Option<Uuid> {
         self.current
     }
