@@ -584,3 +584,62 @@ fn explorer_and_chat_accept_non_text_paste_only_for_the_original_focus() -> io::
     assert!(!path.join("notes copy 2.txt").exists());
     Ok(())
 }
+
+#[test]
+fn consecutive_ime_in_a_split_keeps_the_saved_draft_and_paste_target_scoped() -> io::Result<()> {
+    use crate::chat::drafts::tests::body;
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), true)?;
+    h.state_mut().settings.remember_chat_text = true;
+    focus(&mut h, 0);
+    h.input_mut().events.push(Event::Text("**".into()));
+    h.run_steps(3);
+    assert_eq!(body(&h).as_deref(), Some("**"));
+    let used = Arc::new(AtomicBool::new(false));
+    let read = used.clone();
+    let image = marker(
+        &h,
+        Box::new(move || {
+            read.store(true, Ordering::Release);
+            Ok(png())
+        }),
+    );
+    h.input_mut().events.extend([
+        Event::Ime(ImeEvent::Enabled),
+        Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+        image,
+    ]);
+    h.run_steps(2);
+    h.input_mut().events.extend([
+        Event::Ime(ImeEvent::Commit("한".into())),
+        Event::Ime(ImeEvent::Disabled),
+        Event::Ime(ImeEvent::Enabled),
+        Event::Ime(ImeEvent::Preedit("글**".into())),
+        enter(),
+    ]);
+    h.run_steps(3);
+    assert!(!used.load(Ordering::Acquire));
+    assert_eq!(draft(&h, 0).composer(), "**한글**");
+    assert!(draft(&h, 0).pictures.is_empty() && draft(&h, 0).pending.is_none());
+    assert_eq!(body(&h).as_deref(), Some("**"));
+    assert_eq!(h.ctx.memory(|m| m.focused()), draft(&h, 0).composer_input);
+    h.input_mut().events.extend([
+        Event::Ime(ImeEvent::Commit("글**".into())),
+        Event::Ime(ImeEvent::Disabled),
+        enter(),
+    ]);
+    h.run_steps(3);
+    assert_eq!(body(&h).as_deref(), Some("**한글**"));
+    assert!(draft(&h, 0).pending.is_none());
+    let image = marker(&h, Box::new(|| Ok(png())));
+    h.input_mut().events.push(image);
+    wait(&mut h, |h| {
+        !draft(h, 0).pictures.is_empty() && draft(h, 0).pictures.ready()
+    });
+    assert_eq!(body(&h).as_deref(), Some("**한글**"));
+    focus(&mut h, 1);
+    assert!(draft(&h, 1).composer().is_empty() && draft(&h, 1).pictures.is_empty());
+    assert_eq!(body(&h), None);
+    assert!(h.state().sessions.chats()?.list()?.is_empty());
+    Ok(())
+}

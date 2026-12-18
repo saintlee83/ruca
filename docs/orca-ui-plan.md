@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 18, 2026, **208 of 463 planned desktop UI tasks were complete (44.9%)**. Another 136 were partially implemented and 119 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 19, 2026, **260 of 463 planned desktop UI tasks were complete (56.2%)**. Another 99 were partially implemented and 104 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -72,15 +72,15 @@ Cards are the main list content; all items reuse existing metadata, lineage and 
 
 - ◐ [M] Dim read cards and add the summary text and project chip — `sidebar/project_badges.rs` — Project names can appear on the workspace board. Read-card dimming and summaries remain.
 - ✓ [S] Show muted, detached and primary badges on cards — `sidebar.rs worktree_card`
-- ◐ [M] List chat agents on cards with status, unread, overflow line and a row menu — `sidebar.rs AgentLine` — Agent rows can be summarized and collapsed. Unread indicators and row menus are pending.
+- ✓ [M] List chat agents on cards with status, unread, overflow line and a row menu — `sidebar/agents.rs, activity/native.rs` — Workspace cards list open terminal agents and local chats with unread markers, a compact +N row and actions in the original group.
 - ✓ [M] Turn the card hover into Orca's sectioned hover card — `sidebar.rs card.on_hover_ui`
 - ◐ [M] Show linked issues, PR checks, notes and live ports on cards — `sidebar.rs worktree_card` — Cards show notes and listening ports. Issue and PR check data are unavailable here.
-- ◐ [S] Add Show/Hide child workspaces and child agent summaries — `sidebar.rs nest` — The parent card can show or hide children. Child agent summaries are pending.
+- ✓ [S] Add Show/Hide child workspaces and child agent summaries — `sidebar/lineage.rs` — Parent cards show the direct child count and roll up unread and working agents across collapsed descendants.
 - ◐ [M] Show in-card notices (Delete failed with Retry, branch conflict) instead of the global error — `sidebar.rs` — The card handles Delete failed. Branch conflict notices are pending.
 - ✓ [M] Word and complete the card context menu as Orca's — `sidebar.rs card.context_menu`
 - ✓ [M] Rename in place on the card title and match the details dialog (Display Name, Notes, Enter saves) — `sidebar.rs open_details, workbench.rs`
 - ✓ [S] Use a searchable parent picker with eligibility rules in the card menu and create dialog — `sidebar.rs, main.rs Form::Worktree`
-- ◐ [M] Drop cards onto cards, status headers or Pinned; switch to Manual with a Back toast — `sidebar.rs landing` — Dropping onto a card, switching to Manual, and Back work. Status and Pinned sections are pending.
+- ✓ [M] Drag cards to a row, status heading or Pinned and offer Back after switching to Manual — `sidebar/card_drop.rs, sidebar/sections.rs` — Workspace status adds Pinned and status header drops, edge scrolling and the Manual sorting notice. Moving into an empty section starts from the card menu.
 - ✓ [S] Add an emoji picker and ':' shortcodes to name fields — `controls.rs, sidebar.rs, main.rs`
 - ✓ [S] Show a trash Delete workspace button on Alt-hover that opens the delete dialog — `sidebar.rs worktree_card`
 - ✓ [M] Use an Open in submenu with icons everywhere and let settings choose and add apps — `sidebar.rs open_in_menu, location_menu, settings.rs`
@@ -90,7 +90,7 @@ Cards are the main list content; all items reuse existing metadata, lineage and 
 Default-visible navigation surfaces that only read data the desktop already holds — 9 tasks (S 1 · M 8 · L 0)
 
 - ✓ [M] Rank palette matches, show Recent Workspaces, status and See more rows — `sidebar.rs jump_palette, controls.rs palette`
-- ◐ [M] Add Current Tab, Open Tabs and Recent Chats & Terminals sections — `sidebar.rs jump_palette` — Current Tab and Open Tabs are available. Recent Chats & Terminals is pending.
+- ✓ [M] Add Current Tab, Open Tabs and Recent Chats & Terminals sections — `sidebar/recent_tabs.rs` — The jump palette shows six recent tabs, expands the list and resolves a tab by workspace and key.
 - ✓ [M] Add the Actions & Settings section — `sidebar.rs, shortcuts.rs, settings.rs`
 - ✓ [S] Add Create worktree "query" and Go to project rows — `sidebar.rs jump_palette`
 - ✓ [M] Complete Go to file: recents first, more-matches note, key hints, absolute paths — `search.rs QuickOpen`
@@ -148,7 +148,7 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 11 t
 - ✓ [L] Add terminal themes with overrides and Ghostty/Kitty/Warp imports — `terminal.rs ANSI, theme.rs, settings.rs`
 - ✓ [S] Choose the terminal shell in settings — `settings.rs, workbench.rs`
 - ✓ [M] Apply scrollback limits to open and new panes alongside word separators and Option as Alt — `settings/scrollback.rs, terminal_session.rs`.
-- ◐ [M] Save pasted or dropped images and show them as pane chips — `terminal/image_paste.rs, terminal.rs`. File drops work across platforms. Image-only clipboard paste is currently available on macOS.
+- ✓ [M] Save pasted or dropped images and show them as pane chips — `terminal/image_paste.rs` — Image-only paste works on macOS, Windows and X11. Wayland support depends on the available clipboard protocol or bridge.
 - ✓ [L] Blink the cursor and read OSC 9;4 progress — `terminal.rs, terminal_session.rs`
 
 ### 8. New workspace dialog
@@ -157,7 +157,7 @@ The main create flow; every field reuses Store creation, refs, hooks and presets
 
 - ✓ [S] Title the dialog per target, submit on Cmd+Enter with a key hint and spinner — `main.rs Form::Worktree, sidebar.rs open_worktree_form` — The sidebar shows progress in the Creating workspace… row.
 - ✓ [M] Add the Project combobox with Recent/Projects/Folders and an Add project entry — `main.rs, sidebar.rs` — The picker lists Git projects because creating a worktree requires a Git repository.
-- ◐ [M] Replace Create From with a branch-search picker and Set as default, also in project settings — `main.rs, sidebar.rs Prompt::Project` — The creation dialog has the picker. Project settings still need it.
+- ✓ [M] Replace Create From with a branch-search picker and Set as default, also in project settings — `settings/worktree_base.rs, main.rs` — Project settings can pin a verified local branch, remote-tracking ref, tag or commit and return to the primary branch.
 - ✓ [M] Show agent icons, a default star and a settings gear in the Agent picker — `main.rs, agent_marks.rs`
 - ✓ [M] Make name and branch optional under Advanced, with the smart name field — `main.rs`
 - ✓ [S] Add the Note field saved on the new workspace — `main.rs start_creation`
@@ -182,19 +182,19 @@ Project admission and grouping, all on existing Store functions — 6 tasks (S 1
 
 Settings chrome and the default-visible sections that need no new backend — 15 tasks (S 5 · M 10 · L 0)
 
-- ◐ [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs settings_page, controls.rs` — Bordered group cards are pending.
+- ◐ [M] Add breadcrumb header, section descriptions, group cards and switch rows — `settings.rs, settings/general.rs` — General uses bordered groups and switch rows. Search results can open Workspace folder settings directly. Some other sections still use the earlier layout.
 - ✓ [M] Search single settings with highlight-and-scroll and Esc clears — `settings.rs`
 - ✓ [S] Lay out Orca's settings groups with badges — `settings.rs GROUPS` — None of Ruca's current settings entries call for a badge.
 - ✓ [M] List projects in the settings sidebar with a page per project, and word the formatter row — `settings.rs, sidebar.rs Prompt::Project`
 - ✓ [S] Move Workspace folder into a sub-page with relative paths — `settings.rs, main.rs workspace_destination`
 - ✓ [S] Add autosave delay, Format on save, final newline and EOL — `settings.rs, main.rs autosave, document.rs`
 - ✓ [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, blame.rs`
-- ◐ [M] Add the Diffs settings group — `settings.rs, diff.rs` — Hiding whitespace, folding, and file-tree defaults are deferred because staging uses patches.
+- ◐ [M] Add the Diffs settings group — `settings.rs, diff/preferences.rs` — Select the layout, wrapping, whitespace handling and default file tree. Whole files and folders can collapse. Folding arbitrary unchanged lines needs complete file context.
 - ✓ [M] Split Theme into System/Dark/Light with light and dark theme pickers — `settings.rs appearance_settings, theme.rs` — The editor theme can be selected separately.
 - ◐ [M] Add sidebar tint, card layout and show-row switches, explorer ignored/symlink options — `settings.rs, sidebar.rs, explorer.rs` — Showing pinned worktrees in their original list as well is pending.
-- ◐ [M] Group shortcuts, allow several bindings, search, filters and a terminal-first policy — `settings.rs, shortcuts.rs` — Editing `keybindings.json` directly and double-tapping modifier keys are pending.
+- ◐ [M] Group shortcuts, allow several bindings, search, filters and a terminal-first policy — `settings.rs, shortcuts.rs` — The UI supports multiple bindings and double-tap modifiers. Direct file editing is pending.
 - ✓ [S] Offer Git username / Custom / None branch prefixes — `settings.rs`
-- ◐ [M] Add compare base, source control group order and Jira key casing settings — `settings.rs, review.rs` — Jira key casing awaits a workspace with Jira integration.
+- ✓ [M] Add compare base, source control group order and Jira key casing settings — `settings.rs, workbench.rs, issues/board.rs` — Choose a default comparison base, source control order and the case of the Jira issue key proposed for a new workspace. Manual names stay unchanged.
 - ✓ [S] Edit worktree shared paths in project settings — `settings.rs`
 - ◐ [M] Match notifications: descriptions, bell off, needs-input, sound, suppress-while-focused — `settings.rs, notify.rs, main.rs` — Agent needs input depends on the agent status hook.
 
@@ -214,12 +214,12 @@ Agent configuration is visible by default and the backend (agent_preferences, gi
 Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · L 0)
 
 - ✓ [S] Order activity tabs as Orca's, fold Search into Explorer, add shortcut tooltips — `right_sidebar.rs`
-- ◐ [M] Add the activity bar menu, drag reorder and overflow menu — `right_sidebar.rs, state.rs` — (Activity Bar Position: Top/Side)
+- ✓ [M] Add the activity bar menu, drag reorder and overflow menu — `right_sidebar/activity_bar.rs` — Right-click a tab for Top or Side, movement, visibility and reset.
 - ✓ [M] Colour tree rows by Git status, dim ignored files, page large folders, add error states — `explorer.rs, right_sidebar.rs`
 - ✓ [S] Add More Explorer Actions and an empty-area New File/Folder menu — `right_sidebar.rs`
 - ✓ [M] Add the Names filter to the tree — `explorer.rs`
 - ✓ [M] Add Contents mode with case, word, regex and include/exclude globs — `search.rs grep`
-- ◐ [M] Complete the explorer row menu and edit names inline — `right_sidebar.rs, sidebar.rs open_in_menu` — Copy, Paste, View File, and Download are pending.
+- ✓ [M] Complete the explorer row menu and edit names inline — `explorer/copy.rs, right_sidebar/file_copy.rs` — Local copy and paste, View File and inline renaming are available. Download applies to remote files only.
 - ◐ [M] Add multi-select, keyboard navigation, batch delete and undo — `explorer.rs, right_sidebar.rs` — Undo is unavailable after moving items to the trash.
 - ✓ [M] Drag rows onto folders and import dropped OS files — `explorer.rs`
 - ◐ [M] Group ports, show processes, Stop Process and details as Orca's — `ports.rs` — SSH forwarding is part of the deferred remote work.
@@ -228,65 +228,65 @@ Visible panel; tree data and file ops already exist — 10 tasks (S 2 · M 8 · 
 
 Editor surfaces that are visible by default and UI-only — 11 tasks (S 5 · M 5 · L 1)
 
-- ◐ [L] Add folding, bracket matching and higher limits to the code editor — `workbench.rs editor, document.rs` — egui’s `TextEdit` cannot hide lines for code folding.
-- ◐ [M] Add the path menu, click-to-rename and File actions menu to the editor header — `workbench.rs` — The Front Matter toggle and Export as PDF are pending.
+- ◐ [L] Add folding, bracket matching and higher limits to the code editor — `workbench/brackets.rs, document.rs` — The editor highlights bracket pairs and jumps between them. The regular edit limit is 4 MiB with syntax coloring through 256 KiB. Code folding remains open.
+- ◐ [M] Add the path menu, click-to-rename and File actions menu to the editor header — `workbench.rs, markdown.rs` — The file menu controls front matter for Markdown previews. PDF export is pending.
 - ✓ [S] Add case, word, regex and preserve-case to find — `find.rs`
 - ✓ [S] Add Copy Path to Line, relative and remote URL copies — `workbench.rs`
-- ◐ [M] Reload clean files on disk change and show a banner for edited ones — `main.rs follow_disk, document.rs` — The Compare dialog is pending.
-- ◐ [S] Add Retry, Open with default app, Open anyway and non-UTF-8 opening — `document.rs` — Decoding other encodings, including UTF-16, is pending.
+- ✓ [M] Reload clean files on disk change and show a banner for edited ones — `workbench/disk_change.rs` — Compare, reload with a short undo window, or keep the draft after reviewing an external edit.
+- ✓ [S] Add Retry, Open with default app, Open anyway and non-UTF-8 opening — `document/encoding.rs` — Save preserves UTF-8 and UTF-16 with a byte order mark. Unmarked UTF-16 and UTF-32 are unsupported.
 - ✓ [M] Add a default Markdown view menu and preview to the side — `workbench.rs`
-- ◐ [M] Render front matter, code copy, find, callouts and local images in Markdown — `workbench.rs, chat.rs, pulls.rs` — Searching within the preview is pending.
+- ✓ [M] Render front matter, code copy, find, callouts and local images in Markdown — `workbench/preview_find.rs` — Search runs inside a rendered preview, including headings, tables and inline formatting.
 - ✓ [M] Add the Markdown table of contents panel — `workbench.rs`
-- ◐ [S] Add zoom, pan, actual size, Copy as PNG and more formats to the image viewer — `workbench.rs picture` — GIF and WebP require decoders outside the current lockfile.
+- ✓ [S] Add zoom, pan, actual size, Copy as PNG and more formats to the image viewer — `workbench/picture.rs, image_decode/` — GIF and animated WebP use bounded playback. SVG rerenders at the displayed resolution in the image tab.
 - ✓ [S] Offer Open with default app for audio and video — `workbench.rs`
 
 ### 14. Source Control panel
 
 Visible panel; all Git operations exist in ruca_workspace::index — 13 tasks (S 2 · M 10 · L 1)
 
-- ◐ [M] Show ahead/behind, Not published, detached badge and a More actions menu — `review.rs panel` — The Change Base Ref and Notes menu entries are pending.
+- ✓ [M] Show ahead/behind, Not published, detached badge and a More actions menu — `review.rs, review/base_ref.rs` — The actions menu includes Change Base Ref and Notes.
 - ✓ [M] Add tree view with folder actions and a Filter files field — `review.rs`
 - ✓ [S] Add a Conflicts section, collapsible sections and Discard all — `review.rs`
-- ◐ [L] Open a single-file diff tab from a change row; add counts, icons and a row menu — `review.rs, diff.rs, tabs.rs` — A row opens the file's location in Changes. A dedicated single-file diff tab is pending.
+- ✓ [L] Open individual diffs from change rows with counts, icons and a context menu — `review/file.rs, workbench/file_diff.rs` — Click for a preview, double-click to keep the tab or use Alt-click for a side group.
 - ✓ [M] Multi-select changes with a bulk bar — `review.rs`
-- ◐ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review.rs` — Failure notifications and Fix with AI are available. The failure details dialog is pending.
-- ◐ [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review.rs` — The button to copy the pull policy command is pending.
+- ✓ [M] Add the Commit split button, Cmd+Enter and failure dialogs — `review/recovery.rs` — Failed commits and failed post-commit pushes have separate recovery actions.
+- ✓ [M] Pick one smart remote action with reasons, Rebase from Base and pull policy — `review/pull_policy.rs` — The divergence panel copies terminal configuration commands and leaves the repository unchanged.
 - ✓ [M] Search local and remote branches in the branch picker with Orca's blockers — `review.rs`
-- ◐ [M] Add Uncommitted / All changes scope with Change Base Ref — `review.rs` — The Change Base Ref dialog is pending.
+- ✓ [M] Add Uncommitted / All changes scope with Change Base Ref — `review/base_ref.rs` — The worktree keeps its comparison scope and selected reference.
 - ✓ [M] Add a Commits section to the panel with filter and menu — `review.rs, history.rs`
 - ✓ [M] Show the conflict status card, kind labels and confirm Abort — `review.rs sequence`
-- [M] Expand submodule rows to their own changes — `review.rs`
+- ✓ [M] Expand submodule rows to their own changes — `review/submodules.rs` — Expand an initialized gitlink for read-only commit, index, working and untracked changes.
 - ✓ [S] Word Source Control's empty, too-many and error states with Retry — `review.rs`
 
 ### 15. Diffs, Git graph and review notes
 
 Review surfaces; only the notes store is new local backend — 7 tasks (S 0 · M 4 · L 3)
 
-- ◐ [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `review.rs, diff.rs` — Side-by-side diffs do not support folding. Reloading the diff clears Viewed marks.
-- ◐ [L] Add the Conflict Review tab — `new tab in tabs.rs, review.rs` — Previous and next conflict buttons are pending.
-- ◐ [L] Move Git Graph into its own tab with filter, details, ref and commit actions — `history.rs, tabs.rs` — The commit details panel is pending.
-- ◐ [M] Persist review notes per worktree with ranges, edit and whole-file notes — `diff.rs, review.rs` — Multiline ranges are pending.
+- ✓ [L] Split the All Changes diff into collapsible file sections with a tree and Viewed marks — `diff/sections.rs, diff/header.rs` — Both layouts retain manual folding and Viewed for unchanged, complete patches in the same scope.
+- ✓ [L] Add the Conflict Review tab — `conflicts/navigation.rs` — Previous and Next wrap through conflict regions in the review or the source editor.
+- ✓ [L] Move Git Graph into its own tab with filter, details, ref and commit actions — `history/graph.rs` — Follow commit parents, inspect refs and open per-commit or per-file diffs without losing the selected row.
+- ✓ [M] Persist review notes per worktree with ranges, edit and whole-file notes — `diff/ranges.rs, review.rs` — Quote modified lines within one hunk and retain the range when copying or handing notes to an agent.
 - ✓ [M] Show a Notes section in Source Control with copy and confirmed clear — `review.rs`
 - ✓ [M] Send notes to running terminals, chats or a new agent and mark them sent — `review.rs, workbench.rs`
-- ◐ [M] Add review notes on Markdown selections — `workbench.rs` — Selecting text in the preview is pending.
+- ✓ [M] Add review notes on Markdown selections — `workbench/markdown_notes.rs, workbench/preview_find/notes.rs` — In a preview, notes use the source block and the selected quote. In source, they use the selected lines.
 
 ### 16. Chat transcript
 
 Native chat is visible by default; these are UI-only or read existing turn data — 13 tasks (S 6 · M 7 · L 0)
 
 - ✓ [M] Open each chat in its own tab named after the chat — `chat.rs, tabs.rs, main.rs chat_panes`
-- ◐ [M] Add the chat settings gear with Width and the Chat appearance settings — `chat.rs, settings.rs` — Width is available. Font, contrast, and the other Chat appearance settings are pending.
-- ◐ [M] Add the chat right-click menu — `chat.rs` — Copy message and Find in chat are available. Copy code, link, or path and Rewind to here are pending.
+- ✓ [M] Add the chat settings gear with Width and the Chat appearance settings — `chat/appearance.rs` — Choose fonts, size, code size, contrast, line height, width and terminal theme matching.
+- ◐ [M] Add the chat right-click menu — `chat/message.rs` — Messages, code blocks, link destinations and paths can be copied. Rewind to here remains open.
 - ✓ [S] Word the empty, loading and error chat states — `chat.rs`
-- ◐ [S] Fold long prompts and show images, Sending and time in user bubbles — `chat.rs` — Times are shown in UTC.
-- ◐ [M] Highlight code blocks with Copy and wrap toggle; open file links in the editor — `chat.rs` — The wrap toggle is pending. File links ignore line numbers.
+- ✓ [S] Fold long prompts and show images, Sending and time in user bubbles — `chat/transcript.rs` — Times use the local time zone. Hover for the full timestamp.
+- ✓ [M] Offer code highlighting, copying, wrapping and file links in chat — `chat/message.rs` — CommonMark responses support block actions and workspace file links with a line and column.
 - ✓ [S] Add Copy message and Scroll to top hover actions — `chat.rs`
 - ✓ [M] Add Find in chat — `chat/find.rs` — Match and highlight individual occurrences across formatted text.
 - ✓ [M] Add the Your messages rail — `chat.rs`
-- ◐ [S] Add Jump to latest, the New marker and prepend older turns on scroll — `chat.rs` — Jump to latest is available. The New marker and automatic loading of older turns on scroll are pending.
+- ✓ [S] Add Jump to latest, the New marker and prepend older turns on scroll — `chat/transcript.rs` — A sliding window of up to 100 turns preserves the reading position while older pages arrive.
 - ✓ [S] Show a live Working for clock and Failed/Interrupted wording — `chat.rs worked`
-- ◐ [S] Offer Continue after an interrupted turn — `chat.rs` — Continue is disabled while the composer holds a draft.
-- ◐ [M] Show reply images, a gallery and text attachment previews — `chat.rs` — Sent images can be enlarged. The gallery and previews of text attachments are pending.
+- ✓ [S] Offer Continue after an interrupted turn — `chat/continuation.rs` — Continue targets the latest eligible interrupted thread and preserves the draft, quote, goal and attachments.
+- ◐ [M] Show reply images, a gallery and text attachment previews — `chat/pictures/media.rs` — The gallery groups available message images. Preview text and stored images on demand. Provider replies still lack a separate image attachment field.
 
 ### 17. Chat composer
 
@@ -294,13 +294,13 @@ Composer behaviour on top of existing queue, attachment and options APIs — 10 
 
 - ✓ [S] Send on Enter, steer/queue hint, Esc stops, Stop the agent label — `chat.rs`
 - ◐ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat.rs` — Send now stops the running turn and sends the first queued item.
-- ◐ [M] Attach any file, paste and drop images with thumbnails — `chat.rs` — Dropped images get thumbnails. General file attachments and pasting are pending.
+- ◐ [M] Attach any file, paste and drop images with thumbnails — `chat/pictures.rs, chat/documents.rs` — Choose or drop files and paste images. Send workspace references or include reviewed UTF-8 text. Arbitrary binary uploads remain open.
 - ◐ [M] Add composer pills and the @ picker for files, agents and chats — `chat.rs` — The @ picker supports files. Notification pills and mentions of agents or chats are pending.
 - ✓ [S] Word the permissions chip per agent with the next-message hint — `chat.rs`
-- ◐ [M] Search models with descriptions and effort — `chat.rs models` — Model search and descriptions are available. The store does not track effort.
+- ✓ [M] Search models with descriptions and effort — `chat/model_choice.rs` — Codex supports reasoning effort and remembers explicit model choices for eligible new conversations.
 - ✓ [M] Add Goal mode chip and goal banner — `chat.rs`
 - ✓ [S] Show the worktree/branch chip above the composer — `chat.rs`
-- ◐ [S] Keep a saved draft per chat — `chat.rs, state.rs` — Drafts last for the lifetime of the window.
+- ✓ [S] Keep a saved draft per chat — `chat/drafts.rs, settings.rs` — An opt-in local store restores user-typed and pasted text by workspace, account and conversation or unsent tab. Attachments and generated prompts are excluded.
 - ✓ [S] Show send failures with Details, Copy error and resend — `chat.rs`
 
 ### 18. Agent sessions, history and hand-off
@@ -312,44 +312,44 @@ Agents panel and session moves, built on chat vault and transcript APIs — 10 t
 - ✓ [M] Group sessions by project, folder or agent, filter by provider and hide empty sessions — `agent_list/view.rs, right_sidebar.rs`.
 - ◐ [L] Add the session row menu, details on hover and drag to resume — `right_sidebar.rs, workbench/agent_drop.rs`. Deleting provider history remains an open decision.
 - ✓ [M] Hand off recent turns or the full transcript from Agents and review the prompt before launching — `launch/handoff.rs`.
-- [L] Add Fork Agent Session into a new worktree — `split.rs, workbench.rs`
+- ✓ [L] Add Fork Agent Session into a new worktree — `workbench/agent_fork.rs` — Review the context, create a separate worktree and start with an unsent draft.
 - ✓ [S] Add Continue in terminal for a chat — `chat.rs`
 - ✓ [S] Copy the clicked terminal’s context and identifiers — `split.rs, terminal/context.rs`. Copy Session ID requires a known provider session from Continue in CLI.
 - ✓ [M] Add to chat from a terminal or editor selection — `split.rs, workbench.rs, chat.rs`
-- [L] Show a terminal agent as chat and switch back — `chat.rs, tabs.rs`
+- ◐ [L] Show a terminal agent as chat and switch back — `terminal/agent_chat.rs` — Verified local Claude, Codex and Gemini conversations launched through Continue in CLI can switch in place. Arbitrary terminal sessions cannot be linked reliably.
 
 ### 19. Agent status, notifications and activity
 
 Makes agent state legible on tabs, cards and a cross-workspace list — 12 tasks (S 3 · M 8 · L 1)
 
 - ✓ [M] Show agent state dot, progress ring and unread bell on terminal tabs — `workbench.rs tab_button, terminal.rs`
-- ◐ [M] Use Orca's agent status words with tooltips everywhere — `sidebar.rs, workbench.rs` — Tabs and Activity use the new labels. Cards still use their existing summary text.
+- ◐ [M] Use Orca's agent status words with tooltips everywhere — `sidebar/agents.rs, activity.rs` — Activity and workspace rows share status labels for open native chats and terminal agents. Some compact summaries still differ.
 - ◐ [M] Notify on agent completion via turn state and add Windows notifications — `main.rs poll_sessions, notify.rs` — Completion notifications cover chat turns. Windows notifications are deferred.
 - ✓ [M] Ask before stopping a busy terminal tab or individual split pane — `workbench/tab_closing.rs`. The confirmation stays with the requested session until answered.
-- [S] Show the one-time Claude diff panel notice — `split.rs`
+- ✓ [S] Show the one-time Claude diff panel notice — `terminal/claude_panel.rs` — A supported, identifiable Claude Code session shows a dismissible hint when its wide terminal can open the built-in diff panel.
 - ✓ [S] Add the prompt cache timer — `sidebar.rs, settings.rs`
 - ✓ [M] Add the Activity bell that swaps the sidebar list — `sidebar.rs`
-- ◐ [L] List agent threads across workspaces with grouping — `new activity view in sidebar.rs` — The list includes terminal agents. Chat threads are pending.
-- ◐ [M] Add activity options (view, group by, filters, mark all read) — `sidebar.rs` — View and Compact mode are pending.
-- ◐ [M] Add activity thread menu and hover card — `sidebar.rs` — Clear from List and Edit notes are pending.
-- [M] Render live terminal previews outside panes — `terminal.rs, board.rs`
+- ✓ [L] List agent threads across workspaces with grouping — `activity/native.rs` — Activity groups live terminal threads and open native chats with turns across workspaces.
+- ✓ [M] Add activity options (view, group by, filters, mark all read) — `activity.rs, activity/inbox.rs` — View, compact density, grouping, scope, filtering and read actions apply to visible threads.
+- ✓ [M] Add activity thread menu and hover card — `activity/notes.rs` — Preview a terminal, edit workspace notes or clear an item without stopping a session.
+- ✓ [M] Render live terminal previews outside panes — `terminal/preview.rs` — Read-only previews reuse the current live grid without resizing the terminal.
 - ✓ [S] Highlight a pane after a bell until interaction (opt-in) — `split.rs, settings.rs`
 
 ### 20. Status bar, resources and onboarding
 
 Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · M 6 · L 1)
 
-- ◐ [M] Lay out the status bar as Orca's with a segment visibility menu and View toggle — `status_bar.rs, state.rs` — The Status bar switch is in Settings.
+- ◐ [M] Lay out the status bar as Orca's with a segment visibility menu and View toggle — `status_bar.rs, mac_menu.rs` — The macOS View menu toggles the status bar. The in-app visibility menu and Settings are available on every desktop.
 - ✓ [S] Give the blame segment an icon, details tooltip and click-to-commit — `status_bar.rs, blame.rs`
-- ◐ [S] Add the Ports segment with a cross-workspace popover — `status_bar.rs, ports.rs` — The count covers the current workspace. Clicking opens the Ports panel. The popover is pending.
+- ✓ [S] Add the Ports segment with a cross-workspace popover — `ports/popover.rs` — The popover groups workspace listeners from the local Ports snapshot. Windows limits the snapshot to the selected workspace.
 - ✓ [S] Word keep-awake as On/Agent/Off with radio rows and a Settings > Agents row — `status_bar.rs, settings.rs`
-- ◐ [L] Add the Resource Manager popover tree with per-session end — `status_bar.rs` — The list shows sessions in the current workspace with an End action. The tree is pending.
-- [M] Add the bottom-right card stack and disk-almost-full notice — `main.rs, toast.rs`
+- ✓ [L] Add the Resource Manager popover tree with per-session end — `status_bar/resources.rs` — The status bar counts attached terminals. Open Resource Manager for live CPU and memory, grouped sessions, a jump to each pane and a confirmation before stopping.
+- ✓ [M] Add the bottom-right card stack and disk-almost-full notice — `toast.rs, storage_notice.rs` — Local volumes trigger a dismissible, rate-limited warning with a storage review. Cleanup is manual.
 - ✓ [M] Add the first-launch onboarding shell and the agent surface step — `new onboarding.rs, main.rs`
-- ◐ [M] Add default agent, theme and notification onboarding steps — `onboarding.rs` — Theme choices are Light, Dark, and Match OS. Sound selection is pending.
-- ◐ [M] Add the GitHub tasks onboarding step — `onboarding.rs` — This step checks that `gh` is installed and signed in. Linear is pending.
-- ◐ [M] Add the onboarding checklist row and Getting started modal — `sidebar.rs, onboarding.rs` — The sidebar row reopens onboarding. A separate modal is pending.
-- ◐ [S] Word the Stats page as Orca's with Tracking since — `settings.rs Pane::Stats` — Dates use UTC.
+- ✓ [M] Add default agent, theme and notification onboarding steps — `onboarding.rs, notify/sound.rs` — Onboarding and notification settings share presets, custom file selection and sound previews.
+- ✓ [M] Add the GitHub tasks onboarding step — `onboarding/task_sources.rs, onboarding.rs` — Onboarding shows GitHub CLI sign-in status and checks the applicable Linear environment setting locally. Verify live access in Tasks.
+- ✓ [M] Add the onboarding checklist row and Getting started modal — `onboarding/checklist.rs, mac_menu.rs` — The local checklist opens from the sidebar, General settings or macOS Help. It can reopen setup and return to the original workbench.
+- ✓ [S] Word the Stats page as Orca's with Tracking since — `settings.rs` — Tracking since uses the viewer’s local calendar date.
 
 ### 21. Browser tab basics
 
@@ -602,29 +602,29 @@ Last task sources; clients exist, connection by environment-variable accounts un
 
 A follow-up review identified these app-wide behaviors outside the original feature areas. They can be scheduled between earlier phases.
 
-- [M] Native menu bar: Settings and Check for Updates in the app menu, plus Edit, View (Reload, Reset Size/Zoom, Open Worktree Palette, Toggle Full Screen, Appearance checkboxes), Window and Help (Report Crash, Explore Orca, Getting Started) menus — The app menu has no Settings or Check for Updates. There are no Edit, View, Window or Help menus. The Appearance checkboxes are missing (Toggle Left/Right Sidebar, Show Status Bar, Show Tasks/Automations/Orca Mobile Button, Show Titlebar App Name). Toggle Full Screen, Minimize, Zoom, Report Crash, Explore Orca and Getting Started are missing too, and so are the Shift/Cmd/Alt-click update channels on Check for Updates. About does not show the GPU status. Windows and Linux have no File menu (Settings, Exit).
+- ◐ [M] Add native application, Edit, View, Window and Help menus — `mac_menu.rs` — macOS has native app, Edit, View, Window and Help menus. Platform menu parity, reload and extra update channels are pending.
 - [M] 'Quit Completely...' in the app menu and tray: asks 'Stop all terminal sessions and quit Orca?' (Stop & Quit / Cancel, Cancel is the default), shows a 'Stopping terminal sessions, then quitting…' toast, and on failure 'Couldn't stop every terminal session, so Orca stayed open.'; a plain Quit keeps sessions running so the next launch reattaches — There is no way to quit and stop every session in one step, and no confirmation or progress for it.
 - [M] System tray / macOS menu bar icon (on by default) with Open Orca, Settings, Check for Updates..., Quit Completely..., Quit; the icon turns amber with the tooltip 'Orca - activity waiting' when agents need attention — There is no tray or menu bar item, no attention tint and no tray menu.
-- [M] On macOS, closing the main window keeps Orca running in the Dock and clicking the Dock icon reopens it; with 'Minimize to tray on close' set, Windows hides the window instead of quitting — Closing the window quits the app on every platform, and there is no Dock reopen.
-- ◐ [S] Window size, position, maximized and full-screen state come back at launch, with the saved bounds checked against the displays now connected — Size, position, maximized and full-screen state are restored. The position is checked only against the displays connected when it was saved.
+- ◐ [M] Keep the app in the macOS Dock on close and optionally minimize to the Windows tray — `lifecycle.rs` — A regular Mac app hides to the Dock on window close and restores its workspace when reopened. Minimize to tray on Windows is pending.
+- ✓ [S] Window size, position, maximized and full-screen state come back at launch, with the saved bounds checked against the displays now connected — `window_bounds.rs, state.rs` — At launch, Ruca checks the saved position against live monitor work areas, including mixed DPI and negative origins. Wayland leaves positioning to the compositor.
 - [M] Launching Orca again focuses the running window instead of starting a second instance on the same profile; the second launch hands its arguments (links, files) to the first — A second ruca-desktop starts a second window on the same profile.
 - [L] Opening a .md, .csv or .tsv file from Finder or Explorer ('Open With', a double-click, or a launch argument) opens it in the floating workspace and turns that on if needed; 'Failed to open the file.' toast — The OS cannot hand Ruca a file to open.
 - [L] orca:// links open in the desktop app: skill share and plugin install links, bot chat and home links ('That conversation isn't open on this computer.'), bot share links, bot access-request links, and GitHub/Linear connector links returning from a browser trip — The desktop app has no protocol registration and no link routing.
 - [M] Clicking a desktop notification brings Orca forward, selects its workspace and focuses the exact terminal pane or chat tab, flashing it and scrolling to the new output — A notification has no click action and does not belong to the app.
 - [S] On its first macOS launch Orca sends 'Orca is ready to notify you' ('Allow notifications so Orca can alert you when agents finish or terminals need attention.') once, so macOS asks for permission — There is no first-run notification and no permission prompt.
 - ✓ [S] Show the Session restore failed notice, preserve unreadable window state and offer Restart now — `main.rs, state.rs`
-- [M] Profile repair dialogs: 'Orca profile state cannot be opened' (Copy Commands / Quit), 'Choose profile state', 'Repair profile' (restore a backup or start fresh, files on disk untouched), and 'Saving stopped' when writes fail — There is no recovery UI, no backup choice and no notice when saving fails.
-- [S] A one-time 'Terminal shortcut handled' toast names the command and its keys when an Orca shortcut takes a key press from a focused terminal, with an 'Open Shortcuts' button — Nothing tells the user a key went to the app instead of the terminal, and there is no toast system to say it.
-- ◐ [S] Shortcuts settings mark a binding that macOS Mission Control already uses (Switch to Desktop N on Ctrl+digit): 'Blocked by Mission Control. Remap here or change it in System Settings.' — The warning and a Conflicts filter are in place. The keyboard layout is not checked.
+- ◐ [M] Report desktop write failures and offer profile repair or recovery from a backup — `state/saving.rs, state/saving/recovery.rs` — Desktop saves can be retried. A user-created copy or fresh desktop settings can replace an unreadable layout after preserving its original bytes. Recovery of the project catalog is separate and remains open.
+- ✓ [S] Explain the first terminal shortcut captured by each command and offer Open Shortcuts — `workbench.rs, shortcuts.rs`
+- ✓ [S] Warn about Mission Control conflicts on the current macOS keyboard layout — `shortcuts/mission.rs, shortcuts/mission/macos.rs` — Shortcuts maps the enabled desktop switches to unmodified digits on the active keyboard layout, and refreshes the list after a focus change.
 - ◐ [S] A 'Switch input source / language (native)' shortcut (unbound by default; Shift-only chords such as Shift+Space are allowed) passes the key to macOS so Korean/English switching works while a terminal has focus — Shift-only chords are allowed, and the terminal does not receive the key. Actual input source switching has not been verified.
 - ◐ [S] A shortcut can be a double-tap of a modifier ('Double-tap ⇧'): the recorder records it and keycaps show it — Double-tap bindings can be recorded, shown and run. The Super key is not available outside macOS.
-- ◐ [S] Commands with no default keys that users can bind in Shortcuts: Open Tasks, Toggle Sleeping Workspaces, Send Review Notes to Agent, Toggle Changes View, Toggle Workspace Board — Open tasks, Send review notes to agent and Toggle workspace board can be bound. Ruca has nothing for Toggle sleeping workspaces or Toggle changes view to act on.
+- ✓ [S] Offer additional commands with no default shortcut — `shortcuts.rs, workbench/changes_mode.rs`
 - ✓ [S] Reopen the last active page when the app starts — `main.rs, state.rs`
-- [S] GitHub pull request and issue data refresh when the window comes back into view — Nothing refreshes when the window regains focus or becomes visible.
-- [M] Drag explorer or Source Control rows onto a terminal (types the paths), a chat composer (attaches the files), the editor area (opens them), a browser page's file input, or the new-workspace note — Rows cannot be dragged inside the app.
+- ✓ [S] Refresh stale GitHub pull requests and issues when the window becomes visible again — `github_refresh.rs`
+- ◐ [M] Drag Explorer and Source Control files to workbench destinations — `workbench/file_drop.rs, chat/documents.rs` — Drop files on an editor group, a specific terminal pane or a chat input. Browser upload controls and the workspace creation note remain.
 - [L] The orca CLI drives the running app: `orca open` starts it without taking focus, `orca file open/diff [--line --column] [--focus]` opens a tab in a worktree, and `orca terminal send/close/set-pane-title` act on panes — The CLI cannot open tabs or act on panes in the desktop window.
 - [M] Right-click in any text field offers Cut, Copy, Paste, Select All, spelling suggestions and Add to Dictionary; rich Markdown fields add Format (Bold, Italic, headings, lists…) and Insert (Link, Image, Divider) submenus — There is no context menu on chat, search, settings or dialog text fields.
-- [S] On macOS, holding a key repeats it in the terminal instead of opening the accent picker (Orca turns off ApplePressAndHoldEnabled once for its bundle and keeps a choice the user made) — Ruca does not set the default, so the accent picker can open where key repeat is expected.
+- ✓ [S] Allow key repeat on macOS while preserving explicit press-and-hold preferences — `lifecycle.rs`
 - [M] Agent terminal tabs take the conversation's title from the agent's session history (Claude and Codex session names) and update as it changes — Ruca does not look up the provider session's own title.
 - [M] Automatic updates show a 'Downloading Orca {version}…' toast, then 'Installing Orca {version}…' with 'Orca will restart automatically.' — There is no background download, no install and restart, and no toasts.
 - [S] A copied webhook key leaves the clipboard after a minute unless something else replaced it — There is no secret copy and no timed clear.
@@ -651,9 +651,9 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ◐ [S] Local main behind toast redesign (no icons) — `main.rs` — A 'Keep main up to date?' suggestion toast is in place. It is not offered for a checked-out base.
 - ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing. Diff files do not fold.
 - ◐ [S] Jump palette loading skeleton and a 150ms height glide — `sidebar.rs` — Skeleton rows, the 150 ms height glide and No matches are in place. The leading circles and right-hand pills are pending.
-- ◐ [S] Tab bar hides an empty Command button; a 24px play icon when one is set — `workbench.rs` — An empty Command button is hidden, and Pane Actions has an Add command… item. Orca's later change to the split button is not included.
+- ✓ [S] Hide the command button when empty and offer the last command plus a menu when commands exist — `workbench/quick.rs`
 - ◐ [S] New workspace Advanced section as a compact property list — `main.rs` — The property list and More options are in place. Setup stays outside the list, and there is no preset editing state.
-- [S] Resource Manager PTYs tab as one folded list, one line per workspace — `status_bar.rs` — Ruca has no PTYs tab. A session list across all workspaces and ending sessions in bulk come first.
+- ✓ [S] Show a folded PTYs list with one row per workspace in Resource Manager — `status_bar/resources.rs`
 - ◐ [S] Non-Orca worktrees dialog grouped by source in one bounded list; redesigned worktree scan failure card; hide a section's onboarding card from its right-click menu — `sidebar.rs` — Only the scan failure card is in place. Ruca has neither the dialog nor section onboarding cards.
 
 #### Defaults for new profiles
@@ -679,7 +679,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ◐ [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs` — Draft, queued and sent images support zoom and numbered notes. TIFF conversion is local. HEIC and HEIF conversion currently requires macOS.
 - [S] Messages sent while the worktree is being created wait in the queue — `chat.rs, main.rs` — Depends on the creation progress view in phase 28.
 - ◐ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs` — Pasted text, Add to chat and terminal quotes are cleaned, with a warning. Dropped text and turning long pastes into files are pending.
-- [S] Chat line height setting; chat text size also covers bots and automations — `settings.rs, chat.rs` — The Markdown renderer cannot take a line height, and there is no chat text size setting yet.
+- ◐ [S] Offer chat line height and share text size with bots and automations — `chat/appearance.rs` — Native chat supports line height and text size. The shared sizing for bots and automations remains open.
 - ◐ [S] Open changed HTML and Markdown files from chat and diffs — `chat.rs, diff.rs` — The Source Control menu and a diff header button open them. Chat file cards depend on the diff cards in phase 29.
 - [L] Multi-repo projects, plain-folder task folders, unified Source Control and project secrets — `ruca-workspace, sidebar.rs, review.rs`
 - [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots.rs, ruca-sessions`
@@ -694,7 +694,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 
 ### Activity
 
-Open the sidebar bell to browse agent terminal threads. Select a range with Shift-click or filter to **Unreads**. While the list has focus, J/K move, Enter opens the pane, X selects, U toggles read status and E clears finished activity without closing the terminal.
+Open the sidebar bell to browse agent terminals and native chat threads. Select a range with Shift-click or filter to **Unreads**. While the list has focus, J/K move, Enter opens the thread, X selects, U toggles read status and E clears finished activity without closing its session.
 
 ### Tasks
 
@@ -733,6 +733,7 @@ The table uses **Mod** for Command on macOS and Ctrl on Linux and Windows. These
 | Rename a file while Settings opens | The renamed file retains its tab and receives input when Settings closes. |
 | Open **+** on the inactive side | The menu opens there. Escape cancels without switching groups. Pressing Enter in an empty field starts a shell. Down enters the action row, Left and Right select an icon, and Enter runs it. |
 | Search in **+** | Up and Down select results. Enter activates an existing tab where it lives or opens the chosen file in the invoking group. Retry and Open anyway keep that destination. |
+| Run a saved command from a strip | A new local terminal opens in the group you chose. Without **Append Enter**, the command waits for review. A saved agent prompt opens the launch picker. |
 | Press Mod+T, Mod+Shift+B or Mod+Shift+M | The active group gets a new built-in terminal, browser page or Markdown note. A configured external terminal opens in its own window. Repeated chat and browser creations keep independent state. |
 | Duplicate a browser tab | The copy opens beside the original in the same strip. It uses the committed web address. Unsubmitted address text and access to local files stay with the source. |
 | Open a browser in a split on macOS | Command+Option+B opens the right group or creates it. In a stacked pair, the new page opens in the opposite group without rearranging the split. |
@@ -763,7 +764,7 @@ The original protocol comparison stays pinned to `5340578`. Later renderer chang
 
 ## December 18 desktop verification
 
-The latest [Orca comparison](https://github.com/stablyai/orca/compare/0a6cc07d0d5...056ed2fd807) covers 252 upstream changes. The reference for the protocol audit remains unchanged. The desktop checks below use Ruca’s own PTYs, local conversation store and isolated profiles.
+The [December 18 comparison](https://github.com/stablyai/orca/compare/0a6cc07d0d5...056ed2fd807) covered 252 upstream changes. The checks below use Ruca’s own PTYs, local conversation store and isolated profiles.
 
 | Interaction | What to check |
 | --- | --- |
@@ -775,6 +776,23 @@ The latest [Orca comparison](https://github.com/stablyai/orca/compare/0a6cc07d0d
 | Hand off an agent session | Choose the destination and range. Cancel at either step to discard the prepared copy. Launch chat opens a draft. |
 
 See [terminal and agent workflows](usage.md#panes-and-tabs) for controls and limitations.
+
+## December 19 desktop verification
+
+The [December 19 comparison](https://github.com/stablyai/orca/compare/056ed2fd807...d0c61eb25f5) adds 138 upstream commits to the desktop review. The protocol audit stays pinned to its earlier reference. The UI task count measures completed interactions, with each task weighted equally.
+
+| Interaction | What to check |
+| --- | --- |
+| Leave a split comparison open | With three tabs in two groups, open General, Getting started and Terminal, then return to the app. The same comparison, Markdown preview and selected files should remain visible. |
+| Resume an interrupted reply | Only the latest eligible conversation resumes. An existing draft stays in the composer. |
+| Review a document in chat | Check the workspace path or review the full UTF-8 text. Changing the file after approval should require a new review. Dropping onto the transcript leaves the draft alone. |
+| Reopen a draft after opting in | Typed text should return to the matching account, workspace and conversation. A new unsent tab has a separate identity. Queue acceptance clears the stored text. |
+| Check terminal output | Split a Unicode terminal title across reads. Its terminator should leave the next visible character, bell and color intact. |
+| Move a workspace card | A collapsed status header changes status without reordering. Moving a card into Pinned preserves its status. |
+| Check resource usage | Open the PTY count to see the live tree. Close the panel or leave the window to stop requesting samples. A completed session whose files change must be checked again. |
+| Restore a window | Keep a visible window on its secondary display, including a window at the minimum size. Remove that display to let the OS choose another location. Wayland manages its own positions. |
+
+See the [desktop user guide](usage.md#projects-and-editor) for setup, keyboard controls and storage limits.
 
 ## Open decisions
 
