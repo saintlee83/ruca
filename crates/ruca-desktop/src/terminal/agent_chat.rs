@@ -44,6 +44,9 @@ impl LinkedChat {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let owns = ui.memory(|m| m.has_focus(id));
+        if owns {
+            super::keyboard::ime::before_input(ui.ctx(), None);
+        }
         let ime = controls::ime_navigation(ui, &mut self.composing, owns);
         let enter = owns
             && !ime

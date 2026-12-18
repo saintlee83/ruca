@@ -767,6 +767,7 @@ impl Terminal {
         self.focused = focused;
         if !focused {
             self.keyboard.clear();
+            self.preedit.clear();
         }
         let dropped = ui.input(|i| i.raw.dropped_files.clone());
         // The pointer stands still during a drop from another app, so the last known place decides.
@@ -809,6 +810,7 @@ impl Terminal {
             }
         }
         if focused {
+            keyboard::ime::before_input(ui.ctx(), Some(response.id));
             self.keyboard.input_frame = ui.ctx().cumulative_frame_nr();
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -865,7 +867,16 @@ impl Terminal {
                         self.preedit.clear();
                         mode.text(&s)
                     }
-                    Event::Ime(egui::ImeEvent::Disabled) => {
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } if !response.interact_rect.contains(pos) => {
+                        self.preedit.clear();
+                        continue;
+                    }
+                    Event::WindowFocused(false) | Event::Ime(egui::ImeEvent::Disabled) => {
                         self.preedit.clear();
                         continue;
                     }

@@ -667,3 +667,72 @@ fn window_title_prioritizes_agent_bells_in_hidden_splits_and_skips_plain_shells(
     assert!(first.input().is_empty() && second.input().is_empty());
     Ok(())
 }
+
+#[test]
+fn shortcut_to_a_linked_composer_cannot_redirect_a_terminal_candidate() -> io::Result<()> {
+    use egui::{
+        Event,
+        ImeEvent::{Commit, Disabled, Enabled, Preedit},
+    };
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let left = Fixture::new(&app, &path)?;
+    let right = Fixture::new(&app, &path)?;
+    let first = left.terminal(&app, "First")?;
+    let mut second = right.terminal(&app, "Second")?;
+    second.show_chat(&path)?;
+    second.linked_chat.as_mut().unwrap().draft = "existing ".into();
+    app.benches.insert(
+        path,
+        Tabs::new(
+            vec![
+                Tab::Terminal(Split::Leaf(first)),
+                Tab::Terminal(Split::Leaf(second)),
+            ],
+            0,
+        ),
+    );
+    let mut h = paint(app);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(left.pane(&h).input_id())
+    );
+    h.input_mut()
+        .events
+        .extend([Event::Ime(Enabled), Event::Ime(Preedit("하".into()))]);
+    h.run_steps(2);
+    assert_eq!(left.pane(&h).preedit, "하");
+    h.input_mut().events.extend([
+        Event::Key {
+            key: Key::PageDown,
+            physical_key: Some(Key::PageDown),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        },
+        Event::Ime(Preedit("한".into())),
+    ]);
+    h.run_steps(2);
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(right.pane(&h).input_id())
+    );
+    let draft = |h: &Window| right.pane(h).linked_chat.as_ref().unwrap().draft.clone();
+    assert_eq!(draft(&h), "existing ");
+    h.input_mut().events.extend([
+        Event::Ime(Disabled),
+        Event::Ime(Commit("한".into())),
+        Event::Ime(Disabled),
+    ]);
+    h.run_steps(2);
+    assert_eq!(draft(&h), "existing ");
+    // The discarded native commit may precede its Enter by several frames.
+    h.run_steps(4);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(draft(&h), "existing ");
+    text(&mut h, "fresh");
+    assert_eq!(draft(&h), "existing fresh");
+    assert!(left.input().is_empty() && right.input().is_empty());
+    Ok(())
+}
