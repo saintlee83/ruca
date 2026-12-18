@@ -1,11 +1,13 @@
 //! The left sidebar: app header, navigation, projects with their worktree cards, and the toolbar.
 
+mod agents;
 pub(crate) mod project_badges;
 mod recent_tabs;
 pub(crate) mod sleeping;
 use project_badges::{mark, monogram};
 pub(crate) use recent_tabs::{RecentTabs, TabTarget};
 
+use crate::activity::ThreadKey;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::job::Job;
@@ -19,7 +21,6 @@ use eframe::egui::{
     self, Align, Align2, Color32, Frame, Key, Label, Layout, Margin, Rect, Response, RichText,
     Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use ruca_sessions::Uuid;
 use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
@@ -408,7 +409,7 @@ struct Card<'a> {
     current: bool,
     /// The open pull request of the branch, as `#12` or `Draft #12`.
     pull: Option<String>,
-    /// The agents running in the workspace's terminals, listed under the card.
+    /// Open terminal agents and native conversations in this workspace.
     agents: Vec<AgentLine>,
     /// How many parents up the card's lineage goes, so it sits indented under its parent.
     depth: usize,
@@ -430,8 +431,11 @@ struct Card<'a> {
 /// What a click on one of a card's own controls asked for.
 enum CardHit {
     Project,
-    Agent(Uuid),
-    MarkAgent(Uuid, bool),
+    Agent(ThreadKey),
+    MarkAgent(ThreadKey, bool),
+    CopyAgent(ThreadKey),
+    ContinueAgent(ruca_sessions::TerminalChat),
+    AgentMenuDismissed,
     /// The fold toggle of its child workspaces.
     Children,
     Delete,
@@ -551,8 +555,14 @@ fn group_depth(
 }
 
 /// Where the fold of a workspace's agent rows is kept among the folded rows.
-fn agents_key(path: &Path) -> PathBuf {
-    PathBuf::from(format!("agents:{}", path.display()))
+fn agents_key(path: &Path, compact: bool) -> PathBuf {
+    // Full cards start expanded; the one-line card has a separate disclosure.
+    let prefix = if compact {
+        "compact-agents-expanded"
+    } else {
+        "agents"
+    };
+    PathBuf::from(format!("{prefix}:{}", path.display()))
 }
 
 /// Where the fold of a workspace's children is kept among the folded rows.
@@ -566,7 +576,9 @@ struct AgentLine {
     label: String,
     status: &'static str,
     unread: bool,
-    pane: Uuid,
+    key: ThreadKey,
+    markable: bool,
+    terminal: Option<ruca_sessions::TerminalChat>,
     /// Orca's prompt cache timer: how long a quiet Claude agent's cache has left.
     cache_left: Option<std::time::Duration>,
 }
@@ -575,12 +587,12 @@ const AGENT_LINE: f32 = 22.0;
 
 /// The lines a card's agents take: their rows unless folded, and a summary when several.
 fn agent_lines(card: &Card) -> usize {
-    let rows = if card.agents_folded {
-        0
-    } else {
-        card.agents.len()
-    };
-    rows + usize::from(card.agents.len() >= 2)
+    match card.agents.len() {
+        0 => 0,
+        1 => 1,
+        _ if card.agents_folded => 1,
+        count => count + 1,
+    }
 }
 
 /// Orca's summary of a card's agents: all in one state, or how many are in each.
@@ -930,6 +942,7 @@ fn worktree_card(
     ui: &mut Ui,
     p: &Palette,
     card: &Card,
+    workspace: &Path,
     project: Option<(&str, &(String, Color32))>,
 ) -> (Response, Option<CardHit>) {
     // Orca's Compact cards keep the title line and leave out the lines under it.
@@ -968,8 +981,10 @@ fn worktree_card(
     let mut chosen = None;
     let lines_top = rect.bottom() - 4.0 - AGENT_LINE * agent_lines(card) as f32;
     // Orca's summary of several agents, which folds their rows, leads them.
-    let summary =
-        (card.agents.len() >= 2).then(|| agents_summary(card.agents.iter().map(|a| a.status)));
+    let folded = card.agents.len() > 1 && card.agents_folded;
+    let one_line = compact && folded;
+    let summary = (card.agents.len() >= 2 && !one_line)
+        .then(|| agents_summary(card.agents.iter().map(|a| a.status)));
     let summary_hit = summary.as_ref().map(|text| {
         let row = Rect::from_min_max(
             pos2(rect.left() + 18.0, lines_top),
@@ -977,6 +992,8 @@ fn worktree_card(
         );
         let hit = ui.interact(row, response.id.with("agents"), Sense::click());
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
+        ui.ctx()
+            .accesskit_node_builder(hit.id, |node| node.set_expanded(!folded));
         if hit.hovered() {
             ui.painter()
                 .rect_filled(row, 4, p.hover(p.worktree_sidebar_accent));
@@ -987,7 +1004,37 @@ fn worktree_card(
         hit
     });
     let rows_top = lines_top + if summary.is_some() { AGENT_LINE } else { 0.0 };
-    let shown = if card.agents_folded {
+    let more = one_line.then(|| {
+        let count = card.agents.len() - 1;
+        let area = Rect::from_min_max(
+            pos2(rect.right() - 44., rows_top),
+            pos2(rect.right() - 4., rows_top + AGENT_LINE),
+        );
+        let hit = ui.interact(
+            area,
+            egui::Id::new(("more-agents", workspace)),
+            Sense::click(),
+        );
+        let label = if count == 1 {
+            "1 more agent".into()
+        } else {
+            format!("{count} more agents")
+        };
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+        if hit.clicked() {
+            chosen = Some(CardHit::Agents);
+        }
+        let summary = agents_summary(card.agents.iter().map(|a| a.status));
+        ui.ctx().accesskit_node_builder(hit.id, |node| {
+            node.set_expanded(false);
+            node.set_description(summary.clone());
+        });
+        hit.on_hover_text(summary)
+    });
+    let rows_end = more.as_ref().map_or(rect.right() - 4., |m| m.rect.left());
+    let shown = if one_line {
+        1
+    } else if folded {
         0
     } else {
         card.agents.len()
@@ -996,20 +1043,29 @@ fn worktree_card(
         let top = rows_top + AGENT_LINE * index as f32;
         let row = Rect::from_min_max(
             pos2(rect.left() + 18.0, top),
-            pos2(rect.right() - 4.0, top + AGENT_LINE),
+            pos2(rows_end, top + AGENT_LINE),
         );
-        let hit = ui.interact(row, response.id.with(("agent", line.pane)), Sense::click());
+        let hit = ui.interact(
+            row,
+            egui::Id::new(("workspace-agent", workspace, line.key)),
+            Sense::click(),
+        );
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &line.label));
         if hit.hovered() {
             ui.painter()
                 .rect_filled(row, 4, p.hover(p.worktree_sidebar_accent));
         }
         if hit.clicked() {
-            chosen = Some(CardHit::Agent(line.pane));
+            chosen = Some(CardHit::Agent(line.key));
         }
-        hit.context_menu(|ui| {
-            if ui.button("Open session").clicked() {
-                chosen = Some(CardHit::Agent(line.pane));
+        let menu = hit.context_menu(|ui| {
+            let open = if matches!(line.key, ThreadKey::Chat(_)) {
+                "Open"
+            } else {
+                "Open session"
+            };
+            if controls::menu_item(ui, Icon::ExternalLink, open).clicked() {
+                chosen = Some(CardHit::Agent(line.key));
                 ui.close();
             }
             let label = if line.unread {
@@ -1017,12 +1073,51 @@ fn worktree_card(
             } else {
                 "Mark Unread"
             };
-            if ui.button(label).clicked() {
-                chosen = Some(CardHit::MarkAgent(line.pane, line.unread));
+            let bell = if line.unread {
+                Icon::BellOff
+            } else {
+                Icon::Bell
+            };
+            if line.markable && controls::menu_item(ui, bell, label).clicked() {
+                chosen = Some(CardHit::MarkAgent(line.key, line.unread));
                 ui.close();
             }
+            if controls::menu_item(ui, Icon::Copy, "Copy ID").clicked() {
+                chosen = Some(CardHit::CopyAgent(line.key));
+                ui.close();
+            }
+            if let Some(source) = line.terminal
+                && controls::menu_item(ui, Icon::Terminal, "Continue in terminal").clicked()
+            {
+                chosen = Some(CardHit::ContinueAgent(source));
+                ui.close();
+            }
+            ui.separator();
+            let location = ui.menu_button("Workspace", |ui| {
+                location_menu(ui, workspace);
+                if ui.should_close() {
+                    chosen = Some(CardHit::AgentMenuDismissed);
+                }
+            });
+            ui.ctx()
+                .accesskit_node_builder(location.response.id, |node| node.set_label("Workspace"));
         });
-        hit.on_hover_text(format!("{} · {}\n{}", line.agent, line.status, line.label));
+        if menu.is_some_and(|reply| reply.response.should_close())
+            && chosen.is_none()
+            && ui.input(|i| i.key_pressed(Key::Escape))
+        {
+            chosen = Some(CardHit::AgentMenuDismissed);
+        }
+        let kind = if matches!(line.key, ThreadKey::Chat(_)) {
+            "Chat"
+        } else {
+            "Terminal"
+        };
+        let unread = if line.unread { " · Unread" } else { "" };
+        let description = format!("{kind} · {} · {}{unread}", line.agent, line.status);
+        ui.ctx()
+            .accesskit_node_builder(hit.id, |node| node.set_description(description.clone()));
+        hit.on_hover_text(format!("{description}\n{}", line.label));
     }
     // Orca's trailing controls, on top of the card: Delete workspace while Alt is held over
     // it, and a parent's toggle of its children.
@@ -1316,6 +1411,26 @@ fn worktree_card(
             p.muted_foreground,
         );
     }
+    if let Some(more) = more {
+        let hidden = &card.agents[1..];
+        let color = if hidden.iter().any(|a| a.status == "Needs attention") {
+            p.status_warning
+        } else if hidden.iter().any(|a| a.unread) {
+            p.unread
+        } else {
+            p.muted_foreground
+        };
+        if more.hovered() {
+            painter.rect_filled(more.rect, 4, p.hover(p.worktree_sidebar_accent));
+        }
+        painter.text(
+            more.rect.center(),
+            Align2::CENTER_CENTER,
+            format!("+{}", hidden.len()),
+            theme::sans(12.),
+            color,
+        );
+    }
     for (index, line) in card.agents.iter().take(shown).enumerate() {
         let middle = rows_top + AGENT_LINE * (index as f32 + 0.5);
         let status = Rect::from_center_size(pos2(left + 2.0, middle), vec2(10.0, 10.0));
@@ -1340,14 +1455,14 @@ fn worktree_card(
         let mark = Rect::from_center_size(pos2(left + 18.0, middle), vec2(14.0, 14.0));
         icons::paint_agent(painter, mark, line.agent, p.foreground);
         // Orca's cache timer, at the line's end.
-        let mut room = rect.right() - 10.0 - left - 30.0;
+        let mut room = rows_end - 6.0 - left - 30.0;
         if line.unread {
             painter.circle_filled(pos2(left + 23., middle - 5.), 3., p.unread);
         }
         if let Some(left_now) = line.cache_left {
             let secs = left_now.as_secs();
             let clock = format!("{}:{:02}", secs / 60, secs % 60);
-            let at = pos2(rect.right() - 10.0, middle);
+            let at = pos2(rows_end - 6.0, middle);
             let shown = painter.text(
                 at,
                 egui::Align2::RIGHT_CENTER,
@@ -2275,7 +2390,9 @@ impl Desktop {
         let mut moved = None;
         let mut open_workspace = None;
         let mut agent_line = None;
+        let mut continue_agent = None;
         let mut mark_agent = None;
+        let mut return_to_input = false;
         let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
         let mut child_of: Option<Workspace> = None;
         let mut sleep: Option<PathBuf> = None;
@@ -2633,7 +2750,9 @@ impl Desktop {
                 card.folded = children > 0 && self.collapsed.contains(&children_key(&w.path));
                 card.deletable = git && !w.is_main;
                 card.notice = self.card_notices.get(&w.path).map(String::as_str);
-                card.agents_folded = self.collapsed.contains(&agents_key(&w.path));
+                let compact = self.settings.compact_cards;
+                card.agents_folded =
+                    self.collapsed.contains(&agents_key(&w.path, compact)) != compact;
                 card.ports = self.ports.live(&w.path).len();
                 let meta = metadata.get(&w.path);
                 order.push((project.clone(), w.path.clone()));
@@ -2645,38 +2764,11 @@ impl Desktop {
                     true => format!("Draft #{}", pull.number),
                     false => format!("#{}", pull.number),
                 });
-                card.agents = self
-                    .benches
-                    .get(&w.path)
-                    .into_iter()
-                    .flat_map(|tabs| tabs.list.iter())
-                    .flat_map(|kind| match kind {
-                        Tab::Terminal(split) => split
-                            .leaves()
-                            .into_iter()
-                            .filter(|terminal| !terminal.ended)
-                            .filter_map(|terminal| {
-                                let agent = terminal.agent()?;
-                                let ttl =
-                                    std::time::Duration::from_millis(self.settings.cache_ttl_ms);
-                                let cache_left = terminal
-                                    .idle_since
-                                    .filter(|_| self.settings.cache_timer && agent == "claude")
-                                    .map(|at| ttl.saturating_sub(at.elapsed()))
-                                    .filter(|left| !left.is_zero());
-                                Some(AgentLine {
-                                    agent,
-                                    label: terminal.label().to_owned(),
-                                    status: crate::activity::status(terminal),
-                                    unread: self.inbox.unread(terminal),
-                                    pane: terminal.id(),
-                                    cache_left,
-                                })
-                            })
-                            .collect(),
-                        _ => vec![],
-                    })
-                    .collect();
+                card.agents = self.card_agents(&w.path);
+                card.live |= card
+                    .agents
+                    .iter()
+                    .any(|a| matches!(a.key, ThreadKey::Chat(_)));
                 let depth = card.depth;
                 // Project headers already identify their grouped rows. Only a pinned
                 // workspace gets its own project mark in this list.
@@ -2684,14 +2776,30 @@ impl Desktop {
                     && card.pinned
                     && renaming.as_ref().is_none_or(|(path, _)| *path != w.path))
                 .then_some((project.name.as_str(), &marks[index]));
-                let (card, hit) = worktree_card(ui, p, &card, badge);
-                let project_clicked = matches!(hit, Some(CardHit::Project));
+                let (card, hit) = worktree_card(ui, p, &card, &w.path, badge);
+                let control_clicked = hit.is_some();
+                return_to_input |= matches!(
+                    hit,
+                    Some(
+                        CardHit::MarkAgent(..)
+                            | CardHit::CopyAgent(..)
+                            | CardHit::AgentMenuDismissed
+                            | CardHit::Agents
+                    )
+                );
                 match hit {
+                    Some(CardHit::AgentMenuDismissed) => {}
                     Some(CardHit::Project) => request = Some(Request::Settings(project.clone())),
-                    Some(CardHit::Agent(pane)) => {
-                        agent_line = Some((w.path.clone(), pane));
+                    Some(CardHit::Agent(key)) => {
+                        agent_line = Some((w.path.clone(), key));
                     }
-                    Some(CardHit::MarkAgent(pane, read)) => mark_agent = Some((pane, read)),
+                    Some(CardHit::ContinueAgent(source)) => {
+                        continue_agent = Some((w.path.clone(), source))
+                    }
+                    Some(CardHit::MarkAgent(key, read)) => mark_agent = Some((key, read)),
+                    Some(CardHit::CopyAgent(key)) => {
+                        self.copy_agent_reference(ui.ctx(), &w.path, key)
+                    }
                     Some(CardHit::Children) => fold_children = Some(children_key(&w.path)),
                     Some(CardHit::Delete) => request = Some(Request::Delete(w.path.clone())),
                     // Retry asks again through the dialog, which checks the worktree afresh.
@@ -2700,12 +2808,12 @@ impl Desktop {
                         dismissed = Some(w.path.clone());
                     }
                     Some(CardHit::Dismiss) => dismissed = Some(w.path.clone()),
-                    Some(CardHit::Agents) => fold_children = Some(agents_key(&w.path)),
+                    Some(CardHit::Agents) => fold_children = Some(agents_key(&w.path, compact)),
                     None => {}
                 }
                 // Orca's rename in place: a double-click on the open project's card edits its
                 // title; Enter or leaving the field saves, Escape keeps the old name.
-                if current && !project_clicked && card.double_clicked() {
+                if current && !control_clicked && card.double_clicked() {
                     renaming = Some((w.path.clone(), card_title(w, meta).to_owned()));
                 }
                 if let Some((path, text)) = &mut renaming
@@ -2827,11 +2935,11 @@ impl Desktop {
                     rows.push((w.path.clone(), card.rect));
                 }
                 // A card leads back to the workbench, as in Orca.
-                if card.clicked() && !project_clicked {
+                if card.clicked() && !control_clicked {
                     leave_page = true;
                 }
                 // Reopening the current workspace would drop its open editor tabs.
-                if card.clicked() && !project_clicked && !selected {
+                if card.clicked() && !control_clicked && !selected {
                     if current {
                         open_workspace = Some(w.path.clone());
                     } else {
@@ -3319,8 +3427,14 @@ impl Desktop {
         if leave_page {
             self.page = crate::Page::Workbench;
         }
-        if let Some((pane, read)) = mark_agent {
-            self.mark_threads(&[pane], read);
+        if let Some((key, read)) = mark_agent {
+            self.mark_items(&[key], read);
+        }
+        if return_to_input {
+            // Sidebar controls can surrender the composer on pointer down.
+            // The saved input is scoped to the original page, workspace and tab.
+            self.settings_visit.restore_after_modal();
+            ui.ctx().request_repaint();
         }
         if let Some((key, mute)) = mute_change {
             let muted = &mut self.settings.muted_workspaces;
@@ -3424,12 +3538,17 @@ impl Desktop {
         if let Some(path) = open_workspace {
             self.next = Some(Navigation::Workspace(path));
         }
-        if let Some((path, pane)) = agent_line {
+        if let Some((path, key)) = agent_line {
+            self.open_thread(path, key);
+        }
+        if let Some((path, source)) = continue_agent {
             if self.workspace.as_ref() == Some(&path) {
-                self.page = crate::Page::Workbench;
-                self.focus_agent_pane(&path, pane);
+                self.visit_chat_terminal(ui.ctx(), path, source);
             } else {
-                self.next = Some(Navigation::Activity(path, Some(pane)));
+                self.next = Some(Navigation::ChatActivity(
+                    path,
+                    crate::navigation::ChatTarget::Terminal(source),
+                ));
             }
         }
         self.card_order = order;
@@ -3566,6 +3685,7 @@ impl Desktop {
         {
             self.recent_tabs.visit(workspace, tab);
         }
+        let changes_available = self.palette.is_some() && self.changes_file().is_some();
         let Some(query) = &mut self.palette else {
             return;
         };
@@ -3739,6 +3859,7 @@ impl Desktop {
                         // Keys the system acts on, and a board this profile lacks, run nothing.
                         let runs = match command {
                             Command::SwitchInputSource => false,
+                            Command::ToggleChangesView => changes_available,
                             Command::ToggleBoard => self.settings.workspace_board,
                             _ => true,
                         };

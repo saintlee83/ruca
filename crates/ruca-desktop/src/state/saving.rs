@@ -1,0 +1,157 @@
+//! Save the tab layout and desktop preferences as one file. Failed writes
+//! leave both the previous version and the live window available for Retry.
+use super::{FILE, Saved};
+#[cfg(test)]
+mod tests;
+use crate::{Desktop, egui};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::Path,
+};
+
+const LOCK: &str = "desktop.json.lock";
+
+#[derive(Default)]
+pub(crate) struct WindowWrites {
+    // Exact input, including fields unknown to this build. A retry must
+    // never replace another window's newer snapshot.
+    last: Option<Vec<u8>>,
+    stopped: Option<&'static str>,
+    exit_context: Option<egui::Context>,
+}
+
+pub(super) fn replace(profile: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut partial = tempfile::NamedTempFile::new_in(profile)?;
+    partial.write_all(bytes)?;
+    partial.as_file().sync_all()?;
+    partial.persist(profile.join(FILE))?;
+    Ok(())
+}
+
+impl WindowWrites {
+    pub(crate) fn load(profile: &Path) -> (Saved, bool, Self) {
+        let mut writes = Self::default();
+        match fs::read(profile.join(FILE)) {
+            Ok(bytes) => {
+                if let Ok(mut state) = serde_json::from_slice::<Saved>(&bytes) {
+                    state.window = state.window.sanitized();
+                    writes.last = Some(bytes);
+                    return (state, false, writes);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return (Saved::default(), false, writes);
+            }
+            Err(_) => {}
+        }
+        (Saved::default(), true, writes)
+    }
+
+    pub(crate) fn remember_context(&mut self, ctx: &egui::Context) {
+        self.exit_context.get_or_insert_with(|| ctx.clone());
+    }
+
+    fn store(&mut self, profile: &Path, state: &Saved) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(state)?;
+        // Serialize the check and rename across Ruca windows. Never wait on
+        // another process from the UI thread.
+        let lock = fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(profile.join(LOCK))?;
+        lock.try_lock().map_err(io::Error::from)?;
+        let path = profile.join(FILE);
+        let current = match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() => {
+                let limit = self.last.as_ref().map_or(0, Vec::len).max(bytes.len());
+                let mut current = Vec::new();
+                fs::File::open(path)?
+                    .take(limit as u64 + 1)
+                    .read_to_end(&mut current)?;
+                Some(current)
+            }
+            Ok(_) => return Err(io::Error::other("Invalid desktop state file")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if current.as_ref() != Some(&bytes) {
+            if current != self.last {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Desktop state changed",
+                ));
+            }
+            replace(profile, &bytes)?;
+        }
+        self.last = Some(bytes);
+        Ok(())
+    }
+}
+
+impl Desktop {
+    pub(crate) fn save_state(&mut self, ctx: &egui::Context) {
+        if self.save_locked || self.window_writes.stopped.is_some() {
+            return;
+        }
+        self.persist_window(ctx, false);
+    }
+
+    fn persist_window(&mut self, ctx: &egui::Context, retry: bool) {
+        let now = self.snapshot(ctx);
+        if !retry && now == self.saved {
+            return;
+        }
+        match self.window_writes.store(self.store.profile_dir(), &now) {
+            Ok(()) => {
+                self.saved = now;
+                self.window_writes.stopped = None;
+                if retry {
+                    crate::toast::info(ctx, "Desktop settings and tabs saved.");
+                }
+            }
+            Err(error) => {
+                self.window_writes.stopped = Some(match error.kind() {
+                    io::ErrorKind::AlreadyExists => {
+                        "Desktop state changed on disk. Reopen Ruca to load the other version."
+                    }
+                    io::ErrorKind::WouldBlock => {
+                        "Another window is saving. Retry to save these settings and tabs."
+                    }
+                    io::ErrorKind::StorageFull => "Free disk space to save settings and tabs.",
+                    io::ErrorKind::PermissionDenied => {
+                        "Check profile permissions to save settings and tabs."
+                    }
+                    _ => {
+                        "Ruca could not save settings and tabs. Check the profile folder and disk space."
+                    }
+                });
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub(crate) fn saving_notice(&mut self, ctx: &egui::Context) {
+        let Some(detail) = self.window_writes.stopped else {
+            return;
+        };
+        egui::TopBottomPanel::bottom("desktop-saving-stopped").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Saving stopped");
+                ui.label(detail);
+                if ui.button("Retry saving").clicked() && !self.save_locked {
+                    self.persist_window(ctx, true);
+                }
+            });
+        });
+    }
+
+    /// Command-Q can reach on_exit before the periodic save and without
+    /// another update or a close_requested event.
+    pub(crate) fn finish_window_writes(&mut self) {
+        if let Some(ctx) = self.window_writes.exit_context.take() {
+            self.save_state(&ctx);
+        }
+    }
+}

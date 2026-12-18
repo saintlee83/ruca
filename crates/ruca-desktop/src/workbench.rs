@@ -4,6 +4,7 @@ pub(crate) mod agent_drop;
 mod agent_fork;
 pub(crate) use agent_fork::AgentFork;
 mod brackets;
+pub(crate) mod changes_mode;
 mod create_menu;
 mod disk_change;
 pub(crate) use disk_change::DiskChange;
@@ -26,6 +27,7 @@ mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
+pub(crate) use tab_menu::reference as tab_reference;
 pub(crate) use tab_rename::TabRename;
 pub(crate) use tab_switcher::TabSwitcher;
 
@@ -592,6 +594,18 @@ impl Desktop {
                 .any(|t| matches!(t, Tab::File(p) if p == &document.path))
             {
                 tabs.list.push(Tab::File(document.path.clone()));
+            }
+        }
+        // Only visible editors need a live Git read or an aligned display.
+        // A hidden tab retains its mode and rechecks HEAD when shown again.
+        let secondary = tabs.beside();
+        for (file, mode) in &mut tabs.changes {
+            if ![Some(tabs.front), secondary]
+                .into_iter()
+                .flatten()
+                .any(|index| matches!(tabs.list.get(index),Some(Tab::File(path)) if path==file))
+            {
+                *mode = Default::default();
             }
         }
         // Explorer actions follow the front file, or the visible file beside another kind of tab.
@@ -2272,6 +2286,7 @@ impl Desktop {
         ui.style_mut()
             .text_styles
             .insert(egui::TextStyle::Monospace, font);
+        let git = self.is_git();
         let Some(explorer) = &self.explorer else {
             return;
         };
@@ -2282,7 +2297,7 @@ impl Desktop {
         // shortcuts that bypass egui's modal hit testing.
         let focused = focused && !self.disk_change.comparing();
         let mut save = false;
-        let tabs = self
+        let mut tabs = self
             .workspace
             .as_ref()
             .and_then(|w| self.benches.get_mut(w));
@@ -2294,7 +2309,19 @@ impl Desktop {
             .path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
-        let mut preview = markdown && self.previews.contains(&doc.path);
+        let allowed = git
+            && self
+                .workspace
+                .as_deref()
+                .is_some_and(|root| changes_mode::available(root, doc, untitled));
+        if !allowed && let Some(tabs) = tabs.as_deref_mut() {
+            tabs.changes.remove(&doc.path);
+        }
+        let mut changes = tabs
+            .as_deref()
+            .is_some_and(|t| t.changes.contains_key(&doc.path));
+        let mut requested = None;
+        let mut preview = markdown && !changes && self.previews.contains(&doc.path);
         let mut front_visible = tabs
             .as_deref()
             .is_none_or(|tabs| !tabs.hidden_front_matter.contains(&doc.path));
@@ -2327,6 +2354,29 @@ impl Desktop {
                 if controls::ghost_button(ui, true, "Reload").clicked() && focused {
                     self.next = Some(Navigation::Reload);
                 }
+                if allowed {
+                    let hint = shortcuts::tip(
+                        ui.ctx(),
+                        &self.settings.shortcuts,
+                        "Uncommitted changes",
+                        Command::ToggleChangesView,
+                    );
+                    if ui
+                        .add(egui::Button::new("Changes").selected(changes))
+                        .on_hover_text(hint)
+                        .clicked()
+                        && !changes
+                    {
+                        requested = Some(true);
+                    }
+                    if !markdown || changes {
+                        let label = if markdown { "Source" } else { "Edit" };
+                        let edit = ui.add(egui::Button::new(label).selected(!changes));
+                        if changes && edit.clicked() {
+                            requested = Some(false);
+                        }
+                    }
+                }
                 let label = if preview { "Source" } else { "Preview" };
                 if markdown {
                     let switch = controls::ghost_button(ui, true, label);
@@ -2338,7 +2388,10 @@ impl Desktop {
                         ui.selectable_value(view, "source".to_owned(), "Source");
                         ui.selectable_value(view, "preview".to_owned(), "Preview");
                     });
-                    if controls::small_icon_button(ui, Icon::List, "Table of Contents").clicked() {
+                    if !changes
+                        && controls::small_icon_button(ui, Icon::List, "Table of Contents")
+                            .clicked()
+                    {
                         view.md_toc = !view.md_toc;
                     }
                 }
@@ -2362,9 +2415,14 @@ impl Desktop {
                 egui::Popup::menu(&more)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
-                        ui.checkbox(&mut self.settings.word_wrap, "Word Wrap");
+                        let wrap = if changes {
+                            &mut self.settings.diff_word_wrap
+                        } else {
+                            &mut self.settings.word_wrap
+                        };
+                        ui.checkbox(wrap, "Word Wrap");
                         ui.checkbox(&mut self.settings.show_whitespace, "Show Whitespace");
-                        if markdown {
+                        if markdown && !changes {
                             let mut side = self.side_previews.contains(&doc.path);
                             if ui.checkbox(&mut side, "Preview to the Side").changed() {
                                 if side {
@@ -2376,7 +2434,7 @@ impl Desktop {
                             if (preview || side)
                                 && crate::markdown::split_front_matter(&doc.text).0.is_some()
                                 && ui.checkbox(&mut front_visible, "Front Matter").changed()
-                                && let Some(tabs) = tabs
+                                && let Some(tabs) = tabs.as_deref_mut()
                             {
                                 if front_visible {
                                     tabs.hidden_front_matter.remove(&doc.path);
@@ -2504,22 +2562,23 @@ impl Desktop {
             }
             return;
         }
-        if toggle {
-            preview = !preview;
-            if !self.previews.remove(&doc.path) {
+        if toggle || requested.is_some() {
+            changes = requested.unwrap_or(false);
+            if let Some(tabs) = tabs {
+                changes_mode::switch(tabs, &doc.path, changes);
+            }
+            preview = toggle && !preview;
+            if preview {
                 self.previews.insert(doc.path.clone());
+            } else if !changes {
+                self.previews.remove(&doc.path);
             }
             if focused {
-                let target = if preview {
-                    preview_find::body(id)
-                } else {
-                    id.with("source")
-                };
-                ui.memory_mut(|m| m.request_focus(target));
+                changes_mode::focus(ui.ctx(), id, preview);
             }
         }
         // Orca's Markdown: its table of contents, and a preview in place or to the side.
-        let side = markdown && self.side_previews.contains(&doc.path);
+        let side = markdown && !changes && self.side_previews.contains(&doc.path);
         // Orca's HorizontalCollapse: the contents fold in and out sideways, easing out fast,
         // and fade over 160ms in, 180ms out. Both run every frame, so each starts from where
         // it rests rather than at its end.
@@ -2536,7 +2595,7 @@ impl Desktop {
             if view.md_toc { 0.16 } else { 0.18 },
             easing::quadratic_out,
         );
-        if markdown && (preview || side || toc > 0.0) {
+        if markdown && !changes && (preview || side || toc > 0.0) {
             let path = doc.path.clone();
             let (front, body) = crate::markdown::split_front_matter(&doc.text);
             let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
@@ -2731,6 +2790,22 @@ impl Desktop {
             reveal = Some(at..at);
             focus = true;
         }
+        let mut display = self.workspace.as_deref().and_then(|root| {
+            let mode = self.benches.get_mut(root)?.changes.get_mut(&doc.path)?;
+            mode.prepare(
+                ui,
+                root,
+                doc,
+                self.review.file_generation,
+                &mut self.settings.split_diff,
+            )
+        });
+        let split = display.is_some() && self.settings.split_diff;
+        let left_width = if split {
+            (ui.available_width() * 0.5).floor()
+        } else {
+            0.
+        };
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let rows = ((ui.available_height() - 20.0) / row_height).max(16.0) as usize;
@@ -2748,35 +2823,21 @@ impl Desktop {
             .map(str::to_owned);
         // Wrapped, the text is as wide as the pane; otherwise as wide as its lines. Measured
         // here: inside an area that scrolls sideways there is no edge to wrap at.
-        let width = if self.settings.word_wrap {
-            ui.available_width()
+        let wrap = if changes {
+            self.settings.diff_word_wrap
+        } else {
+            self.settings.word_wrap
+        };
+        let width = if wrap {
+            (ui.available_width() - left_width).max(24.)
         } else {
             f32::INFINITY
-        };
-        let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-            let mut job = match &language {
-                Some(language) => egui_extras::syntax_highlighting::highlight(
-                    ui.ctx(),
-                    ui.style(),
-                    &egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style()),
-                    text.as_str(),
-                    language,
-                ),
-                None => egui::text::LayoutJob::simple(
-                    text.as_str().to_owned(),
-                    egui::TextStyle::Monospace.resolve(ui.style()),
-                    ui.visuals().text_color(),
-                    wrap_width,
-                ),
-            };
-            job.wrap.max_width = wrap_width;
-            ui.fonts(|fonts| fonts.layout_job(job))
         };
         // Orca's inline blame of the cursor line, once it has been read.
         let inline = self
             .blame
             .of_file(&doc.path)
-            .filter(|_| self.settings.inline_blame && !doc.dirty())
+            .filter(|_| !changes && self.settings.inline_blame && !doc.dirty())
             .map(|(line, blame)| {
                 (
                     line as usize,
@@ -2791,9 +2852,52 @@ impl Desktop {
         let show_whitespace = self.settings.show_whitespace;
         let cursor = editor_view::scroll(
             ui,
-            id.with("source-scroll"),
+            id.with(if changes {
+                "changes-scroll"
+            } else {
+                "source-scroll"
+            }),
             egui::ScrollArea::both(),
-            |ui| {
+            |parent| {
+                let mut rect = parent.available_rect_before_wrap();
+                rect.min.x += left_width;
+                let mut child = parent.new_child(egui::UiBuilder::new().max_rect(rect));
+                let ui = &mut child;
+                if split {
+                    let mut clip = parent.clip_rect();
+                    clip.min.x = (clip.left() + left_width).min(clip.right());
+                    ui.set_clip_rect(clip);
+                }
+                let comparison = parent.painter().add(egui::Shape::Noop);
+                let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+                    let mut job = match &language {
+                        Some(language) => egui_extras::syntax_highlighting::highlight(
+                            ui.ctx(),
+                            ui.style(),
+                            &egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style()),
+                            text.as_str(),
+                            language,
+                        ),
+                        None => egui::text::LayoutJob::simple(
+                            text.as_str().to_owned(),
+                            egui::TextStyle::Monospace.resolve(ui.style()),
+                            ui.visuals().text_color(),
+                            wrap_width,
+                        ),
+                    };
+                    job.wrap.max_width = wrap_width;
+                    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+                    if let Some(view) = display.as_mut() {
+                        view.layout(
+                            ui,
+                            galley,
+                            split,
+                            if wrap { wrap_width } else { f32::INFINITY },
+                        )
+                    } else {
+                        galley
+                    }
+                };
                 // Matches are painted under the text, once the text says where they are.
                 let marks = ui.painter().add(egui::Shape::Noop);
 
@@ -2828,6 +2932,12 @@ impl Desktop {
                     .desired_rows(rows)
                     .layouter(&mut layouter)
                     .show(ui);
+                parent.expand_to_include_rect(ui.min_rect());
+                if let Some(view) = display.as_mut() {
+                    let mut backdrop = vec![];
+                    view.paint(parent, &output, left_width, gutter_width, &mut backdrop);
+                    parent.painter().set(comparison, egui::Shape::Vec(backdrop));
+                }
                 let pair = if focused && reveal.is_none() && !focus {
                     brackets::interact(ui, &mut output, &doc.path)
                 } else {
@@ -3056,7 +3166,7 @@ impl Desktop {
             return;
         }
         // Lines of a file with edits no longer match the ones Git would blame.
-        self.caret = cursor.filter(|_| !doc.dirty()).map(|byte| {
+        self.caret = cursor.filter(|_| !changes && !doc.dirty()).map(|byte| {
             let line = doc.text.as_bytes()[..byte]
                 .iter()
                 .filter(|b| **b == b'\n')
@@ -3143,8 +3253,15 @@ impl Desktop {
         let terminal_first =
             self.page == Page::Workbench && self.settings.terminal_first && terminal;
         let chords = &self.settings.shortcuts;
-        let Some(command) = shortcuts::pressed(ctx, chords, terminal_first, self.taps.tapped)
-        else {
+        let changes_available = chords.contains_key(&shortcuts::name(Command::ToggleChangesView))
+            && self.changes_shortcut_available(ctx);
+        let Some(command) = shortcuts::pressed(
+            ctx,
+            chords,
+            terminal_first,
+            self.taps.tapped,
+            changes_available,
+        ) else {
             return;
         };
         // Explain only key presses that the terminal could have received.
@@ -3388,6 +3505,10 @@ impl Desktop {
         {
             return;
         }
+        if command == Command::ToggleChangesView {
+            self.toggle_changes(ctx);
+            return;
+        }
         let git = self.is_git();
         match command {
             // On a rail page the list is hidden: the toggle goes back to the workspaces, open.
@@ -3592,8 +3713,9 @@ impl Desktop {
             (Command::Find, None) => match tabs.front() {
                 Some(Tab::File(file)) => {
                     let id = tabs.editor_id(&workspace, file);
-                    let preview = self.previews.contains(file)
-                        || (self.side_previews.contains(file) && preview_find::owns(ctx, id));
+                    let preview = !tabs.changes.contains_key(file)
+                        && (self.previews.contains(file)
+                            || (self.side_previews.contains(file) && preview_find::owns(ctx, id)));
                     self.activate_editor(ctx, id);
                     ui_focus_release(ctx);
                     if preview {

@@ -9,7 +9,7 @@ type Window = Harness<'static, Desktop>;
 
 fn split(root: &Path, files: [(&str, &str); 2], down: bool) -> io::Result<Window> {
     let project = root.join("project");
-    fs::create_dir(&project)?;
+    fs::create_dir_all(&project)?;
     let store = ruca_workspace::Store::new(root.join("state"));
     store.add(&project)?;
     let mut app = Desktop::new(store)?;
@@ -252,6 +252,7 @@ fn reloading_a_stacked_file_does_not_prompt_for_the_other_files_edits() -> io::R
     Ok(())
 }
 
+mod changes_mode;
 mod disk_change;
 
 mod preview_find;

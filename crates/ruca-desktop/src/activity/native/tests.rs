@@ -103,6 +103,7 @@ fn native_read_marks_cannot_address_a_terminal_with_the_same_uuid() -> io::Resul
             id,
             path.clone(),
             Snapshot {
+                terminal: None,
                 cwd: path.clone(),
                 provider: "claude",
                 turn: Some(n),
@@ -136,6 +137,7 @@ fn a_fast_first_turn_is_unread_even_when_no_poll_caught_it_running() {
             id,
             PathBuf::from("work"),
             Snapshot {
+                terminal: None,
                 cwd: "work".into(),
                 provider: "codex",
                 turn,
@@ -179,6 +181,16 @@ fn a_fast_first_turn_is_unread_even_when_no_poll_caught_it_running() {
 #[test]
 fn another_workspaces_native_chat_waits_for_a_dirty_document_and_reuses_the_saved_group()
 -> io::Result<()> {
+    visit_other(false)
+}
+
+#[test]
+fn workspace_card_chat_waits_for_dirty_confirmation_before_acknowledging_or_focusing()
+-> io::Result<()> {
+    visit_other(true)
+}
+
+fn visit_other(card: bool) -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let store = crate::Store::new(temp.path().join("profile"));
     for project in ["one", "two"] {
@@ -197,6 +209,17 @@ fn another_workspaces_native_chat_waits_for_a_dirty_document_and_reuses_the_save
         .path
         .clone();
     let id = turn(&app, &other, "Inspect deployment")?;
+    if card {
+        let db = Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE chats SET thread=? WHERE id=?",
+            params![Uuid::new_v4().to_string(), id.to_string()],
+        )
+        .unwrap();
+    }
+    let mut unsent = Chat::of(id);
+    unsent.add_to_composer("미전송 작업");
+    app.conversations.insert(id, unsent);
     let mut tabs = Tabs::new(
         vec![
             Tab::Browser,
@@ -215,7 +238,7 @@ fn another_workspaces_native_chat_waits_for_a_dirty_document_and_reuses_the_save
         Tabs::new(vec![Tab::File("notes.txt".into())], 0),
     );
     app.sidebar_open = true;
-    app.activity_view = true;
+    app.activity_view = !card;
     let mut h = Harness::builder()
         .with_size(crate::egui::vec2(1320., 800.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
@@ -223,8 +246,42 @@ fn another_workspaces_native_chat_waits_for_a_dirty_document_and_reuses_the_save
     refresh(&mut h);
     h.state_mut().mark_items(&[ThreadKey::Chat(id)], false);
     h.run_steps(3);
+    let until = Instant::now() + Duration::from_secs(10);
+    while h.query_by_label("Inspect deployment").is_none() {
+        h.step();
+        assert!(Instant::now() < until, "inactive workspace never appeared");
+    }
+    let mut previous = None;
+    if card {
+        h.get_by_role_and_label(
+            crate::egui::accesskit::Role::MultilineTextInput,
+            "notes.txt",
+        )
+        .focus();
+        h.run_steps(3);
+        previous = h.ctx.memory(|m| m.focused());
+        assert!(previous.is_some());
+        // Continuing a background chat must also wait for this decision.
+        card_row(&h, "Inspect deployment", true);
+        h.run_steps(4);
+        h.get_by_label("Continue in terminal").click();
+        h.run_steps(4);
+        h.get_by_label("Unsaved Changes");
+        h.get_by_label("Cancel").click();
+        h.run_steps(5);
+        assert!(h.state().session_starts.is_empty());
+        assert_eq!(h.state().workspace.as_ref(), Some(&start));
+        assert_eq!(h.state().unread_threads(), 1);
+        assert_eq!(h.ctx.memory(|m| m.focused()), previous);
+    }
     for confirm in ["Cancel", "Save"] {
-        h.get_by_label("Inspect deployment").click();
+        if card && confirm == "Save" {
+            card_row(&h, "Inspect deployment", true);
+            h.run_steps(4);
+            h.get_by_label("Open").click();
+        } else {
+            h.get_by_label("Inspect deployment").click();
+        }
         h.run_steps(4);
         h.get_by_label("Unsaved Changes");
         assert_eq!(h.state().workspace.as_ref(), Some(&start));
@@ -236,13 +293,40 @@ fn another_workspaces_native_chat_waits_for_a_dirty_document_and_reuses_the_save
             .unwrap()
             .click();
         h.run_steps(5);
+        if card && confirm == "Cancel" {
+            assert_eq!(h.state().workspace.as_ref(), Some(&start));
+            assert_eq!(h.state().unread_threads(), 1);
+            assert_eq!(
+                h.state().explorer.as_ref().unwrap().documents[0].text,
+                "pending edits"
+            );
+            assert_eq!(h.ctx.memory(|m| m.focused()), previous);
+        }
     }
     assert_eq!(h.state().workspace.as_ref(), Some(&other));
     let tabs = &h.state().benches[&other];
     assert_eq!(tabs.front, 1);
     assert_eq!(tabs.list.len(), 2);
     assert!(tabs.in_group(1));
+    let chat = &h.state().conversations[&id];
+    assert_eq!(chat.composer(), "미전송 작업");
+    assert!(chat.composer_input.is_some());
+    assert_eq!(h.ctx.memory(|m| m.focused()), chat.composer_input);
     assert_eq!(h.state().unread_threads(), 0);
     assert!(std::fs::read_to_string(start.join("notes.txt"))?.contains("pending edits"));
     Ok(())
 }
+
+fn card_row(h: &Harness<'_, Desktop>, label: &str, secondary: bool) {
+    let row = h
+        .get_all_by_label(label)
+        .find(|n| n.rect().left() < 250.)
+        .unwrap_or_else(|| panic!("missing workspace card row {label}"));
+    if secondary {
+        row.click_secondary()
+    } else {
+        row.click()
+    }
+}
+
+mod cards;
