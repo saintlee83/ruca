@@ -111,7 +111,29 @@ impl Desktop {
         ui.set_width(304.0);
         let composing = controls::ime_navigation(ui, &mut state.composing, true);
         let take = |key| !composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-        let enter = take(Key::Enter);
+        // egui treats Enter on the focused + as a click but leaves the
+        // key in the frame. Consume it here without submitting the newly
+        // opened omnibox. A held trigger is still the same gesture.
+        let enter = !composing
+            && ui.input_mut(|input| {
+                let mut submit = false;
+                input.events.retain(|event| {
+                    if let egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        modifiers,
+                        repeat,
+                        ..
+                    } = event
+                        && modifiers.matches_logically(Modifiers::NONE)
+                    {
+                        submit |= !opening && !*repeat;
+                        return false;
+                    }
+                    true
+                });
+                submit
+            });
         let up = take(Key::ArrowUp);
         let down = take(Key::ArrowDown);
         let on_icons = state.row == 1 && self.plus_query.is_empty();

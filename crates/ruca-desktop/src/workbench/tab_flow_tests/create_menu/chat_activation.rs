@@ -365,3 +365,56 @@ fn chat_activation_canceling_a_held_switcher_discards_the_candidate() -> io::Res
 mod dirty;
 
 mod focus_review;
+
+#[test]
+fn menu_cancel_keeps_both_drafts_and_the_editor_until_a_result_is_selected() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, path, a, b) = pair(temp.path(), false)?;
+    h.state_mut().settings.autosave = false;
+    for (second, query, pick) in [
+        (false, "Alpha focus", "two.txt"),
+        (true, "Bravo focus", "Alpha focus"),
+    ] {
+        let previous = shown(&h);
+        let before = h.state().explorer.as_ref().unwrap().documents[1]
+            .text
+            .clone();
+        menu(&mut h, second);
+        type_query(&mut h, query);
+        send(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(h.state().plus_target.is_none() && h.state().plus_query.is_empty());
+        assert_eq!(shown(&h), previous);
+        let trigger = h
+            .get_all_by_label("New tab")
+            .find(|n| n.is_focused())
+            .unwrap();
+        assert_eq!(
+            trigger.rect().left() > h.ctx.screen_rect().center().x,
+            second
+        );
+        text(&mut h, "not content");
+        assert_eq!(
+            h.state().explorer.as_ref().unwrap().documents[1].text,
+            before
+        );
+        let drafts = &h.state().benches[&path].chat_drafts;
+        assert_eq!(drafts[&a].composer(), "abc");
+        assert_eq!(drafts[&b].composer(), "untouched");
+
+        send(&mut h, Modifiers::NONE, Key::Space);
+        assert_eq!(h.state().plus_target, Some((path.clone(), second)));
+        type_query(&mut h, pick);
+        send(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(shown(&h).2, pick);
+        if !second {
+            text(&mut h, "edit");
+            assert!(
+                h.state().explorer.as_ref().unwrap().documents[1]
+                    .text
+                    .contains("edit")
+            );
+        }
+    }
+    check(&mut h, &path, a, b);
+    Ok(())
+}
