@@ -454,6 +454,7 @@ fn destination_and_approval_are_rechecked_before_delivery_and_selection_stays_bo
         identity: Some(identity(&chats.info(id)?)),
         sessions: &store,
         workspace: Workspace {
+            drafts: None,
             cwd: path,
             files: Some(crate::terminal::LinkWorkspace { path, root: &dir }),
         },
@@ -486,5 +487,50 @@ fn destination_and_approval_are_rechecked_before_delivery_and_selection_stays_bo
     .unwrap();
     assert!(record.prepare(&chats, Some(id), "test".into()).is_err());
     assert!(chats.queue_list(id)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn approved_file_contents_never_enter_saved_text_and_only_accepted_delivery_clears_it()
+-> io::Result<()> {
+    use crate::chat::drafts::tests::body;
+    let root = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(root.path())?;
+    let input = f.chat(&h).composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(input));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(f.chat(&h).composer(), "");
+    h.state_mut().settings.remember_chat_text = true;
+    h.run_steps(3);
+    h.input_mut()
+        .events
+        .push(Event::Text("Only direct text".into()));
+    h.run_steps(2);
+    assert_eq!(body(&h).as_deref(), Some("Only direct text"));
+    let file = root.path().join("synthetic-private-file.txt");
+    fs::write(&file, "synthetic-content-one")?;
+    f.picker(&mut h, vec![file.clone()]);
+    review(&mut h, "synthetic-content-one");
+    approve(&mut h);
+    assert_eq!(body(&h).as_deref(), Some("Only direct text"));
+    fs::write(&file, "synthetic-content-two")?;
+    f.submit(&mut h);
+    assert!(f.queued()?.is_empty());
+    assert_eq!(body(&h).as_deref(), Some("Only direct text"));
+    review(&mut h, "synthetic-content-two");
+    approve(&mut h);
+    f.submit(&mut h);
+    assert_eq!(body(&h), None);
+    assert!(f.queued()?[0].prompt.contains("synthetic-content-two"));
+    let bytes = fs::read(
+        h.state()
+            .store
+            .profile_dir()
+            .join("chat-drafts/text.sqlite3"),
+    )?;
+    assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-"));
     Ok(())
 }

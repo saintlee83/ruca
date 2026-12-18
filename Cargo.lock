@@ -5135,6 +5135,7 @@ dependencies = [
  "regex",
  "resvg",
  "rfd",
+ "ring",
  "ruca-artifacts",
  "ruca-plugins",
  "ruca-remote",
