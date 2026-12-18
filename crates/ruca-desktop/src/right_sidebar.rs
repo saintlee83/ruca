@@ -1463,7 +1463,11 @@ impl Desktop {
                                     ui.close();
                                 }
                                 if ui.button("Hand off to agent").clicked() {
-                                    asked = Some(SessionAsk::Handoff(row.chat));
+                                    asked = Some(SessionAsk::Handoff(
+                                        row.chat,
+                                        row.agent.clone(),
+                                        title.clone(),
+                                    ));
                                     ui.close();
                                 }
                                 ui.separator();
@@ -1519,19 +1523,8 @@ impl Desktop {
                     self.next = Some(Navigation::Workspace(owner));
                 }
             }
-            Some(SessionAsk::Handoff(id)) => {
-                // Orca's Hand off: the session's recent turns, for another agent to take up.
-                let scope = ruca_sessions::chat::vault::HandoffScope::Recent(8);
-                match self
-                    .sessions
-                    .chats()
-                    .and_then(|c| c.handoff_snapshot(id, scope))
-                {
-                    Ok(handoff) => {
-                        self.open_agent_action(workspace.to_owned(), "handoff", &handoff.prompt)
-                    }
-                    Err(e) => self.error = Some(e.to_string()),
-                }
+            Some(SessionAsk::Handoff(id, agent, title)) => {
+                self.open_handoff(workspace.to_owned(), id, agent, title);
             }
             None => {}
         }
@@ -1558,7 +1551,7 @@ impl Desktop {
 enum SessionAsk {
     Open(ruca_sessions::Uuid, PathBuf),
     Tab(ruca_sessions::Uuid, String, PathBuf),
-    Handoff(ruca_sessions::Uuid),
+    Handoff(ruca_sessions::Uuid, String, String),
 }
 
 impl Desktop {
