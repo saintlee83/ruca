@@ -111,25 +111,37 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             )
             .map_err(db_err)?;
     }
-    let db = &mut session.db;
-    if db
-        .execute(
-            "UPDATE session SET state='running' WHERE state='starting' AND stop=0",
-            [],
+    // Only a compatible interactive owner opts in. The column remains NULL for
+    // background chats and when an older worker starts against the new schema.
+    let (start, control) = if session.has_mode_reset && boot.interactive_workspace {
+        (
+            "UPDATE session SET state='running',reset_pending=0 WHERE state='starting' AND stop=0",
+            "SELECT stop,reset_pending FROM session",
         )
-        .map_err(db_err)?
-        != 1
-    {
+    } else {
+        (
+            "UPDATE session SET state='running' WHERE state='starting' AND stop=0",
+            "SELECT stop,0 FROM session",
+        )
+    };
+    let db = &mut session.db;
+    if db.execute(start, []).map_err(db_err)? != 1 {
         return Err(io::Error::other("session startup cancelled"));
     }
     let mut exit = None;
     let mut size = (24, 80);
     let (state, code) = loop {
-        let stop: bool = db
-            .query_row("SELECT stop FROM session", [], |r| r.get(0))
+        let (stop, reset): (bool, bool) = db
+            .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(db_err)?;
         if stop {
             break ("stopped", None);
+        }
+        if reset {
+            // Claim before capture so a click racing the snapshot stays pending.
+            db.execute("UPDATE session SET reset_pending=0", [])
+                .map_err(db_err)?;
+            snapshot(db, &pty, &position, true)?;
         }
         if let Some(error) = pty.take_io_error() {
             return Err(io::Error::other(error));
@@ -212,11 +224,11 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
             break ("exited", Some(code));
         }
         if dirty.swap(false, Ordering::AcqRel) {
-            snapshot(db, &pty, &position)?;
+            snapshot(db, &pty, &position, false)?;
         }
         thread::sleep(Duration::from_millis(35));
     };
-    snapshot(db, &pty, &position)?;
+    snapshot(db, &pty, &position, false)?;
     drop(pty);
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -227,8 +239,13 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     tx.commit().map_err(db_err)
 }
 
-fn snapshot(db: &Connection, pty: &PtySession, position: &AtomicU64) -> io::Result<()> {
-    let (rows, cols, bytes, position) = pty.with_screen(|s| {
+fn snapshot(
+    db: &Connection,
+    pty: &PtySession,
+    position: &AtomicU64,
+    reset: bool,
+) -> io::Result<()> {
+    let capture = |s: &ruca_terminal::Screen| {
         let (rows, cols) = s.size();
         (
             rows.get(),
@@ -236,12 +253,22 @@ fn snapshot(db: &Connection, pty: &PtySession, position: &AtomicU64) -> io::Resu
             s.state_formatted().into_bytes(),
             position.load(Ordering::Acquire),
         )
-    });
-    db.execute(
-        "UPDATE session SET rows=?,cols=?,screen=?,position=?,revision=revision+1",
-        params![rows, cols, bytes, position],
-    )
-    .map_err(db_err)?;
+    };
+    let (rows, cols, bytes, position) = if reset {
+        pty.reset_input_modes(capture)
+    } else {
+        pty.with_screen(capture)
+    };
+    // Publish the boundary and its screen atomically. Normal snapshots keep
+    // the previous boundary, including when a resize changes the grid.
+    let sql = if reset {
+        "UPDATE session SET rows=?1,cols=?2,screen=?3,position=?4,revision=revision+1,
+         reset_at=?4"
+    } else {
+        "UPDATE session SET rows=?,cols=?,screen=?,position=?,revision=revision+1"
+    };
+    db.execute(sql, params![rows, cols, bytes, position])
+        .map_err(db_err)?;
     Ok(())
 }
 

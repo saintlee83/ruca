@@ -174,12 +174,8 @@ fn visit_profile(
         };
         let directory = entry.path();
         private::existing_directory(&directory)?;
-        let session = Session {
-            id,
-            worker: None,
-            db: read_only(&directory.join("session.sqlite3"))?,
-            directory,
-        };
+        let db = read_only(&directory.join("session.sqlite3"))?;
+        let session = Session::from_db(id, directory, db)?;
         recording(session, chats.as_ref())?;
     }
     Ok(())
@@ -254,12 +250,8 @@ mod tests {
     #[test]
     fn read_only_worktree_binding_never_authorizes_terminal_input() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;
-        let session = Session {
-            worker: None,
-            id: Uuid::new_v4(),
-            directory: tmp.path().into(),
-            db: Connection::open_in_memory().map_err(db_err)?,
-        };
+        let db = Connection::open_in_memory().map_err(db_err)?;
+        let session = Session::from_db(Uuid::new_v4(), tmp.path().into(), db)?;
         let current = control::open_directory(Path::new("."))?;
         let other = control::open_directory(tmp.path())?;
         assert_eq!(session.activity_binding(&current)?, None);

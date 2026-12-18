@@ -108,9 +108,20 @@ pub struct Info {
 pub struct Snapshot {
     pub revision: u64,
     pub position: u64,
+    /// Journal offset of the latest input mode reset. The transcript contains
+    /// only the bytes emitted by the child.
+    pub reset_at: Option<u64>,
     pub rows: u16,
     pub cols: u16,
     pub bytes: Vec<u8>,
+}
+/// A screen and the supporting journal range from one SQLite read snapshot.
+pub struct Replay {
+    pub screen: Snapshot,
+    pub first: u64,
+    pub bytes: Vec<u8>,
+    /// Ordered reset positions, including resets with no intervening output.
+    pub resets: Vec<u64>,
 }
 #[derive(Clone)]
 pub struct Store {
@@ -126,6 +137,7 @@ pub struct Session {
     id: Uuid,
     directory: PathBuf,
     db: Connection,
+    has_mode_reset: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct Bootstrap {
@@ -246,12 +258,7 @@ impl Store {
         }
         private::directory(&directory)?;
         let db = connect(&directory.join("session.sqlite3"), false)?;
-        Ok(Session {
-            worker: None,
-            id,
-            directory,
-            db,
-        })
+        Session::from_db(id, directory, db)
     }
     pub fn list(&self) -> io::Result<Vec<Info>> {
         let mut result = vec![];
@@ -366,8 +373,19 @@ impl Store {
             let db = connect(&init.join("session.sqlite3"), true)?;
             db.execute_batch("PRAGMA journal_mode=WAL;
                 CREATE TABLE session(id INTEGER PRIMARY KEY CHECK(id=1), cwd BLOB NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL, code INTEGER, error TEXT, stop INTEGER NOT NULL DEFAULT 0,
-                     rows INTEGER NOT NULL DEFAULT 24, cols INTEGER NOT NULL DEFAULT 80, revision INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, screen BLOB NOT NULL DEFAULT X'');
+                     rows INTEGER NOT NULL DEFAULT 24, cols INTEGER NOT NULL DEFAULT 80, revision INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, screen BLOB NOT NULL DEFAULT X'',
+                     reset_pending INTEGER, reset_at INTEGER);
                 CREATE TABLE output(end INTEGER PRIMARY KEY, data BLOB NOT NULL);
+                CREATE TABLE input_resets(position INTEGER PRIMARY KEY);
+                CREATE TRIGGER remember_reset AFTER UPDATE OF reset_at ON session
+                WHEN NEW.reset_at IS NOT NULL BEGIN
+                    INSERT OR IGNORE INTO input_resets(position) VALUES(NEW.reset_at);
+                END;
+                CREATE TRIGGER trim_resets AFTER DELETE ON output BEGIN
+                    DELETE FROM input_resets WHERE position < (
+                        SELECT max(position) FROM input_resets WHERE position <= OLD.end
+                    );
+                END;
                 CREATE TABLE input(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);").map_err(db_err)?;
             db.execute(
@@ -505,6 +523,18 @@ impl Store {
 }
 
 impl Session {
+    fn from_db(id: Uuid, directory: PathBuf, db: Connection) -> io::Result<Self> {
+        let has_mode_reset = db
+            .column_exists(None, "session", "reset_at")
+            .map_err(db_err)?;
+        Ok(Session {
+            has_mode_reset,
+            worker: None,
+            id,
+            directory,
+            db,
+        })
+    }
     fn approval_matches(&self, expected: &[u8]) -> io::Result<bool> {
         let claimed = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='approved_start' AND type='table')",
                 [], |row| row.get::<_,bool>(0)).map_err(db_err)?;
@@ -593,38 +623,82 @@ impl Session {
         })
     }
     pub fn screen(&self) -> io::Result<Snapshot> {
-        self.db
-            .query_row(
-                "SELECT revision,rows,cols,screen,position FROM session",
-                [],
-                |r| {
-                    Ok(Snapshot {
-                        revision: r.get(0)?,
-                        position: r.get(4)?,
-                        rows: r.get(1)?,
-                        cols: r.get(2)?,
-                        bytes: r.get(3)?,
-                    })
-                },
-            )
-            .map_err(db_err)
+        self.screen_since(u64::MAX)?
+            .ok_or_else(|| invalid("missing session screen"))
     }
     pub fn screen_since(&self, revision: u64) -> io::Result<Option<Snapshot>> {
+        let sql = if self.has_mode_reset {
+            "SELECT revision,rows,cols,screen,position,reset_at FROM session WHERE revision<>?"
+        } else {
+            "SELECT revision,rows,cols,screen,position,NULL FROM session WHERE revision<>?"
+        };
         self.db
-            .query_row(
-                "SELECT revision,rows,cols,screen,position FROM session WHERE revision<>?",
-                [i64::try_from(revision).unwrap_or(-1)],
-                |r| {
-                    Ok(Snapshot {
-                        revision: r.get(0)?,
-                        position: r.get(4)?,
-                        rows: r.get(1)?,
-                        cols: r.get(2)?,
-                        bytes: r.get(3)?,
-                    })
-                },
-            )
+            .query_row(sql, [i64::try_from(revision).unwrap_or(-1)], |r| {
+                Ok(Snapshot {
+                    revision: r.get(0)?,
+                    position: r.get(4)?,
+                    reset_at: r.get(5)?,
+                    rows: r.get(1)?,
+                    cols: r.get(2)?,
+                    bytes: r.get(3)?,
+                })
+            })
             .optional()
+            .map_err(db_err)
+    }
+
+    /// Read a contiguous update. A reset is a zero-width operation. Repeated
+    /// clicks at one position coalesce, and journal trimming keeps just one
+    /// predecessor so an older view can release modes across a byte gap.
+    pub fn replay_since(
+        &self,
+        revision: u64,
+        position: u64,
+        last_reset: Option<u64>,
+    ) -> io::Result<Option<Replay>> {
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let Some(screen) = self.screen_since(revision)? else {
+            return Ok(None);
+        };
+        let (first, bytes) = self.output_between(position, screen.position)?;
+        let mut resets = Vec::new();
+        if let Some(newest) = screen.reset_at.filter(|at| Some(*at) > last_reset) {
+            if tx.table_exists(None, "input_resets").map_err(db_err)? {
+                let after = last_reset.map_or(-1, |at| at as i64);
+                let mut statement = tx.prepare(
+                    "SELECT position FROM input_resets WHERE position>?1 AND position<=?2 ORDER BY position"
+                ).map_err(db_err)?;
+                let records = statement
+                    .query_map(params![after, newest], |r| r.get(0))
+                    .map_err(db_err)?;
+                resets = records.collect::<Result<_, _>>().map_err(db_err)?;
+            } else {
+                // Existing owners may have only the most recent boundary.
+                resets.push(newest);
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(Some(Replay {
+            screen,
+            first,
+            bytes,
+            resets,
+        }))
+    }
+
+    /// Ask the PTY owner to reset its emulator without typing into the child.
+    /// Older workers and closed sessions can only be reset in the local view.
+    pub fn request_input_mode_reset(&self) -> io::Result<bool> {
+        if !self.has_mode_reset {
+            return Ok(false);
+        }
+        self.db
+            .execute(
+                "UPDATE session SET reset_pending=1
+                 WHERE state='running' AND stop=0 AND reset_pending IS NOT NULL",
+                [],
+            )
+            .map(|rows| rows == 1)
             .map_err(db_err)
     }
     /// Exact PTY output in order, retaining the most recent 4 MiB plus one partial read.
