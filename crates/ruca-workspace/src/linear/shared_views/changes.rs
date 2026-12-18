@@ -4,19 +4,6 @@ use super::{Account, Linear, Store, Value, invalid, io, json};
 use crate::linear::{IssueFields, Relation};
 use uuid::Uuid;
 
-const TARGETS: &str = r#"
-query ApprovedTeam($id:String!){
-  viewer { id organization { id } } team(id:$id){ id }
-}
-query ApprovedIssue($id:String!){
-  viewer { id organization { id } }
-  issue(id:$id){ id title description priority updatedAt estimate dueDate }
-}
-query ApprovedPair($id:String!,$other:String!){
-  viewer { id organization { id } } issue(id:$id){ id } other:issue(id:$other){ id }
-}
-"#;
-
 pub enum Change<'a> {
     Issue {
         team: Uuid,
@@ -94,7 +81,7 @@ impl Account {
                 json!({"id":id}),
             ),
         };
-        let data = client.request(TARGETS, operation, vars)?;
+        let data = client.request(super::DOCUMENT, operation, vars)?;
         self.organization(&data)?;
         let key = if team { "team" } else { "issue" };
         if data[key]["id"] != id.to_string()
