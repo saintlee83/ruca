@@ -666,6 +666,14 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// Check Git, gh and glab availability and any enabled authentication probes.
+    Preflight {
+        /// Refresh the 30-second host cache.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check the host-approved glab login for gitlab.com without reading CLI output.
+    GitlabDiagnoseAuth,
     /// List agent IDs available on the host's PATH.
     HostAgents {
         #[arg(long)]
@@ -2881,6 +2889,8 @@ async fn run(cli: Cli) -> Result<bool> {
             scope,
         } => RuntimeRequest::DetectWorkspaceAgents(scope),
         Action::ProjectLaunchContext { repo } => RuntimeRequest::ProjectLaunchContext { repo },
+        Action::Preflight { force } => RuntimeRequest::Preflight { force },
+        Action::GitlabDiagnoseAuth => RuntimeRequest::GitlabDiagnoseAuth,
         Action::InstalledAgents { scope } => RuntimeRequest::InstalledAgents {
             worktree_id: scope.worktree_id,
             repo_id: scope.repo_id,

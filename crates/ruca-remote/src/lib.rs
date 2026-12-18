@@ -675,6 +675,10 @@ pub enum RuntimeRequest {
     ProjectLaunchContext {
         repo: String,
     },
+    Preflight {
+        force: bool,
+    },
+    GitlabDiagnoseAuth,
     InstalledAgents {
         worktree_id: Option<String>,
         repo_id: Option<String>,
@@ -1836,6 +1840,10 @@ impl RuntimeRequest {
                 }),
             ),
             Self::HostPlatform => ("host.platform", None),
+            Self::Preflight { force } => {
+                ("preflight.check", Some(serde_json::json!({"force":force})))
+            }
+            Self::GitlabDiagnoseAuth => ("gitlab.diagnoseAuth", Some(serde_json::json!({}))),
             Self::InstalledAgents {
                 worktree_id,
                 repo_id,

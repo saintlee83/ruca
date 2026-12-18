@@ -12,6 +12,7 @@ mod chat_store;
 mod chat_upload;
 mod child_tree;
 mod devices;
+mod executable;
 mod files;
 mod folders;
 mod git_inspection;
@@ -29,6 +30,7 @@ mod peer_box;
 mod peer_desktops;
 mod peer_mail;
 mod ports;
+mod preflight;
 mod project_groups;
 mod relay;
 mod repo_settings;
@@ -221,6 +223,12 @@ struct Args {
     /// Share local agent IDs and Windows shell availability with paired runtime clients.
     #[arg(long)]
     share_host_diagnostics: bool,
+    /// Allow checking github.com authentication through this installed gh executable.
+    #[arg(long, requires = "share_host_diagnostics", value_name = "GH")]
+    check_github_auth: Option<PathBuf>,
+    /// Allow checking gitlab.com authentication through this installed glab executable.
+    #[arg(long, requires = "share_host_diagnostics", value_name = "GLAB")]
+    check_gitlab_auth: Option<PathBuf>,
     /// Allow an explicitly chosen login shell to refresh the shared agent inventory PATH.
     #[arg(long, requires = "share_host_diagnostics", value_name = "SHELL")]
     agent_login_shell: Option<PathBuf>,
@@ -785,6 +793,7 @@ struct Host {
     port_scans: ports::Grants,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     port_stops: ports::Stops,
+    preflight: preflight::Checks,
     diagnostics: shares::Shares,
     removal_previews: nested_worktrees::Previews,
     detected_worktrees: repo_settings::Grants,
@@ -1331,6 +1340,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             match (&mut presence, &caller) {
                 (Some(client), None) => client.query(&method, params),
                 _ => Err(shares::DENIED),
+            }
+        } else if matches!(method.as_str(), "preflight.check" | "gitlab.diagnoseAuth") {
+            if caller.is_some() || !host.share_host_diagnostics {
+                Err(shares::DENIED)
+            } else {
+                host.preflight
+                    .query(host.store.profile_dir(), &method, &params)
+                    .await
             }
         } else if method == "preflight.refreshAgents" {
             if caller.is_some() || !worker.share_host_diagnostics {
@@ -3080,6 +3097,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.share_host_diagnostics {
                             caps.push(json!("preflight.installedAgents.v1"));
+                            caps.push(json!("preflight.check.v1"));
+                            if worker.preflight.gitlab_enabled() {
+                                caps.push(json!("gitlab.diagnoseAuth.v1"));
+                            }
                             caps.push(json!("preflight.refreshAgents.report.v1"));
                             if !worker.diagnostics.is_empty() {
                                 caps.push(json!("preflight.detectAgents.project.v1"));
@@ -4357,6 +4378,11 @@ async fn serve_with_token(
         }
     }
     let linear_views = linear_views::Grants::open(&store, &args.linear).await?;
+    let preflight = preflight::Checks::open(
+        args.check_github_auth.as_deref(),
+        args.check_gitlab_auth.as_deref(),
+        [&edits, &uploads, &creates, &transfers],
+    )?;
     let catalog_edits = catalog_edits::Grants::open(&store, args.catalog_edits, credentials)?;
     let agent_chats = agent_chat::Grants::open(
         &store,
@@ -4382,6 +4408,7 @@ async fn serve_with_token(
         &args.allow_delete_webhook,
     )?;
     let host = Arc::new(Host {
+        preflight,
         catalog_edits,
         agent_chats,
         runs,

@@ -1,7 +1,8 @@
 //! Exact conversation grants. An open desktop can dispatch pending prompts, so
 //! even edits to a queue require full send permission.
 use crate::{
-    chat_store::{Pinned, SessionWorker},
+    chat_store::Pinned,
+    executable::Executable,
     shares::{DENIED, Fault, INVALID, Shares},
     worktree_ps::Grant,
 };
@@ -39,7 +40,7 @@ pub(super) struct Grants {
     scopes: Vec<Grant>,
     ids: BTreeSet<Uuid>,
     control: Vec<Uuid>,
-    worker: Option<SessionWorker>,
+    worker: Option<Executable>,
 }
 
 const UNAVAILABLE: Fault = (
@@ -57,6 +58,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.history"
             | "agentSession.conversationOutline"
             | "agentSession.item"
+            | "agentSession.modelCatalog"
             | "agentSession.options"
             | "agentSession.setOption"
             | "agentSession.threadGoal"
@@ -101,7 +103,7 @@ impl Grants {
         let worker = o
             .chat_session_worker
             .as_ref()
-            .map(|p| SessionWorker::open(p, paths.iter().map(|p| p.as_path()), writes))
+            .map(|p| Executable::open(p, paths.iter().map(|p| p.as_path()), writes))
             .transpose()?;
         let scopes = Grant::capture(
             store,
@@ -159,7 +161,13 @@ impl Grants {
         let control = self.control.contains(&id);
         let read = matches!(
             cmd,
-            Info {} | History { .. } | Outline { .. } | Item { .. } | Options {} | Queue { .. }
+            Info {}
+                | History { .. }
+                | Outline { .. }
+                | Item { .. }
+                | Options {}
+                | Models {}
+                | Queue { .. }
         );
         if !read && !control {
             return Err(DENIED);
@@ -265,7 +273,27 @@ fn execute(
             let end = text.floor_char_boundary(offset.saturating_add(64 * 1024));
             json!({"turn":turn,"state":t.state,"text":&text[offset..end],"next":end,"more":end<text.len()})
         }
-        Options {} => json!(chats.options(id, None, None)?),
+        Models {} => {
+            use ruca_sessions::chat::{Provider, codex};
+            let provider = chats.info(id)?.provider;
+            let mut models = Vec::new();
+            if provider == Provider::Codex {
+                for &(key, name) in codex::MODELS {
+                    let levels = codex::efforts(Some(key))
+                        .iter()
+                        .map(|(value, label)| json!({"id":value,"name":label}))
+                        .collect::<Vec<_>>();
+                    models.push(json!({"id":key,"name":name,"efforts":levels}));
+                }
+            }
+            json!({"provider":provider,"source":"built-in","models":models})
+        }
+        Options {} => {
+            let options = chats.options(id, None, None)?;
+            let mut result = json!(options);
+            result["reasoningEffort"] = json!(options.reasoning_effort);
+            result
+        }
         Model { model, clear } => {
             if clear == model.is_some() {
                 return Err(invalid());

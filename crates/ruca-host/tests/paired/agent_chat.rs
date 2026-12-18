@@ -16,7 +16,7 @@ async fn exact_chat_is_read_only_and_expires_with_its_catalog_registration() -> 
     let catalog = Store::new(profile.clone());
     catalog.add_as(&project, ProjectKind::Folder)?;
     let chats = ruca_sessions::Store::at(&profile)?.chats()?;
-    let chat = chats.create(&project, Provider::Claude)?;
+    let chat = chats.create(&project, Provider::Codex)?;
     let other = chats.create(&project, Provider::Claude)?;
     chats.queue_add(chat, "selected".into())?;
     chats.queue_add(other, "private".into())?;
@@ -40,6 +40,20 @@ async fn exact_chat_is_read_only_and_expires_with_its_catalog_registration() -> 
     let base = json!({"sessionId":chat});
     let meta = result(&mut peer, info, base.clone()).await?;
     assert_eq!(meta["writable"], false);
+    let models = result(&mut peer, "agentSession.modelCatalog", base.clone()).await?;
+    assert_eq!(
+        models["models"][0]["id"],
+        ruca_sessions::chat::codex::MODELS[0].0
+    );
+    assert!(
+        !models["models"][0]["efforts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        result(&mut peer, "agentSession.options", base.clone()).await?["reasoningEffort"].is_null()
+    );
     assert!(meta.get("cwd").is_none());
     assert_eq!(
         phone.call(info, base.clone()).await?["error"]["code"],

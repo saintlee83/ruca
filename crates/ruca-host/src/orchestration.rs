@@ -1,7 +1,8 @@
 //! Scoped access to local run plans. Only existing, individually selected tasks
 //! and gate choices may start provider workers.
 use crate::{
-    chat_store::{Pinned, SessionWorker},
+    chat_store::Pinned,
+    executable::Executable,
     shares::{DENIED, Fault, INVALID, Shares},
     worktree_ps::Grant,
 };
@@ -67,7 +68,7 @@ struct Scope {
 pub(super) struct Grants {
     scopes: Vec<Scope>,
     store: Pinned,
-    worker: Option<SessionWorker>,
+    worker: Option<Executable>,
     starts: BTreeSet<(Uuid, Uuid)>,
     gates: BTreeSet<(Uuid, Uuid)>,
 }
@@ -190,7 +191,7 @@ impl Grants {
             .run_session_worker
             .as_deref()
             .map(|p| {
-                SessionWorker::open(
+                Executable::open(
                     p,
                     scopes.iter().map(|s| s.grant.share.path.as_path()),
                     writes,

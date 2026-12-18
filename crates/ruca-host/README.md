@@ -2157,3 +2157,19 @@ destination on the profile's filesystem. Even an existing empty directory is
 left untouched. A retry on a registered clone verifies its origin and keeps
 local edits. An in-progress clone returns `clone_busy`. Use the same arguments
 again after a lost reply.
+
+### Host preflight and model choices
+
+`--share-host-diagnostics` enables `ruca-remote preflight`. It checks for
+Git, gh and glab and caches the report for 30 seconds. Use `--force` to
+refresh it. Authentication appears as `null` unless the operator supplies
+`--check-github-auth /absolute/path/to/gh` or
+`--check-gitlab-auth /absolute/path/to/glab`. Each approved CLI runs
+`auth status --hostname` against its public service with a five-second timeout.
+The host reports the exit status and discards stdout and stderr. A failed
+check does not identify the reason for a login problem. The glab grant also
+enables a fresh `ruca-remote gitlab-diagnose-auth` check for gitlab.com.
+
+For a shared Codex conversation, `ruca-remote chat CHAT_UUID models` lists
+the host's built-in model and reasoning effort choices. It does not query
+the provider account. `chat CHAT_UUID options` includes the selected effort.

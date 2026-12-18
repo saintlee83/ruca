@@ -1494,6 +1494,9 @@ mod ports;
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;
 
+#[path = "paired/preflight.rs"]
+mod preflight;
+
 #[path = "paired/agent_chat.rs"]
 mod agent_chat;
 #[path = "paired/catalog_edits.rs"]

@@ -51,6 +51,8 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long)] before:Option<u64>,
         #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
     }
+    /// Show the host's built-in model and reasoning effort choices.
+    Models => "agentSession.modelCatalog" {}
     /// Inspect the saved model, goal and permission mode.
     Options => "agentSession.options" {}
     /// Save a model for subsequent turns, or clear the override.
