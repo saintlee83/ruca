@@ -1264,19 +1264,30 @@ impl Desktop {
                     .color(p.muted_foreground),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Orca's View options: the order and the folders listed.
                 let options = controls::small_icon_button(ui, Icon::Sliders, "View options");
+                let adjustments = self.settings.agent_history.adjustments();
+                if adjustments > 0 {
+                    let at = options.rect.right_top() + vec2(-2., 2.);
+                    ui.painter().circle_filled(at, 6., p.primary);
+                    ui.painter().text(
+                        at,
+                        egui::Align2::CENTER_CENTER,
+                        adjustments,
+                        theme::sans(9.),
+                        p.primary_foreground,
+                    );
+                }
                 egui::Popup::menu(&options)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
-                        let list = &mut self.agent_list;
-                        ui.label(egui::RichText::new("Sort sessions").size(11.0).weak());
-                        ui.radio_value(&mut list.by_created, false, "Last updated");
-                        ui.radio_value(&mut list.by_created, true, "Created");
-                        ui.separator();
-                        ui.label(egui::RichText::new("Folder").size(11.0).weak());
-                        ui.radio_value(&mut list.everywhere, false, "Current folder");
-                        ui.radio_value(&mut list.everywhere, true, "All");
+                        let indexed = self.agent_list.search.is_some_and(|s| s.0)
+                            && self.agent_search.chars().any(char::is_alphanumeric);
+                        let view = &mut self.settings.agent_history;
+                        let previous = view.clone();
+                        view.menu(ui, &mut self.agent_list.everywhere, indexed);
+                        if previous != *view {
+                            self.agent_list.shown = crate::agent_list::PAGE;
+                        }
                     });
                 now = controls::small_icon_button(ui, Icon::Refresh, "Refresh").clicked();
                 if self.agent_list.loading() {
@@ -1294,11 +1305,16 @@ impl Desktop {
         Frame::new()
             .inner_margin(Margin::symmetric(8, 4))
             .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.agent_search)
-                        .hint_text("Search inside sessions")
-                        .desired_width(f32::INFINITY),
-                );
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.agent_search)
+                            .hint_text("Search inside sessions")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    self.agent_list.shown = crate::agent_list::PAGE;
+                }
                 // Orca's index status, and Enable while search is off.
                 match self.agent_list.search {
                     Some((true, messages)) => {
@@ -1311,7 +1327,7 @@ impl Desktop {
                     Some((false, _)) => {
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new("search off")
+                                egui::RichText::new("Titles only · search off")
                                     .size(11.5)
                                     .color(p.muted_foreground),
                             );
@@ -1333,32 +1349,45 @@ impl Desktop {
                 Err(_) => self.error = Some("Could not enable search. Try again.".to_owned()),
             }
         }
-        let query = self.agent_search.trim().to_owned();
-        if query.chars().any(char::is_alphanumeric) {
-            if self
-                .agent_hits
-                .as_ref()
-                .is_none_or(|(asked, _)| *asked != query)
-            {
-                let found = self
-                    .sessions
-                    .chats()
-                    .and_then(|chats| chats.search(&query, None, Some(workspace), None, 50));
-                match found {
-                    Ok(page) => {
-                        self.agent_hits = Some((query, page.hits));
-                        self.agent_more = page.next_before;
-                    }
-                    Err(e) => self.error = Some(e.to_string()),
-                }
+        let query = self.agent_search.trim();
+        let view = &self.settings.agent_history;
+        let indexed =
+            self.agent_list.search.is_some_and(|s| s.0) && query.chars().any(char::is_alphanumeric);
+        let results = &mut self.agent_list.results;
+        results.update(
+            ui.ctx(),
+            &self.sessions,
+            if indexed { query } else { "" },
+            workspace,
+            self.agent_list.everywhere,
+            view,
+        );
+        if let Some(message) = &results.error {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+            if ui.small_button("Retry search").clicked() {
+                results.load(ui.ctx(), &self.sessions);
             }
-            self.agent_search_results(ui, workspace);
+        }
+        if view.empty() {
+            controls::empty_state(ui, "Select an agent in View options.");
             return;
         }
-        let rows = self.agent_list.sorted();
+        // Keep matching titles visible during the indexed lookup and
+        // after an empty reply. A hit replaces its title-only fallback.
+        let indexed = indexed && !self.agent_list.results.rows.is_empty();
+        let rows = if indexed {
+            self.agent_list.results.rows.iter().collect::<Vec<_>>()
+        } else {
+            self.agent_list.sorted(view, query)
+        };
         if rows.is_empty() {
-            if !self.agent_list.loading() {
-                controls::empty_state(ui, "No agent sessions in this workspace yet.");
+            if !self.agent_list.loading() && self.agent_list.results.error.is_none() {
+                let message = if query.is_empty() && self.agent_list.rows.is_empty() {
+                    "No agent sessions in this workspace yet."
+                } else {
+                    "No matching sessions to show."
+                };
+                controls::empty_state(ui, message);
             }
             return;
         }
@@ -1369,27 +1398,54 @@ impl Desktop {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
         };
-        let by_created = self.agent_list.by_created;
+        let by_created = view.by_created && !indexed;
         let total = rows.len();
-        let shown = self.agent_list.shown.min(total);
+        let shown = if indexed {
+            total
+        } else {
+            self.agent_list.shown.min(total)
+        };
+        let sections = if indexed || !query.is_empty() {
+            Vec::new()
+        } else {
+            view.groups(self, &rows[..shown])
+        };
         let mut asked = None;
         let mut more = false;
         egui::ScrollArea::vertical()
-            .id_salt("agent-sessions")
+            .id_salt((
+                "agent-sessions",
+                workspace,
+                self.agent_list.everywhere,
+                view,
+                query,
+            ))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 Frame::new()
                     .inner_margin(Margin::symmetric(6, 2))
                     .show(ui, |ui| {
-                        for row in rows.iter().take(shown) {
+                        let mut render = |ui: &mut Ui, row: &crate::agent_list::Row| {
                             let title = row.title.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let snippet = if indexed { row.preview.first() } else { None };
+                            let height = if snippet.is_some() { 46. } else { 28. };
                             let (rect, response) =
-                                controls::row(ui, 28.0, false, true, fill, &title);
+                                controls::row(ui, height, false, true, fill, &title);
                             let response = response.interact(Sense::click_and_drag());
                             if response.drag_started_by(egui::PointerButton::Primary) {
                                 crate::workbench::agent_drop::begin(&response, workspace, row.chat);
                             }
-                            let middle = rect.center().y;
+                            let middle = rect.top() + 14.;
+                            if let Some((_, line)) = snippet {
+                                controls::text(
+                                    ui,
+                                    pos2(rect.left() + 28., rect.top() + 32.),
+                                    (rect.width() - 36.).max(1.),
+                                    line,
+                                    theme::sans(11.5),
+                                    p.muted_foreground,
+                                );
+                            }
                             icons::paint_agent(
                                 ui.painter(),
                                 Rect::from_center_size(
@@ -1482,23 +1538,80 @@ impl Desktop {
                                     ui.close();
                                 }
                             });
-                        }
-                        // Orca's paging: how many are shown, and the next page.
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
+                        };
+                        if indexed {
+                            let sort = if view.newest {
+                                "Newest"
+                            } else {
+                                "Most relevant"
+                            };
                             ui.label(
-                                egui::RichText::new(format!("{shown} of {total} sessions"))
-                                    .size(11.5)
-                                    .color(p.muted_foreground),
+                                egui::RichText::new(format!("{total} results · {sort}"))
+                                    .weak()
+                                    .size(11.5),
                             );
-                            if shown < total && ui.small_button("Show more sessions").clicked() {
+                            if self.agent_list.results.restarted {
+                                ui.weak("History changed. Results refreshed.");
+                            }
+                            if self.agent_list.results.truncated {
+                                ui.weak("Results limited. Narrow the search.");
+                            }
+                        }
+                        if !query.is_empty()
+                            && !indexed
+                            && self.agent_list.search.is_some_and(|s| s.0)
+                        {
+                            ui.weak("Title matches");
+                        }
+                        if sections.is_empty() {
+                            for row in rows.iter().take(shown) {
+                                ui.push_id(row.chat, |ui| render(ui, row));
+                            }
+                        } else {
+                            for group in sections {
+                                egui::CollapsingHeader::new(format!(
+                                    "{} · {}",
+                                    group.label,
+                                    group.rows.len()
+                                ))
+                                .id_salt(group.key)
+                                .default_open(true)
+                                .show(ui, |ui| {
+                                    for row in group.rows {
+                                        ui.push_id(row.chat, |ui| render(ui, row));
+                                    }
+                                });
+                            }
+                        }
+                        ui.add_space(4.0);
+                        if indexed {
+                            if self.agent_list.results.has_more()
+                                && !self.agent_list.results.loading()
+                                && ui.small_button("Load more matches").clicked()
+                            {
                                 more = true;
                             }
-                        });
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("{shown} of {total} sessions"))
+                                        .size(11.5)
+                                        .color(p.muted_foreground),
+                                );
+                                if shown < total && ui.small_button("Show more sessions").clicked()
+                                {
+                                    more = true;
+                                }
+                            });
+                        }
                     });
             });
         if more {
-            self.agent_list.shown += crate::agent_list::PAGE;
+            if indexed {
+                self.agent_list.results.load(ui.ctx(), &self.sessions);
+            } else {
+                self.agent_list.shown += crate::agent_list::PAGE;
+            }
         }
         match asked {
             // A session opens in its own workspace, which may not be the one open.
@@ -1552,94 +1665,6 @@ enum SessionAsk {
     Open(ruca_sessions::Uuid, PathBuf),
     Tab(ruca_sessions::Uuid, String, PathBuf),
     Handoff(ruca_sessions::Uuid, String, String),
-}
-
-impl Desktop {
-    /// The turns whose text holds the search, each opening its conversation.
-    fn agent_search_results(&mut self, ui: &mut Ui, workspace: &Path) {
-        let p = theme::palette(ui.ctx());
-        let Some((_, hits)) = &self.agent_hits else {
-            return;
-        };
-        if hits.is_empty() {
-            controls::empty_state(ui, "No matching sessions to show.");
-            return;
-        }
-        let mut more = false;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        let mut chosen = None;
-        egui::ScrollArea::vertical()
-            .id_salt("agent-search")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Frame::new()
-                    .inner_margin(Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{} results", hits.len()))
-                                .size(11.5)
-                                .color(p.muted_foreground),
-                        );
-                        for hit in hits {
-                            let excerpt =
-                                hit.excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
-                            let response = ui
-                                .horizontal(|ui| {
-                                    let (rect, _) =
-                                        ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                                    icons::paint_agent(
-                                        ui.painter(),
-                                        rect,
-                                        &hit.provider.to_lowercase(),
-                                        p.foreground,
-                                    );
-                                    ui.add(
-                                        egui::Label::new(egui::RichText::new(&excerpt).size(12.5))
-                                            .truncate()
-                                            .sense(Sense::click()),
-                                    )
-                                })
-                                .inner
-                                .on_hover_text(crate::chat::ago(hit.created_ms, now));
-                            if response.clicked() {
-                                chosen = Some(hit.chat);
-                            }
-                        }
-                        // Orca's Load more matches: the page of older ones.
-                        if self.agent_more.is_some()
-                            && ui.small_button("Load more matches").clicked()
-                        {
-                            more = true;
-                        }
-                    });
-            });
-        if more && let Some((query, hits)) = &mut self.agent_hits {
-            let before = self.agent_more;
-            match self
-                .sessions
-                .chats()
-                .and_then(|chats| chats.search(query, None, Some(workspace), before, 50))
-            {
-                Ok(page) => {
-                    hits.extend(page.hits);
-                    self.agent_more = page.next_before;
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
-        if let Some(id) = chosen {
-            self.chat_panes
-                .entry(workspace.to_owned())
-                .or_default()
-                .open(id);
-            self.benches
-                .entry(workspace.to_owned())
-                .or_default()
-                .reveal(Tab::Chat);
-        }
-    }
 }
 
 #[cfg(test)]

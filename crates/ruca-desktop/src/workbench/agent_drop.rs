@@ -258,6 +258,54 @@ mod tests {
     }
 
     #[test]
+    fn a_filtered_search_hit_still_drags_its_exact_chat_into_the_chosen_group() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut h, path, _, [_, other]) = setup(root.path(), false)?;
+        let visible = crate::agent_list::fixture(
+            &h.state().sessions,
+            &path,
+            Provider::Codex,
+            "shared keyword",
+            1,
+        )?;
+        crate::agent_list::fixture(
+            &h.state().sessions,
+            &path,
+            Provider::Claude,
+            "shared keyword",
+            2,
+        )?;
+        h.state().sessions.chats()?.configure_vault_search(true)?;
+        h.state_mut()
+            .settings
+            .agent_history
+            .disabled
+            .insert("claude".into());
+        h.state_mut().agent_search = "shared keyword".into();
+        h.state_mut().agent_list.again();
+        let until = Instant::now() + Duration::from_secs(10);
+        while h.state().agent_list.results.rows.is_empty() {
+            assert!(Instant::now() < until);
+            h.run_steps(3);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().agent_list.results.rows.len(), 1);
+        let from = h.get_by_label("Task 1").rect().center();
+        let destination = h.ctx.read_response(other).unwrap().rect.center();
+        point(&mut h, from, Some(true));
+        point(&mut h, from - egui::vec2(14., 0.), None);
+        point(&mut h, destination, None);
+        point(&mut h, destination, Some(false));
+        h.run_steps(3);
+        let tabs = &h.state().benches[&path];
+        assert!(tabs.in_group(tabs.front));
+        assert!(matches!(tabs.front(), Some(Tab::Conversation(chat,_)) if *chat == visible));
+        assert_eq!(tabs.terminals().count(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn escape_and_a_release_outside_the_group_do_not_change_tabs() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut h, path, id, [_, other]) = setup(root.path(), false)?;

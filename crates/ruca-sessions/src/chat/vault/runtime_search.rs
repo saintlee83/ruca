@@ -67,11 +67,43 @@ fn matching_cwds(db: &Connection, scopes: &[String]) -> io::Result<Option<String
     Ok(Some(serde_json::to_string(&allowed)?))
 }
 
+/// Owner-side result rows retain the local chat chosen by the ranking query.
+/// A provider session ID can be shared by multiple local conversations.
+/// Keep this mapping out of the serialized runtime contract.
+pub struct LocalPage {
+    pub status: Value,
+    pub hits: Vec<(Uuid, Value)>,
+}
+
 impl Chats {
     pub fn runtime_search(
         &self,
         req: Request,
         resolved_scope: Option<&[String]>,
+    ) -> io::Result<Value> {
+        self.search_page(req, resolved_scope, None)
+    }
+
+    pub fn local_vault_search(&self, req: Request) -> io::Result<LocalPage> {
+        let mut ids = Vec::new();
+        let mut status = self.search_page(req, None, Some(&mut ids))?;
+        let hits = status
+            .get_mut("hits")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        debug_assert_eq!(ids.len(), hits.len());
+        Ok(LocalPage {
+            status,
+            hits: ids.into_iter().zip(hits).collect(),
+        })
+    }
+
+    fn search_page(
+        &self,
+        req: Request,
+        resolved_scope: Option<&[String]>,
+        mut local_ids: Option<&mut Vec<Uuid>>,
     ) -> io::Result<Value> {
         let start = Instant::now();
         let query = req.query.trim();
@@ -221,6 +253,12 @@ impl Chats {
                 if supplied.is_none() && hits.len() < limit as usize {
                     omitted_snippets += 1;
                 }
+                if hits.len() < limit as usize
+                    && let Some(ids) = local_ids.as_deref_mut()
+                {
+                    let local: String = row.get(13).map_err(db_err)?;
+                    ids.push(local.parse().map_err(io::Error::other)?);
+                }
                 hits.push(json!({"agent":row.get::<_,String>(0).map_err(db_err)?,"sessionId":row.get::<_,String>(1).map_err(db_err)?,
                     "cwd":path.to_str(),"branch":null,"title":title,"updatedAt":stamp(row.get(5).map_err(db_err)?),
                     "messageCount":row.get::<_,u64>(6).map_err(db_err)?,"score":-row.get::<_,f64>(7).map_err(db_err)?,
@@ -266,7 +304,7 @@ SELECT b.provider,b.native,c.cwd,i.title,
  (SELECT substr(prompt,1,65536) FROM turns x WHERE x.chat=c.id AND prompt!='' ORDER BY number LIMIT 1),
  totals.updated,totals.messages,b.score,b.excerpt,b.excerpt=b.user_excerpt,b.created,(SELECT count(*) FROM matches),
  EXISTS(SELECT 1 FROM json_each('["<system-reminder","<codex_internal_context","<goal_context","<current_datetime","<instructions>","# agents.md instructions"]')
-        WHERE instr(lower(CASE WHEN b.excerpt=b.user_excerpt THEN evidence.prompt ELSE evidence.answer END),value)>0)
+        WHERE instr(lower(CASE WHEN b.excerpt=b.user_excerpt THEN evidence.prompt ELSE evidence.answer END),value)>0), b.chat
  FROM best b JOIN turns evidence ON evidence.number=b.number JOIN chats c ON c.id=b.chat JOIN totals ON totals.chat=c.id LEFT JOIN chat_imports i ON i.chat=c.id
  WHERE priority=1 ORDER BY CASE WHEN :sort='relevance' THEN b.score END,totals.updated DESC,b.provider,b.native
  LIMIT :limit OFFSET :offset"##;

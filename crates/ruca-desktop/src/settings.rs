@@ -2453,7 +2453,7 @@ impl Desktop {
                 .chats()
                 .and_then(|c| c.configure_vault_search(on))
             {
-                Ok(_) => self.agent_list.search = None,
+                Ok(_) => self.agent_list.again(),
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
@@ -2479,7 +2479,7 @@ impl Desktop {
             if answer.inner == Some(true) {
                 match self.sessions.chats().and_then(|c| c.clear_search_index()) {
                     Ok(()) => {
-                        self.agent_list.search = None;
+                        self.agent_list.again();
                         crate::toast::info(ui.ctx(), "Search data cleared.");
                     }
                     Err(_) => {

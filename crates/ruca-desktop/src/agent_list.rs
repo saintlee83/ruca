@@ -1,11 +1,14 @@
 //! Orca's Agents list: the sessions of a folder, or of every folder, as the session store's
 //! history lists them, newest activity first.
 
+mod search;
+mod view;
 use crate::job::Job;
 use ruca_sessions::Uuid;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+pub(crate) use view::View;
 
 /// One session of the list.
 #[derive(Clone)]
@@ -21,6 +24,7 @@ pub struct Row {
     pub created_ms: u64,
     pub updated_ms: u64,
     pub messages: u64,
+    pub queued: u64,
     pub last_prompt: Option<String>,
     /// The last few messages, oldest first: who said it, and what.
     pub preview: Vec<(String, String)>,
@@ -35,8 +39,7 @@ pub struct AgentList {
     job: Option<Job<Read>>,
     /// How many rows are shown; Show more sessions adds a page.
     pub shown: usize,
-    /// Orca's Sort sessions: by creation instead of last activity.
-    pub by_created: bool,
+    pub results: search::Results,
     /// Orca's scope: every folder's sessions instead of the current folder's.
     pub everywhere: bool,
 }
@@ -44,7 +47,7 @@ pub struct AgentList {
 pub const PAGE: usize = 25;
 
 /// A read of the list: its rows, and whether search is on with how many messages it holds.
-type Read = (Vec<Row>, (bool, u64));
+type Read = (Vec<Row>, (bool, u64), Option<u64>);
 
 impl Default for AgentList {
     fn default() -> Self {
@@ -54,7 +57,7 @@ impl Default for AgentList {
             read: None,
             job: None,
             shown: PAGE,
-            by_created: false,
+            results: Default::default(),
             everywhere: false,
         }
     }
@@ -70,31 +73,37 @@ impl AgentList {
         workspace: &Path,
         now: bool,
     ) -> Option<std::io::Error> {
+        // Retire the old request before polling it. A just-completed read of
+        // another folder must never populate this folder, even for one frame.
+        if now
+            || self.read.as_ref().is_some_and(|(_, path, everywhere)| {
+                path != workspace || *everywhere != self.everywhere
+            })
+        {
+            self.again();
+        }
         let mut failed = None;
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
             match result {
-                Ok((rows, search)) => {
+                Ok((rows, search, generation)) => {
+                    if !search.0
+                        || self.results.generation.is_some()
+                            && self.results.generation != generation
+                    {
+                        self.results = Default::default();
+                    }
                     self.rows = rows;
                     self.search = Some(search);
                 }
                 Err(e) => failed = Some(e),
             }
         }
-        let stale = self.read.as_ref().is_none_or(|(at, path, everywhere)| {
-            at.elapsed() >= Duration::from_secs(10)
-                || path != workspace
-                || *everywhere != self.everywhere
-        });
-        if (stale || now) && self.job.is_none() {
-            if self
-                .read
-                .as_ref()
-                .is_some_and(|(_, path, _)| path != workspace)
-            {
-                self.rows.clear();
-                self.shown = PAGE;
-            }
+        let stale = self
+            .read
+            .as_ref()
+            .is_none_or(|(at, _, _)| at.elapsed() >= Duration::from_secs(10));
+        if stale && self.job.is_none() {
             self.read = Some((Instant::now(), workspace.to_owned(), self.everywhere));
             let sessions = sessions.clone();
             let scope = (!self.everywhere).then(|| workspace.to_string_lossy().into_owned());
@@ -111,7 +120,11 @@ impl AgentList {
                     status["enabled"].as_bool().unwrap_or(false),
                     status["messagesIndexed"].as_u64().unwrap_or(0),
                 );
-                Ok((rows(&chats.vault_list(args, None)?), search))
+                Ok((
+                    rows(&chats.vault_list(args, None)?),
+                    search,
+                    status["generation"].as_u64(),
+                ))
             }));
         }
         ctx.request_repaint_after(Duration::from_secs(10));
@@ -119,9 +132,17 @@ impl AgentList {
     }
 
     /// The rows in the order chosen.
-    pub fn sorted(&self) -> Vec<&Row> {
-        let mut rows: Vec<&Row> = self.rows.iter().collect();
-        if self.by_created {
+    pub fn sorted(&self, view: &View, query: &str) -> Vec<&Row> {
+        let needle = query.trim().to_lowercase();
+        let mut rows: Vec<&Row> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                view.accepts(row)
+                    && (needle.is_empty() || row.title.to_lowercase().contains(&needle))
+            })
+            .collect();
+        if view.by_created {
             rows.sort_by_key(|row| std::cmp::Reverse(row.created_ms));
         } else {
             rows.sort_by_key(|row| std::cmp::Reverse(row.updated_ms));
@@ -131,11 +152,14 @@ impl AgentList {
 
     /// Reads the list again on the next look.
     pub fn again(&mut self) {
-        self.read = None;
+        *self = Self {
+            everywhere: self.everywhere,
+            ..Default::default()
+        };
     }
 
     pub fn loading(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.results.loading()
     }
 }
 
@@ -152,33 +176,52 @@ fn rows(listing: &Value) -> Vec<Row> {
                 .strip_prefix("ruca-session://chat/")?
                 .parse()
                 .ok()?;
-            let text = |key: &str| item[key].as_str().map(str::to_owned);
-            let preview = item["previewMessages"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|m| {
-                    Some((
-                        m["role"].as_str()?.to_owned(),
-                        m["text"].as_str()?.to_owned(),
-                    ))
-                })
-                .collect();
-            Some(Row {
-                chat,
-                agent: text("agent").unwrap_or_default(),
-                session: text("sessionId").unwrap_or_default(),
-                title: text("title").unwrap_or_else(|| "Untitled session".to_owned()),
-                model: text("model"),
-                created_ms: item["createdAt"].as_str().and_then(iso_ms).unwrap_or(0),
-                updated_ms: item["updatedAt"].as_str().and_then(iso_ms).unwrap_or(0),
-                messages: item["messageCount"].as_u64().unwrap_or(0),
-                last_prompt: text("lastUserPrompt"),
-                cwd: PathBuf::from(text("cwd").unwrap_or_default()),
-                preview,
-            })
+            Some(row(chat, item))
         })
         .collect()
+}
+
+fn row(chat: Uuid, item: &Value) -> Row {
+    let text = |key: &str| item[key].as_str().map(str::to_owned);
+    let mut preview: Vec<_> = item["previewMessages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some((
+                m["role"].as_str()?.to_owned(),
+                m["text"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    if let Some(snippet) = item["evidence"]["snippet"].as_str() {
+        let role = item["evidence"]["role"].as_str().unwrap_or_default();
+        preview.push((role.to_owned(), snippet.to_owned()));
+    }
+    let session = text("sessionId").unwrap_or_default();
+    let title = text("title")
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| {
+            if session.is_empty() {
+                "Untitled session".into()
+            } else {
+                session.clone()
+            }
+        });
+    Row {
+        chat,
+        agent: text("agent").unwrap_or_default(),
+        session,
+        title,
+        model: text("model"),
+        created_ms: item["createdAt"].as_str().and_then(iso_ms).unwrap_or(0),
+        updated_ms: item["updatedAt"].as_str().and_then(iso_ms).unwrap_or(0),
+        messages: item["messageCount"].as_u64().unwrap_or(0),
+        queued: item["queuedMessageCount"].as_u64().unwrap_or(0),
+        last_prompt: text("lastUserPrompt"),
+        cwd: PathBuf::from(text("cwd").unwrap_or_default()),
+        preview,
+    }
 }
 
 /// Milliseconds since the epoch of a UTC time as the store writes it,
@@ -229,3 +272,40 @@ mod tests {
         assert_eq!(row.preview, [("user".to_owned(), "again".to_owned())]);
     }
 }
+
+#[cfg(test)]
+pub(crate) fn fixture(
+    store: &ruca_sessions::Store,
+    cwd: &Path,
+    provider: ruca_sessions::chat::Provider,
+    prompt: &str,
+    second: u8,
+) -> std::io::Result<Uuid> {
+    use ruca_sessions::chat::Provider;
+    let uid = Uuid::new_v4();
+    let stamp = format!("2026-02-05T20:10:{second:02}Z");
+    let rows = match provider {
+        Provider::Claude => vec![
+            json!({"sessionId":uid, "timestamp":stamp, "type":"user", "message":{"role":"user","content":prompt}}),
+        ],
+        Provider::Codex => vec![
+            json!({"timestamp":stamp, "type":"session_meta", "payload":{"id":uid,"thread_name":format!("Task {second}")}}),
+            json!({"timestamp":stamp, "type":"event_msg", "payload":{"type":"user_message","message":prompt}}),
+        ],
+        _ => unreachable!(),
+    };
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("fixture.jsonl");
+    std::fs::write(
+        &file,
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )?;
+    store.chats()?.import(&file, Some(provider), None, cwd)
+}
+
+#[cfg(test)]
+mod history_tests;
