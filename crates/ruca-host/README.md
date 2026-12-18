@@ -710,9 +710,10 @@ The owner starts a runtime host for the exact registered checkout. A paired desk
 ruca-host --pairing-file /private/switch.link --switch-git-branches /projects/checkout
 ruca-remote --pairing-file /private/switch.link git-switch-branch --worktree /projects/checkout --name feature/review
 ruca-remote --environment lab git-switch-branch --worktree /projects/checkout --name main
+ruca-remote --environment lab git-checkout --worktree /projects/checkout --branch feature/review
 ```
 
-The RPC accepts `git.switchBranch` with `{"worktree":"…","target":{"kind":"local","name":"feature/review"}}`. A successful response contains `{"ok":true,"branch":"feature/review","head":"…"}` and the full commit ID. Selecting the current branch returns its current head even with edits. An actual switch requires a clean attached branch. It refuses staged, unstaged and untracked changes, an ignored file that the target would overwrite, a branch checked out by another registered Git worktree, a pending Git operation, and Ruca terminal or agent workers recorded as starting, running or lost anywhere beneath the checkout. The grant is tied to the owner's registration and excludes mobile credentials. Remove or archive the registration to stop new switches.
+The same grant permits `git.checkout` with `worktree` and an existing local `branch`. Detached checkout is excluded. The RPC accepts `git.switchBranch` with `{"worktree":"…","target":{"kind":"local","name":"feature/review"}}`. A successful response contains `{"ok":true,"branch":"feature/review","head":"…"}` and the full commit ID. Selecting the current branch returns its current head even with edits. An actual switch requires a clean attached branch. It refuses staged, unstaged and untracked changes, an ignored file that the target would overwrite, a branch checked out by another registered Git worktree, a pending Git operation, and Ruca terminal or agent workers recorded as starting, running or lost anywhere beneath the checkout. The grant is tied to the owner's registration and excludes mobile credentials. Remove or archive the registration to stop new switches.
 
 Ruca opens the selected branch's local objects and verifies both snapshots. The installed Git executable checks out regular files with standard file and executable modes using a temporary private Git directory and an empty hooks directory. Registered nested projects, detached or unborn HEADs, submodules, symlinks, hard-linked files, sparse or split indexes, reftable storage, custom content filters or encodings, and file names with ambiguous case or Unicode spellings or unsupported characters require the local owner CLI. File names may contain ordinary Unicode letters, numbers and common combining accents, including Hangul. The bounded remote operation accepts up to 64,000 tree entries across the two snapshots, 16 MiB per stored blob and 128 MiB of unique blob data. Target kinds `remote` and `new` remain local-owner operations.
 
@@ -2417,6 +2418,37 @@ are recorded separately under `refs/ruca/reviews/`. Results include the
 reference and the verified commit for a subsequent worktree operation.
 A deleted review or a changed origin is an error. Failed fetches may leave
 unreferenced objects. Worktree creation requires its own approval.
+
+### Advance a clean local Git branch
+
+Use a separate grant for the checked-out branch, its current full commit ID
+and the exact new tip reviewed by the operator. The checked-out branch and
+the origin branch must have the same name. An origin fetch grant is also
+required for `git-pull`. For a linked worktree, grant the fetch on the
+registered primary project.
+
+```sh
+ruca-host --pairing-file "$LINK" \
+  --allow-git-fast-forward "$WORKTREE" main "$FROM" "$TO" \
+  --allow-fetch-branch "$PROJECT" "$ORIGIN" main
+ruca-remote --pairing-file "$LINK" git-pull --worktree "$WORKTREE" \
+  --branch main --expected-head "$FROM" --target-head "$TO"
+```
+
+Use `git-fast-forward` with the same arguments for an already fetched
+`origin/main`. That operation requires no network access or fetch grant.
+Both methods require a runtime pairing and advertise `ruca.git.advance.v1`.
+They enforce the clean checkout restrictions of `git-switch-branch`, require
+complete history and verify that the target descends from the approved
+commit. A successful advance keeps the branch attached and updates its
+files, index and applicable reflogs. A repeat at the approved tip returns
+`advanced: false`.
+
+A pull can refresh the origin tracking ref before a dirty checkout, a busy
+lock or a diverging local branch prevents the second step. A different
+advertised tip is rejected before replacing the tracking ref. If Git cannot
+verify the final checkout, inspect the worktree, branch and reflogs locally.
+No merge commit, force update, rebase or push is performed.
 
 ### Temporary image transfers
 

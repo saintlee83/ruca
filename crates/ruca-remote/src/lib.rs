@@ -788,6 +788,13 @@ pub enum RuntimeRequest {
         archived: bool,
         limit: u16,
     },
+    GitAdvance {
+        worktree: String,
+        branch: String,
+        expected_head: String,
+        target_head: String,
+        fetch: bool,
+    },
     GitFetch {
         worktree: String,
         branch: String,
@@ -1187,6 +1194,9 @@ pub enum GitOperation {
     RemoteCommitUrl {
         sha: String,
     },
+    Checkout {
+        branch: String,
+    },
     SwitchBranch {
         name: String,
     },
@@ -1309,6 +1319,10 @@ impl GitOperation {
             Self::RemoteCommitUrl { sha } => {
                 p["sha"] = sha.into();
                 "git.remoteCommitUrl"
+            }
+            Self::Checkout { branch } => {
+                p["branch"] = branch.into();
+                "git.checkout"
             }
             Self::SwitchBranch { name } => {
                 p["target"] = serde_json::json!({"kind":"local","name":name});
@@ -1642,6 +1656,16 @@ impl RuntimeRequest {
         }
         if matches!(
             self,
+            Self::GitAdvance { .. }
+                | Self::Git {
+                    operation: GitOperation::Checkout { .. } | GitOperation::SwitchBranch { .. },
+                    ..
+                }
+        ) {
+            return Duration::from_secs(375);
+        }
+        if matches!(
+            self,
             Self::GitFetch { .. }
                 | Self::WorktreePrefetch { .. }
                 | Self::ReviewBase { .. }
@@ -1839,6 +1863,18 @@ impl RuntimeRequest {
             ),
             Self::Projects => ("project.list", None),
             Self::ProjectSetups => ("projectHostSetup.list", None),
+            Self::GitAdvance {
+                worktree,
+                branch,
+                expected_head,
+                target_head,
+                fetch,
+            } => (
+                if fetch { "git.pull" } else { "git.fastForward" },
+                Some(
+                    serde_json::json!({"worktree":worktree,"pushTarget":{"remoteName":"origin","branchName":branch},"expectedHead":expected_head,"targetHead":target_head}),
+                ),
+            ),
             Self::GitFetch { worktree, branch } => (
                 "git.fetch",
                 Some(
@@ -3411,6 +3447,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::ReleaseImage(_) => Some((
                 ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD,
                 "Host did not enable temporary image uploads",
+            )),
+            RuntimeRequest::GitAdvance { .. } => Some((
+                "ruca.git.advance.v1",
+                "Host did not approve advancing this checkout",
             )),
             RuntimeRequest::GitFetch { .. }
             | RuntimeRequest::WorktreePrefetch { .. }

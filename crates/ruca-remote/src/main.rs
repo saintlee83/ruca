@@ -10,6 +10,31 @@ use std::{
     path::PathBuf,
 };
 
+#[derive(clap::Args)]
+struct AdvanceArgs {
+    #[arg(long)]
+    worktree: String,
+    #[arg(long)]
+    branch: String,
+    /// Full current local commit ID.
+    #[arg(long)]
+    expected_head: String,
+    /// Full reviewed origin commit ID.
+    #[arg(long)]
+    target_head: String,
+}
+impl AdvanceArgs {
+    fn request(self, fetch: bool) -> RuntimeRequest {
+        RuntimeRequest::GitAdvance {
+            worktree: self.worktree,
+            branch: self.branch,
+            expected_head: self.expected_head,
+            target_head: self.target_head,
+            fetch,
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(name = env!("CARGO_BIN_NAME"), version, about = "Inspect a directly paired ruca runtime")]
 struct Cli {
@@ -825,6 +850,17 @@ enum Action {
         #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
+    /// Check out an existing local branch in an approved clean worktree.
+    GitCheckout {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        branch: String,
+    },
+    /// Advance a clean branch to the reviewed local origin tracking commit.
+    GitFastForward(AdvanceArgs),
+    /// Fetch the reviewed origin branch and fast-forward only to the exact approved commit.
+    GitPull(AdvanceArgs),
     /// Switch the approved worktree to an existing local branch.
     GitSwitchBranch {
         #[arg(long)]
@@ -2724,6 +2760,12 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),
         Action::Projects => RuntimeRequest::Projects,
         Action::ProjectSetups => RuntimeRequest::ProjectSetups,
+        Action::GitCheckout { worktree, branch } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Checkout { branch },
+        },
+        Action::GitFastForward(args) => args.request(false),
+        Action::GitPull(args) => args.request(true),
         Action::GitSwitchBranch { worktree, name } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::SwitchBranch { name },

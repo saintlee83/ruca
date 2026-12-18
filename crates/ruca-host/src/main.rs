@@ -650,6 +650,7 @@ struct Host {
     commits: git_inspection::commit::Grants,
     branch_creates: git_inspection::BranchWrites,
     branch_switches: git_inspection::BranchWrites,
+    branch_advances: git_inspection::BranchAdvances,
     git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
     edit_permissions: files::EditPermissions,
@@ -2619,6 +2620,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.conflicts.apply(&worker.store, &params);
                 }
+                if matches!(method.as_str(), "git.fastForward" | "git.pull") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.branch_advances.query(
+                        &worker.store,
+                        params,
+                        (method == "git.pull").then_some(&worker.fetches),
+                    );
+                }
+                if method == "git.checkout" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.branch_switches.checkout(&worker.store, params);
+                }
                 if method == "git.switchBranch" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3373,6 +3390,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.bot_admin.is_some() {
                             caps.push(json!(ruca_remote::bot_admin::CAPABILITY));
+                        }
+                        if worker.branch_advances.enabled() {
+                            caps.push(json!("ruca.git.advance.v1"));
                         }
                         if worker.google.is_some() {
                             caps.push(json!(ruca_remote::google::CAPABILITY));
@@ -4246,6 +4266,12 @@ async fn serve_with_token(
         .chain(args.allow_delete_directory.chunks_exact(2))
         .map(|p| PathBuf::from(&p[0]))
         .collect();
+    let advance_roots = args
+        .repository
+        .allow_git_fast_forward
+        .chunks_exact(4)
+        .map(|v| PathBuf::from(&v[0]))
+        .collect();
     let agent_updates = agent_updates::Service::open(
         &args.share_agent_cli,
         &args.allow_agent_cli_update,
@@ -4259,6 +4285,7 @@ async fn serve_with_token(
             &args.resumable_upload_files,
             &args.replace_upload_files,
             &args.repository.switch_git_branches,
+            &advance_roots,
             &args.repository.edit_git_index,
             &conflict_roots,
             &args.repository.allow_git_commit,
@@ -4674,6 +4701,12 @@ async fn serve_with_token(
         &args.repository.switch_git_branches,
         credentials,
     )?;
+    let branch_advances = git_inspection::BranchAdvances::open(
+        &store,
+        &advance_roots,
+        &args.repository.allow_git_fast_forward,
+        credentials,
+    )?;
     let commits = git_inspection::commit::Grants::open(
         &store,
         &args.repository.allow_git_commit,
@@ -4995,6 +5028,7 @@ async fn serve_with_token(
         commits,
         branch_creates,
         branch_switches,
+        branch_advances,
         git_index_protected,
         edits,
         edit_permissions,

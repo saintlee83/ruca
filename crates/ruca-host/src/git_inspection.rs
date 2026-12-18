@@ -3,6 +3,7 @@
 pub(crate) mod archive_worktree;
 mod branch_create;
 mod branch_switch;
+pub(crate) use branch_switch::advance::Approvals as BranchAdvances;
 pub(crate) mod new_worktree;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod retire_worktree;

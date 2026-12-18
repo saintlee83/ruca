@@ -349,6 +349,9 @@ pub(super) struct GitOptions {
     /// Allow authenticated desktops to create new local branches in this worktree's shared repository.
     #[arg(long, value_name = "WORKTREE")]
     pub(super) create_git_branches: Vec<PathBuf>,
+    /// Advance this checked-out branch from a specific full commit ID to a matching origin tip.
+    #[arg(long,num_args=4,value_names=["WORKTREE","BRANCH","FROM_OID","TO_OID"],action=clap::ArgAction::Append)]
+    pub(super) allow_git_fast_forward: Vec<String>,
     /// Permit switching to an existing local branch in this registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     pub(super) switch_git_branches: Vec<PathBuf>,

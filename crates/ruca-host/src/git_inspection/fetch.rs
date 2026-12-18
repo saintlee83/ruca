@@ -203,7 +203,24 @@ impl Grants {
         if matches.next().is_some() {
             return Err(INVALID);
         }
-        entry.fetch(store)
+        entry.fetch(store, None)
+    }
+    pub(crate) fn fetch_expected(
+        &self,
+        store: &Store,
+        project: &Path,
+        branch: &str,
+        expected: Oid,
+    ) -> Answer {
+        let entry = self
+            .0
+            .iter()
+            .find(|entry| {
+                entry.project.path == project
+                    && matches!(&entry.kind,Kind::Branch(name) if name==branch)
+            })
+            .ok_or(DENIED)?;
+        entry.fetch(store, Some(expected))
     }
 }
 
@@ -231,7 +248,7 @@ impl Entry {
             .map(|s| refs.oid(&s).ok_or(DENIED))
             .transpose()
     }
-    fn fetch(&self, store: &Store) -> Answer {
+    fn fetch(&self, store: &Store, expected: Option<Oid>) -> Answer {
         let _running = self.running.try_lock().map_err(|_| BUSY)?;
         let repo = self.check(store)?;
         let (source, target) = self.kind.refs(&self.origin);
@@ -284,6 +301,9 @@ impl Entry {
         }
         let line = fs::read_to_string(root.join("refs/heads/incoming")).map_err(|_| FAILED)?;
         let id = super::oid(&repo, line.trim_end()).map_err(|_| FAILED)?;
+        if expected.is_some_and(|head| head != id) {
+            return Err(STALE);
+        }
         let _guard = store
             .hold_repo_settings_grant(&self.project, &self.registration)
             .map_err(|_| DENIED)?
