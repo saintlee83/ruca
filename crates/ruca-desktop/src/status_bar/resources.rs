@@ -2,7 +2,7 @@
 //! UI actions always refer to a workspace and a session, never a PID.
 use super::{Desktop, Label, RichText, Sense, Tab, egui, megabytes, theme};
 use crate::{controls, job::Job};
-use ruca_sessions::Uuid;
+use ruca_sessions::{Uuid, resources::Sampler};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
@@ -53,7 +53,10 @@ type Inventory = Vec<Request>;
 pub(crate) struct Usage {
     scope: Inventory,
     asked: Option<Instant>,
-    job: Option<(Inventory, Job<Samples>)>,
+    // Move the sampler into the sole worker and reclaim it on success.
+    // Never retain a database connection or lock on the UI thread.
+    sampler: Sampler,
+    job: Option<(Inventory, Job<(Sampler, Samples)>)>,
     samples: Option<io::Result<Samples>>,
     ptys: bool,
     ending: Option<Ending>,
@@ -86,7 +89,7 @@ impl Ending {
     }
 }
 
-fn measure(profile: &Path, scope: &Inventory) -> io::Result<Samples> {
+fn measure(profile: &Path, scope: &Inventory, sampler: &mut Sampler) -> io::Result<Samples> {
     let directories: BTreeMap<_, _> = scope
         .iter()
         .map(|request| request.cwd.as_path())
@@ -102,7 +105,7 @@ fn measure(profile: &Path, scope: &Inventory) -> io::Result<Samples> {
     let paths: Vec<_> = directories.iter().map(|(path, dir)| (*path, dir)).collect();
     // The session store binds a worker to the directory where it started.
     // A split may have started below its workspace, including in a sibling's OSC 7 cwd.
-    let report = ruca_sessions::resources::measure(profile, &paths, false)?;
+    let report = sampler.measure(profile, &paths, false)?;
     Ok(report
         .rows
         .iter()
@@ -183,7 +186,10 @@ impl Usage {
             && let Some(result) = job.poll()
         {
             if *request == self.scope {
-                self.samples = Some(result);
+                self.samples = Some(result.map(|(sampler, samples)| {
+                    self.sampler = sampler;
+                    samples
+                }));
             }
             self.job = None;
         }
@@ -194,10 +200,14 @@ impl Usage {
             if delay.is_zero() {
                 let profile = profile.to_owned();
                 let request = self.scope.clone();
+                let mut sampler = std::mem::take(&mut self.sampler);
                 self.asked = Some(Instant::now());
                 self.job = Some((
                     self.scope.clone(),
-                    Job::start(ctx, move || measure(&profile, &request)),
+                    Job::start(ctx, move || {
+                        let samples = measure(&profile, &request, &mut sampler)?;
+                        Ok((sampler, samples))
+                    }),
                 ));
             } else {
                 ctx.request_repaint_after(delay);
