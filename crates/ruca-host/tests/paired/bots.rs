@@ -707,3 +707,110 @@ async fn administration_grants_pin_bot_creation_and_revision_and_limit_group_mem
     assert!(chats.list()?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn owner_summaries_and_batch_actions_respect_board_scope_and_never_dispatch() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let bot = register(&chats, tmp.path(), "editor")?;
+    let other = register(&chats, tmp.path(), "unshared")?;
+    let view = register(&chats, tmp.path(), "reader")?;
+    let selected = chats.open_bot_thread(bot, "selected")?;
+    let foreign = chats.open_bot_thread(other, "outside")?;
+    let runtime = profile.join("link");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &runtime,
+        None,
+        false,
+        &[
+            ("--edit-bot-board", Path::new(&bot.to_string())),
+            ("--share-bot-board", Path::new(&view.to_string())),
+        ],
+    )?;
+    let mut peer = Peer::open(&runtime).await?;
+    let board = "bots.items.owner.list";
+    let opened = "bots.items.owner.opened";
+    let batch = "bots.items.owner.status";
+    let comment = "bots.items.owner.comment";
+    for name in ["first", "second", "third"] {
+        result(&mut peer,"bots.items.add",json!({"botId":bot,"requestId":Uuid::new_v4(),"title":name,"chat":selected,"description":"private item body"})).await?;
+    }
+    let page = result(&mut peer, board, json!({"botId":bot,"chatIds":[selected]})).await?;
+    assert_eq!(page["counts"]["open"], 3);
+    assert!(!page.to_string().contains("private item body"));
+    assert_eq!(
+        peer.call(board, json!({"botId":other})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(opened, json!({"botId":view,"boardRevision":0}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(board, json!({"botId":bot,"chatIds":[foreign]}))
+            .await?["ok"],
+        false
+    );
+    result(&mut peer, opened, json!({"botId":bot,"boardRevision":3})).await?;
+    result(
+        &mut peer,
+        comment,
+        json!({"botId":bot,"item":1,"revision":1,"requestId":Uuid::new_v4(),"text":"owner review"}),
+    )
+    .await?;
+    assert_eq!(
+        peer.call(opened, json!({"botId":bot,"boardRevision":3}))
+            .await?["ok"],
+        false
+    );
+    let recent = result(
+        &mut peer,
+        "bots.items.owner.show",
+        json!({"botId":bot,"item":1,"limit":1}),
+    )
+    .await?;
+    assert_eq!(
+        recent["events"][0]["operation"]["change"]["kind"],
+        "owner_comment"
+    );
+    let request_id = Uuid::new_v4();
+    let stale =
+        json!({"botId":bot,"requestId":request_id,"status":"working","items":["2:1","1:1"]});
+    assert_eq!(peer.call(batch, stale).await?["ok"], false);
+    let retry = || {
+        RuntimeRequest::Bot(Box::new(Bot::BatchStatus {
+            bot_id: bot,
+            request_id,
+            items: vec!["2:1".into(), "1:2".into()],
+            status: ruca_remote::bots::Status::Working,
+            note: None,
+            reason: None,
+        }))
+    };
+    let applied = inspect(Offer::read_file(&runtime)?, retry()).await?;
+    assert_eq!(applied["result"]["boardRevision"], 6, "{applied}");
+    assert_eq!(
+        inspect(Offer::read_file(&runtime)?, retry()).await?["result"],
+        applied["result"]
+    );
+    result(
+        &mut peer,
+        "bots.items.done",
+        json!({"botId":bot,"item":1,"revision":3,"requestId":Uuid::new_v4()}),
+    )
+    .await?;
+    result(
+        &mut peer,
+        "bots.items.cancel",
+        json!({"botId":bot,"item":2,"revision":2,"requestId":Uuid::new_v4(),"reason":"duplicate"}),
+    )
+    .await?;
+    let closed = result(&mut peer, board, json!({"botId":bot,"closedOnly":true})).await?;
+    assert_eq!(closed["counts"]["closed"], 2);
+    assert!(chats.history(selected, None, 2)?.is_empty());
+    Ok(())
+}

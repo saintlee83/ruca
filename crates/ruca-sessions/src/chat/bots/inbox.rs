@@ -29,7 +29,7 @@ pub struct Page {
     pub next_after: Option<Uuid>,
 }
 
-pub(super) fn has(db: &Connection, table: &str) -> io::Result<bool> {
+pub(in crate::chat) fn has(db: &Connection, table: &str) -> io::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
         [table],

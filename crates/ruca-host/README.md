@@ -2068,6 +2068,28 @@ A new thread has no retry key. Check `bot threads` before repeating a creation.
 To change a fact pass its current `--fact` text and `--version`. To undo a
 change use the `seq` from `bot history` with `bot undo --sequence`.
 
+### Review and change multiple board items
+
+`bot board --bot ID` returns open item summaries including snoozed items.
+Pass `--closed` to page through completed and canceled items, repeat
+`--chat ID` to restrict the counts and rows, and pass `nextBefore` as
+`--before`. Use `bot recent --bot ID --item N` to see the latest events first.
+A board editor can acknowledge the whole board at its observed
+`boardRevision` with `bot board-opened --bot ID --board-revision N`.
+
+```sh
+ruca-remote --pairing-file "$LINK" bot board --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot batch-status --bot "$BOT" \
+  --request-id "$REQUEST" --item 1:2 --item 4:1 --status done --note "Checked"
+```
+
+Copy the `review` strings from the board. Every item needs its current
+revision. A stale, invalid or repeated item rolls back the whole request.
+Retry the same request UUID and arguments to recover its original receipt.
+Use `--note` for waiting and `--reason` for cancellation. Single-item
+shortcuts are `bot done`, `bot cancel` and `bot owner-comment`.
+These actions change the board without dispatching workers.
+
 ### Bot activity and suggestions
 
 A board reader can list task and conversation titles with `bot activity`, filter

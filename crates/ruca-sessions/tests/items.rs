@@ -576,3 +576,86 @@ fn exported_profile_review_pins_file_destination_and_choices_before_atomic_regis
             .is_empty()
     );
 }
+
+#[test]
+fn board_batch_checks_all_revisions_and_one_receipt_survives_retries() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let bot = register(home, "board");
+    let query = |args: &[&str]| {
+        serde_json::from_str::<Value>(&success(item(home, &bot, args).output().unwrap())).unwrap()
+    };
+    let refuse =
+        |args: &[&str]| assert!(!item(home, &bot, args).output().unwrap().status.success());
+    for title in ["one", "two", "three"] {
+        query(&["add", "--title", title, "--description", "private details"]);
+    }
+    let initial = query(&["board", "--limit", "2"]);
+    assert_eq!(initial["counts"]["open"], 3);
+    assert_eq!(initial["boardRevision"], 3);
+    assert_eq!(initial["nextBefore"], 2);
+    assert_eq!(initial["items"][0]["review"], "3:1");
+    assert!(!initial.to_string().contains("private details"));
+    assert_eq!(query(&["opened", "--board-revision", "3"])["unseen"], false);
+    let request = Uuid::new_v4().to_string();
+    let batch = |b| {
+        vec![
+            "batch-status",
+            "--request-id",
+            request.as_str(),
+            "--item",
+            "1:1",
+            "--item",
+            b,
+            "--status",
+            "done",
+            "--note",
+            "checked",
+        ]
+    };
+    for bad in ["1:1", "2:2", "2:0", "2:01", "2:-1", "4:1", "two:1"] {
+        refuse(&batch(bad));
+        let still = query(&["board"]);
+        assert_eq!(still["boardRevision"], 3);
+        assert_eq!(still["unseen"], false);
+    }
+    let a = item(home, &bot, &batch("2:1")).spawn().unwrap();
+    let b = item(home, &bot, &batch("2:1")).spawn().unwrap();
+    let first = success(a.wait_with_output().unwrap());
+    assert_eq!(success(b.wait_with_output().unwrap()), first);
+    let result: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(result["boardRevision"], 5);
+    assert_eq!(result["items"][0]["request_id"], request);
+    assert_eq!(result["items"][1]["revision"], 2);
+    refuse(&["opened", "--board-revision", "3"]);
+    refuse(&batch("3:1"));
+    refuse(&[
+        "done",
+        "1",
+        "--request-id",
+        &request,
+        "--expected-revision",
+        "1",
+        "--note",
+        "checked",
+    ]);
+    let now = query(&["board", "--closed", "--limit", "1"]);
+    assert_eq!(now["counts"]["closed"], 2);
+    assert_eq!(now["unseen"], true);
+    assert_eq!(now["items"][0]["item"], 2);
+    let older = query(&["recent", "2", "--before", "2"]);
+    assert_eq!(older["events"][0]["revision"], 1);
+    let detail = query(&["recent", "2", "--limit", "1"]);
+    assert_eq!(detail["events"][0]["revision"], 2);
+    assert_eq!(detail["nextBefore"], 2);
+    query(&[
+        "set",
+        "1",
+        "--status",
+        "planned",
+        "--expected-revision",
+        "2",
+    ]);
+    assert_eq!(query(&batch("2:1")), result);
+    assert_eq!(query(&["board"])["counts"]["open"], 2);
+}

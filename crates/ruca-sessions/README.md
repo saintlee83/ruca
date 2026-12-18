@@ -294,6 +294,22 @@ search result titles and handoff previews. They do not change the transcript
 or provider thread. Imported archives and bot, group and run conversations
 keep their original naming rules.
 
+### Review and update a bot board
+
+```sh
+ruca-session bot item --bot "$BOT" board
+ruca-session bot item --bot "$BOT" recent 1 --limit 10
+ruca-session bot item --bot "$BOT" opened --board-revision 5
+ruca-session bot item --bot "$BOT" batch-status --request-id "$REQUEST" \
+  --item 1:2 --item 3:1 --status done --note "Verified"
+```
+
+Use the current `boardRevision` to acknowledge the whole board, and use
+the `review` field on each item for batch changes. Repeat `--item` for
+1 to 200 distinct items. Every revision must still match. A retry with
+the same UUID and arguments returns the original receipt. The board page
+accepts `--closed`, repeated `--chat`, `--before` and `--limit`.
+
 ### Bot conversations and work items
 
 When you specify a name to open a bot's conversation, reopening the same conversation with the same name returns the same conversation ID. Omitting a name opens `home` conversation. `chat send`·`history`·`cancel` represent regular conversations using the bot's provider, workspace, and role.

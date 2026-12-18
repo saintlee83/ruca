@@ -113,6 +113,44 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long="bot")] bot_id: Uuid,
         #[arg(long, default_value_t=page())] #[serde(default="page")] limit: u16,
     }
+    /// Page through open or closed item summaries with counts and the board revision.
+    Board=>"bots.items.owner.list"{
+        #[arg(long="bot")]bot_id:Uuid,
+        #[arg(long="chat")]#[serde(default)]chat_ids:Vec<Uuid>,
+        #[arg(long="closed")]#[serde(default)]closed_only:bool,
+        #[arg(long)]before:Option<u64>,
+        #[arg(long,default_value_t=page())]#[serde(default="page")]limit:u16,
+    }
+    /// Read the newest events first, including the item's current fields.
+    Recent=>"bots.items.owner.show"{
+        #[arg(long="bot")]bot_id:Uuid,#[arg(long)]item:u64,#[arg(long)]before:Option<u64>,
+        #[arg(long,default_value_t=page())]#[serde(default="page")]limit:u16,
+    }
+    /// Acknowledge the latest board revision without hiding later changes.
+    BoardOpened=>"bots.items.owner.opened"{
+        #[arg(long="bot")]bot_id:Uuid,#[arg(long)]board_revision:u64,
+    }
+    /// Atomically change up to 200 items at reviewed revisions. Repeat --item NUMBER:REVISION.
+    BatchStatus=>"bots.items.owner.status"{
+        #[arg(long="bot")]bot_id:Uuid,#[arg(long)]request_id:Uuid,
+        #[arg(long="item",required=true,value_name="NUMBER:REVISION")]items:Vec<String>,
+        #[arg(long)]status:Status,#[arg(long)]note:Option<String>,#[arg(long)]reason:Option<String>,
+    }
+    /// Append a plain owner comment. No bot or agent runs.
+    OwnerComment=>"bots.items.owner.comment"{
+        #[arg(long="bot")]bot_id:Uuid,#[arg(long)]request_id:Uuid,
+        #[arg(long)]item:u64,#[arg(long)]revision:u64,#[arg(long)]text:String,
+    }
+    /// Mark a reviewed item complete.
+    Done=>"bots.items.done"{
+        #[arg(long="bot")]bot_id:Uuid,#[arg(long)]request_id:Uuid,
+        #[arg(long)]item:u64,#[arg(long)]revision:u64,#[arg(long)]note:Option<String>,
+    }
+    /// Cancel a reviewed item with a required reason.
+    Cancel=>"bots.items.cancel"{
+        #[arg(long="bot")]bot_id:Uuid,#[arg(long)]request_id:Uuid,
+        #[arg(long)]item:u64,#[arg(long)]revision:u64,#[arg(long)]reason:String,
+    }
     /// List open board items. Use --all to include closed and snoozed items.
     Items => "bots.items.list" {
         #[arg(long="bot")] bot_id: Uuid,

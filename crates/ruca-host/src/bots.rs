@@ -76,6 +76,13 @@ pub(super) fn handles(method: &str) -> bool {
             | "bots.suggestions.dismiss"
             | "bots.chat.open"
             | "bots.work.list"
+            | "bots.items.owner.list"
+            | "bots.items.owner.show"
+            | "bots.items.owner.opened"
+            | "bots.items.owner.comment"
+            | "bots.items.owner.status"
+            | "bots.items.done"
+            | "bots.items.cancel"
             | "bots.items.list"
             | "bots.items.show"
             | "bots.items.add"
@@ -145,7 +152,15 @@ impl Grants {
         (!self.options.edit_bot_board.is_empty()
             && matches!(
                 method,
-                None | Some("bots.items.add" | "bots.items.set" | "bots.items.comment")
+                None | Some(
+                    "bots.items.add"
+                        | "bots.items.set"
+                        | "bots.items.comment"
+                        | "bots.items.owner.comment"
+                        | "bots.items.owner.status"
+                        | "bots.items.done"
+                        | "bots.items.cancel"
+                )
             ))
             || (!self.options.annotate_bot_group.is_empty()
                 && matches!(method, None | Some("bots.groups.send")))
@@ -188,6 +203,8 @@ impl Grants {
             | NewSuggestions { bot_id }
             | Chats { bot_id, .. }
             | Work { bot_id, .. }
+            | Board { bot_id, .. }
+            | Recent { bot_id, .. }
             | Items { bot_id, .. }
             | Show { bot_id, .. } => {
                 o.share_bot_board.contains(bot_id) || o.edit_bot_board.contains(bot_id)
@@ -198,6 +215,11 @@ impl Grants {
             | Draft { bot_id, .. }
             | Dismiss { bot_id, .. }
             | Open { bot_id, .. }
+            | BatchStatus { bot_id, .. }
+            | BoardOpened { bot_id, .. }
+            | OwnerComment { bot_id, .. }
+            | Done { bot_id, .. }
+            | Cancel { bot_id, .. }
             | Add { bot_id, .. }
             | Set { bot_id, .. }
             | Comment { bot_id, .. }
@@ -335,6 +357,90 @@ impl Grants {
                     .collect::<Vec<_>>();
                 json!({"work":rows})
             }
+            Board {
+                bot_id,
+                chat_ids,
+                closed_only,
+                before,
+                limit,
+            } => chats.owner_board(bot_id, &chat_ids, closed_only, before, limit)?,
+            Recent {
+                bot_id,
+                item,
+                before,
+                limit,
+            } => chats.owner_item(bot_id, item, before, limit)?,
+            BoardOpened {
+                bot_id,
+                board_revision,
+            } => chats.board_opened(bot_id, board_revision)?,
+            BatchStatus {
+                bot_id,
+                request_id,
+                items,
+                status,
+                note,
+                reason,
+            } => chats.change_item_statuses(
+                bot_id,
+                request_id,
+                &items,
+                local_status(status),
+                note,
+                reason,
+            )?,
+            OwnerComment {
+                bot_id,
+                request_id,
+                item,
+                revision,
+                text,
+            } => json!(chats.change_item(
+                bot_id,
+                request_id,
+                Some(revision),
+                Change::OwnerComment { number: item, text }
+            )?),
+            Done {
+                bot_id,
+                request_id,
+                item,
+                revision,
+                note,
+            } => json!(chats.change_item(
+                bot_id,
+                request_id,
+                Some(revision),
+                Change::Set {
+                    number: item,
+                    title: None,
+                    description: None,
+                    done_means: None,
+                    status: Some(items::Status::Done),
+                    note,
+                    reason: None
+                }
+            )?),
+            Cancel {
+                bot_id,
+                request_id,
+                item,
+                revision,
+                reason,
+            } => json!(chats.change_item(
+                bot_id,
+                request_id,
+                Some(revision),
+                Change::Set {
+                    number: item,
+                    title: None,
+                    description: None,
+                    done_means: None,
+                    status: Some(items::Status::Canceled),
+                    note: None,
+                    reason: Some(reason)
+                }
+            )?),
             Items {
                 bot_id,
                 chat,
