@@ -2,6 +2,7 @@
 pub mod catalog;
 pub mod offer;
 pub mod paired;
+pub mod terminal;
 use brotli_decompressor::{BrotliDecoderParameter, Decompressor};
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use std::io::{self, Read, Write};

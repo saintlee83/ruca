@@ -2333,3 +2333,30 @@ host instance can be released. Finished images expire after 15 minutes and
 are cleaned up on orderly shutdown. A forced process exit can leave files
 in the profile's `clipboard-images` directory. The host keeps at most 64
 images and 128 MiB of retained image bytes per instance.
+
+### Follow several terminals on one connection
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-multiplex --terminal "$FIRST" --terminal "$SECOND"
+```
+
+Use one to four distinct PTY UUIDs on a runtime with `--share-terminals PATH`
+or `--control-terminals PATH`. The CLI prints JSON events tagged by terminal
+and stream ID. It acknowledges output after writing it to stdout. Snapshots
+arrive as start, chunk and end events. One terminal exiting does not end the
+other subscriptions. SSH and WSL use the same protocol. Use `terminal-follow`
+for reconnectable single-terminal byte cursors.
+
+The underlying `terminal.multiplex` call uses encrypted version-one binary
+frames. A client can negotiate byte credit and pause a stream. JSON
+`terminal.subscribe` clients can request `outputAck: 1` and acknowledge
+UTF-16 code units with `terminal.ackOutput`. Tokens belong to one socket.
+
+With control permission a client may obtain a connection-specific
+`terminal.openInputSession` for a registered live PTY and subscribe with
+`inputAck: 1`. Sequence numbers start at one. Duplicate input is acknowledged
+without resending. A gap asks for the next missing sequence. An unknown
+delivery must not be resent. A viewport claim can replace the current owner.
+Passive size updates must match that owner. Detaching the current owner
+requests restoration of the original size. Inputs and viewport ownership do
+not transfer to another socket. Mobile invites do not grant terminal access.

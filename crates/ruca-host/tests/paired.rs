@@ -1513,6 +1513,10 @@ mod agent_chat;
 mod catalog_edits;
 #[path = "paired/orchestration.rs"]
 mod orchestration;
+#[cfg(unix)]
+#[path = "paired/terminal_mux.rs"]
+mod terminal_mux;
+
 #[path = "paired/terminal_policy.rs"]
 mod terminal_policy;
 

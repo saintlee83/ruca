@@ -54,6 +54,17 @@ impl Grants {
         scopes: [&Shares; 2],
         handle: &str,
     ) -> Result<ruca_sessions::Info, Fault> {
+        self.with_session(store, scopes, handle, |session, _| {
+            session.info().map_err(|_| UNAVAILABLE)
+        })
+    }
+    pub(crate) fn with_session<T>(
+        &self,
+        store: &Store,
+        scopes: [&Shares; 2],
+        handle: &str,
+        operation: impl FnOnce(ruca_sessions::Session, &crate::shares::Share) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         let id = uuid::Uuid::parse_str(handle).map_err(|_| DENIED)?;
         if id.to_string() != handle {
             return Err(DENIED);
@@ -79,7 +90,7 @@ impl Grants {
         {
             return Err(DENIED);
         }
-        session.info().map_err(|_| UNAVAILABLE)
+        operation(session, share)
     }
 
     pub(crate) fn resolve(

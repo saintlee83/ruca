@@ -12,6 +12,12 @@ pub enum Control<'a> {
         rows: u16,
         cols: u16,
     },
+    /// Change an existing viewport without stealing it back from a newer owner.
+    Adjust {
+        client: &'a str,
+        rows: u16,
+        cols: u16,
+    },
     Restore {
         client: &'a str,
     },
@@ -247,12 +253,14 @@ impl Session {
             Control::Input(text) if text.is_empty() || text.len() > INPUT_LIMIT => {
                 return Err(invalid("invalid terminal input size"));
             }
-            Control::Fit { rows, cols, .. }
+            Control::Fit { rows, cols, .. } | Control::Adjust { rows, cols, .. }
                 if !(8..=200).contains(rows) || !(20..=400).contains(cols) =>
             {
                 return Err(invalid("unsupported terminal size"));
             }
-            Control::Fit { client, .. } | Control::Restore { client }
+            Control::Fit { client, .. }
+            | Control::Adjust { client, .. }
+            | Control::Restore { client }
                 if client.is_empty()
                     || client.len() > 128
                     || client.chars().any(char::is_control) =>
@@ -318,6 +326,22 @@ impl Session {
                         Ok((r.get(0)?, r.get(1)?))
                     })
                     .map_err(db_err)?;
+                Accepted::Size {
+                    rows,
+                    cols,
+                    previous: Some(previous),
+                }
+            }
+            Control::Adjust { client, rows, cols } => {
+                let previous = tx
+                    .query_row(
+                        "SELECT rows,cols FROM control_fit WHERE id=1 AND client=?",
+                        [client],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db_err)?
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?;
                 Accepted::Size {
                     rows,
                     cols,

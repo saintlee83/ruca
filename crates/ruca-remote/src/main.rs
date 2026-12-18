@@ -1615,6 +1615,12 @@ enum Action {
         #[arg(long)]
         preview: bool,
     },
+    /// Follow up to four shared terminals over one encrypted binary connection.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    TerminalMultiplex {
+        #[arg(long = "terminal", required = true)]
+        terminals: Vec<uuid::Uuid>,
+    },
     /// Follow scrollback and live terminal bytes until exit, emitting one JSON event per line.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     TerminalFollow {
@@ -2528,6 +2534,22 @@ async fn run(cli: Cli) -> Result<bool> {
         | Action::SshEnroll { .. } => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::TerminalMultiplex { terminals } => {
+            use std::io::Write;
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Terminal streams require a runtime pairing"
+            );
+            let mut output = io::stdout().lock();
+            ruca_remote::terminal_mux::follow(runtime_offer()?, route(), &terminals, |event| {
+                writeln!(output, "{event}")?;
+                output.flush()?;
+                Ok(())
+            })
+            .await?;
+            return Ok(true);
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::TerminalFollow {
             terminal,

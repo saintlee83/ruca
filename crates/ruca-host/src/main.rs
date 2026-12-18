@@ -42,6 +42,7 @@ mod shares;
 mod shells;
 mod skills;
 mod ssh_targets;
+mod terminal_mux;
 mod terminal_stream;
 mod terminals;
 #[cfg(target_os = "linux")]
@@ -1040,11 +1041,20 @@ const LARGE_RPC_FRAME: usize = 6 * 1024 * 1024;
 const EDIT_FRAME: usize = 2 * 1024 * 1024;
 
 async fn receive(ws: &mut Socket, limit: usize) -> Result<String> {
+    match receive_frame(ws, limit).await? {
+        Message::Text(text) => Ok(text.to_string()),
+        _ => bail!("Expected text during authentication"),
+    }
+}
+async fn receive_frame(ws: &mut Socket, limit: usize) -> Result<Message> {
     loop {
         match ws.next().await.context("Disconnected")?? {
             Message::Text(text) => {
                 ensure!(text.len() <= limit, "Runtime request is too large");
-                return Ok(text.to_string());
+                return Ok(Message::Text(text));
+            }
+            Message::Binary(frame) if frame.len() <= SMALL_FRAME => {
+                return Ok(Message::Binary(frame));
             }
             Message::Ping(_) => ws.flush().await?,
             Message::Pong(_) => (),
@@ -1209,6 +1219,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut history_reads = history::Connection::default();
     let file_reads = Arc::new(files::Reads::default());
     let mut streams = terminal_stream::Streams::default();
+    let mut mux = terminal_mux::Mux::default();
     let mut jira = jira::Stream::default();
     let mut watch: Option<files::watch::Watch> = None;
     let mut heartbeat = tokio::time::interval_at(
@@ -1225,12 +1236,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         skill_upload.expire();
         image_upload.expire();
         let frame = tokio::select! {
-            frame = timeout(Duration::from_secs(60), receive(&mut ws, limit)) => frame??,
-            _ = tick.tick(), if streams.active() => {
+            frame = timeout(Duration::from_secs(60), receive_frame(&mut ws, limit)) => frame??,
+            _ = tick.tick(), if streams.active() || mux.active() => {
+                if mux.active(){mux.poll(&mut ws,&mut channel,&host).await?;}
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() => {
+            _ = heartbeat.tick(), if mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
@@ -1269,6 +1281,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,reply)).await??;
                 continue;
             }
+        };
+        let frame = match frame {
+            Message::Binary(encrypted) if device.is_none() && mux.enabled() => {
+                let bytes = channel.open_binary(&encrypted)?;
+                mux.receive(&mut ws, &mut channel, &host, &bytes).await?;
+                continue;
+            }
+            Message::Text(value) => value,
+            _ => bail!("Expected an authenticated RPC request"),
         };
         let request: Value = serde_json::from_str(&channel.open_text(&frame)?)?;
         ensure!(
@@ -1728,6 +1749,44 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     Ok(()) => continue,
                     Err(e) => Err(e),
                 }
+            }
+        } else if method == "terminal.multiplex" {
+            if caller.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
+            {
+                Err(shares::DENIED)
+            } else {
+                match mux.start(id, &params) {
+                    Ok(()) => {
+                        terminal_stream::emit(
+                            &mut ws,
+                            &mut channel,
+                            &host.id,
+                            id,
+                            json!({"type":"ready"}),
+                        )
+                        .await?;
+                        continue;
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        } else if method == "terminal.openInputSession" {
+            if caller.is_some() || host.terminal_controls.is_empty() {
+                Err(shares::DENIED)
+            } else {
+                mux.open_input(&host, params).await
+            }
+        } else if method == "terminal.updateViewport" {
+            if caller.is_some() || host.terminal_controls.is_empty() {
+                Err(shares::DENIED)
+            } else {
+                mux.viewport(&host, params).await
+            }
+        } else if method == "terminal.ackOutput" {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                streams.ack(&params)
             }
         } else if method == "terminal.wait" {
             if caller.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
@@ -3659,6 +3718,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("ruca.terminal.scrollback.v1"),
                             json!("terminal.jsonStream.v1"),
                             json!("terminal.byteCursor.v1"),
+                            json!(ruca_transport::terminal::CAPABILITY),
+                            json!("terminal.ackOutput.v1"),
                         ]);
                     }
                     if worker.watches.enabled() && result["deviceScope"] == "runtime" {
@@ -3788,6 +3849,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("terminal.control.v1"),
+                            json!("terminal.updateViewport.v1"),
+                            json!("terminal.openInputSession.v1"),
                             json!("terminal.resetInputModes.v1"),
                         ]);
                     }

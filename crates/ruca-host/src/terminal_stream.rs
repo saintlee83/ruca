@@ -91,6 +91,8 @@ struct Slot {
     budget: Option<usize>,
     byte_stream: bool,
     acknowledged: bool,
+    token: Option<String>,
+    outstanding: usize,
 }
 
 #[derive(Default)]
@@ -182,6 +184,9 @@ impl Streams {
                 position,
                 byte_stream,
                 acknowledged: false,
+                token: (!byte_stream && caps["outputAck"] == 1)
+                    .then(|| uuid::Uuid::new_v4().to_string()),
+                outstanding: 0,
                 budget,
             })
         };
@@ -204,6 +209,25 @@ impl Streams {
         }
         self.slots.push(slot);
         Ok(None)
+    }
+
+    pub(super) fn ack(&mut self, p: &Value) -> Result<Value, Fault> {
+        if p.as_object().is_none_or(|o| o.len() != 2) {
+            return Err(INVALID);
+        }
+        let token = p["streamToken"].as_str().ok_or(INVALID)?;
+        let units = p["units"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or(INVALID)?;
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|s| s.token.as_deref() == Some(token))
+            .ok_or(DENIED)?;
+        slot.outstanding = slot.outstanding.checked_sub(units).ok_or(INVALID)?;
+        Ok(json!({"acknowledged":true}))
     }
 
     pub(super) async fn unsubscribe(
@@ -250,6 +274,10 @@ impl Streams {
         let mut i = 0;
         while i < self.slots.len() {
             let slot = &mut self.slots[i];
+            if slot.outstanding >= 64 * 1024 {
+                i += 1;
+                continue;
+            }
             let params = json!({"terminal":slot.terminal,"position":slot.position});
             let method = if slot.byte_stream {
                 "terminal.subscribeBytes"
@@ -271,6 +299,16 @@ impl Streams {
             match result {
                 Ok(mut result) => {
                     let pos = result["position"].as_u64().expect("local journal position");
+                    if let Some(token) = &slot.token
+                        && !slot.acknowledged
+                    {
+                        let subscribed = json!({
+                            "type":"subscribed","subscriptionId":slot.key,
+                            "streamToken":token,"outputAck":true
+                        });
+                        emit(ws, channel, &host.id, &slot.request, subscribed).await?;
+                        slot.acknowledged = true;
+                    }
                     if slot.byte_stream && !slot.acknowledged {
                         emit(
                             ws,
@@ -298,6 +336,11 @@ impl Streams {
                             self.slots.remove(i);
                             continue;
                         }
+                    }
+                    if slot.token.is_some()
+                        && let Some(chunk) = event["chunk"].as_str()
+                    {
+                        slot.outstanding += chunk.encode_utf16().count();
                     }
                     if !event.is_null() {
                         emit(ws, channel, &host.id, &slot.request, event).await?;

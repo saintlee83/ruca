@@ -46,6 +46,8 @@ mod stdio_tunnel;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod terminal_follow;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod terminal_mux;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod upload;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod wsl;
