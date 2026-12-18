@@ -1720,10 +1720,9 @@ impl Desktop {
         if updates::Updates::configured() && ui.button("Check for Updates").clicked() {
             self.updates.open(ui.ctx());
         }
-        if ui.button("Restart Ruca").clicked()
-            && let Err(e) = crate::restart(ui.ctx())
-        {
-            self.error = Some(e.to_string());
+        if ui.button("Restart Ruca").clicked() && self.next.is_none() {
+            self.next = Some(Navigation::Restart);
+            ui.close();
         }
     }
 
