@@ -451,6 +451,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn split_titles_keep_the_next_bell_and_the_first_colored_character() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        // These characters contain 0x9c in the middle or at the end of
+        // their UTF-8 encoding. They are part of the title.
+        let title = "한글 Ü ✓ ¢ 시계";
+        for ending in [&b"\x07"[..], b"\x1b\\", b"\xc2\x9c", b"\x9c"] {
+            let stream = [
+                b"\x07\x1b]2;".as_slice(),
+                title.as_bytes(),
+                ending,
+                b"X\x07\x1b(B\x1b[31mR\x1b[0m",
+            ]
+            .concat();
+            for split in 0..=stream.len() {
+                let mut parser = Parser::new_with_callbacks(n(3), n(40), 12, Titles::default());
+                parser.process(&stream[..split]);
+                let first = std::mem::take(&mut parser.callbacks_mut().1);
+                parser.process(&stream[split..]);
+                assert_eq!(parser.callbacks().0, title, "{ending:?}, split {split}");
+                assert_eq!(first + parser.callbacks().1, 2, "{ending:?}, split {split}");
+                assert_eq!(parser.screen().contents(), "XR");
+                assert_eq!(
+                    parser.screen().cell(0, 1).unwrap().fgcolor(),
+                    ruca_terminal::Color::Idx(1)
+                );
+                assert_eq!(ruca_sessions::plain_transcript(&stream), "XR");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_of_bells_and_interrupted_titles_preserves_unicode_and_query_boundaries() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut parser = Parser::new_with_callbacks(n(3), n(40), 12, Titles::default());
+        for (chunk, title, bells) in [
+            ("\x07\x07\x1b]0;첫", "", 2),
+            ("번째\x07", "첫번째", 0),
+            ("\x07\x1b]2;Ü✓¢\x1b", "Ü✓¢", 1),
+            ("\\\x1b]2;한글\u{9c}", "한글", 0),
+            ("\x07\x1b]2;partial", "한글", 1),
+            ("\x1b[0m\x07", "partial", 1),
+            ("\x1b]2;?u\u{9c}Ü✓¢\x1b[?u", "?u", 0),
+        ] {
+            for byte in chunk.bytes() {
+                parser.process(&[byte]);
+                parser.process(&[]);
+            }
+            assert_eq!(parser.callbacks().0, title);
+            assert_eq!(std::mem::take(&mut parser.callbacks_mut().1), bells);
+        }
+        assert_eq!(parser.screen().contents(), "Ü✓¢");
+        assert_eq!(parser.callbacks().5, b"\x1b[?0u");
+    }
+
+    #[test]
     fn an_osc_7_report_names_its_directory() {
         let dir = |url: &str| {
             let mut reported = directory::Directory::default();
