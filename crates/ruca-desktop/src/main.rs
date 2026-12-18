@@ -1364,8 +1364,7 @@ impl Desktop {
             return Ok(());
         }
         let owners = self.terminal_owners();
-        let known = owners.in_workspace(&self.sessions, workspace)?;
-        owners.remember_duplicates(&known, workspace, &mut self.legacy_pane_owners);
+        let known = owners.restore(&self.sessions, workspace, &mut self.legacy_pane_owners)?;
         let here = workspace.canonicalize()?;
         let mut ended: std::collections::HashSet<_> = known
             .iter()
@@ -1726,21 +1725,16 @@ impl Desktop {
         };
         // Workspaces not opened in this run keep the strip they had.
         let mut workspaces = self.saved.workspaces.clone();
-        #[cfg(windows)]
-        {
-            let opened: std::collections::HashSet<_> = self
-                .benches
-                .keys()
-                .map(|path| ruca_workspace::simplified_path(path))
-                .collect();
-            workspaces.retain(|key, _| {
-                let path = Path::new(key);
-                self.benches.contains_key(path)
-                    || !opened.contains(ruca_workspace::simplified_path(path))
-            });
-        }
         for (path, tabs) in &self.benches {
             let Some(key) = path.to_str() else { continue };
+            // If we used an alternate spelling, keep writing that strip.
+            // An independent saved strip under the other name must survive.
+            #[cfg(windows)]
+            let key = self
+                .saved
+                .workspace_key(path)
+                .filter(|name| !self.benches.contains_key(Path::new(name)))
+                .unwrap_or(key);
             // Preserve a pending first visit across restarts until its terminal arrives.
             if tabs.list.iter().all(|tab| matches!(tab, Tab::Starting(_)))
                 && !workspaces.contains_key(key)

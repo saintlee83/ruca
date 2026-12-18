@@ -372,6 +372,35 @@ mod tests {
     }
 
     #[test]
+    fn attaching_from_history_reveals_the_requested_child_under_an_expanded_sibling()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let mut active = terminal(&app, &path)?;
+        active.expanded = true;
+        active.last_active = true;
+        let other = root.path().join("other");
+        std::fs::create_dir(&other)?;
+        let mut child = terminal(&app, &other)?;
+        child.defer_focus();
+        let id = child.id();
+        let (split, _) = Split::Leaf(active).insert(&|_| true, false, child);
+        app.benches.insert(
+            path.clone(),
+            Tabs::new(vec![Tab::Chat, Tab::Terminal(split)], 0),
+        );
+        app.attach_session(path.clone(), id, false);
+        let tabs = &app.benches[&path];
+        assert_eq!(tabs.list.len(), 2);
+        let Some(Tab::Terminal(split)) = tabs.front() else {
+            panic!("inactive tab")
+        };
+        assert_eq!(split.focused().id(), id);
+        assert!(split.leaves().iter().all(|t| !t.expanded));
+        Ok(())
+    }
+
+    #[test]
     fn review_note_ranges_wait_until_the_requested_terminal_is_installed() -> io::Result<()> {
         use crate::{diff::Note, review::Delivery};
         let tmp = tempfile::tempdir()?;

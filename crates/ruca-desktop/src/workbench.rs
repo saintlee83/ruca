@@ -3902,11 +3902,15 @@ impl Desktop {
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
     fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
-        let tabs = self.benches.entry(workspace).or_default();
-        if let Some(open) = tabs.list.iter().position(|tab| tab.has_session(id)) {
-            tabs.focus(open);
+        if self
+            .benches
+            .get(&workspace)
+            .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.has_session(id)))
+        {
+            self.focus_agent_pane(&workspace, id);
             return;
         }
+        let tabs = self.benches.entry(workspace).or_default();
         match self.sessions.open(id).and_then(|session| {
             Terminal::attach_with_scrollback(session, self.settings.scrollback_rows)
         }) {

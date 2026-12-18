@@ -57,28 +57,6 @@ impl Owners {
         owners
     }
 
-    /// Keep the winning assignment even after its tab closes, without
-    /// modifying a running worker's database or an unvisited tab strip.
-    pub(crate) fn remember_duplicates(
-        &self,
-        known: &[Info],
-        workspace: &Path,
-        legacy: &mut BTreeMap<Uuid, String>,
-    ) {
-        let Some(key) = workspace.to_str() else {
-            return;
-        };
-        for info in known {
-            if self
-                .saved
-                .get(&info.id)
-                .is_some_and(|claims| claims.len() > 1)
-            {
-                legacy.insert(info.id, key.to_owned());
-            }
-        }
-    }
-
     /// Older versions could save a second, single-pane tab at the launch
     /// directory. Prefer a split over that copy, then a placement outside
     /// the launch directory. Break ties in saved order, independent of visits.
@@ -118,6 +96,31 @@ impl Owners {
     }
 
     pub(crate) fn in_workspace(&self, sessions: &Store, workspace: &Path) -> io::Result<Vec<Info>> {
+        self.list(sessions, workspace, |_| {})
+    }
+
+    /// Preserve the winning workspace before either saved strip can change.
+    /// A cross-directory claim still matters if a visit already retired the
+    /// other copy. Leave new desktop sessions and ordinary CLI records alone.
+    pub(crate) fn restore(
+        &self,
+        sessions: &Store,
+        workspace: &Path,
+        legacy: &mut BTreeMap<Uuid, String>,
+    ) -> io::Result<Vec<Info>> {
+        self.list(sessions, workspace, |id| {
+            if let Some(key) = workspace.to_str() {
+                legacy.insert(id, key.to_owned());
+            }
+        })
+    }
+
+    fn list(
+        &self,
+        sessions: &Store,
+        workspace: &Path,
+        mut remember: impl FnMut(Uuid),
+    ) -> io::Result<Vec<Info>> {
         let cwd = workspace.canonicalize()?;
         if simplified_path(&cwd) != simplified_path(workspace) {
             return Err(io::Error::other(
@@ -128,7 +131,17 @@ impl Owners {
             .list_for_desktop()?
             .into_iter()
             .filter(|(info, recorded)| self.includes(info, recorded.as_deref(), workspace, &cwd))
-            .map(|(info, _)| info)
+            .map(|(info, recorded)| {
+                if recorded.is_none()
+                    && self
+                        .saved
+                        .get(&info.id)
+                        .is_some_and(|claims| claims.len() > 1 || info.cwd != cwd)
+                {
+                    remember(info.id);
+                }
+                info
+            })
             .collect())
     }
 }
