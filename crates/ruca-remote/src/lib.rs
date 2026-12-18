@@ -1140,6 +1140,10 @@ pub enum RuntimeRequest {
         worktree: String,
         mutation_id: uuid::Uuid,
     },
+    TerminalStop {
+        worktree: String,
+        approval: Option<uuid::Uuid>,
+    },
     TerminalStopExact {
         worktree: String,
         terminal: uuid::Uuid,
@@ -3035,6 +3039,16 @@ impl RuntimeRequest {
                 "terminal.create",
                 Some(serde_json::json!({"worktree":worktree,"clientMutationId":mutation_id})),
             ),
+            Self::TerminalStop { worktree, approval } => match approval {
+                None => (
+                    "ruca.terminal.stopPreview",
+                    Some(serde_json::json!({"worktree":worktree})),
+                ),
+                Some(approval) => (
+                    "terminal.stop",
+                    Some(serde_json::json!({"worktree":worktree,"approval":approval})),
+                ),
+            },
             Self::TerminalStopExact {
                 worktree,
                 terminal,
@@ -3717,6 +3731,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalRestore { .. } => Some((
                 ruca_transport::catalog::APPROVED_LEGACY_RESTORE,
                 "Host did not advertise the selected operator-approved provider restore",
+            )),
+            RuntimeRequest::TerminalStop { .. } => Some((
+                ruca_transport::catalog::APPROVED_TERMINAL_SET_STOP,
+                "Host did not approve a terminal group stop",
             )),
             RuntimeRequest::TerminalCreate { .. } => Some((
                 ruca_transport::catalog::APPROVED_TERMINAL_CREATE,

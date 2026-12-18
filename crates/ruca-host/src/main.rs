@@ -690,6 +690,7 @@ struct Host {
     terminal_limit: Option<terminals::policy::Grant>,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
+    terminal_stop_set: Option<terminals::stop_set::Grant>,
     terminal_start: Option<terminals::launch::Grant>,
     persistent_identity: bool,
     devices: Mutex<Devices>,
@@ -3170,6 +3171,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         params,
                     );
                 }
+                if matches!(
+                    method.as_str(),
+                    "ruca.terminal.stopPreview" | "terminal.stop"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .terminal_stop_set
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .call(&worker.store, &method, params);
+                }
                 if method == "terminal.stopExact" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -4039,6 +4053,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                                 ruca_transport::catalog::APPROVED_TERMINAL_CREATE
                             }));
                     }
+                    if worker.terminal_stop_set.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_TERMINAL_SET_STOP));
+                    }
                     if !worker.terminal_stops.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -4871,6 +4891,8 @@ async fn serve_with_token(
         [&edits, &uploads, &creates, &transfers],
         credentials,
     )?;
+    let terminal_stop_set =
+        terminals::stop_set::Grant::open(&store, args.sessions.stop_terminal_set)?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
     let server_allowance_edits = introductions::allowances::Edit::open(
         &store,
@@ -5147,6 +5169,7 @@ async fn serve_with_token(
             .then(|| terminals::policy::Grant::new(args.edit_terminal_limit)),
         terminal_controls,
         terminal_stops,
+        terminal_stop_set,
         terminal_start,
         cleanup,
         share_activity: args.share_activity,

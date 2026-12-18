@@ -266,6 +266,9 @@ pub(super) struct SessionOptions {
     /// Share aggregate provider-reported counts for completed native turns in this worktree.
     #[arg(long, value_name = "WORKTREE")]
     pub(super) share_workspace_usage: Vec<PathBuf>,
+    /// Approve stopping one fixed group of live interactive PTYs, captured at startup.
+    #[arg(long, value_name = "WORKTREE")]
+    pub(super) stop_terminal_set: Option<PathBuf>,
     /// Permit one guarded text replacement of an exact file printed by a shared live PTY.
     #[arg(long,num_args=3,value_names=["WORKTREE","PTY","FILE"],action=clap::ArgAction::Append)]
     pub(super) edit_terminal_file: Vec<PathBuf>,

@@ -1519,6 +1519,10 @@ mod orchestration;
 #[path = "paired/terminal_mux.rs"]
 mod terminal_mux;
 
+#[cfg(unix)]
+#[path = "paired/terminal_stop_set.rs"]
+mod terminal_stop_set;
+
 #[path = "paired/terminal_policy.rs"]
 mod terminal_policy;
 

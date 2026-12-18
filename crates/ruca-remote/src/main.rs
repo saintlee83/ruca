@@ -1786,6 +1786,12 @@ enum Action {
         #[arg(long)]
         request_id: uuid::Uuid,
     },
+    /// Preview the operator-selected group of live PTYs. Supply --approval to stop the reviewed set.
+    TerminalStop {
+        worktree: String,
+        #[arg(long)]
+        approval: Option<uuid::Uuid>,
+    },
     /// Stop the named interactive PTY and verify the remaining live set.
     TerminalStopExact {
         worktree: String,
@@ -4048,6 +4054,9 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             mutation_id: request_id,
         },
+        Action::TerminalStop { worktree, approval } => {
+            RuntimeRequest::TerminalStop { worktree, approval }
+        }
         Action::TerminalStopExact {
             worktree,
             terminal,

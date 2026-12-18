@@ -348,6 +348,23 @@ ruca-remote terminal-stop-exact /projects/example SESSION_UUID --target-only --p
 
 Check `postStopVerified` in the result. A new PTY can start after the stop request, and an inventory change can prevent verification. A retry with the same UUID cannot stop a replacement session.
 
+### Stop the reviewed group of terminals
+
+Use `--stop-terminal-set WORKTREE` to approve one group of up to 64 live interactive PTYs in a registered worktree. Start the host while those terminals are running. Only a runtime pairing receives this capability. This grant excludes structured chat workers and terminals from earlier registrations. An unverifiable launch or an empty group prevents approval.
+
+```sh
+ruca-host --pairing-file /private/group.link --stop-terminal-set /projects/example
+ruca-remote --pairing-file /private/group.link terminal-stop /projects/example
+# Review livePtyIds, then supply the approval UUID from that response.
+ruca-remote --pairing-file /private/group.link terminal-stop /projects/example --approval "$approval"
+```
+
+The preview makes no changes. The CLI checks `ruca.terminal.stopSet.v1` before calling `ruca.terminal.stopPreview` or `terminal.stop`. The host holds the launch reservation and the current project registration while comparing the directory, session IDs and creation times. A change to the live group rejects the request. A host restart invalidates the previous approval. The option grants neither terminal input nor access to transcripts.
+
+Each PTY owns a separate SQLite database. The host prepares all stop requests before committing the first one. A preparation failure cancels all prepared requests. A commit failure or an exit timeout can leave some stops unconfirmed. Check `requestedPtyIds`, `stoppedPtyIds`, `unconfirmedPtyIds` and `postStopVerified` in the receipt. Verification covers the reviewed PTYs. New arrivals can start while those workers exit. The same approval returns the saved receipt for the rest of the host process without selecting more terminals. History is retained.
+
+### Send input and resize terminals
+
 Start the host with `--control-terminals WORKTREE` to grant input, resizing and read access to interactive PTYs launched in that worktree. The option works on its own and can be repeated. The runtime access link grants the holder the authority of the shell running in each selected terminal. Commands entered there run with the shell user's filesystem and process permissions.
 
 ```sh
