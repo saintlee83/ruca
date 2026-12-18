@@ -389,6 +389,9 @@ impl Desktop {
             return;
         }
         let owner = self.search.tree_id();
+        // A non-text marker may have been captured by a terminal or chat
+        // before focus moved here. Only the tree that armed it may paste.
+        let accepts_marker = accepts_non_text(ctx);
         let mut commands = Vec::new();
         ctx.input_mut(|i| {
             i.events.retain(|event| match event {
@@ -397,7 +400,9 @@ impl Desktop {
                     false
                 }
                 // poll_file_paste already invalidated any replaced file selection.
-                Event::Paste(_) if self.file_copy.can_paste() => {
+                Event::Paste(text)
+                    if self.file_copy.can_paste() && (!text.is_empty() || accepts_marker) =>
+                {
                     commands.push(Some(KeyAction::Paste));
                     false
                 }

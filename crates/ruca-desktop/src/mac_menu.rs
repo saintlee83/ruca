@@ -450,6 +450,11 @@ impl Desktop {
 }
 
 #[cfg(test)]
+pub(crate) fn paste_for_test(app: &mut Desktop, ctx: &Context) {
+    app.apply_menu_action(ctx, Action::Paste);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io;

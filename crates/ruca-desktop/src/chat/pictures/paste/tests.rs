@@ -51,7 +51,7 @@ fn window(root: &Path, split: bool) -> io::Result<(Window, PathBuf)> {
                     .data_mut(|d| d.remove_temp::<bool>(Id::new("test-menu-paste")))
                     .is_some()
                 {
-                    assert!(image_paste::menu_image(ctx));
+                    crate::mac_menu::paste_for_test(app, ctx);
                 }
                 app.show(ctx);
                 finish_paste_frame(ctx);
@@ -513,5 +513,74 @@ fn aggregate_limits_follow_original_chip_order_even_when_the_second_image_finish
         .click();
     h.run_steps(3);
     assert!(draft(&h, 0).pictures.ready());
+    Ok(())
+}
+
+#[test]
+fn explorer_and_chat_accept_non_text_paste_only_for_the_original_focus() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = window(root.path(), false)?;
+    h.state_mut().right_sidebar_open = true;
+    h.state_mut().activity = crate::right_sidebar::Activity::Explorer;
+    h.run_steps(3);
+    h.get_by_label("Explorer background").click();
+    h.run_steps(3);
+    h.state_mut().tree_anchor = Some("notes.txt".into());
+    h.state_mut().tree_selection = vec!["notes.txt".into()];
+    h.input_mut().events.push(Event::Copy);
+    h.run_steps(3);
+    assert!(h.state().file_copy.can_paste());
+    let tree = h.state().search.tree_id();
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(tree));
+    let read = Arc::new(AtomicBool::new(false));
+    let flag = read.clone();
+    image_paste::inject(
+        &h.ctx,
+        Box::new(move || {
+            flag.store(true, Ordering::Release);
+            Ok(png())
+        }),
+    );
+    let event = clipboard::paste_event(&h.ctx, None, false).unwrap();
+    h.input_mut().events.push(event);
+    wait(&mut h, |h| !h.state().file_copy.pasting());
+    assert_eq!(
+        fs::read_to_string(path.join("notes copy.txt"))?,
+        "ordinary editor"
+    );
+    assert!(draft(&h, 0).pictures.is_empty());
+    assert!(!read.load(Ordering::Acquire));
+    focus(&mut h, 0);
+    // Explorer did not consume or even examine the synthetic image reader.
+    let event = clipboard::paste_event(&h.ctx, None, false).unwrap();
+    h.input_mut().events.push(event);
+    wait(&mut h, |h| {
+        draft(h, 0).pictures.ready() && !draft(h, 0).pictures.is_empty()
+    });
+    assert!(read.load(Ordering::Acquire));
+    assert!(h.state().file_copy.can_paste());
+    let event = marker(&h, Box::new(|| panic!("stale offer")));
+    // A focus change after dispatch must not turn the chat image marker
+    // into a second file copy in the tree.
+    h.state_mut().tree_keys = true;
+    h.ctx.memory_mut(|m| m.request_focus(tree));
+    h.input_mut().events.push(event);
+    wait(&mut h, |h| !h.state().file_copy.pasting());
+    assert!(!path.join("notes copy 2.txt").exists());
+    assert!(!path.join("notes copy copy.txt").exists());
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    // Reverse the handoff. The tree's marker cannot read an image on
+    // behalf of a newly focused chat or submit the draft with Enter.
+    let event = clipboard::paste_event(&h.ctx, None, false).unwrap();
+    let input = draft(&h, 0).composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(input));
+    h.input_mut()
+        .events
+        .extend([Event::Text("keep this".into()), event, enter()]);
+    h.run_steps(4);
+    assert_eq!(draft(&h, 0).composer(), "keep this");
+    assert!(draft(&h, 0).pending.is_none());
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    assert!(!path.join("notes copy 2.txt").exists());
     Ok(())
 }
