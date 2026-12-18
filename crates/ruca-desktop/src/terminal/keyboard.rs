@@ -47,6 +47,15 @@ struct Held {
     code: Code,
 }
 
+impl Held {
+    fn matches(&self, key: Key, physical: Option<Key>) -> bool {
+        match (self.physical_key, physical) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.key == key,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Code {
     number: u32,
@@ -229,15 +238,10 @@ impl Keyboard {
             self.clear();
             self.flags = mode.flags;
         }
-        // A synthesized Copy/Cut press has no physical key. Match its release
-        // by logical key even on a layout where C or X occupies another slot.
         let held = self
             .held
             .iter()
-            .position(|held| match (held.physical_key, physical_key) {
-                (Some(a), Some(b)) => a == b,
-                _ => held.key == key,
-            })
+            .position(|held| held.matches(key, physical_key))
             .map(|i| self.held.swap_remove(i).code);
         if !pressed {
             return held
@@ -321,20 +325,31 @@ impl Keyboard {
         code.encode(mode, m, kind, text.as_deref())
     }
 
-    /// egui turns Ctrl+C/X on non-macOS into Copy/Cut before the app sees the key.
-    pub(super) fn control(&mut self, key: Key, modifiers: Modifiers, mode: Mode) -> Vec<u8> {
-        let repeat = self.flags == mode.flags && self.held.iter().any(|held| held.key == key);
-        self.key(
-            Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat,
-                modifiers: modifiers | Modifiers::CTRL,
-            },
-            &mut std::iter::empty().peekable(),
-            mode,
-        )
+    /// Only actual Ctrl+C/X presses reach the PTY. A menu command, dedicated
+    /// Copy key, macOS Command+C or Windows Ctrl+Insert must not interrupt a shell.
+    pub(super) fn control(&mut self, action: &Event, mut source: Event, mode: Mode) -> Vec<u8> {
+        let Event::Key {
+            key,
+            physical_key,
+            modifiers,
+            pressed: true,
+            repeat,
+        } = &mut source
+        else {
+            return vec![];
+        };
+        if modifiers.mac_cmd
+            || !modifiers.ctrl
+            || !matches!((action, *key), (Event::Copy, Key::C) | (Event::Cut, Key::X))
+        {
+            return vec![];
+        }
+        *repeat |= self.flags == mode.flags
+            && self
+                .held
+                .iter()
+                .any(|held| held.matches(*key, *physical_key));
+        self.key(source, &mut std::iter::empty().peekable(), mode)
     }
 }
 

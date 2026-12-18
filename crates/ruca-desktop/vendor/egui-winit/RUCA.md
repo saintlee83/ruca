@@ -12,6 +12,12 @@ earlier and later keystrokes after the next frame starts. On macOS Ruca's
 terminal can opt into an empty paste event in that position and verify its
 target and pasteboard version before saving an image.
 
-The local edits are the hook in src/clipboard.rs, its call in src/lib.rs and
-the license paths in Cargo.toml. Cargo excludes this dependency from the
-workspace. Remove the patch when upstream exposes ordered non-text pastes.
+Copy and Cut also lose their original key and modifiers during translation.
+An opted-in terminal can consume the matching physical key, repeat flag and
+event-time modifiers for one frame. Editors still receive ordinary Copy/Cut
+events. No clipboard contents are captured by this hook.
+
+The local edits are the hooks in src/clipboard.rs, their calls in src/lib.rs
+and the license paths in Cargo.toml. Cargo excludes this dependency from
+the workspace. Remove the patch when upstream exposes ordered non-text
+pastes and the key events behind clipboard commands.

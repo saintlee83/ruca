@@ -780,19 +780,22 @@ impl Terminal {
                 application_cursor,
                 option_as_alt: cfg!(target_os = "macos") && prefs.option_as_alt,
             };
-            let (events, modifiers) = ui.input(|i| (i.events.clone(), i.modifiers));
-            let mut events = events.into_iter().peekable();
+            let mut events = ui.input(|i| i.events.clone()).into_iter().peekable();
             while let Some(event) = events.next() {
                 let bytes = match event {
-                    Event::Copy if self.selection.is_some() => {
-                        ui.ctx().copy_text(self.selected_text().unwrap_or_default());
-                        continue;
-                    }
-                    Event::Copy if !cfg!(target_os = "macos") => {
-                        self.keyboard.control(Key::C, modifiers, mode)
-                    }
-                    Event::Cut if !cfg!(target_os = "macos") => {
-                        self.keyboard.control(Key::X, modifiers, mode)
+                    Event::Copy | Event::Cut => {
+                        let source =
+                            egui_winit::clipboard::take_copy_cut_key(ui.ctx(), response.id);
+                        if event == Event::Copy
+                            && let Some(text) = self.selected_text()
+                        {
+                            ui.ctx().copy_text(text);
+                            continue;
+                        }
+                        let Some(press) = source.filter(|_| self.preedit.is_empty()) else {
+                            continue;
+                        };
+                        self.keyboard.control(&event, press, mode)
                     }
                     Event::Text(s) if self.preedit.is_empty() => mode.text(&s),
                     // egui-winit marks the exact position of an image-only
@@ -860,8 +863,10 @@ impl Terminal {
                     }
                 }
             }
-            #[cfg(target_os = "macos")]
             if running && self.preedit.is_empty() {
+                #[cfg(any(not(target_os = "macos"), test))]
+                egui_winit::clipboard::retain_copy_cut_keys(ui.ctx(), response.id);
+                #[cfg(target_os = "macos")]
                 image_paste::arm(ui.ctx(), self.input_id());
             }
         }

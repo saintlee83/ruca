@@ -266,19 +266,120 @@ fn ime_commits_and_option_text_are_preserved() {
 }
 
 #[test]
+fn clipboard_shortcuts_keep_modifier_order_within_one_frame() {
+    use eframe::egui;
+    use egui_winit::clipboard::{copy_cut_event, retain_copy_cut_keys, take_copy_cut_key};
+    let ctx = egui::Context::default();
+    let input = egui::Id::new("terminal-input");
+    let focus = |ctx: &egui::Context| ctx.memory_mut(|m| m.request_focus(input));
+    let _ = ctx.run(Default::default(), |ctx| {
+        focus(ctx);
+        retain_copy_cut_keys(ctx, input);
+    });
+    let copy =
+        copy_cut_event(&ctx, Key::C, Some(Key::C), CTRL | Modifiers::COMMAND, false).unwrap();
+    let cut = copy_cut_event(
+        &ctx,
+        Key::X,
+        Some(Key::Q),
+        CTRL | SHIFT | Modifiers::COMMAND,
+        false,
+    )
+    .unwrap();
+    assert_eq!(copy, Event::Copy);
+    assert_eq!(cut, Event::Cut);
+    let mut keyboard = Keyboard::default();
+    let _ = ctx.run(
+        egui::RawInput {
+            // Shift changed after Ctrl+C. The frame's final state belongs to neither shortcut.
+            modifiers: SHIFT | ALT,
+            events: vec![copy, cut],
+            ..Default::default()
+        },
+        |ctx| {
+            let events = ctx.input(|i| i.events.clone());
+            for (action, expected) in events.into_iter().zip(["\x1b[99;5u", "\x1b[120:88:113;6u"]) {
+                let source = take_copy_cut_key(ctx, input).unwrap();
+                assert_eq!(
+                    keyboard.control(&action, source, mode(7)),
+                    expected.as_bytes()
+                );
+            }
+            assert!(take_copy_cut_key(ctx, input).is_none());
+        },
+    );
+}
+
+#[test]
+fn clipboard_press_is_scoped_to_the_focused_recipient_and_frame() {
+    use eframe::egui;
+    use egui_winit::clipboard::{copy_cut_event, retain_copy_cut_keys, take_copy_cut_key};
+    let ctx = egui::Context::default();
+    let terminal = egui::Id::new("terminal");
+    let editor = egui::Id::new("editor");
+    let copy = || copy_cut_event(&ctx, Key::C, Some(Key::J), CTRL | Modifiers::COMMAND, false);
+    let _ = ctx.run(Default::default(), |ctx| {
+        ctx.memory_mut(|m| m.request_focus(terminal));
+        retain_copy_cut_keys(ctx, terminal);
+    });
+    // An editor still sees ordinary clipboard actions even after a terminal frame.
+    ctx.memory_mut(|m| m.request_focus(editor));
+    assert_eq!(copy(), Some(Event::Copy));
+    assert!(take_copy_cut_key(&ctx, terminal).is_none());
+    ctx.memory_mut(|m| m.request_focus(terminal));
+    assert_eq!(copy(), Some(Event::Copy));
+    assert!(take_copy_cut_key(&ctx, editor).is_none());
+    // The pane was hidden while the matching event was dispatched.
+    let _ = ctx.run(Default::default(), |_| {});
+    assert!(take_copy_cut_key(&ctx, terminal).is_none());
+
+    let mut keyboard = Keyboard::default();
+    for (action, key, mods) in [
+        (Event::Copy, Key::Insert, CTRL),
+        (Event::Cut, Key::Delete, SHIFT),
+        (Event::Copy, Key::C, Modifiers::MAC_CMD),
+        (Event::Cut, Key::C, CTRL),
+    ] {
+        assert!(
+            keyboard
+                .control(&action, stroke(key, mods, 1), mode(2))
+                .is_empty()
+        );
+    }
+}
+
+fn translated_control(
+    keyboard: &mut Keyboard,
+    key: Key,
+    modifiers: Modifiers,
+    mode: Mode,
+) -> Vec<u8> {
+    let action = if key == Key::C {
+        Event::Copy
+    } else {
+        Event::Cut
+    };
+    let mut source = stroke(key, modifiers, 1);
+    if let Event::Key { physical_key, .. } = &mut source {
+        *physical_key = None;
+    }
+    keyboard.control(&action, source, mode)
+}
+
+#[test]
 fn clipboard_controls_repeat_until_their_matching_release() {
     let mut keyboard = Keyboard::default();
     let events = mode(Flags::EVENT_TYPES);
     for (logical, physical, code, legacy) in [
         (Key::C, Key::C, 99, 3),
-        // Copy/Cut carry no physical key. The matching release may have one
-        // in a different position on a non-US layout.
+        // If the platform omitted the physical key on the press, the release
+        // may still report a different position on a non-US layout.
         (Key::X, Key::Q, 120, 24),
     ] {
         for _ in 0..2 {
             for suffix in ["u", ":2u", ":2u"] {
                 assert_eq!(
-                    keyboard.control(logical, CTRL, events),
+                    translated_control(&mut keyboard, logical, CTRL, events),
                     format!("\x1b[{code};5{suffix}").as_bytes()
                 );
             }
@@ -293,14 +394,26 @@ fn clipboard_controls_repeat_until_their_matching_release() {
         }
         // Legacy mode repeats the original control byte.
         for _ in 0..2 {
-            assert_eq!(keyboard.control(logical, CTRL, mode(0)), [legacy]);
+            assert_eq!(
+                translated_control(&mut keyboard, logical, CTRL, mode(0)),
+                [legacy]
+            );
         }
     }
     // A focus or mode change starts a new press.
-    assert_eq!(keyboard.control(Key::C, CTRL, events), b"\x1b[99;5u");
+    assert_eq!(
+        translated_control(&mut keyboard, Key::C, CTRL, events),
+        b"\x1b[99;5u"
+    );
     keyboard.clear();
-    assert_eq!(keyboard.control(Key::C, CTRL, events), b"\x1b[99;5u");
-    assert_eq!(keyboard.control(Key::C, CTRL, mode(3)), b"\x1b[99;5u");
+    assert_eq!(
+        translated_control(&mut keyboard, Key::C, CTRL, events),
+        b"\x1b[99;5u"
+    );
+    assert_eq!(
+        translated_control(&mut keyboard, Key::C, CTRL, mode(3)),
+        b"\x1b[99;5u"
+    );
 }
 
 #[test]
@@ -330,8 +443,14 @@ fn legacy_and_non_text_clipboard_commands_keep_their_own_paths() {
         b"\x1b[A"
     );
     assert_eq!(following.next(), Some(Event::Paste("paste".into())));
-    assert_eq!(keyboard.control(Key::C, CTRL, mode(0)), [3]);
-    assert_eq!(keyboard.control(Key::X, CTRL, mode(1)), b"\x1b[120;5u");
+    assert_eq!(
+        translated_control(&mut keyboard, Key::C, CTRL, mode(0)),
+        [3]
+    );
+    assert_eq!(
+        translated_control(&mut keyboard, Key::X, CTRL, mode(1)),
+        b"\x1b[120;5u"
+    );
 }
 
 // The image-paste fixture already provides the test worker on macOS.
@@ -353,8 +472,11 @@ fn only_the_focused_grid_encodes_keys_and_reattach_never_replies_to_old_queries(
     use std::time::{Duration, Instant};
     let root = tempfile::tempdir()?;
     let store = ruca_sessions::Store::at(&root.path().join("profile"))?;
-    let expected =
-        "\x1b[105;5u\x1b[105;5:2u\x1b[105;5:3u\x1b[13;2uA한글\x1b[200~paste\x1b[201~!".as_bytes();
+    let expected = concat!(
+        "\x1b[99;5u\x1b[99;5:2u\x1b[99;5:3u\x1b[120;6u\x1b[120;6:3u",
+        "\x1b[105;5u\x1b[105;5:2u\x1b[105;5:3u\x1b[13;2uA한글\x1b[200~paste\x1b[201~!"
+    )
+    .as_bytes();
     // The first read consumes the owner's keyboard and DA replies. The second
     // detects stale probe answers, unfocused input and duplicated text.
     let script = r#"stty raw -echo min 0 time 80
@@ -405,9 +527,20 @@ dd bs=1 count="$1" of=captured 2>/dev/null"#;
     // Copy with a selection produces a single clipboard command. Neither its
     // press nor its matching key release should reach the waiting PTY.
     h.state_mut().select_all();
+    let clipboard = |ctx: &egui::Context, key, physical, mods, repeat| {
+        egui_winit::clipboard::copy_cut_event(
+            ctx,
+            key,
+            Some(physical),
+            mods | Modifiers::COMMAND,
+            repeat,
+        )
+        .unwrap()
+    };
+    let selected = clipboard(&h.ctx, Key::C, Key::C, CTRL, false);
     h.input_mut()
         .events
-        .extend([Event::Copy, stroke(Key::C, CTRL, 3)]);
+        .extend([selected, stroke(Key::C, CTRL, 3)]);
     h.step();
     assert_eq!(
         h.output().platform_output.commands.iter().filter(|command|
@@ -415,7 +548,19 @@ dd bs=1 count="$1" of=captured 2>/dev/null"#;
         ).count(),
         1
     );
+    h.state_mut().selection = None;
+    // The release only needs the same physical key. Modifier changes before
+    // the repaint must not leak into either press.
+    let copy = clipboard(&h.ctx, Key::C, Key::J, CTRL, false);
+    let repeat = clipboard(&h.ctx, Key::C, Key::J, CTRL, true);
+    let cut = clipboard(&h.ctx, Key::X, Key::Q, CTRL | SHIFT, false);
+    h.input_mut().modifiers = ALT | SHIFT;
     h.input_mut().events.extend([
+        copy,
+        repeat,
+        stroke(Key::J, CTRL, 3),
+        cut,
+        stroke(Key::Q, CTRL | SHIFT, 3),
         stroke(Key::I, CTRL, 1),
         stroke(Key::I, CTRL, 2),
         stroke(Key::I, CTRL, 3),
