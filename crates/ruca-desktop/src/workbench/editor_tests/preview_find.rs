@@ -344,7 +344,7 @@ fn preview_find_searches_visible_front_matter_and_wraps_long_code() -> io::Resul
     assert!(
         selected(&h)
             .iter()
-            .any(|r| h.get_by_label("visible-name").rect().intersects(*r))
+            .any(|r| h.get_by_label("owner: visible-name").rect().intersects(*r))
     );
     h.get_by_label("Front Matter").click();
     h.run_steps(15);

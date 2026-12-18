@@ -1,4 +1,4 @@
-//! Orca's Markdown preview: front matter as its own table, pictures of the workspace shown,
+//! Orca's Markdown preview: front matter as a separate block, pictures of the workspace shown,
 //! GitHub's callouts and code copies as egui_commonmark draws them, and sections laid out one
 //! at a time so a table of contents can scroll to each.
 
@@ -7,18 +7,31 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};
 use std::{borrow::Cow, collections::BTreeMap};
 
-/// The front matter of a Markdown text, between its first two `---` lines, and the rest.
+/// Only matching fences at the start of a file delimit YAML or TOML metadata.
+/// Borrow the inner text and the body; the source, including both fences, stays untouched.
 pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {
-    let Some(rest) = text
-        .strip_prefix("---\n")
-        .or_else(|| text.strip_prefix("---\r\n"))
-    else {
+    fn fence(line: &str) -> &str {
+        line.strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line)
+            .trim_end_matches([' ', '\t'])
+    }
+    let source = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if !source.starts_with("---") && !source.starts_with("+++") {
+        return (None, text);
+    }
+    let mut lines = source.split_inclusive('\n');
+    let Some(first) = lines.next() else {
         return (None, text);
     };
-    let mut at = 0;
-    for line in rest.split_inclusive('\n') {
-        if line.trim_end() == "---" {
-            return (Some(&rest[..at]), &rest[at + line.len()..]);
+    let delimiter = fence(first);
+    if !matches!(delimiter, "---" | "+++") {
+        return (None, text);
+    }
+    let mut at = first.len();
+    for line in lines {
+        if fence(line) == delimiter {
+            return (Some(&source[first.len()..at]), &source[at + line.len()..]);
         }
         at += line.len();
     }
@@ -240,7 +253,8 @@ pub fn with_pictures(
 }
 
 pub(crate) struct Geometry {
-    pub front_open: bool,
+    pub hide_front: bool,
+    pub front_text: Option<egui::Rect>,
     pub body_top: f32,
     pub sections: Vec<egui::Rect>,
 }
@@ -255,28 +269,27 @@ pub fn show(
     front: Option<&str>,
     scroll_to: Option<usize>,
 ) -> Geometry {
-    let mut front_open = false;
-    if let Some(front) = front {
-        let response = egui::CollapsingHeader::new(RichText::new("Front Matter").size(12.5))
-            .default_open(true)
+    let mut hide_front = false;
+    let front_text = front.map(|front| {
+        // A preformatted block retains nested YAML, TOML sections and comments.
+        // Keep the original header shortcut, sharing the menu's visibility flag.
+        let block = egui::Frame::group(ui.style())
+            .fill(ui.visuals().faint_bg_color)
             .show(ui, |ui| {
-                egui::Grid::new("front-matter")
-                    .num_columns(2)
-                    .spacing([16.0, 4.0])
-                    .show(ui, |ui| {
-                        for line in front.lines().filter(|l| !l.trim().is_empty()) {
-                            let (key, value) = line.split_once(':').unwrap_or((line, ""));
-                            ui.label(RichText::new(key.trim()).monospace().weak());
-                            ui.label(value.trim());
-                            ui.end_row();
-                        }
-                    });
+                ui.set_width(ui.available_width());
+                hide_front = ui
+                    .add(egui::Button::new(RichText::new("Front Matter").size(12.5)).frame(false))
+                    .on_hover_text("Hide front matter. Show it again in More actions.")
+                    .clicked();
+                ui.add(egui::Label::new(RichText::new(front.trim()).monospace()).wrap())
+                    .rect
             });
-        front_open = response.fully_open();
         ui.add_space(8.0);
-    }
+        block.inner
+    });
     let mut geometry = Geometry {
-        front_open,
+        hide_front,
+        front_text,
         body_top: ui.cursor().top(),
         sections: Vec::new(),
     };
@@ -296,6 +309,37 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_matter_requires_a_leading_complete_matching_fence() {
+        for (text, inner, body) in [
+            (
+                "\u{feff}--- \t\r\n  title: 문서\r\n---\t\r\nBody",
+                "  title: 문서\r\n",
+                "Body",
+            ),
+            ("+++\n# comment\n  +++\n+++\t", "# comment\n  +++\n", ""),
+            ("+++\n+++\n# Title", "", "# Title"),
+            ("---\n+++\n---\n---", "+++\n", "---"),
+        ] {
+            assert_eq!(split_front_matter(text), (Some(inner), body));
+        }
+        for text in [
+            "",
+            "---",
+            " ---\n---",
+            "---\n ---",
+            "---\n+++",
+            "+++\nkey = 1",
+            "----\n---",
+            "+++\n+++\r",
+            "---\n---extra",
+            "\n---\n---",
+            "---\n---\u{a0}",
+        ] {
+            assert_eq!(split_front_matter(text), (None, text));
+        }
+    }
 
     #[test]
     fn front_matter_sections_and_picture_links_are_found() {
