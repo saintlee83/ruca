@@ -471,6 +471,9 @@ enum Action {
     FolderCreate(ruca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Inspect or invoke explicitly approved installed plugin snapshots.
+    #[command(subcommand)]
+    Plugin(ruca_remote::plugins::Command),
     /// List, transfer and verify managed agent skills on an approved worktree.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Skills(ruca_remote::skills::Request),
@@ -3216,6 +3219,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
         Action::Schedule { command } => RuntimeRequest::Schedule(Box::new(command)),
+        Action::Plugin(command) => RuntimeRequest::Plugin(Box::new(command)),
         Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
         Action::Webhook { command } => RuntimeRequest::Webhook(command),
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,

@@ -31,6 +31,7 @@ pub mod github_change;
 pub mod github_items;
 pub mod jira_tasks;
 pub mod orchestration;
+pub mod plugins;
 mod rpc_commands;
 pub mod schedules;
 pub mod settings;
@@ -546,6 +547,7 @@ pub enum RuntimeRequest {
     Run(Box<orchestration::Request>),
     Schedule(Box<schedules::Command>),
     Bot(Box<bots::Command>),
+    Plugin(Box<plugins::Command>),
     Webhook(WebhookCommand),
     WorktreeLineageList,
     WorktreeOrder(Vec<String>),
@@ -2278,6 +2280,7 @@ impl RuntimeRequest {
             Self::Chat(request) => request.into_rpc(),
             Self::Run(request) => request.into_rpc(),
             Self::Schedule(command) => command.rpc(),
+            Self::Plugin(command) => command.rpc(),
             Self::Bot(command) => command.rpc(),
             Self::Webhook(command) => match command {
                 WebhookCommand::Delete { hook } => {
@@ -3513,6 +3516,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Schedule(_) => Some((
                 schedules::CAPABILITY,
                 "The host does not share bot schedules",
+            )),
+            RuntimeRequest::Plugin(_) => Some((
+                plugins::CAPABILITY,
+                "The runtime has not shared plugin access",
             )),
             RuntimeRequest::Bot(_) => {
                 Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))

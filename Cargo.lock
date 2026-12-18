@@ -5197,6 +5197,7 @@ dependencies = [
  "reqwest",
  "ring",
  "ruca-artifacts",
+ "ruca-plugins",
  "ruca-relay-client",
  "ruca-relay-edge",
  "ruca-remote",

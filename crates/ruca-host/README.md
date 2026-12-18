@@ -2837,3 +2837,50 @@ permit listing, renaming or disabling future use of one registration. Use
 with the relevant grant. Claude has the corresponding commands. Renaming
 retires the original host label. Revocation retains the provider files and
 does not stop an already running process.
+
+### Approved plugin workers
+
+The host can share selected trusted-worker packages with runtime clients.
+Inspect the installed worker with `ruca --json plugin inspect PLUGIN`
+and review the source and the `approvalFingerprint` before enabling a grant.
+The host checks the installation identity, code and dependency hashes
+inside the transaction used for the operation. Reinstalling the same
+worker does not transfer its old grants.
+
+| Host option | Scope |
+| --- | --- |
+| `--share-plugin ID` | Name, version, fingerprint, enabled state and declared actions |
+| `--share-plugin-logs ID` | Also list redacted invocation outcomes |
+| `--manage-plugin ID SHA` | Enable or disable that installed snapshot |
+| `--allow-plugin-command ID SHA COMMAND` | Invoke the exact declared command, including any data it returns |
+| `--allow-plugin-event ID SHA EVENT` | Deliver one declared event type |
+| `--allow-plugin-workspaces ID SHA` | Allow the worker's declared `workspace:read` access during approved calls, including project names and local paths |
+| `--control-plugin-system` | Change the global worker and theme switch after checking its current state |
+| `--uninstall-plugin ID SHA` | Remove the selected worker and erase its private data |
+
+```sh
+ruca-remote --pairing-file "$LINK" plugin list
+ruca-remote --pairing-file "$LINK" plugin inspect counter
+ruca-remote --pairing-file "$LINK" plugin consent counter enable --fingerprint "$SHA"
+ruca-remote --pairing-file "$LINK" plugin run counter increment \
+  --request-id "$REQUEST" --args '{"step":1}'
+ruca-remote --pairing-file "$LINK" plugin logs counter
+```
+
+Review the worker before allowing any invocation. Its own settings and
+stored data may affect the result. The command or event UUID commits in
+the same transaction as the worker's state. Repeating a successful call
+returns a completion receipt without re-running the worker or retrieving
+the original result. Failed activations roll back worker changes. Log
+entries contain declared operation names and outcomes. Arguments, console
+output, exception details and returned values stay out of the log.
+
+**Install or update from a reviewed host directory.** Inspect the local
+folder with `ruca --json plugin inspect FOLDER`. For a new worker use
+`--install-plugin-source FOLDER NEW_SHA`. To update an installed worker from
+its original directory, use `--update-plugin-source ID OLD_SHA NEW_SHA`.
+A paired client can list the offered snapshots, recheck one using
+`plugin refresh ID`, then run `plugin install ID --fingerprint NEW_SHA`
+or `plugin update ID --fingerprint NEW_SHA`. Only the owner chooses a
+directory. These approvals are single-use. A changed source fails before
+publication. The new worker is saved disabled, with no automatic activation.

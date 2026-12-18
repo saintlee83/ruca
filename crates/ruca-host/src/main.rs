@@ -33,6 +33,7 @@ mod orchestration;
 mod peer_box;
 mod peer_desktops;
 mod peer_mail;
+mod plugins;
 mod ports;
 mod preflight;
 mod project_groups;
@@ -96,6 +97,8 @@ use tokio_tungstenite::{
 struct Args {
     #[command(flatten)]
     bots: bots::BotOptions,
+    #[command(flatten)]
+    plugins: plugins::Options,
     #[command(flatten)]
     schedules: schedules::ScheduleOptions,
     #[command(flatten)]
@@ -574,6 +577,7 @@ struct Host {
     skills: skills::Grants,
     schedules: Option<schedules::Grants>,
     bots: Option<bots::Grants>,
+    plugins: plugins::Grants,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
@@ -734,6 +738,9 @@ type Socket = ruca_relay_client::Socket;
 impl Host {
     // Use the same grants for the initial WebSocket limit and the authenticated method check.
     fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        if self.plugins.large(method) {
+            return true;
+        }
         if self.linear_views.changes_enabled()
             && matches!(
                 method,
@@ -1861,6 +1868,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         &method,
                         params,
                     );
+                }
+                if plugins::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.plugins.query(&worker.store, &method, params);
                 }
                 if bots::handles(&method) {
                     if caller.is_some() {
@@ -3329,6 +3342,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.linear_views.context_enabled() {
                             caps.push(json!(ruca_remote::linear_change::READ));
+                        }
+                        if worker.plugins.enabled() {
+                            caps.push(json!(ruca_remote::plugins::CAPABILITY));
                         }
                         caps.extend(worker.agent_settings.capabilities());
                         if let Some(quick) = &worker.quick {
@@ -4803,6 +4819,7 @@ async fn serve_with_token(
     )?;
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
+    let plugins = plugins::Grants::open(&store, args.plugins)?;
     let bots = bots::Grants::open(store.profile_dir(), args.bots)?;
     let webhooks = user_webhooks::Grants::open(
         store.profile_dir(),
@@ -4826,6 +4843,7 @@ async fn serve_with_token(
         agent_chats,
         runs,
         bots,
+        plugins,
         webhooks,
         linear_views,
         linear_context,

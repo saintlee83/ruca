@@ -19,6 +19,7 @@ http-body-util = "0.1"
 url = "2"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 ruca-artifacts = { path = "../ruca-artifacts" }
+ruca-plugins = { path = "../ruca-plugins" }
 ignore = "0.4"
 notify = "8.2.0"
 globset = "0.4"

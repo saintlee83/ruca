@@ -24,6 +24,21 @@ impl Store {
         })
     }
 
+    /// Reject a stale paired toggle while holding the same catalog lock used
+    /// for local enablement and worker admission.
+    pub fn set_plugin_system_enabled_if(&self, expected: bool, enabled: bool) -> io::Result<()> {
+        self.change_catalog_if(|catalog| {
+            if catalog.plugins_disabled == expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Review the current plugin switch",
+                ));
+            }
+            catalog.plugins_disabled = !enabled;
+            Ok(((), expected != enabled))
+        })
+    }
+
     /// Hold admission through the worker's commit so a completed disable also drains active calls.
     pub fn with_plugins_enabled<T>(
         &self,
