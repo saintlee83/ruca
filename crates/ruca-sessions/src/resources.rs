@@ -48,6 +48,29 @@ pub struct Report {
     pub missing_chats: usize,
 }
 
+/// Reuse one sampler across local polls. It keeps only bounded in-memory
+/// file metadata for confirmed final sessions, never a connection or a
+/// process identity. Platforms without a reliable change stamp rescan.
+#[derive(Default)]
+pub struct Sampler {
+    finished: activity::Finished,
+}
+
+impl Sampler {
+    pub fn measure(
+        &mut self,
+        profile: &Path,
+        dirs: &[(&Path, &fs::File)],
+        include_chats: bool,
+    ) -> io::Result<Report> {
+        let report = measure_with(profile, dirs, include_chats, Some(&mut self.finished));
+        if report.is_err() {
+            self.finished = activity::Finished::default();
+        }
+        report
+    }
+}
+
 type Trees = BTreeMap<Uuid, BTreeMap<u32, Raw>>;
 
 fn collect(roots: &[Root], boundaries: &HashSet<(u32, u64)>) -> io::Result<Trees> {
@@ -128,29 +151,6 @@ fn identity(session: &Session) -> io::Result<Option<(u32, u64, u32, u64)>> {
         "SELECT worker,worker_born,pid,born FROM resource_root WHERE EXISTS(SELECT 1 FROM session WHERE state='running')",
         [],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
         .optional().map_err(db_err)
-}
-
-/// Reuse one sampler across local polls. It keeps only bounded in-memory
-/// file metadata for confirmed final sessions, never a connection or a
-/// process identity. Platforms without a reliable change stamp rescan.
-#[derive(Default)]
-pub struct Sampler {
-    finished: activity::Finished,
-}
-
-impl Sampler {
-    pub fn measure(
-        &mut self,
-        profile: &Path,
-        dirs: &[(&Path, &fs::File)],
-        include_chats: bool,
-    ) -> io::Result<Report> {
-        let report = measure_with(profile, dirs, include_chats, Some(&mut self.finished));
-        if report.is_err() {
-            self.finished = activity::Finished::default();
-        }
-        report
-    }
 }
 
 pub fn measure(

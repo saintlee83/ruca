@@ -179,15 +179,18 @@ fn reopening_before_the_old_job_finishes_rejects_its_values_and_serializes_reads
             Job::start(&ctx, move || {
                 wait.recv_timeout(Duration::from_secs(5))
                     .map_err(io::Error::other)?;
-                Ok([(
-                    id,
-                    Sample {
-                        pid: 55,
-                        cpu: 30.,
-                        bytes: 100,
-                    },
-                )]
-                .into())
+                Ok((
+                    Sampler::default(),
+                    [(
+                        id,
+                        Sample {
+                            pid: 55,
+                            cpu: 30.,
+                            bytes: 100,
+                        },
+                    )]
+                    .into(),
+                ))
             }),
         )),
         ..Default::default()
@@ -315,15 +318,18 @@ fn a_late_measurement_cannot_repopulate_an_empty_or_changed_inventory() -> io::R
         job: Some((
             scope,
             Job::start(&ctx, move || {
-                Ok([(
-                    id,
-                    Sample {
-                        pid: 555,
-                        cpu: 99.,
-                        bytes: 123,
-                    },
-                )]
-                .into())
+                Ok((
+                    Sampler::default(),
+                    [(
+                        id,
+                        Sample {
+                            pid: 555,
+                            cpu: 99.,
+                            bytes: 123,
+                        },
+                    )]
+                    .into(),
+                ))
             }),
         )),
         ..Default::default()
