@@ -1264,6 +1264,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             self.screen.grid.size(),
             self.screen.grid.scrollback_capacity(),
         );
+        self.callbacks.terminal_reset(&mut self.screen);
     }
 
     // csi codes

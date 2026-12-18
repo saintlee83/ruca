@@ -6,12 +6,10 @@ The source files, license, README, changelog and original manifest come from
 that archive. The original rustfmt width is 78. Rust 1.95 also reformats a
 match arm in src/perform.rs without changing its behavior. Cargo excludes this dependency from the Ruca workspace.
 
-Ruca adds operations to read retained rows and change the normal grid's retained row limit in place.
-The parser keeps its partial input, active modes, normal and alternate screens,
-and cursor state. Dropping old rows does not reprocess terminal output.
-The retained-row iterator reads a bounded tail and live rows of either buffer
-without changing the viewport. A separate flag records soft wraps before a wide
-character for text capture while preserving the original wire formatter.
+Ruca adds three features to the parser.
 
-When updating, compare src/grid.rs, src/row.rs and src/screen.rs for the local changes.
-Return to the registry version when it supports these operations. The desktop's terminal session tests exercise both grids during a change.
+- Adjust the normal grid’s retained row limit without losing decoder state, modes, cursor position or alternate screen contents.
+- Read a bounded tail and live rows of either grid without moving the viewport. The capture path remembers the original wrap column, including continuations before wide characters. The wire formatter keeps its existing behavior.
+- Notify the PTY and desktop when an application sends RIS (ESC c) so they can clear their keyboard mode stacks.
+
+When updating, compare src/grid.rs, src/row.rs, src/screen.rs and src/callbacks.rs against upstream. Return to the registry when all three features are available. The desktop and terminal tests cover both grids.

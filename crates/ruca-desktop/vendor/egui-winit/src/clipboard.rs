@@ -1,5 +1,84 @@
 use raw_window_handle::RawDisplayHandle;
 
+/// The keyboard source of Copy/Cut is useful to a terminal. Keep its details
+/// outside egui's normal event stream so editors still receive just Copy/Cut.
+#[derive(Clone, Default)]
+struct ClipboardKeys {
+    frame: u64,
+    target: Option<egui::Id>,
+    presses: std::collections::VecDeque<egui::Event>,
+}
+
+fn key_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("clipboard-key-source", ctx.viewport_id()))
+}
+
+/// Opt a focused input into receiving keyboard details for the next frame.
+pub fn retain_copy_cut_keys(ctx: &egui::Context, target: egui::Id) {
+    let id = key_id(ctx);
+    let frame = ctx.cumulative_frame_nr() + 1;
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            ClipboardKeys {
+                frame,
+                target: Some(target),
+                ..Default::default()
+            },
+        );
+    });
+}
+
+/// Capture the original press before transforming it into a clipboard command.
+/// Only the live, focused recipient of the preceding frame can claim it.
+pub fn copy_cut_event(
+    ctx: &egui::Context,
+    key: egui::Key,
+    physical_key: Option<egui::Key>,
+    modifiers: egui::Modifiers,
+    repeat: bool,
+) -> Option<egui::Event> {
+    let action = if super::is_cut_command(modifiers, key) {
+        egui::Event::Cut
+    } else if super::is_copy_command(modifiers, key) {
+        egui::Event::Copy
+    } else {
+        return None;
+    };
+    let id = key_id(ctx);
+    let frame = ctx.cumulative_frame_nr();
+    let focus = ctx.memory(|m| m.focused().filter(|_| m.top_modal_layer().is_none()));
+    if focus.is_some() && ctx.input(|i| i.focused) && !egui::Popup::is_any_open(ctx) {
+        ctx.data_mut(|d| {
+            let keys = d.get_temp_mut_or_default::<ClipboardKeys>(id);
+            if keys.frame == frame && keys.target == focus {
+                keys.presses.push_back(egui::Event::Key {
+                    key,
+                    physical_key,
+                    modifiers,
+                    pressed: true,
+                    repeat,
+                });
+            }
+        });
+    }
+    Some(action)
+}
+
+/// Consume one source in clipboard-event order, including for a selection copy.
+pub fn take_copy_cut_key(ctx: &egui::Context, target: egui::Id) -> Option<egui::Event> {
+    let id = key_id(ctx);
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| {
+        let keys = d.get_temp_mut_or_default::<ClipboardKeys>(id);
+        if keys.frame == frame && keys.target == Some(target) {
+            keys.presses.pop_front()
+        } else {
+            None
+        }
+    })
+}
+
 /// Opt in to an ordered non-text paste event on macOS. The handler returns
 /// true only when a focused widget can handle the otherwise discarded paste.
 #[cfg(target_os = "macos")]

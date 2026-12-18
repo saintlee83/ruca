@@ -5,6 +5,7 @@ mod fonts;
 mod image_paste;
 #[cfg(target_os = "macos")]
 pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
+mod keyboard;
 mod ligatures;
 mod links;
 mod search;
@@ -87,6 +88,7 @@ pub struct Terminal {
     /// The cell last reported to a program that follows a drag.
     dragged: Option<CellPos>,
     preedit: String,
+    keyboard: keyboard::Keyboard,
     error: Option<String>,
     /// What the error's row asked for: true runs the command again, false closes the pane.
     pub retry: Option<bool>,
@@ -258,6 +260,7 @@ impl Terminal {
             selection: None,
             dragged: None,
             preedit: String::new(),
+            keyboard: keyboard::Keyboard::default(),
             error: None,
             retry: None,
             note: None,
@@ -297,6 +300,7 @@ impl Terminal {
 
     /// An inactive strip can also be visible while its terminal finishes starting.
     pub(crate) fn defer_focus(&mut self) {
+        self.keyboard.clear();
         self.focus = false;
     }
 
@@ -364,6 +368,7 @@ impl Terminal {
     }
 
     pub(super) fn reset_input_modes(&mut self) {
+        self.keyboard.clear();
         self.dragged = None;
         self.preedit.clear();
         self.selection = None;
@@ -728,6 +733,9 @@ impl Terminal {
         }
         let focused = response.has_focus();
         self.focused = focused;
+        if !focused {
+            self.keyboard.clear();
+        }
         let dropped = ui.input(|i| i.raw.dropped_files.clone());
         // The pointer stands still during a drop from another app, so the last known place decides.
         let here = ui
@@ -783,60 +791,29 @@ impl Terminal {
             let (application_cursor, bracketed) = self
                 .session
                 .with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
-            let kitty = self.session.kitty_flags() > 0;
-            let option_as_alt =
-                cfg!(target_os = "macos") && theme::terminal_prefs(ui.ctx()).option_as_alt;
-            // The character macOS composes for an Option key sent as Alt is not typed too.
-            let mut composed = false;
-            for event in ui.input(|i| i.events.clone()) {
-                // Orca's Option as Alt: Escape, then the key's own character.
-                if let Event::Key {
-                    key,
-                    modifiers,
-                    pressed: true,
-                    ..
-                } = &event
-                    && option_as_alt
-                    && modifiers.alt
-                    && !modifiers.ctrl
-                    && !modifiers.mac_cmd
-                    && let Some(c) = key_char(*key, modifiers.shift)
-                {
-                    composed = true;
-                    let mut bytes = vec![0x1b];
-                    bytes.extend(c.to_string().into_bytes());
-                    if let Err(err) = self.send_input(&bytes) {
-                        self.error = Some(err.to_string());
-                    }
-                    continue;
-                }
+            let mode = keyboard::Mode {
+                flags: self.session.kitty_flags(),
+                application_cursor,
+                option_as_alt: cfg!(target_os = "macos") && prefs.option_as_alt,
+            };
+            let mut events = ui.input(|i| i.events.clone()).into_iter().peekable();
+            while let Some(event) = events.next() {
                 let bytes = match event {
-                    Event::Text(_) if std::mem::take(&mut composed) => continue,
-                    // Orca's Shift+Enter: a new line for an agent, as the kitty protocol has it
-                    // when the program asked for it and as Alt+Enter otherwise.
-                    Event::Key {
-                        key: Key::Enter,
-                        modifiers,
-                        pressed: true,
-                        ..
-                    } if modifiers.shift
-                        && !modifiers.ctrl
-                        && !modifiers.alt
-                        && !modifiers.mac_cmd =>
-                    {
-                        if kitty {
-                            b"\x1b[13;2u".to_vec()
-                        } else {
-                            b"\x1b\r".to_vec()
+                    Event::Copy | Event::Cut => {
+                        let source =
+                            egui_winit::clipboard::take_copy_cut_key(ui.ctx(), response.id);
+                        if event == Event::Copy
+                            && let Some(text) = self.selected_text()
+                        {
+                            ui.ctx().copy_text(text);
+                            continue;
                         }
+                        let Some(press) = source.filter(|_| self.preedit.is_empty()) else {
+                            continue;
+                        };
+                        self.keyboard.control(&event, press, mode)
                     }
-                    Event::Copy if self.selection.is_some() => {
-                        ui.ctx().copy_text(self.selected_text().unwrap_or_default());
-                        continue;
-                    }
-                    Event::Copy if !cfg!(target_os = "macos") => vec![3],
-                    Event::Cut if !cfg!(target_os = "macos") => vec![24],
-                    Event::Text(s) if self.preedit.is_empty() => s.into_bytes(),
+                    Event::Text(s) if self.preedit.is_empty() => mode.text(&s),
                     // egui-winit marks the exact position of an image-only
                     // request, even between two keystrokes in this frame.
                     #[cfg(target_os = "macos")]
@@ -848,12 +825,13 @@ impl Terminal {
                     }
                     Event::Paste(s) => paste(&s, bracketed),
                     Event::Ime(egui::ImeEvent::Preedit(s)) => {
+                        self.keyboard.clear();
                         self.preedit = s;
                         continue;
                     }
                     Event::Ime(egui::ImeEvent::Commit(s)) => {
                         self.preedit.clear();
-                        s.into_bytes()
+                        mode.text(&s)
                     }
                     Event::Ime(egui::ImeEvent::Disabled) => {
                         self.preedit.clear();
@@ -865,8 +843,9 @@ impl Terminal {
                         pressed: true,
                         ..
                     } if modifiers.ctrl && modifiers.shift => {
+                        self.keyboard.clear();
                         response.surrender_focus();
-                        continue;
+                        break;
                     }
                     // `terminal.selectAll`: Cmd+A on macOS, Ctrl+Shift+A elsewhere, where
                     // plain Ctrl+A belongs to the shell.
@@ -875,16 +854,18 @@ impl Terminal {
                         modifiers,
                         pressed: true,
                         ..
-                    } if modifiers.mac_cmd || (modifiers.ctrl && modifiers.shift) => {
+                    } if modifiers.mac_cmd
+                        || (!cfg!(target_os = "macos")
+                            && modifiers.ctrl
+                            && modifiers.shift
+                            && !modifiers.alt) =>
+                    {
                         self.select_all();
                         continue;
                     }
-                    Event::Key {
-                        key,
-                        modifiers,
-                        pressed: true,
-                        ..
-                    } if self.preedit.is_empty() => key_input(key, modifiers, application_cursor),
+                    Event::Key { .. } if self.preedit.is_empty() => {
+                        self.keyboard.key(event, &mut events, mode)
+                    }
                     _ => continue,
                 };
                 if running && !bytes.is_empty() {
@@ -898,8 +879,10 @@ impl Terminal {
                     }
                 }
             }
-            #[cfg(target_os = "macos")]
             if running && self.preedit.is_empty() {
+                #[cfg(any(not(target_os = "macos"), test))]
+                egui_winit::clipboard::retain_copy_cut_keys(ui.ctx(), response.id);
+                #[cfg(target_os = "macos")]
                 image_paste::arm(ui.ctx(), self.input_id());
             }
         }
@@ -1045,16 +1028,20 @@ impl Terminal {
                 let ink = theme::palette(ui.ctx())
                     .muted_foreground
                     .gamma_multiply(left.as_secs_f32().min(1.0));
-                ui.painter().text(
-                    rect.center_top() + egui::vec2(0.0, 10.0),
-                    egui::Align2::CENTER_TOP,
-                    note,
-                    theme::mono(11.5),
-                    ink,
-                );
-                // Only the final second is animated.
-                ui.ctx()
-                    .request_repaint_after(left.saturating_sub(Duration::from_secs(1)));
+                let label = painter.layout_no_wrap(note.to_owned(), theme::mono(11.5), ink);
+                if running
+                    && self.images.is_empty()
+                    && let Some(position) = self.session.with_screen(|screen| {
+                        notice_position(screen, area, cell, label.size(), self.selection)
+                    })
+                {
+                    painter.galley(position, label, ink);
+                    // Animate the fade only while the notice is visible.
+                    ui.ctx()
+                        .request_repaint_after(left.saturating_sub(Duration::from_secs(1)));
+                } else {
+                    ui.ctx().request_repaint_after(left);
+                }
             } else {
                 self.note = None;
             }
@@ -1305,6 +1292,50 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
             final_byte as u8,
         ]
     }
+}
+
+/// A temporary session notice must never paint over a prompt, even
+/// when the shell draws the clock and icons on the right of the first row.
+/// Use a blank band near an edge without reserving space or resizing the PTY.
+fn notice_position(
+    screen: &Screen,
+    area: Rect,
+    cell: Vec2,
+    label: Vec2,
+    selection: Option<(CellPos, CellPos)>,
+) -> Option<Pos2> {
+    if screen.alternate_screen()
+        || screen.scrollback() > 0
+        || label.x + 8.0 > area.width()
+        || cell.y <= 0.0
+    {
+        return None;
+    }
+    let (height, width) = screen.size();
+    let rows = height.get().min((area.height() / cell.y) as u16);
+    let band = ((label.y + 2.0) / cell.y).ceil() as u16;
+    let last = rows.checked_sub(band)?;
+    let cursor = screen.cursor_position().0;
+    // Examine only the first three positions and the bottom edge. Never
+    // search an entire busy terminal or move the user's scroll position.
+    let start = [0, 1, 2, last].into_iter().find(|&start| {
+        start <= last
+            && (start..start + band).all(|row| {
+                row != cursor
+                    && !selection.is_some_and(|(a, b)| a.0 <= row && row <= b.0)
+                    && (0..width.get()).all(|column| {
+                        screen.cell(row, column).is_some_and(|c| {
+                            !c.has_contents()
+                                && !c.is_wide_continuation()
+                                && !c.inverse()
+                                && !c.underline()
+                                && c.bgcolor() == Color::Default
+                        })
+                    })
+            })
+    })?;
+    let y = area.top() + f32::from(start) * cell.y + (f32::from(band) * cell.y - label.y) / 2.0;
+    Some(egui::pos2(area.center().x - label.x / 2.0, y))
 }
 
 /// What is highlighted on the screen: the selected cells and the find text.
@@ -1593,6 +1624,53 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restoration_notice_respects_both_prompt_edges_cursor_and_selection() {
+        use std::num::NonZeroU16;
+        let n = |value| NonZeroU16::new(value).unwrap();
+        let mut parser = ruca_terminal::Parser::new(n(5), n(40), 5);
+        parser.process("\u{f179} ~/project\x1b[32G12:42 \u{f017}\r\n".as_bytes());
+        let area = Rect::from_min_size(egui::pos2(4., 4.), egui::vec2(360., 90.));
+        let cell = egui::vec2(9., 18.);
+        let label = egui::vec2(160., 14.);
+        let first = notice_position(parser.screen(), area, cell, label, None).unwrap();
+        assert_eq!(first.y, area.top() + 2. * cell.y + 2.);
+        let selected = Some(((2, 2), (2, 8)));
+        let last = notice_position(parser.screen(), area, cell, label, selected).unwrap();
+        assert_eq!(last.y, area.top() + 4. * cell.y + 2.);
+        assert!(
+            notice_position(parser.screen(), area.with_max_x(99.), cell, label, None).is_none()
+        );
+        parser.process(b"\x1b[3;1Houtput\x1b[5;1Hmore");
+        assert!(
+            notice_position(parser.screen(), area, cell, egui::vec2(160., 24.), None).is_none()
+        );
+    }
+
+    #[test]
+    fn restoration_notice_stays_out_of_scrollback_and_full_screen_programs() {
+        use std::num::NonZeroU16;
+        let n = |value| NonZeroU16::new(value).unwrap();
+        let mut parser = ruca_terminal::Parser::new(n(6), n(24), 8);
+        let position = |s: &Screen| {
+            notice_position(
+                s,
+                Rect::from_min_size(Pos2::ZERO, egui::vec2(240., 120.)),
+                egui::vec2(10., 20.),
+                egui::vec2(100., 15.),
+                None,
+            )
+        };
+        parser.process(b"one\r\n\r\n\r\n\r\n\r\n\r\ntwo");
+        assert!(position(parser.screen()).is_some());
+        parser.screen_mut().set_scrollback(1);
+        assert!(position(parser.screen()).is_none());
+        assert_eq!(parser.screen().scrollback(), 1);
+        parser.screen_mut().set_scrollback(0);
+        parser.process(b"\x1b[?1049h");
+        assert!(position(parser.screen()).is_none());
+    }
 
     #[test]
     fn quiet_panes_back_off_and_a_streaming_pane_keeps_the_window_responsive() {
