@@ -372,3 +372,58 @@ fn opening_history_before_the_first_receipt_keeps_one_session_and_its_newer_inpu
     assert_eq!(app.conversations[&id].composer(), "new input");
     Ok(())
 }
+
+#[test]
+fn focus_review_rechecks_a_pending_composer_after_a_hidden_receipt() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut h = window(temp.path())?;
+    let path = h.state().workspace.clone().unwrap();
+    let a = plus(&mut h);
+    type_text(&mut h, "kept");
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let pending = Pending {
+        conversation: None,
+        typed: true,
+        reply: None,
+        request: Job::start(&h.ctx, move || {
+            rx.recv_timeout(Duration::from_secs(10))
+                .map_err(io::Error::other)?;
+            Err(io::Error::other("fixture rejected the request"))
+        }),
+    };
+    h.state_mut()
+        .benches
+        .get_mut(&path)
+        .unwrap()
+        .chat_drafts
+        .get_mut(&a)
+        .unwrap()
+        .pending = Some(pending);
+    h.run_steps(2);
+    assert!(
+        h.state().benches[&path].chat_drafts[&a]
+            .composer_input
+            .is_none()
+    );
+    let b = plus(&mut h);
+    tx.send(()).unwrap();
+    wait_for_receipt(&mut h, a);
+    assert!(
+        h.state().benches[&path].chat_drafts[&a]
+            .composer_input
+            .is_none()
+    );
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::OpenBracket);
+    h.run_steps(4);
+    assert_eq!(draft(h.state()), a);
+    assert!(
+        h.state().benches[&path].chat_drafts[&a]
+            .composer_input
+            .is_some()
+    );
+    type_text(&mut h, "!");
+    let drafts = &h.state().benches[&path].chat_drafts;
+    assert_eq!(drafts[&a].composer(), "kept!");
+    assert!(drafts[&b].composer().is_empty());
+    Ok(())
+}

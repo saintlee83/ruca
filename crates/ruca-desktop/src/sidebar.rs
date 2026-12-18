@@ -3794,7 +3794,10 @@ impl Desktop {
                 }
             }
             Some(Jump::Tab(target)) => self.request_open_tab(target),
-            Some(Jump::Command(command)) => self.run_command(ctx, command),
+            Some(Jump::Command(command)) => {
+                self.run_command(ctx, command);
+                self.palette_handoff(egui::Id::new("jump-palette"));
+            }
             Some(Jump::Settings(pane)) => {
                 self.open_settings(ctx, Some(pane));
             }

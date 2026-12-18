@@ -60,6 +60,8 @@ pub(crate) fn provider_of(agent: &str) -> Option<Provider> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Workspace<'a> {
+    /// Only the selected surface may claim an unowned keyboard command.
+    pub active: bool,
     pub drafts: Option<drafts::Host<'a>>,
     pub cwd: &'a Path,
     pub files: Option<crate::terminal::LinkWorkspace<'a>>,
@@ -126,6 +128,12 @@ pub(super) struct Chat {
     open_tab: Option<tabs::Open>,
     /// The new tab gets the keyboard as its launch menu closes.
     focus_composer: bool,
+    /// A tab handoff is valid only for this paint. A pending send can
+    /// finish before layout, or the composer can still be unavailable.
+    activation_pass: Option<u64>,
+    /// Keep this pane's selection, undo and focus independent of the split
+    /// that currently hosts it. Two panes can display the same conversation.
+    composer_scope: egui::Id,
     /// The currently editable input, for returning focus after a tab rename.
     pub(crate) composer_input: Option<egui::Id>,
     /// The composer: a failure's Details shown, the queued message being edited, the
@@ -195,6 +203,10 @@ impl Chat {
 
     pub(crate) fn focus_after_resume(&mut self) {
         self.focus_composer = true;
+    }
+
+    pub(crate) fn focus_on_activation(&mut self, ctx: &egui::Context) {
+        self.activation_pass = Some(ctx.cumulative_pass_nr());
     }
 
     /// The conversation shown, none for a new one.
@@ -373,6 +385,8 @@ impl Default for Chat {
             pinned: false,
             open_tab: None,
             focus_composer: false,
+            activation_pass: None,
+            composer_scope: egui::Id::new(Uuid::new_v4()),
             composer_input: None,
             error_details: false,
             editing: None,
@@ -657,6 +671,7 @@ impl Chat {
             ui,
             sessions,
             Workspace {
+                active: true,
                 cwd,
                 files: None,
                 drafts: None,
@@ -951,8 +966,8 @@ impl Chat {
         let mut jump_to_reply = None;
         let scroll_target = self.scroll_target;
         let mut removed = None;
-        let field_id = ui
-            .id()
+        let field_id = self
+            .composer_scope
             .with(("chat-prompt", cwd, self.pinned, self.current));
         self.composer_input = editable.then_some(field_id);
         let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =
@@ -1176,8 +1191,10 @@ impl Chat {
                         })
                         .show(ui, |ui| {
                             jump_to_reply = self.replies.composer(ui, self.current);
-                            if editable && (std::mem::take(&mut self.replies.focus)
-                                || (!egui::Popup::is_any_open(ui.ctx()) && std::mem::take(&mut self.focus_composer))) {
+                            let activating = self.activation_pass.take() == Some(ui.ctx().cumulative_pass_nr());
+                            if workspace.active && editable && (std::mem::take(&mut self.replies.focus)
+                                || (!egui::Popup::is_any_open(ui.ctx())
+                                    && (std::mem::take(&mut self.focus_composer) || activating))) {
                                 ui.memory_mut(|m| m.request_focus(field_id));
                             }
                             let composing = composer::composing(ui, field_id);
@@ -1338,7 +1355,7 @@ impl Chat {
                                 pane: pane_height,
                                 images: !self.pictures.is_empty(),
                                 picker: !picks.is_empty(),
-                                command: !self.find.open && self.editing.is_none(),
+                                command: workspace.active && !self.find.open && self.editing.is_none(),
                             };
                             let before_edit=self.transcript.marker(self.current).map(|_|self.prompt.clone());
                             self.recovery.before(&self.prompt);
@@ -2131,6 +2148,22 @@ impl Chat {
             && let Err(e) = self.unqueue(sessions, index)
         {
             self.error = Some(e.to_string());
+        }
+        // Exercise real shortcut routing in isolated tests without submitting
+        // anything to a provider or queue.
+        #[cfg(test)]
+        if send
+            && ui.data_mut(|d| {
+                let key = egui::Id::new("capture-chat-submission");
+                let Some(mut fields) = d.get_temp::<Vec<egui::Id>>(key) else {
+                    return false;
+                };
+                fields.push(field_id);
+                d.insert_temp(key, fields);
+                true
+            })
+        {
+            return;
         }
         if send {
             self.continuation.dismiss();

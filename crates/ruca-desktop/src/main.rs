@@ -847,6 +847,8 @@ struct Desktop {
     /// Stable targets while a close waits for a pin, busy terminal or dirty editor.
     closing: Option<workbench::ClosingTabs>,
     return_input: Option<workbench::ReturnInput>,
+    tab_ime_owner: Option<egui::Id>,
+    queued_tab_switch: Option<workbench::QueuedSwitch>,
     /// A tab dragged out of the strip, and whether it was let go this frame.
     tab_dragging: Option<(usize, bool)>,
     /// Orca's link actions, open at the place a link was clicked; and a link waiting for the
@@ -1123,6 +1125,8 @@ impl Desktop {
             create_status: None,
             closing: None,
             return_input: None,
+            tab_ime_owner: None,
+            queued_tab_switch: None,
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
@@ -3286,6 +3290,8 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.observe_tab_traversal(ctx);
+        self.observe_tab_ime(ctx);
         self.sync_chat_drafts(ctx);
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();

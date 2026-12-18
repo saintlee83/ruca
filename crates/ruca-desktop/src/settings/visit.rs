@@ -23,6 +23,8 @@ enum Restore {
     Idle,
     Ready,
     AfterModal,
+    AfterLayout,
+    IfMounted,
 }
 
 struct ReturnFocus {
@@ -36,6 +38,12 @@ impl Visit {
     /// Return to the input saved before a sidebar click or menu took focus.
     pub(crate) fn restore_after_modal(&mut self) {
         self.returning = Restore::AfterModal;
+    }
+
+    /// Closing the last tab of a sibling remounts the remaining group.
+    /// Verify that the saved control survived before requesting its ID.
+    pub(crate) fn restore_after_layout(&mut self) {
+        self.returning = Restore::AfterLayout;
     }
 
     /// A filename can commit on blur after entering Settings. Both the
@@ -61,12 +69,23 @@ impl Visit {
 impl Desktop {
     /// Remember text/terminal focus before a click on the rail or a popup takes it.
     pub(crate) fn settings_frame(&mut self, ctx: &egui::Context) {
-        if self.page == Page::Settings || self.onboarding.is_some() {
+        // A batch can pause at several dirty files. Keep the original
+        // owner and any pending restoration until the entire plan settles.
+        if self.page == Page::Settings
+            || self.onboarding.is_some()
+            || self.closing.is_some()
+            || matches!(self.next, Some(crate::Navigation::CloseFile { .. }))
+        {
             return;
         }
         // egui still sees the closed modal for one pass. Defer once without
         // polling or taking focus from a different dialog.
         let restore = std::mem::take(&mut self.settings_visit.returning);
+        if restore == Restore::AfterLayout {
+            self.settings_visit.returning = Restore::IfMounted;
+            ctx.request_repaint();
+            return;
+        }
         if restore == Restore::AfterModal && ctx.memory(|m| m.top_modal_layer().is_some()) {
             self.settings_visit.returning = Restore::Ready;
             ctx.request_repaint();
@@ -77,6 +96,13 @@ impl Desktop {
                 && saved.page == self.page
                 && self.workspace == saved.workspace
                 && saved.tab == self.front_tab().map(crate::tabs::Tab::key)
+                && (restore != Restore::IfMounted
+                    || (ctx
+                        .read_response(saved.widget)
+                        .is_some_and(|field| field.enabled())
+                        && ctx.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+                        && !egui::Popup::is_any_open(ctx)
+                        && ctx.input(|i| i.focused && !i.pointer.any_pressed())))
             {
                 ctx.memory_mut(|m| m.request_focus(saved.widget));
             }
