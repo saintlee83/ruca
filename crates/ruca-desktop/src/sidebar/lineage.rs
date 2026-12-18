@@ -1,7 +1,7 @@
 //! Derive both the disclosure and the title signals from the exact rows being
 //! displayed, after filtering and sorting. No hidden card opens a workspace.
 use super::{
-    Align2, Card, Desktop, Icon, Palette, Path, PathBuf, Project, ProjectKind, Rect, Response, Ui,
+    Align2, Card, Desktop, Icon, Palette, Path, Project, ProjectKind, Rect, Response, Ui,
     WidgetInfo, WidgetType, children_key, egui, group_key, icons, pos2, theme, vec2,
 };
 use std::collections::BTreeMap;
@@ -13,24 +13,20 @@ pub(super) fn indent(rect: Rect, depth: usize) -> f32 {
 
 /// Preserve sibling order and visit a stored cycle only once. An explicit
 /// stack keeps even a long chain or a corrupt parent loop off the call stack.
-pub(super) fn nest<'a, T>(
+pub(super) fn nest<'a, T, K: Ord + Copy>(
     cards: Vec<(T, Card<'a>)>,
-    path: impl Fn(&T) -> PathBuf,
-    parents: &BTreeMap<&Path, &Path>,
+    path: impl Fn(&T) -> K,
+    parents: &BTreeMap<K, K>,
 ) -> Vec<(T, Card<'a>)> {
     if parents.is_empty() {
         return cards;
     }
     let paths: Vec<_> = cards.iter().map(|(w, _)| path(w)).collect();
-    let positions: BTreeMap<_, _> = paths
-        .iter()
-        .enumerate()
-        .map(|(at, p)| (p.as_path(), at))
-        .collect();
+    let positions: BTreeMap<_, _> = paths.iter().enumerate().map(|(at, p)| (*p, at)).collect();
     let mut children = vec![Vec::new(); cards.len()];
     let mut roots = Vec::new();
     for (at, path) in paths.iter().enumerate() {
-        if let Some(&parent) = parents.get(path.as_path()).and_then(|p| positions.get(p))
+        if let Some(&parent) = parents.get(path).and_then(|p| positions.get(p))
             && parent != at
         {
             children[parent].push(at);
@@ -356,21 +352,25 @@ impl Desktop {
         if !self.active_card_in_tree(project, path) {
             return;
         }
-        self.collapsed.remove(&project.path);
-        for group in self
-            .groups
-            .iter()
-            .filter(|group| group.projects.contains(&project.path))
-        {
-            let mut next = Some(group.id.as_str());
-            for _ in 0..self.groups.len() {
-                let Some(id) = next else { break };
-                self.collapsed.remove(&group_key(id));
-                next = self
-                    .groups
-                    .iter()
-                    .find(|g| g.id == id)
-                    .and_then(|g| g.parent_group_id.as_deref());
+        if let Some(key) = self.active_lane_key(project, path) {
+            self.collapsed.remove(&key);
+        } else {
+            self.collapsed.remove(&project.path);
+            for group in self
+                .groups
+                .iter()
+                .filter(|group| group.projects.contains(&project.path))
+            {
+                let mut next = Some(group.id.as_str());
+                for _ in 0..self.groups.len() {
+                    let Some(id) = next else { break };
+                    self.collapsed.remove(&group_key(id));
+                    next = self
+                        .groups
+                        .iter()
+                        .find(|g| g.id == id)
+                        .and_then(|g| g.parent_group_id.as_deref());
+                }
             }
         }
         let mut cursor = path;
