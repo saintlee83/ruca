@@ -2,6 +2,7 @@
 //! mode and a prompt, and launched in a terminal or as a chat.
 
 mod handoff;
+mod models;
 use crate::{Desktop, chat, controls, icons, icons::Icon};
 use eframe::egui::{self, RichText};
 use std::path::PathBuf;
@@ -12,8 +13,7 @@ pub(crate) struct AgentLaunch {
     query: String,
     /// The agent being set up; none while the list of agents shows.
     chosen: Option<&'static str>,
-    model_query: String,
-    model: Option<String>,
+    model_picker: models::Picker,
     permission: &'static str,
     prompt: String,
     chat: bool,
@@ -27,8 +27,7 @@ impl AgentLaunch {
             second: None,
             query: String::new(),
             chosen: None,
-            model_query: String::new(),
-            model: None,
+            model_picker: Default::default(),
             permission: "full-access",
             prompt: String::new(),
             chat: false,
@@ -206,41 +205,26 @@ impl Desktop {
                 ui.horizontal(|ui| {
                     if controls::small_icon_button(ui, Icon::ArrowLeft, "Back").clicked() {
                         launch.chosen = None;
+                        launch.model_picker = Default::default();
                     }
                     ui.label(RichText::new(format!("Configure {id}")).size(15.0).strong());
                 });
+                if launch.chosen.is_none() {
+                    return;
+                }
                 if let Some(handoff) = &launch.handoff {
                     handoff::destination(ui, &launch.workspace);
                     ui.label(RichText::new(handoff.summary()).weak());
                 }
                 let provider = chat::provider_of(id);
-                let models = provider.map_or(&[][..], chat::models);
-                if !models.is_empty() {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut launch.model_query)
-                            .hint_text(format!("Search {id} models…"))
-                            .desired_width(f32::INFINITY),
-                    );
-                    let wanted = launch.model_query.trim().to_lowercase();
-                    let found: Vec<_> = models
-                        .iter()
-                        .filter(|(name, label)| {
-                            name.contains(&wanted) || label.to_lowercase().contains(&wanted)
-                        })
-                        .collect();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut launch.model, None, "Default");
-                        for (name, label) in &found {
-                            ui.selectable_value(
-                                &mut launch.model,
-                                Some((*name).to_owned()),
-                                *label,
-                            );
-                        }
-                    });
-                    if found.is_empty() {
-                        ui.label(RichText::new("No models match your search.").weak());
-                    }
+                if let Some(provider) = provider
+                    && let Err(error) =
+                        launch
+                            .model_picker
+                            .show(ui, &self.sessions, id, provider, launch.chat)
+                {
+                    ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                    return;
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -299,15 +283,36 @@ impl Desktop {
                     self.error = Some(format!("No chat for {id}"));
                     return;
                 };
+                let codex = provider == ruca_sessions::chat::Provider::Codex;
+                let choice = if codex {
+                    match launch.model_picker.accept_codex(&self.sessions) {
+                        Ok(choice) => choice,
+                        Err(error) => {
+                            self.error = Some(error.to_string());
+                            self.agent_launch = Some(launch);
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
                 if let Some(flow) = &mut launch.handoff {
                     flow.keep();
                 }
-                self.open_chat_draft_in_group(workspace, second).start_with(
+                let draft = self.open_chat_draft_in_group(workspace, second);
+                draft.start_with(
                     provider,
-                    launch.model,
+                    if codex {
+                        None
+                    } else {
+                        launch.model_picker.model
+                    },
                     Some(launch.permission.to_owned()),
                     launch.prompt.trim().to_owned(),
                 );
+                if let Some(choice) = choice {
+                    draft.apply_codex_choice(choice);
+                }
             }
             Go::Agent(id) => {
                 let Some(agent) = self.agents.iter().find(|a| a.id == id) else {
@@ -319,7 +324,7 @@ impl Desktop {
                     Some(own) => vec![own.clone()],
                     None => vec![permission_arguments(id, launch.permission).to_owned()],
                 };
-                if let Some(model) = &launch.model {
+                if let Some(model) = &launch.model_picker.model {
                     words.push(format!("--model {model}"));
                 }
                 settings

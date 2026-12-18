@@ -6,6 +6,9 @@ use std::io;
 #[derive(Default, Serialize)]
 pub struct Options {
     pub model: Option<String>,
+    /// Interactive-only metadata. Preserve the public options JSON shape.
+    #[serde(skip)]
+    pub reasoning_effort: Option<String>,
     pub goal: Option<String>,
     /// What the agent may do without asking, as Orca's modes: `ask`, `accept-edits` or
     /// `full-access`. None leaves it to the agent's own settings.
@@ -35,13 +38,14 @@ pub(super) fn schema(db: &Connection) -> io::Result<()> {
     Ok(())
 }
 fn read(db: &Connection, chat: Uuid) -> io::Result<Options> {
-    Ok(db
+    let mut options = db
         .query_row(
             "SELECT model,goal,permission FROM chat_options WHERE chat=?",
             [chat.to_string()],
             |r| {
                 Ok(Options {
                     model: r.get(0)?,
+                    reasoning_effort: None,
                     goal: r.get(1)?,
                     permission: r.get(2)?,
                 })
@@ -49,8 +53,27 @@ fn read(db: &Connection, chat: Uuid) -> io::Result<Options> {
         )
         .optional()
         .map_err(db_err)?
-        .unwrap_or_default())
+        .unwrap_or_default();
+    options.reasoning_effort = super::codex::read_effort(db, chat, options.model.as_deref())?;
+    Ok(options)
 }
+
+pub(super) fn validate_model(provider: Provider, m: &str) -> io::Result<()> {
+    if !matches!(provider, Provider::Codex | Provider::Claude)
+        || m.is_empty()
+        || m.starts_with('-')
+        || m.len() > 160
+        || !m
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".:_/@-".contains(&b))
+    {
+        return Err(invalid(
+            "Choose a Codex or Claude model identifier of 1 to 160 characters",
+        ));
+    }
+    Ok(())
+}
+
 impl Chats {
     pub(super) fn stored_options(&self, id: Uuid) -> io::Result<Options> {
         read(&self.db, id)
@@ -61,26 +84,33 @@ impl Chats {
         model: Option<Option<String>>,
         goal: Option<Option<String>>,
     ) -> io::Result<Options> {
+        self.change_options(id, model, goal, None)
+    }
+
+    pub(super) fn change_options(
+        &self,
+        id: Uuid,
+        model: Option<Option<String>>,
+        goal: Option<Option<String>>,
+        pick: Option<&super::codex::Selection>,
+    ) -> io::Result<Options> {
         let info = self.info(id)?;
-        if model.is_none() && goal.is_none() {
+        if model.is_none() && goal.is_none() && pick.is_none() {
             return read(&self.db, id);
         }
         self.check_manual(id)?;
         if info.imported.is_some() {
             return Err(invalid("Imported conversations are read-only"));
         }
-        if let Some(Some(m)) = &model
-            && (!matches!(info.provider, Provider::Codex | Provider::Claude)
-                || m.is_empty()
-                || m.starts_with('-')
-                || m.len() > 160
-                || !m
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".:_/@-".contains(&b)))
-        {
-            return Err(invalid(
-                "Choose a Codex or Claude model identifier of 1 to 160 characters",
-            ));
+        if let Some(selected) = pick {
+            if info.provider != Provider::Codex || info.account.as_ref().is_some_and(|a| !a.active)
+            {
+                return Err(invalid("Choose an active Codex conversation."));
+            }
+            selected.validate()?;
+        }
+        if let Some(Some(m)) = &model {
+            validate_model(info.provider, m)?;
         }
         if let Some(Some(g)) = &goal
             && (g.trim().is_empty() || g.len() > 8192 || g.contains('\0'))
@@ -103,7 +133,15 @@ impl Chats {
             ));
         }
         let mut result = read(&tx, id)?;
+        if model.is_none() && pick.is_some_and(|p| p.model != result.model) {
+            return Err(invalid(
+                "The model changed. Choose a reasoning effort for the current model.",
+            ));
+        }
         if let Some(m) = model {
+            if result.model != m {
+                result.reasoning_effort = None;
+            }
             result.model = m;
         }
         if let Some(g) = goal {
@@ -111,6 +149,11 @@ impl Chats {
         }
         tx.execute("INSERT INTO chat_options(chat,model,goal) VALUES(?1,?2,?3) ON CONFLICT(chat) DO UPDATE SET model=excluded.model,goal=excluded.goal",
             params![id.to_string(),result.model,result.goal]).map_err(db_err)?;
+        if let Some(pick) = pick {
+            super::codex::write_effort(&tx, id, pick)?;
+            super::codex::remember_for_chat(&tx, id, pick)?;
+            result.reasoning_effort = pick.effort.clone();
+        }
         tx.commit().map_err(db_err)?;
         Ok(result)
     }

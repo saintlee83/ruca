@@ -2,6 +2,7 @@
 pub mod accounts;
 pub mod attachments;
 pub mod bots;
+pub mod codex;
 pub mod config;
 pub mod delegation;
 pub mod events;
@@ -883,6 +884,10 @@ impl Chats {
             }
             Provider::Codex => {
                 cmd.arg("exec");
+                if let Some(effort) = &options.reasoning_effort {
+                    cmd.arg("--config")
+                        .arg(format!("model_reasoning_effort=\"{effort}\""));
+                }
                 if previous.is_some() {
                     cmd.arg("resume");
                 }
