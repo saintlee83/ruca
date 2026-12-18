@@ -2,6 +2,7 @@
 //! projects, with what each is doing and whether it holds something unread.
 
 mod inbox;
+mod view;
 use crate::Desktop;
 use crate::controls;
 use crate::icons::{self, Icon};
@@ -12,15 +13,7 @@ use eframe::egui::{self, RichText, Ui};
 pub(crate) use inbox::Inbox;
 use ruca_sessions::Uuid;
 use std::path::PathBuf;
-
-/// How the threads are grouped: Orca's Group by.
-#[derive(Clone, Copy, PartialEq, Default)]
-pub enum Group {
-    #[default]
-    None,
-    Workspace,
-    Status,
-}
+pub(crate) use view::View;
 
 /// One agent's thread: where it runs, and what it is doing.
 #[derive(Clone)]
@@ -106,7 +99,10 @@ impl Desktop {
         let mut asked = None;
         let mut threads = self.threads();
         let any = !threads.is_empty();
-        let all = threads.iter().map(|t| t.pane).collect::<Vec<_>>();
+        let mut read_all = false;
+        let mut clear_done = false;
+        let mut search_focus = false;
+        let view = &mut self.settings.activity_threads;
         // Orca's Thread list options.
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -128,45 +124,42 @@ impl Desktop {
                 egui::Popup::menu(&options)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
-                        ui.label(RichText::new("Group by").size(11.0).weak());
-                        let group = &mut self.activity_group;
-                        ui.radio_value(group, Group::None, "None");
-                        ui.radio_value(group, Group::Workspace, "Worktree");
-                        ui.radio_value(group, Group::Status, "Status");
-                        ui.separator();
+                        search_focus = view.options(ui, &mut self.inbox);
                         if ui.button("Mark all read").clicked() {
-                            asked = Some(Ask::Read(all, true));
+                            read_all = true;
+                            ui.close();
+                        }
+                        if ui.button("Clear completed").clicked() {
+                            clear_done = true;
                             ui.close();
                         }
                     });
             });
         });
-        self.inbox.visible(&mut threads);
+        let view = *view;
+        view.search_field(ui, &mut self.inbox, search_focus);
+        let places = view::Places::new(self);
+        let filtered = view.prepare(&mut self.inbox, &mut threads, &places);
+        if read_all {
+            asked = Some(Ask::Read(threads.iter().map(|t| t.pane).collect(), true));
+        } else if clear_done {
+            asked = Some(Ask::Clear(
+                threads
+                    .iter()
+                    .filter(|t| t.clearable())
+                    .map(|t| t.pane)
+                    .collect(),
+            ));
+        }
         if threads.is_empty() {
-            let said = if any {
+            let said = if filtered {
+                "No matching activity."
+            } else if any {
                 "You’re all caught up"
             } else {
                 "No activity yet."
             };
             controls::empty_state(ui, said);
-        }
-        let group_of = |thread: &Thread| -> String {
-            match self.activity_group {
-                Group::None => String::new(),
-                Group::Workspace => thread
-                    .workspace
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-                Group::Status => thread.status.to_owned(),
-            }
-        };
-        if self.activity_group == Group::Status {
-            let rank = |s: &str| {
-                ["Needs attention", "Working", "Done", "Idle"]
-                    .iter()
-                    .position(|w| *w == s)
-            };
-            threads.sort_by_key(|t| rank(t.status));
         }
         let (focused, key_action) = self.inbox.keys(ui, &threads);
         asked = asked.or(key_action);
@@ -231,11 +224,14 @@ impl Desktop {
             .show(ui, |ui| {
                 let mut heading = None;
                 for thread in &threads {
-                    let group = group_of(thread);
-                    if !group.is_empty() && heading.as_ref() != Some(&group) {
+                    let group = view.heading(thread, &places);
+                    if let Some((key, label)) = group
+                        && heading.as_ref() != Some(&key)
+                    {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(&group).size(11.0).color(p.muted_foreground));
-                        heading = Some(group);
+                        ui.label(RichText::new(label).size(11.0).color(p.muted_foreground))
+                            .on_hover_text(key.to_string_lossy());
+                        heading = Some(key);
                     }
                     let place = thread
                         .workspace
@@ -267,7 +263,7 @@ impl Desktop {
                                 }
                                 controls::row(
                                     ui,
-                                    40.0,
+                                    if view.compact { 26.0 } else { 40.0 },
                                     current || checked,
                                     true,
                                     fill,
@@ -305,14 +301,16 @@ impl Desktop {
                         "Working" => p.link,
                         _ => p.muted_foreground,
                     };
-                    controls::text(
-                        ui,
-                        egui::pos2(rect.left() + 28.0, rect.top() + 29.0),
-                        rect.width() - 36.0,
-                        &format!("{} · {place}", thread.status),
-                        theme::sans(11.5),
-                        ink,
-                    );
+                    if !view.compact {
+                        controls::text(
+                            ui,
+                            egui::pos2(rect.left() + 28.0, rect.top() + 29.0),
+                            rect.width() - 36.0,
+                            &format!("{} · {place}", thread.status),
+                            theme::sans(11.5),
+                            ink,
+                        );
+                    }
                     // Orca's hover card.
                     let response = response.on_hover_ui(|ui| {
                         ui.label(RichText::new(&thread.title).strong());
