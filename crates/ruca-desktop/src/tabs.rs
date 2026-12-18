@@ -26,6 +26,7 @@ pub enum Tab {
     /// A user-created browser has a page of its own, independent of its position.
     BrowserPage(Uuid),
     Changes,
+    Diff(Box<crate::review::file::View>),
     /// Orca's Git Graph: every branch's commits, drawn as a graph.
     Graph,
     /// Orca's Conflict Review: the conflicted files, settled one conflict at a time.
@@ -68,6 +69,7 @@ impl Tab {
             Tab::Browser => "Browser".to_owned(),
             Tab::BrowserPage(_) => "New Browser Tab".to_owned(),
             Tab::Changes => "Changes".to_owned(),
+            Tab::Diff(view) => view.title(),
             Tab::Graph => "Git Graph".to_owned(),
             Tab::Conflicts => "Conflicts".to_owned(),
             Tab::File(path) | Tab::Image(path) => path
@@ -93,6 +95,7 @@ impl Tab {
                 .first()
                 .map_or_else(String::new, |t| t.id().to_string()),
             Tab::File(path) | Tab::Image(path) => format!("file:{}", path.display()),
+            Tab::Diff(view) => view.key().to_owned(),
             Tab::Starting(id) => format!("starting:{id}"),
             Tab::Draft(id) => format!("draft:{id}"),
             Tab::Conversation(id, _) => format!("chat:{id}"),
@@ -110,6 +113,7 @@ impl Tab {
     fn same(&self, other: &Tab) -> bool {
         match (self, other) {
             (Tab::Terminal(_), _) => false,
+            (Tab::Diff(a), Tab::Diff(b)) => a.key() == b.key(),
             (Tab::File(a), Tab::File(b)) | (Tab::Image(a), Tab::Image(b)) => a == b,
             (Tab::Starting(a), Tab::Starting(b))
             | (Tab::Draft(a), Tab::Draft(b))
@@ -495,6 +499,14 @@ impl Tabs {
         order
     }
 
+    pub(crate) fn diff_preview(&self, second: bool) -> Option<usize> {
+        self.list.iter().enumerate().position(|(index, tab)| {
+            index >= self.pinned
+                && self.in_group(index) == second
+                && matches!(tab, Tab::Diff(file) if file.preview)
+        })
+    }
+
     pub fn focus(&mut self, index: usize) {
         if index >= self.list.len() {
             return;
@@ -512,6 +524,9 @@ impl Tabs {
                 }
             }
             self.front = index;
+            if let Tab::Diff(view) = &mut self.list[index] {
+                view.reload();
+            }
         }
         // Clicking the highlighted tab can also return from a popup or sidebar.
         self.focus_terminal();
@@ -561,6 +576,10 @@ impl Tabs {
                     name: pane.name.clone(),
                 })
             }
+            // Never retain content, pending reads or note drafts in close history.
+            Tab::Diff(view) => ClosedTab::Tool(Box::new(Tab::Diff(
+                crate::review::file::View::new(view.target, false),
+            ))),
             tab => ClosedTab::Tool(Box::new(tab)),
         };
         let entries = &mut self.closed.entries;
@@ -806,6 +825,9 @@ impl Tabs {
         if index >= self.pinned && index < self.list.len() {
             if matches!(&self.list[index], Tab::File(path) if self.preview.as_ref() == Some(path)) {
                 self.preview = None;
+            }
+            if let Tab::Diff(view) = &mut self.list[index] {
+                view.preview = false;
             }
             self.relocate(index, self.pinned);
             self.pinned += 1;

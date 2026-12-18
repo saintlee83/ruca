@@ -180,3 +180,217 @@ fn exact_matches_survive_the_result_limit_and_shell_metacharacters_are_literal()
     assert!(!path.join("unsafe").exists());
     Ok(())
 }
+
+use comparison::file::{Source, Target};
+
+fn target(path: &str, source: Source) -> Target {
+    Target {
+        path: path.into(),
+        old_path: None,
+        source,
+    }
+}
+
+#[test]
+fn file_tabs_isolate_the_index_working_copy_and_a_pinned_committed_snapshot() -> io::Result<()> {
+    let tmp = repo()?;
+    let path = tmp.path();
+    fs::write(path.join("file"), "indexed\n")?;
+    fs::write(path.join("other"), "unrelated\n")?;
+    git(path, &["add", "."]);
+    fs::write(path.join("file"), "working\n")?;
+    fs::write(path.join("other"), "other edited\n")?;
+    let original = fs::read(path.join(".git/index"))?;
+    let (rev, listed) = comparison::snapshot(path, &Base::Primary, Scope::CommittedFiles)?;
+    assert_eq!(listed.text, "1\t0\tfile\0");
+    let staged = target("file", Source::Staged).read(path)?.text;
+    assert!(staged.contains("+indexed") && staged.contains("-committed"));
+    assert!(!staged.contains("working") && !staged.contains("other"));
+    let working = target("file", Source::Unstaged).read(path)?.text;
+    assert!(working.contains("-indexed") && working.contains("+working"));
+    assert!(!working.contains("other") && !working.contains("committed"));
+    assert_eq!(fs::read(path.join(".git/index"))?, original);
+    git(path, &["commit", "-qm", "later"]);
+    git(path, &["branch", "-f", "main", "HEAD"]);
+    let pinned = target("file", Source::Committed(rev)).read(path)?.text;
+    assert!(pinned.contains("+committed") && !pinned.contains("indexed"));
+    assert!(!pinned.contains("working") && !pinned.contains("other"));
+    Ok(())
+}
+
+#[test]
+fn staged_and_committed_renames_use_both_literal_paths_but_never_show_a_replacement()
+-> io::Result<()> {
+    let tmp = repo()?;
+    let path = tmp.path();
+    git(path, &["mv", "file", "new name"]);
+    fs::write(path.join("new name"), "local edit\n")?;
+    let staged = Target {
+        old_path: Some("file".into()),
+        ..target("new name", Source::Staged)
+    };
+    let summary = comparison::file::status(path)?;
+    assert!(
+        summary.text.contains("RM new name\0file\0"),
+        "{:?}",
+        summary.text
+    );
+    let rename = staged.read(path)?.text;
+    assert!(rename.contains("rename from file") && rename.contains("rename to new name"));
+    assert!(!rename.contains("+local edit"));
+    assert!(
+        target("new name", Source::Unstaged)
+            .read(path)?
+            .text
+            .contains("+local edit")
+    );
+    git(path, &["commit", "-qm", "rename"]);
+    let (rev, listing) = comparison::snapshot(
+        path,
+        &Base::Branch("refs/heads/release".into()),
+        Scope::CommittedFiles,
+    )?;
+    assert_eq!(listing.text, "0\t0\t\0file\0new name\0");
+    let committed = Target {
+        source: Source::Committed(rev),
+        ..staged.clone()
+    };
+    assert_eq!(committed.read(path)?.text, rename);
+    fs::write(path.join("file"), "unrelated replacement\n")?;
+    git(path, &["add", "."]);
+    assert!(staged.read(path).is_err());
+    assert_eq!(committed.read(path)?.text, rename);
+    Ok(())
+}
+
+#[test]
+fn untracked_files_are_individual_additions_and_do_not_follow_links_or_directory_paths()
+-> io::Result<()> {
+    let tmp = repo()?;
+    let path = tmp.path();
+    fs::create_dir(path.join("nested"))?;
+    let name = "nested/a b.md";
+    fs::write(path.join(name), "hello\nworld")?;
+    fs::write(path.join("nested/unrelated"), "sibling\n")?;
+    let file = target(name, Source::Untracked);
+    let patch = file.read(path)?.text;
+    assert!(patch.contains("+hello\n+world\n\\ No newline at end of file"));
+    assert!(!patch.contains("sibling"));
+    assert!(target("nested", Source::Untracked).read(path).is_err());
+    assert!(
+        comparison::file::status(path)?
+            .text
+            .contains("?? nested/a b.md\0")
+    );
+    fs::write(path.join("binary"), b"binary\0bytes")?;
+    assert!(
+        target("binary", Source::Untracked)
+            .read(path)?
+            .text
+            .contains("Binary files")
+    );
+    fs::write(path.join("large"), "한".repeat(150_000))?;
+    let large = target("large", Source::Untracked).read(path)?;
+    assert!(large.truncated && large.text.len() <= 256 * 1024);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("file", path.join("link"))?;
+        assert!(target("link", Source::Untracked).read(path).is_err());
+    }
+    git(path, &["add", name]);
+    assert!(file.read(path).is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_saved_diff_targets_and_directory_or_glob_pathspecs_never_expand() -> io::Result<()> {
+    let tmp = repo()?;
+    let path = tmp.path();
+    fs::create_dir(path.join("dir"))?;
+    fs::write(path.join("dir/one"), "private\n")?;
+    git(path, &["add", "."]);
+    assert!(target("dir", Source::Staged).read(path).is_err());
+    #[cfg(unix)]
+    assert!(
+        target(":(glob)**", Source::Staged)
+            .read(path)?
+            .text
+            .is_empty()
+    );
+    for name in [
+        "",
+        ".",
+        "..",
+        "../outside",
+        "/etc/passwd",
+        ".git/config",
+        "a//b",
+        "dir/../file",
+        "line\nfeed",
+    ] {
+        assert!(
+            target(name, Source::Untracked).read(path).is_err(),
+            "{name}"
+        );
+    }
+    let (mut rev, _) = comparison::snapshot(path, &Base::Primary, Scope::Committed)?;
+    rev.head = "--output=unsafe".into();
+    assert!(target("file", Source::Committed(rev)).read(path).is_err());
+    assert!(!path.join("unsafe").exists());
+    #[cfg(unix)]
+    {
+        fs::write(path.join(":(glob)**"), "literal\n")?;
+        git(path, &["--literal-pathspecs", "add", "--", ":(glob)**"]);
+        let patch = target(":(glob)**", Source::Staged).read(path)?.text;
+        assert!(patch.contains("+literal") && !patch.contains("private"));
+    }
+    Ok(())
+}
+
+#[test]
+fn submodule_patches_ignore_user_log_and_inline_diff_formats() -> io::Result<()> {
+    let parent = repo()?;
+    let remote = repo()?;
+    let path = parent.path();
+    git(
+        path,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            remote.path().to_str().unwrap(),
+            "deps/library",
+        ],
+    );
+    git(path, &["commit", "-qm", "track library"]);
+    git(path, &["branch", "before-update"]);
+    let module = path.join("deps/library");
+    let old = git(&module, &["rev-parse", "HEAD"]);
+    git(&module, &["switch", "-q", "--detach", "HEAD^"]);
+    let new = git(&module, &["rev-parse", "HEAD"]);
+    let check = |source: Source| -> io::Result<()> {
+        for format in ["log", "diff"] {
+            git(path, &["config", "diff.submodule", format]);
+            let patch = target("deps/library", source.clone()).read(path)?.text;
+            assert!(patch.starts_with("diff --git a/deps/library b/deps/library"));
+            assert!(patch.contains(&format!("-Subproject commit {old}")));
+            assert!(patch.contains(&format!("+Subproject commit {new}")));
+            assert!(!patch.contains("+committed"));
+            assert_eq!(git(path, &["config", "diff.submodule"]), format);
+        }
+        Ok(())
+    };
+    check(Source::Unstaged)?;
+    git(path, &["add", "deps/library"]);
+    check(Source::Staged)?;
+    git(path, &["commit", "-qm", "update library"]);
+    let (revision, _) = comparison::snapshot(
+        path,
+        &Base::Branch("refs/heads/before-update".into()),
+        Scope::CommittedFiles,
+    )?;
+    check(Source::Committed(revision))?;
+    Ok(())
+}

@@ -1,4 +1,5 @@
 pub mod activity;
+mod commit_output;
 #[cfg(feature = "git-inspection")]
 pub mod committed;
 pub mod conflict;
@@ -178,8 +179,7 @@ pub fn commit_staged(worktree: &Path, message: &str) -> io::Result<String> {
     file.write_all(message.as_bytes())?;
     let mut cmd = checkout(worktree)?;
     let _mutation = activity::begin(worktree)?;
-    let out = git::checked(cmd.args(["commit", "--file"]).arg(file.path()).output()?)?;
-    Ok(String::from_utf8_lossy(&out).trim_end().to_owned())
+    commit_output::run(cmd.args(["commit", "--file"]).arg(file.path()))
 }
 
 fn check_oid(id: &str) -> io::Result<()> {

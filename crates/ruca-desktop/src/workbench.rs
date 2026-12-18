@@ -9,6 +9,7 @@ pub(crate) use disk_change::DiskChange;
 #[cfg(test)]
 mod editor_tests;
 mod editor_view;
+mod file_diff;
 mod preview_find;
 mod tab_closing;
 #[cfg(test)]
@@ -578,7 +579,7 @@ impl Desktop {
             .retain(|path, note| documents.iter().any(|d| &d.path == path && note.owns(d)));
         tabs.retain(|tab| match tab {
             Tab::File(path) => documents.iter().any(|d| &d.path == path),
-            Tab::Changes => git,
+            Tab::Changes | Tab::Diff(_) => git,
             _ => true,
         });
         for document in documents {
@@ -1310,7 +1311,7 @@ impl Desktop {
         let mut dragged = None;
         let mut dropped = false;
         let mut rename = None;
-        let mut keep_preview = false;
+        let mut keep_preview = None;
         let fronts = tabs.group_fronts();
         // The places of the tabs this strip shows, in its order.
         let visible = &strip;
@@ -1323,7 +1324,7 @@ impl Desktop {
                 Tab::NewSession => (Icon::Plus, "Close tab"),
                 Tab::Chat | Tab::Draft(_) | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
                 Tab::Browser | Tab::BrowserPage(_) => (Icon::Globe, "Close tab"),
-                Tab::Changes => (Icon::Diff, "Close tab"),
+                Tab::Changes | Tab::Diff(_) => (Icon::Diff, "Close tab"),
                 Tab::Graph => (Icon::GitBranch, "Close tab"),
                 Tab::Conflicts => (Icon::Diff, "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
@@ -1391,7 +1392,8 @@ impl Desktop {
                     agent,
                     pinned: i < tabs.pinned,
                     color: tabs.colors.get(&tab.key()).and_then(|hex| parse_hex(hex)),
-                    preview: file.is_some() && tabs.preview.as_ref() == file,
+                    preview: (file.is_some() && tabs.preview.as_ref() == file)
+                        || matches!(tab, Tab::Diff(view) if view.preview),
                     progress: match tab {
                         Tab::Terminal(split) => split
                             .leaves()
@@ -1404,6 +1406,7 @@ impl Desktop {
                     tooltip: state,
                     program: match tab {
                         Tab::Terminal(split) => Some(split.focused().title.clone()),
+                        Tab::Diff(view) => Some(view.target.path.clone()),
                         _ => file.map(|path| path.display().to_string()),
                     },
                     working,
@@ -1429,8 +1432,10 @@ impl Desktop {
             // A preview becomes permanent first. Double-clicking a file's
             // icon alone must never start an on-disk rename.
             if response.double_clicked() {
-                if file.is_some() && tabs.preview.as_ref() == file {
-                    keep_preview = true;
+                if (file.is_some() && tabs.preview.as_ref() == file)
+                    || matches!(tab, Tab::Diff(view) if view.preview)
+                {
+                    keep_preview = Some(i);
                 } else if tab.accepts_title()
                     || (editable_file && event == TabEvent::DoubleClickTitle)
                 {
@@ -1543,8 +1548,14 @@ impl Desktop {
             tabs.edit_tab_title(index, self.explorer.as_ref());
             ui.ctx().request_repaint();
         }
-        if keep_preview && let Some(tabs) = self.benches.get_mut(&workspace) {
-            tabs.preview = None;
+        if let Some(index) = keep_preview
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            if let Some(Tab::Diff(view)) = tabs.list.get_mut(index) {
+                view.preview = false;
+            } else {
+                tabs.preview = None;
+            }
         }
         if let Some(index) = close {
             self.close_or_ask(&workspace, index);
@@ -1921,7 +1932,7 @@ impl Desktop {
                     ..Default::default()
                 },
             ),
-            Some(Tab::Changes) => (p.editor_surface, egui::Margin::ZERO),
+            Some(Tab::Changes | Tab::Diff(_)) => (p.editor_surface, egui::Margin::ZERO),
             _ => (p.background, egui::Margin::ZERO),
         };
         let edge = if groups {
@@ -2000,6 +2011,7 @@ impl Desktop {
         }
         // Orca's Continue in CLI from a chat, started once the tab is drawn.
         let mut resume = None;
+        let mut file_action = None;
         let here = path.clone();
         let links = self
             .explorer
@@ -2088,6 +2100,7 @@ impl Desktop {
                         details.as_ref(),
                     );
                 });
+                file_action = chat.file_action.take();
                 resume = chat.continue_cli.take();
             }
             Some(Tab::Chat) => {
@@ -2096,10 +2109,7 @@ impl Desktop {
                 chat.show(ui, &self.sessions, &path, width, details.as_ref());
                 // Orca's Open in new tab: the conversation in a tab of its own.
                 let opened = chat.take_open_tab();
-                // Orca opens a reply's file links in the editor.
-                if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
-                    self.next = Some(Navigation::File(file));
-                }
+                file_action = chat.file_action.take();
                 if let Some(opened) = opened {
                     self.benches.entry(path.clone()).or_default().reveal(opened);
                 }
@@ -2122,9 +2132,7 @@ impl Desktop {
                 {
                     *title = now;
                 }
-                if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
-                    self.next = Some(Navigation::File(file));
-                }
+                file_action = chat.file_action.take();
             }
             Some(Tab::Browser | Tab::BrowserPage(_)) => {
                 let (browser, id) = match front {
@@ -2162,10 +2170,13 @@ impl Desktop {
                     self.open_agent_action(path.clone(), "explainChanges", &prompt);
                 }
             }
-            Some(Tab::Changes) => {
+            Some(tab @ (Tab::Changes | Tab::Diff(_))) => {
                 // The choice of columns is a setting: it outlives the window.
                 self.review.split = self.settings.split_diff;
-                let ask = self.review.show(ui, &path, &running);
+                let ask = match tab {
+                    Tab::Diff(view) => self.review.show_file(ui, &path, view, focused, &running),
+                    _ => self.review.show(ui, &path, &running, focused),
+                };
                 self.settings.split_diff = self.review.split;
                 match ask {
                     Some(crate::review::Ask::Paste(id, text)) => {
@@ -2228,8 +2239,51 @@ impl Desktop {
             Some(Tab::Starting(_)) => controls::empty_state(ui, "Starting terminal…"),
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }
+        if let Some(action) = file_action {
+            self.chat_file_action(ui.ctx(), &here, index, action);
+        }
         if let Some(resume) = resume {
             self.continue_in_cli(ui.ctx(), here, index, resume);
+        }
+    }
+
+    fn chat_file_action(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: &Path,
+        index: usize,
+        action: crate::chat::FileAction,
+    ) {
+        use crate::chat::FileAction;
+        let (FileAction::Copy(href) | FileAction::Open(href)) = &action;
+        let Some(explorer) = self
+            .explorer
+            .as_ref()
+            .filter(|_| self.workspace.as_deref() == Some(workspace))
+        else {
+            return;
+        };
+        let scope = crate::terminal::LinkWorkspace {
+            path: workspace,
+            root: &explorer.root,
+        };
+        let Some(file) = crate::chat::file_link(href, scope) else {
+            self.error =
+                Some("This link does not identify a file in the current workspace.".into());
+            return;
+        };
+        if matches!(action, FileAction::Copy(_)) {
+            crate::toast::copy(ctx, workspace.join(file.path).display().to_string(), "path");
+        } else {
+            let second = self
+                .benches
+                .get(workspace)
+                .is_some_and(|tabs| tabs.in_group(index));
+            self.next = Some(Navigation::TerminalFile {
+                workspace: workspace.to_owned(),
+                second,
+                file,
+            });
         }
     }
 
@@ -2952,6 +3006,7 @@ impl Desktop {
                             .clicked()
                         {
                             selection_note = Some(crate::diff::Note {
+                                source: None,
                                 path: doc.path.display().to_string(),
                                 line,
                                 text: typed.trim().to_owned(),

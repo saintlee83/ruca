@@ -34,7 +34,7 @@ struct Layout {
 #[derive(Clone, Copy)]
 pub(super) enum Body<'a> {
     Prompt(&'a str),
-    Reply(&'a str),
+    Reply(&'a str, &'a super::message::Message),
 }
 
 // The last answer may be streaming, including same-length OpenCode edits.
@@ -380,7 +380,7 @@ impl Find {
             return draw(ui);
         };
         let (first, count) = match body {
-            Body::Reply(_) => (row.first + row.prompt, row.reply),
+            Body::Reply(..) => (row.first + row.prompt, row.reply),
             Body::Prompt(_) => (row.first, row.prompt),
         };
         if count == 0 {
@@ -399,7 +399,7 @@ impl Find {
         // Measure the entire body on a discarded layer. In a long reply the
         // paint list for the visible slice alone loses the source positions
         // of repeated words. Use this one layout for fills, outlines and jumps.
-        let key = (turn, matches!(body, Body::Reply(_)));
+        let key = (turn, matches!(body, Body::Reply(..)));
         let size = response.rect.size();
         let width = bounds.width();
         let frame = ui.ctx().cumulative_frame_nr();
@@ -426,7 +426,7 @@ impl Find {
             let rendered;
             let source = match body {
                 Body::Prompt(text) => text,
-                Body::Reply(raw) => {
+                Body::Reply(raw, _) => {
                     rendered = reply_text(raw);
                     &rendered
                 }
@@ -448,6 +448,10 @@ impl Find {
         let layout = self.layouts.get_mut(&key).unwrap();
         layout.frame = frame;
         let origin = response.rect.min.to_vec2();
+        let scrollers = match body {
+            Body::Reply(_, message) => message.scrollers(),
+            Body::Prompt(_) => Vec::new(),
+        };
         if let Some(which) = active
             && self.reveal
         {
@@ -456,6 +460,9 @@ impl Find {
                 .iter()
                 .find(|(n, _)| *n == which)
                 .map_or(response.rect, |(_, rect)| rect.translate(origin));
+            if let Some(scroll) = scrollers.iter().find(|scroll| scroll.contains(point)) {
+                scroll.reveal(ui.ctx(), point);
+            }
             ui.scroll_to_rect(point, Some(egui::Align::Center));
             self.reveal = false;
         }
@@ -463,8 +470,11 @@ impl Find {
             let gold = egui::Color32::from_rgb(0xfa, 0xcc, 0x15).gamma_multiply(0.28);
             let warning = theme::palette(ui.ctx()).status_warning;
             for &(n, mark) in &layout.marks {
-                let rect = mark.translate(origin);
-                if !clip.intersects(rect) {
+                let mut rect = mark.translate(origin);
+                if let Some(scroll) = scrollers.iter().find(|scroll| scroll.contains(rect)) {
+                    rect = scroll.visible(rect);
+                }
+                if !rect.is_positive() || !clip.intersects(rect) {
                     continue;
                 }
                 ui.painter().rect_filled(rect, 2.0, gold);

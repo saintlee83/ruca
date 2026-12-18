@@ -30,6 +30,8 @@ mod launch;
 mod lifecycle;
 mod local_base;
 mod lucide;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod markdown;
 use ruca_workspace::file_metadata;
 mod navigation;
@@ -129,6 +131,7 @@ fn run_desktop() -> eframe::Result {
             #[cfg(target_os = "macos")]
             {
                 desktop.window_close = lifecycle::WindowClose::native();
+                desktop.mac_menu = mac_menu::Bar::install(&cc.egui_ctx);
             }
             desktop.prepare_window(&cc.egui_ctx);
             Ok(Box::new(desktop))
@@ -726,6 +729,8 @@ struct Desktop {
     fullscreen_pending: bool,
     #[cfg(target_os = "macos")]
     window_close: lifecycle::WindowClose,
+    #[cfg(target_os = "macos")]
+    mac_menu: Option<mac_menu::Bar>,
     activity: right_sidebar::Activity,
     review: review::Review,
     /// The task lists for the workspace last shown in Tasks.
@@ -1016,6 +1021,8 @@ impl Desktop {
             fullscreen_pending: saved.window.fullscreen,
             #[cfg(target_os = "macos")]
             window_close: lifecycle::WindowClose::default(),
+            #[cfg(target_os = "macos")]
+            mac_menu: None,
             saved,
             save_locked,
             restore_notice: save_locked,
@@ -1311,12 +1318,18 @@ impl Desktop {
     /// without what is gone since, followed by sessions started elsewhere.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
         use state::SavedTab;
-        if let Some(tabs) = self.benches.get(workspace) {
-            // The explorer is new on every visit: the files of the tabs open in it again.
-            // One that is gone loses its tab when the strip settles.
-            for tab in &tabs.list {
-                if let (Tab::File(path), Some(explorer)) = (tab, &mut self.explorer) {
-                    let _ = explorer.preview(path.clone());
+        if let Some(tabs) = self.benches.get_mut(workspace) {
+            // The explorer and its watcher are new on every visit. A working
+            // file may have changed while this workspace was not observed.
+            for tab in &mut tabs.list {
+                match tab {
+                    Tab::Diff(view) => view.reload(),
+                    Tab::File(path) => {
+                        if let Some(explorer) = &mut self.explorer {
+                            let _ = explorer.preview(path.clone());
+                        }
+                    }
+                    _ => {}
                 }
             }
             return Ok(());
@@ -1426,6 +1439,17 @@ impl Desktop {
                     list.push(Tab::BrowserPage(id));
                 }
                 SavedTab::Changes => list.push(Tab::Changes),
+                SavedTab::Diff(target) => {
+                    if target.valid() {
+                        let view = review::file::View::new(target, false);
+                        if !list
+                            .iter()
+                            .any(|tab| matches!(tab, Tab::Diff(open) if open.key() == view.key()))
+                        {
+                            list.push(Tab::Diff(view));
+                        }
+                    }
+                }
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
             }
@@ -1713,6 +1737,7 @@ impl Desktop {
                         tabs.browser_pages.saved_address(*id).map(str::to_owned),
                     )),
                     Tab::Changes => Some(SavedTab::Changes),
+                    Tab::Diff(view) => Some(SavedTab::Diff(view.target.clone())),
                     Tab::Graph => Some(SavedTab::Graph),
                     Tab::Conflicts => Some(SavedTab::Conflicts),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
@@ -3204,6 +3229,7 @@ impl Desktop {
         self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_sessions(ctx);
+        self.poll_chat_activity(ctx);
         self.finish_creation(ctx);
         self.local_base.poll(
             ctx,
@@ -3359,6 +3385,7 @@ impl Desktop {
         self.nested_import_dialog(ctx);
         self.agent_launch_dialog(ctx);
         self.agent_fork_dialog(ctx);
+        self.review_recovery_dialog(ctx);
         self.open_failed_dialog(ctx);
         if std::mem::take(&mut self.restore_notice) {
             crate::toast::action(
@@ -3383,6 +3410,7 @@ impl Desktop {
         self.markdown_dialog(ctx);
         self.jump_palette(ctx);
         self.quick_open(ctx);
+        self.terminal_preview(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
         self.finish_terminal_keys(ctx);
@@ -3404,6 +3432,8 @@ impl eframe::App for Desktop {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        self.mac_menu_action(ctx);
         self.show(ctx);
         terminal::finish_paste_frame(ctx);
         self.present_picker(ctx, frame);
@@ -3417,6 +3447,7 @@ impl eframe::App for Desktop {
                 tabs.browser_pages.embed(ctx, frame);
             }
             self.window_close.finish_frame();
+            self.sync_mac_menu(ctx);
         }
     }
 }
@@ -4115,14 +4146,16 @@ mod tests {
         // Without a running session there is nowhere to send it yet.
         harness.get_by_label("Start an agent in a terminal to send these.");
 
-        // The note is about this workspace: another one's changes tab does not show it.
+        // Another workspace's file diff cannot show this workspace's notes.
         let projects = harness.state().projects.clone();
         let other = projects[1].clone();
         harness.state_mut().next = Some(Navigation::Open(other.clone(), other.path));
         wait_for(&mut harness, "file");
         harness.get_by_label("file").click();
         harness.run_steps(3);
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
+        assert!(
+            matches!(harness.state().front_tab(), Some(Tab::Diff(view)) if view.target.path == "file")
+        );
         assert!(harness.query_by_label("Remove note 1").is_none());
         let first = projects[0].clone();
         harness.state_mut().next = Some(Navigation::Open(first.clone(), first.path));
@@ -6945,11 +6978,13 @@ mod tests {
             harness.run_steps(2);
         };
 
-        // A changed file's row shows its diff in the changes tab.
+        // A changed file's row shows only that file's diff.
         wait_for(&mut harness, "kept");
         harness.get_by_label("kept").click();
         harness.run_steps(2);
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
+        assert!(
+            matches!(harness.state().front_tab(), Some(Tab::Diff(view)) if view.target.path == "kept")
+        );
         hover(&mut harness, "kept");
         harness.get_by_label("Stage kept").click();
         wait_for(&mut harness, "Staged changes, 1 files");
@@ -7284,6 +7319,7 @@ mod tests {
         bind(&mut harness, Command::SendReviewNotes, Key::U);
         let workspace = harness.state().workspace.clone().unwrap();
         let note = |sent| diff::Note {
+            source: None,
             path: "file".into(),
             line: 1,
             text: "Name the unit".into(),

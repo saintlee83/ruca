@@ -2,6 +2,7 @@
 //! projects, with what each is doing and whether it holds something unread.
 
 mod inbox;
+mod native;
 mod notes;
 mod view;
 use crate::Desktop;
@@ -15,6 +16,12 @@ pub(crate) use inbox::Inbox;
 pub(crate) use notes::Notes;
 use ruca_sessions::Uuid;
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
+enum ThreadKey {
+    Terminal(Uuid),
+    Chat(Uuid),
+}
 pub(crate) use view::View;
 
 /// One agent's thread: where it runs, and what it is doing.
@@ -22,7 +29,7 @@ pub(crate) use view::View;
 struct Thread {
     workspace: PathBuf,
     tab: usize,
-    pane: ruca_sessions::Uuid,
+    key: ThreadKey,
     agent: &'static str,
     title: String,
     status: &'static str,
@@ -32,7 +39,7 @@ struct Thread {
 
 impl Thread {
     fn open(&self) -> Ask {
-        Ask::Open(self.workspace.clone(), self.pane)
+        Ask::Open(self.workspace.clone(), self.key)
     }
 
     fn clearable(&self) -> bool {
@@ -42,10 +49,10 @@ impl Thread {
 
 /// What a thread's row asked for.
 enum Ask {
-    Open(PathBuf, Uuid),
+    Open(PathBuf, ThreadKey),
     Workspace(PathBuf),
-    Read(Vec<Uuid>, bool),
-    Clear(Vec<Uuid>),
+    Read(Vec<ThreadKey>, bool),
+    Clear(Vec<ThreadKey>),
     EditNotes(PathBuf),
 }
 
@@ -77,7 +84,7 @@ impl Desktop {
                     found.push(Thread {
                         workspace: workspace.clone(),
                         tab,
-                        pane: terminal.id(),
+                        key: ThreadKey::Terminal(terminal.id()),
                         agent,
                         title: terminal.label().to_owned(),
                         status: status(terminal),
@@ -87,6 +94,7 @@ impl Desktop {
                 }
             }
         }
+        self.add_chat_threads(&mut found);
         found.sort_by(|a, b| a.workspace.cmp(&b.workspace).then(a.tab.cmp(&b.tab)));
         found
     }
@@ -144,13 +152,13 @@ impl Desktop {
         let places = view::Places::new(self);
         let filtered = view.prepare(&mut self.inbox, &mut threads, &places);
         if read_all {
-            asked = Some(Ask::Read(threads.iter().map(|t| t.pane).collect(), true));
+            asked = Some(Ask::Read(threads.iter().map(|t| t.key).collect(), true));
         } else if clear_done {
             asked = Some(Ask::Clear(
                 threads
                     .iter()
                     .filter(|t| t.clearable())
-                    .map(|t| t.pane)
+                    .map(|t| t.key)
                     .collect(),
             ));
         }
@@ -207,7 +215,7 @@ impl Desktop {
                     }
                     let clearable = threads
                         .iter()
-                        .any(|t| self.inbox.selected.contains(&t.pane) && t.clearable());
+                        .any(|t| self.inbox.selected.contains(&t.key) && t.clearable());
                     if controls::ghost_button(ui, clearable, "Clear")
                         .on_hover_text("Clear selected finished activity without closing terminals")
                         .clicked()
@@ -240,10 +248,10 @@ impl Desktop {
                         .workspace
                         .file_name()
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    let current = focused && self.inbox.cursor == Some(thread.pane);
-                    let mut checked = self.inbox.selected.contains(&thread.pane);
+                    let current = focused && self.inbox.cursor == Some(thread.key);
+                    let mut checked = self.inbox.selected.contains(&thread.key);
                     let (rect, response) = ui
-                        .push_id(thread.pane, |ui| {
+                        .push_id(thread.key, |ui| {
                             ui.horizontal(|ui| {
                                 let checkbox = ui
                                     .add(egui::Checkbox::without_text(&mut checked))
@@ -259,7 +267,7 @@ impl Desktop {
                                 if checkbox.changed() {
                                     self.inbox.pick(
                                         &threads,
-                                        thread.pane,
+                                        thread.key,
                                         ui.input(|i| i.modifiers.shift),
                                     );
                                     self.inbox.focus = true;
@@ -350,8 +358,14 @@ impl Desktop {
                             asked = Some(thread.open());
                             ui.close();
                         }
+                        if let ThreadKey::Terminal(id) = thread.key
+                            && ui.button("Preview terminal").clicked()
+                        {
+                            crate::terminal::preview::open(ui.ctx(), &thread.workspace, id);
+                            ui.close();
+                        }
                         if thread.clearable() && ui.button("Clear from List").clicked() {
-                            asked = Some(Ask::Clear(vec![thread.pane]));
+                            asked = Some(Ask::Clear(vec![thread.key]));
                             ui.close();
                         }
                         let (label, read) = if thread.unread {
@@ -360,7 +374,7 @@ impl Desktop {
                             ("Mark Unread", false)
                         };
                         if ui.button(label).clicked() {
-                            asked = Some(Ask::Read(vec![thread.pane], read));
+                            asked = Some(Ask::Read(vec![thread.key], read));
                             ui.close();
                         }
                         if ui.button("Go to Workspace").clicked() {
@@ -389,15 +403,29 @@ impl Desktop {
             });
         match asked {
             Some(Ask::EditNotes(path)) => self.edit_activity_notes(&path),
-            Some(Ask::Open(workspace, pane)) => {
-                self.inbox.cursor = Some(pane);
-                self.next = Some(Navigation::Activity(workspace, Some(pane)));
+            Some(Ask::Open(workspace, key)) => {
+                self.inbox.cursor = Some(key);
+                match key {
+                    ThreadKey::Terminal(pane) if self.workspace.as_ref() == Some(&workspace) => {
+                        self.page = crate::Page::Workbench;
+                        self.focus_agent_pane(&workspace, pane);
+                    }
+                    ThreadKey::Chat(chat) if self.workspace.as_ref() == Some(&workspace) => {
+                        self.visit_chat_thread(workspace, chat)
+                    }
+                    ThreadKey::Terminal(pane) => {
+                        self.next = Some(Navigation::Activity(workspace, Some(pane)))
+                    }
+                    ThreadKey::Chat(chat) => {
+                        self.next = Some(Navigation::ChatActivity(workspace, chat))
+                    }
+                }
             }
             Some(Ask::Workspace(workspace)) => {
                 self.next = Some(Navigation::Activity(workspace, None))
             }
             Some(Ask::Read(ids, read)) => {
-                self.mark_threads(&ids, read);
+                self.mark_items(&ids, read);
                 self.inbox.selected.clear();
                 self.inbox.focus = true;
             }
@@ -405,12 +433,12 @@ impl Desktop {
                 let mut cleared = Vec::new();
                 for row in threads
                     .iter()
-                    .filter(|t| ids.contains(&t.pane) && t.clearable())
+                    .filter(|t| ids.contains(&t.key) && t.clearable())
                 {
                     self.inbox.clear(row);
-                    cleared.push(row.pane);
+                    cleared.push(row.key);
                 }
-                self.mark_threads(&cleared, true);
+                self.mark_items(&cleared, true);
                 self.inbox.focus = true;
             }
             None => {}
@@ -464,7 +492,7 @@ impl Desktop {
                     leaf.rung = false;
                     leaf.attention = false;
                     leaf.grab_focus();
-                    self.inbox.keep_opened(pane);
+                    self.inbox.keep_opened(ThreadKey::Terminal(pane));
                 } else {
                     leaf.expanded = false;
                     // Focusing the tab can have queued focus for a sibling.
@@ -476,10 +504,26 @@ impl Desktop {
     }
 
     pub(crate) fn mark_threads(&mut self, panes: &[Uuid], read: bool) {
+        self.mark_items(
+            &panes
+                .iter()
+                .copied()
+                .map(ThreadKey::Terminal)
+                .collect::<Vec<_>>(),
+            read,
+        );
+    }
+
+    fn mark_items(&mut self, panes: &[ThreadKey], read: bool) {
         // A visible terminal drops its automatic unread flag on every paint.
         // An explicit Activity mark lasts until the user reads or opens that row.
         let panes: std::collections::HashSet<_> = panes.iter().copied().collect();
         if read {
+            for key in &panes {
+                if let ThreadKey::Chat(chat) = key {
+                    self.inbox.native.read(*chat);
+                }
+            }
             self.inbox
                 .marked_unread
                 .retain(|pane| !panes.contains(pane));
@@ -492,7 +536,7 @@ impl Desktop {
             .flat_map(|tabs| tabs.terminals_mut())
             .flat_map(|split| split.leaves_mut())
         {
-            if panes.contains(&terminal.id()) {
+            if panes.contains(&ThreadKey::Terminal(terminal.id())) {
                 terminal.unseen = !read;
                 if read {
                     terminal.rung = false;
@@ -538,7 +582,7 @@ mod tests {
         let explorer = app.explorer.as_mut().unwrap();
         explorer.preview("notes".into())?;
         explorer.documents[0].text.push('!');
-        app.inbox.marked_unread.insert(pane);
+        app.inbox.marked_unread.insert(ThreadKey::Terminal(pane));
         app.next = Some(Navigation::Activity(target.clone(), Some(pane)));
         h.run_steps(3);
         h.get_by_label("Unsaved Changes");
@@ -546,7 +590,12 @@ mod tests {
         h.run_steps(3);
         assert!(h.state().next.is_none() && h.state().has_edits());
         assert_eq!(h.state().workspace.as_ref(), Some(&current));
-        assert!(h.state().inbox.marked_unread.contains(&pane));
+        assert!(
+            h.state()
+                .inbox
+                .marked_unread
+                .contains(&ThreadKey::Terminal(pane))
+        );
         h.state_mut().next = Some(Navigation::Activity(target.clone(), None));
         h.run_steps(3);
         h.get_by_label("Don't Save").click();

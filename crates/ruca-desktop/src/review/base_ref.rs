@@ -33,7 +33,7 @@ impl Selection {
             load.requested
                 .as_ref()
                 .filter(|(_, _, target)| target.base == self.target(upstream, target.scope).base)
-                .and(load.reference.as_deref())
+                .and(load.revision.as_ref().map(|rev| rev.reference.as_str()))
         });
         let name = reference.map(short).unwrap_or(if upstream {
             "branch upstream"
@@ -49,7 +49,7 @@ impl Selection {
     }
 }
 
-fn short(reference: &str) -> &str {
+pub(super) fn short(reference: &str) -> &str {
     reference
         .strip_prefix("refs/heads/")
         .or_else(|| reference.strip_prefix("refs/remotes/"))
@@ -334,7 +334,6 @@ impl Review {
                 if self.view == ChangeView::Branch {
                     self.diff = Load::default();
                     self.patch = None;
-                    self.focus = None;
                 }
             }
         }
@@ -350,9 +349,10 @@ impl Review {
         selection: &Selection,
         show_tree: bool,
         uncommitted_matches: bool,
-    ) -> Option<(ChangeView, Option<PathBuf>)> {
+        active_file: Option<&file::View>,
+    ) -> Option<Activation> {
         let p = theme::palette(ui.ctx());
-        let target = selection.target(self.upstream, Scope::Committed);
+        let target = selection.target(self.upstream, Scope::CommittedFiles);
         self.branch_scope
             .poll(ui.ctx(), worktree, ChangeView::Branch, target);
         let mut clicked = None;
@@ -375,10 +375,12 @@ impl Review {
                     });
                 }
                 Some(Ok(patch)) => {
-                    let mut files = patch_files(&patch.text);
+                    let Some(revision) = &self.branch_scope.revision else { return };
+                    let mut files = committed_files(&patch.text);
                     let wanted = self.filter.trim().to_lowercase();
                     if !wanted.is_empty() {
-                        files.retain(|(path, _, _)| path.to_lowercase().contains(&wanted));
+                        files.retain(|change| change.path.to_lowercase().contains(&wanted)
+                            || change.old.is_some_and(|old| old.to_lowercase().contains(&wanted)));
                     }
                     if files.is_empty() && !patch.truncated {
                         if wanted.is_empty() {
@@ -400,7 +402,7 @@ impl Review {
                             )
                             .clicked()
                             {
-                                clicked = Some((ChangeView::Branch, None));
+                                clicked = Some(Activation::Changes);
                             }
                         });
                     });
@@ -412,7 +414,8 @@ impl Review {
                         current: p.sidebar_accent,
                     };
                     let mut last_folder = None;
-                    for (path, added, deleted) in files.iter().take(MAX_ROWS) {
+                    for change in files.iter().take(MAX_ROWS) {
+                        let CommittedFile { path, old, added, deleted } = *change;
                         let (text, indent) =
                             if show_tree && let Some((folder, name)) = path.rsplit_once('/') {
                                 if last_folder != Some(folder) {
@@ -421,10 +424,17 @@ impl Review {
                                 }
                                 (name, 18.0)
                             } else {
-                                (path.as_str(), 0.0)
+                                (path, 0.0)
                             };
                         let label = format!("Committed {path}");
-                        let (rect, response) = controls::row(ui, 24.0, false, true, fill, &label);
+                        let active = active_file.filter(|tab| {
+                            tab.target.path == path
+                                && matches!(&tab.target.source, file::Source::Committed(shown) if shown == revision)
+                        });
+                        let id = (worktree, &revision.reference, &revision.merge_base, &revision.head, path);
+                        let (rect, response) = ui.push_id(id, |ui| {
+                            controls::row(ui, 24.0, active.is_some(), true, fill, &label)
+                        }).inner;
                         let y = rect.center().y;
                         icons::paint(
                             ui.painter(),
@@ -435,10 +445,16 @@ impl Review {
                             crate::file_icons::for_path(path),
                             p.muted_foreground,
                         );
+                        let count = self.notes.get(worktree).into_iter().flatten()
+                            .filter(|note| note.path == path && matches!(&note.source,
+                                Some(file::Source::Committed(shown)) if shown == revision))
+                            .count();
+                        let edge = file::review_marks(ui, path, count, active.is_some_and(file::View::viewed),
+                            rect.right() - 74.0, y);
                         controls::text(
                             ui,
                             pos2(rect.left() + indent + 26.0, y),
-                            rect.width() - indent - 100.0,
+                            edge - rect.left() - indent - 26.0,
                             text,
                             theme::sans(13.0),
                             p.foreground,
@@ -450,8 +466,24 @@ impl Review {
                             theme::mono(10.5),
                             p.muted_foreground,
                         );
-                        if response.on_hover_text(path).clicked() {
-                            clicked = Some((ChangeView::Branch, Some(PathBuf::from(path))));
+                        let open = |mode| Activation::Diff(file::Request {
+                            mode,
+                            target: file::Target {
+                                path: path.to_owned(),
+                                old_path: old.map(str::to_owned),
+                                source: file::Source::Committed(revision.clone()),
+                            },
+                        });
+                        response.context_menu(|ui| {
+                            if let Some(mode) = file::view_menu(ui) {
+                                clicked = Some(open(mode));
+                            }
+                            file::path_menu(ui, worktree, path);
+                        });
+                        let hover = old.map_or_else(|| path.to_owned(), |old| format!("{old} → {path}"));
+                        let response = response.on_hover_text(hover);
+                        if response.clicked() {
+                            clicked = Some(open(file::Mode::from_click(&response, true)));
                         }
                     }
                     if patch.truncated || files.len() > MAX_ROWS {
@@ -464,6 +496,48 @@ impl Review {
         }
         clicked
     }
+}
+
+struct CommittedFile<'a> {
+    path: &'a str,
+    old: Option<&'a str>,
+    added: u32,
+    deleted: u32,
+}
+
+/// Git numstat -z emits an empty filename followed by two separate names
+/// for a rename. Only complete records can become clickable rows.
+fn committed_files(text: &str) -> Vec<CommittedFile<'_>> {
+    let Some((complete, _)) = text.rsplit_once('\0') else {
+        return Vec::new();
+    };
+    let mut records = complete.split('\0');
+    let mut files = Vec::new();
+    while let Some(record) = records.next() {
+        let mut fields = record.splitn(3, '\t');
+        let (Some(added), Some(deleted), Some(path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            break;
+        };
+        let (old, path) = if path.is_empty() {
+            let (Some(old), Some(new)) = (records.next(), records.next()) else {
+                break;
+            };
+            (Some(old), new)
+        } else {
+            (None, path)
+        };
+        if comparison::file::valid_path(path) && old.is_none_or(comparison::file::valid_path) {
+            files.push(CommittedFile {
+                path,
+                old,
+                added: added.parse().unwrap_or(0),
+                deleted: deleted.parse().unwrap_or(0),
+            });
+        }
+    }
+    files
 }
 
 #[cfg(test)]

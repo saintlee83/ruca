@@ -32,7 +32,7 @@ impl Directory {
     }
 }
 
-fn decode(path: &str) -> Option<String> {
+pub(crate) fn decode(path: &str) -> Option<String> {
     let mut bytes = path.as_bytes();
     let mut result = Vec::with_capacity(bytes.len());
     while let Some((&b, rest)) = bytes.split_first() {
