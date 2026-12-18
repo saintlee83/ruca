@@ -13,6 +13,7 @@ pub(super) enum Syntax {
     Json,
     Python,
     Hash,
+    Yaml,
     Toml,
     Sql,
     Markup,
@@ -34,7 +35,8 @@ impl Syntax {
             "json" | "jsonl" => Self::Json,
             "py" | "pyw" | "pyi" => Self::Python,
             "toml" => Self::Toml,
-            "sh" | "bash" | "zsh" | "fish" | "ps1" | "rb" | "r" | "yaml" | "yml" => Self::Hash,
+            "sh" | "bash" | "zsh" | "fish" | "ps1" | "rb" | "r" => Self::Hash,
+            "yaml" | "yml" => Self::Yaml,
             "sql" => Self::Sql,
             "html" | "htm" | "xml" | "md" | "markdown" => Self::Markup,
             "css" => Self::Css,
@@ -56,6 +58,20 @@ impl Syntax {
             }
             b'/' if slash && rest.starts_with("//") => line(rest),
             b'#' if matches!(self, Self::Hash | Self::Python | Self::Toml) => line(rest),
+            b'#' if self == Self::Yaml
+                && (at == 0 || source[..at].ends_with(char::is_whitespace)) =>
+            {
+                line(rest)
+            }
+            b'\'' | b'"' if self == Self::Yaml => {
+                if !yaml_scalar_start(&source[..at]) {
+                    0
+                } else if c == b'\'' {
+                    yaml_single_quoted(bytes)
+                } else {
+                    quoted(bytes, &bytes[..1], true, true)
+                }
+            }
             b'-' if self == Self::Sql && rest.starts_with("--") => line(rest),
             b'<' if self == Self::Markup && rest.starts_with("<!--") => {
                 rest.find("-->").map_or(rest.len(), |n| n + 3)
@@ -220,12 +236,59 @@ fn template(bytes: &[u8], mut at: usize) -> (usize, bool) {
     (bytes.len(), false)
 }
 
+// A quote in a YAML plain scalar is ordinary text. Only recognize quoted
+// scalars at line starts, mapping/sequence indicators and flow boundaries.
+fn yaml_scalar_start(before: &str) -> bool {
+    let prefix = before.trim_end_matches([' ', '\t']);
+    prefix.is_empty()
+        || prefix.ends_with(['\r', '\n', '\u{feff}', '[', '{', ',', ':'])
+        || prefix
+            .strip_suffix(['-', '?'])
+            .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
+}
+
+fn yaml_single_quoted(bytes: &[u8]) -> usize {
+    let mut at = 1;
+    while at < bytes.len() {
+        if bytes[at] == b'\'' {
+            if bytes.get(at + 1) != Some(&b'\'') {
+                return at + 1;
+            }
+            at += 1;
+        }
+        at += 1;
+    }
+    bytes.len()
+}
+
 fn can_start_regex(before: &str) -> bool {
     let prefix = before.trim_end();
-    prefix.is_empty()
+    if prefix.is_empty()
         || prefix.ends_with(['=', '(', '[', '{', ':', ',', ';', '?', '!', '&', '|', '>'])
-        || prefix.ends_with("return")
-        || prefix.ends_with("throw")
+    {
+        return true;
+    }
+    // A keyword opens an expression; an identifier suffix or a member named
+    // return/throw is an operand. Ignore spaces and comments after a dot.
+    let Some(head) = prefix
+        .strip_suffix("return")
+        .or_else(|| prefix.strip_suffix("throw"))
+    else {
+        return false;
+    };
+    if !head.is_empty()
+        && !head.ends_with(char::is_whitespace)
+        && !head.ends_with(['{', '}', ';', ':', ')', '/'])
+    {
+        return false;
+    }
+    let mut head = head.trim_end();
+    while let Some(comment) = head.strip_suffix("*/")
+        && let Some((before, _)) = comment.rsplit_once("/*")
+    {
+        head = before.trim_end();
+    }
+    !head.ends_with('.')
 }
 
 fn regex(bytes: &[u8]) -> usize {

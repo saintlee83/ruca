@@ -189,3 +189,64 @@ fn leaving_the_editor_cancels_the_jump_and_evicts_the_finished_index() {
     cache.update();
     assert_eq!(cache.len(), 0);
 }
+
+#[test]
+fn javascript_division_after_keyword_like_names_keeps_the_right_operand() {
+    for file in ["app.js", "app.ts"] {
+        let syntax = Syntax::for_file(Path::new(file));
+        for name in [
+            "myreturn",
+            "rethrow",
+            "_return",
+            "$throw",
+            "한글return",
+            "obj.return",
+            "obj?.throw",
+            "obj . return",
+            "obj. /* member */ throw",
+        ] {
+            let code = format!("{name} / (a + b)");
+            let start = name.chars().count() + 3;
+            let index = Index::build(&code, syntax);
+            assert_eq!(index.pair(start), Some([start, start + 6]), "{code}");
+            assert_eq!(index.jump(start), Some(start + 6), "{code}");
+        }
+        for code in [
+            "return /[(]/.test(x)",
+            "if (ok) throw /[)]/.test(y)",
+            "{return /[(]/.test(z)",
+        ] {
+            let index = Index::build(code, syntax);
+            assert_eq!(
+                index.jump(code.find('/').unwrap()),
+                code.rfind('('),
+                "{code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn yaml_plain_scalar_quotes_do_not_swallow_later_flow_collections() {
+    for file in ["file.yaml", "file.YML"] {
+        let syntax = Syntax::for_file(Path::new(file));
+        for value in [
+            "don't panic",
+            "6\" tall",
+            "a'b\"c",
+            "'don''t ] panic'",
+            "\"ignore [ and \\\" ]\"",
+            "'multi\n  line [ ]'",
+            "언어's 예시",
+        ] {
+            let code = format!("message: {value}\nvalues: [1,2]");
+            let start = code.chars().count() - 5;
+            let index = Index::build(&code, syntax);
+            assert_eq!(index.pair(start), Some([start, start + 4]), "{code}");
+            assert_eq!(index.jump(0), Some(start), "{code}");
+        }
+        let yaml = "items: ['a ]', {x: \"}\"}, 'c''d }'] # [";
+        let index = Index::build(yaml, syntax);
+        assert_eq!(index.pair(7), Some([7, yaml.rfind(']').unwrap()]));
+    }
+}
