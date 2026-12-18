@@ -811,6 +811,78 @@ mod tests {
     }
 
     #[test]
+    fn find_visits_every_hit_and_only_its_own_split_consumes_navigation() -> io::Result<()> {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, ids) = split_window(root.path(), false)?;
+        let path = h.state().workspace.clone().unwrap();
+        {
+            let mut panes = h
+                .state_mut()
+                .benches
+                .get_mut(&path)
+                .unwrap()
+                .terminals_mut()
+                .next()
+                .unwrap()
+                .leaves_mut();
+            panes[0].open_find();
+            panes[2].seed_find_rows("한 aB ab AB\r\nab\r\n");
+            panes[2].open_find();
+        }
+        h.run_steps(3);
+        let field = h.ctx.memory(|m| m.focused()).unwrap();
+        assert_eq!(field, ids[2].with("find"));
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("ab".to_owned()));
+        h.run_steps(3);
+        h.get_by_label("1/4");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        h.get_by_label("2/4");
+        press(&mut h, Modifiers::SHIFT, Key::Enter);
+        h.get_by_label("1/4");
+        press(&mut h, Modifiers::SHIFT, Key::Enter);
+        h.get_by_label("4/4");
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        let Some(Tab::Terminal(split)) = h.state().front_tab() else {
+            panic!("lost the split")
+        };
+        assert!(split.leaves()[0].find.is_some());
+        assert!(split.leaves()[2].find.is_none());
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(ids[2]));
+        Ok(())
+    }
+
+    #[test]
+    fn find_does_not_step_or_close_while_a_korean_ime_is_composing() -> io::Result<()> {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+        let root = tempfile::tempdir()?;
+        let (mut h, ids) = split_window(root.path(), true)?;
+        press(&mut h, Modifiers::COMMAND, Key::F);
+        h.input_mut().events.extend([
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+        ]);
+        h.run_steps(2);
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        let Some(Tab::Terminal(split)) = h.state().front_tab() else {
+            panic!("lost the split")
+        };
+        assert!(split.leaves()[2].find.is_some());
+        h.input_mut()
+            .events
+            .push(Event::Ime(ImeEvent::Commit("한".into())));
+        h.run_steps(2);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(ids[2].with("find")));
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(ids[2]));
+        Ok(())
+    }
+
+    #[test]
     fn split_keys_leave_terminal_find_in_control_until_escape() -> io::Result<()> {
         use egui::{Key, Modifiers};
         let root = tempfile::tempdir()?;

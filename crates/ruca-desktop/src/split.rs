@@ -822,41 +822,60 @@ fn quick_items(ui: &mut Ui, terminal: &mut Terminal, commands: &[&QuickCommand])
     }
 }
 
-/// `terminal.search`: a line under the pane bar that steps through output holding the text.
+/// Find belongs to a single pane even when both halves have a bar open.
 fn find_bar(ui: &mut Ui, terminal: &mut Terminal) {
     let p = theme::palette(ui.ctx());
+    let id = terminal.input_id().with("find");
+    let opening = std::mem::take(&mut terminal.find_focus);
+    let owns = opening
+        || ui.memory(|m| m.has_focus(id) || (m.focused().is_none() && m.had_focus_last_frame(id)));
+    let mut composing = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    let ime = controls::ime_navigation(ui, &mut composing, owns);
+    ui.data_mut(|data| data.insert_temp(id, composing && owns));
     let mut step = None;
     let mut close = false;
     controls::bar(ui, 30.0, 8.0, p.card, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let field = ui.add(
-            egui::TextEdit::singleline(terminal.find.get_or_insert_default())
-                .hint_text("Search...")
-                .desired_width(200.0),
-        );
-        // The bar opens with the keyboard in it; Enter steps to older output, as a shell's
-        // history search does, Shift+Enter back to newer, and Escape gives the keyboard back.
-        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            step = Some(!ui.input(|i| i.modifiers.shift));
+        let width = (ui.available_width() - 185.0).clamp(42.0, 200.0);
+        let mut out = egui::TextEdit::singleline(terminal.find.get_or_insert_default())
+            .id(id)
+            .hint_text("Search...")
+            .desired_width(width)
+            .show(ui);
+        let field = &out.response;
+        controls::keep_ime_focus(field, composing);
+        if opening {
+            use egui::text::{CCursor, CCursorRange};
             field.request_focus();
-        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        } else if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
+            let len = terminal.find.as_deref().unwrap_or_default().chars().count();
+            out.state
+                .cursor
+                .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(len))));
+            out.state.store(ui.ctx(), id);
+        }
+        if owns && !ime {
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                step = Some(ui.input(|i| i.modifiers.shift));
+                field.request_focus();
+            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+        }
+        let case = ui
+            .toggle_value(&mut terminal.find_case, "Aa")
+            .on_hover_text("Case sensitive");
+        let regex = ui
+            .toggle_value(&mut terminal.find_regex, ".*")
+            .on_hover_text("Regex");
+        if case.clicked() || regex.clicked() {
             field.request_focus();
         }
-        // Orca's choices and count.
-        ui.toggle_value(&mut terminal.find_case, "Aa")
-            .on_hover_text("Case sensitive");
-        ui.toggle_value(&mut terminal.find_regex, ".*")
-            .on_hover_text("Regex");
         let (at, total) = terminal.find_count();
         let count = match (at, total) {
             (_, 0) if terminal.find.as_deref().is_some_and(|t| !t.is_empty()) => {
-                "No results".to_owned()
+                terminal.find_problem().unwrap_or("No results").to_owned()
             }
-            (_, 0) => String::new(),
-            (Some(at), total) => format!("{at}/{total}"),
-            (None, total) => format!("{total}"),
+            _ => format!("{}/{total}", at.unwrap_or(0)),
         };
         ui.label(egui::RichText::new(count).size(11.5).weak());
         if controls::small_icon_button(ui, Icon::ArrowUp, "Previous match").clicked() {
@@ -865,16 +884,18 @@ fn find_bar(ui: &mut Ui, terminal: &mut Terminal) {
         if controls::small_icon_button(ui, Icon::ChevronDown, "Next match").clicked() {
             step = Some(false);
         }
+        if step.is_some() {
+            field.request_focus();
+        }
         if controls::small_icon_button(ui, Icon::Close, "Close").clicked() {
             close = true;
         }
     });
-    if let Some(older) = step {
-        terminal.find_step(older);
-    }
     if close {
-        terminal.find = None;
-        terminal.grab_focus();
+        terminal.close_find();
+    } else if let Some(previous) = step {
+        terminal.find_step(previous);
+        ui.ctx().request_repaint();
     }
 }
 

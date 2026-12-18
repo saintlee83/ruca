@@ -249,17 +249,30 @@ impl Attachment {
             .set_scrollback_capacity(scrollback_rows(rows))
     }
 
-    /// Every line kept, the oldest first: the scrollback, then the screen.
-    pub(super) fn lines(&mut self) -> Vec<String> {
-        all_lines(self.parser.screen_mut())
+    #[cfg(test)]
+    pub(crate) fn feed_find_fixture(&mut self, text: &str) {
+        self.parser.process(text.as_bytes());
     }
 
-    /// Scrolls so that `line` of [`Self::lines`] is in view, at the top when it can be.
+    pub(super) fn screen_revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn visit_lines(&mut self, visit: &mut dyn FnMut(&str)) {
+        visit_lines(self.parser.screen_mut(), visit);
+    }
+
+    /// Keep a visible match in place and scroll only to reveal an offscreen row.
     pub(super) fn show_line(&mut self, line: usize) {
-        let s = self.parser.screen_mut();
-        s.set_scrollback(usize::MAX);
-        let oldest = s.scrollback();
-        s.set_scrollback(oldest.saturating_sub(line));
+        let screen = self.parser.screen_mut();
+        let oldest = screen.scrollback_len();
+        let first = oldest.saturating_sub(screen.scrollback());
+        let height = usize::from(screen.size().0.get());
+        if line < first {
+            screen.set_scrollback(oldest.saturating_sub(line));
+        } else if line >= first + height {
+            screen.set_scrollback(oldest.saturating_sub(line + 1 - height));
+        }
     }
 
     pub(super) fn scroll(&mut self, lines: isize) {
@@ -374,28 +387,27 @@ impl History {
     }
 }
 
-/// Every line a screen keeps, the oldest first, read a screen at a time by scrolling; the
-/// screen is scrolled back to where it was.
-fn all_lines(s: &mut Screen) -> Vec<String> {
+/// Visit every retained row once, restoring the original viewport. The last
+/// page can overlap the preceding one if the history isn't a multiple of the height.
+fn visit_lines(s: &mut Screen, visit: &mut dyn FnMut(&str)) {
     let kept = s.scrollback();
-    s.set_scrollback(usize::MAX);
-    let oldest = s.scrollback();
+    let oldest = s.scrollback_len();
     let (rows, cols) = s.size();
     let rows = usize::from(rows.get());
-    let mut lines = vec![String::new(); oldest + rows];
-    let mut offset = oldest;
-    loop {
-        s.set_scrollback(offset);
-        for (row, text) in s.rows(0, cols.get()).enumerate() {
-            lines[oldest - offset + row] = text;
+    for start in (0..oldest + rows).step_by(rows) {
+        s.set_scrollback(oldest.saturating_sub(start));
+        for text in s.rows(0, cols.get()).skip(start.saturating_sub(oldest)) {
+            visit(&text);
         }
-        if offset == 0 {
-            break;
-        }
-        offset = offset.saturating_sub(rows);
     }
     s.set_scrollback(kept);
-    lines
+}
+
+#[cfg(test)]
+fn all_lines(s: &mut Screen) -> Vec<String> {
+    let mut rows = Vec::new();
+    visit_lines(s, &mut |text| rows.push(text.to_owned()));
+    rows
 }
 
 #[cfg(test)]
