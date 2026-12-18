@@ -235,6 +235,9 @@ impl Desktop {
                 })
             })
             .filter(|item| {
+                if !self.visible_by_activity(&item.project, &item.workspace) {
+                    return false;
+                }
                 let branch = item.workspace.branch.as_deref().unwrap_or_default();
                 [item.title.as_str(), item.project.name.as_str(), branch]
                     .iter()

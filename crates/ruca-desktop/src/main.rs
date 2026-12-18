@@ -779,6 +779,7 @@ struct Desktop {
     /// When every terminal was last looked at, and whether any was still running then.
     polled_at: std::time::Instant,
     sessions_live: bool,
+    sleeping: sidebar::sleeping::Presence,
     /// Whether the window follows changes made on disk; flow tests change files themselves
     /// and turn it on only to check this.
     follows_disk: bool,
@@ -1064,6 +1065,7 @@ impl Desktop {
             visited_at: 0,
             polled_at: std::time::Instant::now(),
             sessions_live: false,
+            sleeping: Default::default(),
             follows_disk: !cfg!(test),
             watched: None,
             watch: None,
@@ -3378,6 +3380,7 @@ impl Desktop {
         self.new_bot_dialog(ctx);
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
+        self.refresh_sleeping_filter(ctx);
         self.dispatch_automations(ctx);
         // The Open in menus are drawn by free functions; they read the apps from the context.
         let apps = sidebar::OpenIn {
