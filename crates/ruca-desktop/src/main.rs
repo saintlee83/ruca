@@ -1366,6 +1366,7 @@ impl Desktop {
         let mut pinned = 0;
         let colors = saved.colors.clone();
         let mut titles = saved.titles;
+        let mut surviving_keys = Vec::new();
         let mut browser_pages = browser::Pages::default();
         let mut drafts = std::collections::HashSet::new();
         let (saved_group, saved_group_down, saved_group_before) =
@@ -1408,8 +1409,9 @@ impl Desktop {
                     if let Some(split) = split {
                         // A retired first session can change a surviving split's tab key.
                         let tab = Tab::Terminal(split);
-                        if let Some(title) = titles.remove(&key) {
-                            titles.insert(tab.key(), title);
+                        let survivor = tab.key();
+                        if key != survivor {
+                            surviving_keys.push((key, survivor));
                         }
                         list.push(tab);
                     }
@@ -1510,6 +1512,22 @@ impl Desktop {
         strip.side = side;
         strip.pinned = pinned;
         strip.colors = colors;
+        if !saved_group.is_empty() {
+            strip.group = Some(tabs::Group {
+                members: saved_group,
+                shown: saved.group_shown,
+                down: saved_group_down,
+                before: saved_group_before,
+            });
+        }
+        // Restore the same key handoff used by closing a live pane.
+        // Settling first would discard the last member of a saved group.
+        for (old, new) in surviving_keys {
+            if let Some(title) = titles.remove(&old) {
+                strip.titles.insert(old.clone(), title);
+            }
+            strip.remap_key(&old, &new);
+        }
         for tab in &strip.list {
             if let Tab::File(path) = tab
                 && path
@@ -1525,15 +1543,7 @@ impl Desktop {
             }
         }
         strip.browser_pages = browser_pages;
-        if !saved_group.is_empty() {
-            strip.group = Some(tabs::Group {
-                members: saved_group,
-                shown: saved.group_shown,
-                down: saved_group_down,
-                before: saved_group_before,
-            });
-            strip.settle_groups();
-        }
+        strip.settle_groups();
         strip.focus_terminal();
         self.benches.insert(workspace.to_owned(), strip);
         Ok(())

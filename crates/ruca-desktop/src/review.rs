@@ -2,6 +2,7 @@ mod base_ref;
 pub(crate) mod file;
 mod pull_policy;
 mod recovery;
+mod submodules;
 use crate::controls::{self, RowFill};
 use crate::diff::{DiffView, Note, Preview, preview_of};
 use crate::history::History;
@@ -724,6 +725,7 @@ pub struct Review {
     counts: LineCounts,
     counts_job: Option<Job<LineCounts>>,
     counts_for: Option<u64>,
+    submodules: submodules::Modules,
     /// Orca's multi-select: the changes picked, by path and section, and the last one picked.
     picked: Vec<(String, ChangeView)>,
     picked_anchor: Option<(String, ChangeView)>,
@@ -878,6 +880,7 @@ impl Default for Review {
             file_generation: 0,
             counts_job: None,
             counts_for: None,
+            submodules: Default::default(),
             picked_anchor: None,
             commits_job: None,
             commits_for: None,
@@ -1078,6 +1081,7 @@ impl Review {
             self.counts_job = None;
             self.counts_for = None;
             self.counts.clear();
+            self.submodules = Default::default();
             return;
         };
         let generation = self.status.generation;
@@ -1093,6 +1097,9 @@ impl Review {
             self.sequence = Some(Job::start(ctx, move || {
                 ruca_workspace::index::activity::conflict_operation(&path)
             }));
+        }
+        if let Some((_, status)) = &self.parsed {
+            self.submodules.poll(ctx, worktree, generation, status);
         }
         if let Some(result) = self.sequence.as_ref().and_then(Job::poll) {
             self.sequence = None;
@@ -1994,6 +2001,13 @@ impl Review {
                                 };
                                 let nested = *show_tree && !directory.is_empty();
                                 let left = rect.left() + 8.0 + if nested { 18.0 } else { 0.0 };
+                                let module = self.submodules.key(entry, view);
+                                let left = if let Some(key) = &module {
+                                    self.submodules.disclosure(ui, key, rect, left);
+                                    left + 18.0
+                                } else {
+                                    left
+                                };
                                 // The row's own actions appear while the pointer is on it.
                                 let hot = ui.rect_contains_pointer(rect);
                                 let limit = rect.right() - if hot { 94.0 } else { 28.0 };
@@ -2204,6 +2218,11 @@ impl Review {
                                     self.picked.clear();
                                     self.picked_anchor = Some((entry.path.clone(), view));
                                     activation = Some(entry.open(view, file::Mode::from_click(&response, false)));
+                                }
+                                if let Some(key) = &module
+                                    && let Some(child) = self.submodules.children(ui, key, worktree, active_file, fill)
+                                {
+                                    activation = Some(child);
                                 }
                             }
                             if entries.len() > MAX_ROWS {

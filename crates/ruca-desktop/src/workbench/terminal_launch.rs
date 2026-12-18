@@ -628,6 +628,90 @@ mod tests {
     }
 
     #[test]
+    fn losing_the_first_pane_preserves_its_tab_group_focus_title_and_color() -> io::Result<()> {
+        use crate::state::{SavedTab, SavedTabs};
+        use egui_kittest::Harness;
+        for (active, down, before) in [(0, false, false), (1, true, true)] {
+            let root = tempfile::tempdir()?;
+            let (mut app, path) = window(root.path())?;
+            let left = terminal(&app, &path)?;
+            let survivor = terminal(&app, &path)?;
+            let gone = Uuid::new_v4();
+            let right = survivor.id().to_string();
+            let other = if active == 0 {
+                gone.to_string()
+            } else {
+                left.id().to_string()
+            };
+            let shown = if active == 0 {
+                right.clone()
+            } else {
+                left.id().to_string()
+            };
+            let input = if active == 0 {
+                left.input_id()
+            } else {
+                survivor.input_id()
+            };
+            let saved = SavedTabs {
+                tabs: vec![
+                    SavedTab::Terminal(Split::Leaf(left.id())),
+                    SavedTab::Terminal(Split::Branch {
+                        down: !down,
+                        first: Box::new(Split::Leaf(gone)),
+                        second: Box::new(Split::Leaf(survivor.id())),
+                    }),
+                ],
+                group: vec![gone.to_string()],
+                group_shown: Some(other),
+                group_down: down,
+                group_before: before,
+                front: active,
+                colors: [(gone.to_string(), "blue".into())].into(),
+                titles: [(gone.to_string(), "Server".into())].into(),
+                ..Default::default()
+            };
+            app.saved
+                .workspaces
+                .insert(path.to_str().unwrap().to_owned(), saved);
+            app.benches.remove(&path);
+            app.restore_sessions(&path)?;
+            app.sidebar_open = false;
+            app.right_sidebar_open = false;
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1640., 940.))
+                .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+            crate::configure_style(&h.ctx);
+            h.run_steps(4);
+            let check = |h: &Harness<'_, Desktop>| {
+                let tabs = &h.state().benches[&path];
+                assert_eq!(tabs.group_fronts(), Some((0, 1)));
+                assert_eq!(tabs.front, active);
+                let group = tabs.group.as_ref().unwrap();
+                assert_eq!(group.members, std::slice::from_ref(&right));
+                assert_eq!(group.shown.as_ref(), Some(&shown));
+                assert_eq!((group.down, group.before), (down, before));
+                assert_eq!(tabs.title(1), "Server");
+                assert_eq!(tabs.colors.get(&right).map(String::as_str), Some("blue"));
+                assert!(!tabs.colors.contains_key(&gone.to_string()));
+                assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+            };
+            check(&h);
+            let ctx = h.ctx.clone();
+            h.state_mut().open_settings(&ctx, None);
+            h.run_steps(3);
+            h.state_mut().close_settings(&ctx);
+            h.run_steps(4);
+            check(&h);
+            let again = h.state().snapshot(&ctx);
+            let group = &again.workspaces[path.to_str().unwrap()];
+            assert_eq!(group.group, [right]);
+            assert_eq!(group.group_shown, Some(shown));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn pending_launch_preserves_the_inline_tab_rename_and_its_focus() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let (mut app, path) = window(root.path())?;
