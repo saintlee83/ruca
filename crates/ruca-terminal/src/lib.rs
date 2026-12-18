@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[cfg(feature = "pty")]
+mod keyboard;
+#[cfg(feature = "pty")]
+pub use keyboard::KeyboardModes;
+#[cfg(feature = "pty")]
 mod pty;
 #[cfg(feature = "pty")]
 pub use pty::{PtySession, reset_input_modes};
