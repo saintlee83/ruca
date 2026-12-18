@@ -48,6 +48,18 @@ fn animated_formats_produce_complete_timed_canvases_and_stop_when_requested() ->
 }
 
 #[test]
+fn webp_checks_the_whole_input_before_static_or_animated_decode() -> io::Result<()> {
+    for mut bytes in [fixtures::raster(WebP, 4, 3), fixtures::webp(0, 2)] {
+        validate_webp(&bytes)?;
+        bytes.extend_from_slice(b"trailing");
+        assert!(validate_webp(&bytes).is_err());
+        assert!(decode(&bytes).is_err());
+        assert!(stream(&bytes, false, |_| panic!("unexpected frame")).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn large_animations_wait_for_presentation_before_producing_another_frame() {
     let bytes = fixtures::webp(0, 5000);
     let play = Playback::start(false, move || Ok(bytes));

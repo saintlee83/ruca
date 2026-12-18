@@ -292,7 +292,12 @@ pub(super) fn validate_webp(data: &[u8]) -> io::Result<()> {
     }
     let riff = number(data.get(4..).ok_or_else(invalid)?)?;
     let end = 8usize.checked_add(riff).ok_or_else(invalid)?;
-    chunks(data.get(12..end).ok_or_else(invalid)?, false)
+    // Decode the same byte range we checked. The decoder receives the
+    // entire buffer and can scan chunks after the declared RIFF end.
+    if end != data.len() {
+        return Err(invalid());
+    }
+    chunks(data.get(12..).ok_or_else(invalid)?, false)
 }
 
 #[cfg(test)]
