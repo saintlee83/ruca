@@ -2491,7 +2491,9 @@ impl Desktop {
                         if !query.is_empty()
                             && let Some(project) = &project
                         {
-                            let id = egui::Id::new("create-from-refs");
+                            // Two repositories can match the same search text
+                            // with completely different base branches.
+                            let id = egui::Id::new(("create-from-refs", &project.path));
                             let cached: Option<(String, Vec<String>)> = ui.data(|d| d.get_temp(id));
                             let refs = match cached {
                                 Some((asked, refs)) if asked == query => refs,
@@ -5715,6 +5717,7 @@ mod tests {
                 project: project.clone(),
                 name: project.name.clone(),
                 base: String::new(),
+                base_picker: Default::default(),
                 formatter: sidebar::FormatterFields {
                     program: program.display().to_string(),
                     include: include.into(),
@@ -8007,6 +8010,7 @@ mod tests {
                 project: project.clone(),
                 name: "Renamed".into(),
                 base: base.into(),
+                base_picker: Default::default(),
                 formatter: Default::default(),
                 presets: vec![],
                 shared: vec![],

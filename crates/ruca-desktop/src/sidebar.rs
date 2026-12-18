@@ -37,6 +37,7 @@ pub(crate) struct ProjectPage {
     pub project: Project,
     pub name: String,
     pub base: String,
+    pub base_picker: crate::settings::worktree_base::Picker,
     pub formatter: FormatterFields,
     pub presets: Vec<(String, String)>,
     /// Orca's worktree shared paths, saved as each is added or removed, and the one typed.
@@ -4185,6 +4186,7 @@ impl Desktop {
             adding: String::new(),
             name: project.name.clone(),
             base: base.and_then(|s| s.base_ref).unwrap_or_default(),
+            base_picker: Default::default(),
             formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
             presets,
             project,
