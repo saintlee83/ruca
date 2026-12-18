@@ -932,6 +932,39 @@ mod tests {
     }
 
     #[test]
+    fn rename_tab_defaults_to_cmd_r_on_macos_and_leaves_ctrl_r_for_the_shell() {
+        let action = Command::RenameTab;
+        let chords = Chords::new();
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(
+            press(
+                &chords,
+                frame(Modifiers::COMMAND, Some(Key::R)),
+                false,
+                None
+            ),
+            mac.then_some(action)
+        );
+
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: !mac,
+            ..Default::default()
+        };
+        let _ = egui::Context::default().run(frame(ctrl, Some(Key::R)), |ctx| {
+            assert_eq!(pressed(ctx, &chords, false, None), None);
+            assert!(ctx.input(|input| input.key_pressed(Key::R)));
+        });
+
+        let custom = Chord::of(action, Modifiers::NONE, Key::F9).unwrap();
+        let rebound = Chords::from([(name(action), custom.into())]);
+        assert_eq!(
+            press(&rebound, frame(Modifiers::NONE, Some(Key::F9)), false, None),
+            Some(action)
+        );
+    }
+
+    #[test]
     fn the_commands_orca_leaves_unbound_are_listed_with_no_keys_and_run_on_given_ones() {
         let unbound: Vec<_> = listed(&Chords::new())
             .into_iter()
@@ -949,6 +982,8 @@ mod tests {
                 "Switch input source / language (native)",
                 #[cfg(not(target_os = "macos"))]
                 "New browser tab in right split",
+                #[cfg(not(target_os = "macos"))]
+                "Rename active tab",
             ]
         );
         assert_eq!(Command::SwitchInputSource.group(), "Terminal Panes");
