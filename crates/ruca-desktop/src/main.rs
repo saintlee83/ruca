@@ -3375,6 +3375,7 @@ impl Desktop {
         self.nested_import_dialog(ctx);
         self.agent_launch_dialog(ctx);
         self.agent_fork_dialog(ctx);
+        self.review_recovery_dialog(ctx);
         self.open_failed_dialog(ctx);
         if std::mem::take(&mut self.restore_notice) {
             crate::toast::action(

@@ -1,5 +1,6 @@
 mod base_ref;
 pub(crate) mod file;
+mod recovery;
 use crate::controls::{self, RowFill};
 use crate::diff::{DiffView, Note, Preview, preview_of};
 use crate::history::History;
@@ -319,21 +320,6 @@ fn sequence(name: &str) -> Option<(&'static str, SequenceOperation)> {
     }
 }
 
-/// A commit with its message and the files staged for it, or a push of a branch with the
-/// files changed: what Fix with AI tells the agent.
-#[derive(Clone)]
-enum Attempt {
-    Commit(String, Vec<(String, String)>),
-    Push(String, Vec<(String, String)>),
-}
-
-/// What the panel does once a change to the repository has worked.
-enum After {
-    Nothing,
-    ClearMessage,
-    Branch(String),
-}
-
 #[derive(Debug, PartialEq)]
 struct Branch {
     name: String,
@@ -544,8 +530,8 @@ impl Review {
 }
 
 /// Runs remote operations in turn and says what each did; the first that fails stops the rest.
-fn remote(path: &Path, operations: &[Operation]) -> io::Result<String> {
-    let mut said = vec![];
+fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> recovery::Outcome {
+    let mut said = committed.into_iter().collect::<Vec<_>>();
     for operation in operations {
         let verb = match operation {
             Operation::Fetch => "Fetched",
@@ -560,13 +546,17 @@ fn remote(path: &Path, operations: &[Operation]) -> io::Result<String> {
             } else {
                 e
             }
-        })?;
+        });
+        let target = match target {
+            Ok(target) => target,
+            Err(error) => return recovery::Outcome::RemoteError(*operation, error.to_string()),
+        };
         said.push(match target.branch {
             Some(branch) => format!("{verb} {}/{branch}.", target.remote),
             None => format!("{verb} {}.", target.remote),
         });
     }
-    Ok(said.join(" "))
+    recovery::Outcome::Done(said.join(" "))
 }
 
 /// The remote's default branch, by name, and the commit it points at.
@@ -718,15 +708,10 @@ pub struct Review {
     parsed: Option<(u64, Status)>,
     diff: Load,
     patch: Option<(u64, DiffView)>,
-    /// The commit message being written.
-    message: String,
-    /// Orca's Source Control agent, when one is there, and the message it is writing.
+    /// The draft, submission and recovery context belong to a single worktree.
+    actions: recovery::Actions,
+    parked: HashMap<PathBuf, recovery::Actions>,
     pub commit_agent: Option<CommitAgent>,
-    drafting: Option<Job<String>>,
-    /// The commit or push under way, and the one that failed with its output: what Orca's
-    /// Fix with AI asks an agent about.
-    attempt: Option<Attempt>,
-    failed: Option<(Attempt, String)>,
     /// Orca's folded sections, by title.
     folded: std::collections::HashSet<&'static str>,
     /// Orca's Clear Notes waits to be confirmed.
@@ -758,10 +743,6 @@ pub struct Review {
     abort_armed: Option<std::time::Instant>,
     /// Orca's Filter files.
     filter: String,
-    /// The repository change in flight.
-    op: Option<(Job<String>, After)>,
-    /// How the last change ended.
-    notice: Option<Result<String, String>>,
     /// Paths waiting for the user to confirm a discard.
     discarding: Option<Vec<PathBuf>>,
     /// The local branches, read when the branch menu opens.
@@ -831,9 +812,8 @@ impl Default for Review {
             parsed: None,
             diff: Load::default(),
             patch: None,
-            message: String::new(),
-            op: None,
-            notice: None,
+            actions: Default::default(),
+            parked: Default::default(),
             discarding: None,
             branches: None,
             branch_list: Ok(vec![]),
@@ -846,9 +826,6 @@ impl Default for Review {
             upstream: false,
             staged_first: false,
             commit_agent: None,
-            drafting: None,
-            attempt: None,
-            failed: None,
             folded: Default::default(),
             abort_armed: None,
             branch_query: String::new(),
@@ -879,11 +856,16 @@ impl Review {
         if self.worktree.as_deref() == Some(worktree) {
             return;
         }
+        if let Some(owner) = self.worktree.take() {
+            self.actions.park();
+            if !self.actions.is_empty() {
+                self.parked.insert(owner, std::mem::take(&mut self.actions));
+            }
+        }
         *self = Self {
             worktree: Some(worktree.to_owned()),
-            // What the user wrote or set stays. A change still running says how it ended,
-            // and does nothing more here.
-            message: std::mem::take(&mut self.message),
+            actions: self.parked.remove(worktree).unwrap_or_default(),
+            parked: std::mem::take(&mut self.parked),
             notes: std::mem::take(&mut self.notes),
             comparisons: std::mem::take(&mut self.comparisons),
             file_generation: self.file_generation.wrapping_add(1),
@@ -891,7 +873,6 @@ impl Review {
             staged_first: self.staged_first,
             commit_agent: self.commit_agent.take(),
             split: self.split,
-            op: self.op.take().map(|(job, _)| (job, After::Nothing)),
             ..Self::default()
         };
     }
@@ -918,104 +899,88 @@ impl Review {
     /// The right sidebar panel: branch, pull requests and the changed files.
     /// Starts a change to the repository on a worker thread.
     fn start(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store, op: Op) {
-        let (path, store, message) = (worktree.to_owned(), store.clone(), self.message.clone());
-        let after = match &op {
-            Op::Commit | Op::CommitThen(_) => After::ClearMessage,
-            Op::Switch(name) | Op::CreateBranch(name) | Op::Track(name, _) => {
-                After::Branch(name.clone())
-            }
-            _ => After::Nothing,
-        };
-        self.notice = None;
-        let files = |entries: &[Entry]| -> Vec<(String, String)> {
-            entries
-                .iter()
-                .map(|e| (e.path.clone(), e.code.to_string()))
-                .collect()
-        };
-        let parsed = self.parsed.as_ref().map(|(_, status)| status);
-        self.attempt = match &op {
-            Op::Commit | Op::CommitThen(_) => Some(Attempt::Commit(
-                self.message.clone(),
-                parsed.map(|s| files(&s.staged)).unwrap_or_default(),
-            )),
-            Op::Remote(operations)
-                if operations
-                    .iter()
-                    .any(|o| matches!(o, Operation::Push { .. })) =>
-            {
-                Some(Attempt::Push(
-                    parsed.map(|s| s.branch.clone()).unwrap_or_default(),
-                    parsed
-                        .map(|s| [files(&s.staged), files(&s.unstaged)].concat())
-                        .unwrap_or_default(),
-                ))
-            }
-            _ => None,
-        };
-        let job = Job::start(ctx, move || match op {
-            Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
-            Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
-            Op::StageAll => {
-                ruca_workspace::index::stage_worktree(&path, true).map(|()| String::new())
-            }
-            Op::Resolve(file, resolution) => {
-                ruca_workspace::index::conflict::resolve(&store, &path, &file, resolution)
-                    .map(|()| String::new())
-            }
-            Op::Discard(paths) => {
-                ruca_workspace::index::local_files::discard(&store, &path, &paths)
-                    .map(|()| String::new())
-            }
-            Op::Commit => commit_staged(&path, &message),
-            Op::CommitThen(then) => {
-                let committed = commit_staged(&path, &message)?;
-                let moved = remote(&path, &then)?;
-                Ok(format!("{committed} {moved}").trim().to_owned())
-            }
-            Op::Remote(operations) => remote(&path, &operations),
-            Op::RebaseFromBase => {
-                let base = base_commit(&path)?;
-                change_branch(&path, BranchAction::Rebase { base: &base.1 })
-                    .map(|_| format!("Rebased onto {}.", base.0))
-            }
-            Op::Track(name, head) => {
-                change_branch(
-                    &path,
-                    BranchAction::Create {
-                        name: &name,
-                        start: &head,
-                    },
-                )?;
-                change_branch(&path, BranchAction::Switch { name: &name })?;
-                Ok(format!("Switched to {name}."))
-            }
-            Op::Switch(name) => change_branch(&path, BranchAction::Switch { name: &name })
-                .map(|_| format!("Switched to {name}.")),
-            Op::CreateBranch(name) => {
-                let head = GitInspect::History {
-                    limit: 1,
-                    skip: 0,
-                    path: None,
-                };
-                let log = inspect_git(&path, head)?;
-                let start = log.text.split(' ').next().unwrap_or_default();
-                change_branch(&path, BranchAction::Create { name: &name, start })?;
-                change_branch(&path, BranchAction::Switch { name: &name })?;
-                Ok(format!("Created {name}."))
-            }
-            Op::Merge(name, head) => change_branch(&path, BranchAction::Merge { commit: &head })
-                .map(|_| format!("Merged {name}.")),
-            Op::Rebase(name, head) => change_branch(&path, BranchAction::Rebase { base: &head })
-                .map(|_| format!("Rebased onto {name}.")),
-            Op::Continue(kind) => {
-                change_branch(&path, BranchAction::Continue(kind)).map(|_| "Continued.".into())
-            }
-            Op::Abort(kind) => {
-                change_branch(&path, BranchAction::Abort(kind)).map(|_| "Aborted.".into())
-            }
+        if self.actions.busy() || self.worktree.as_deref() != Some(worktree) {
+            return;
+        }
+        let context = recovery::Context::capture(
+            &op,
+            &self.actions.message,
+            self.parsed.as_ref().map(|(_, status)| status),
+        );
+        let (path, store, message) = (
+            worktree.to_owned(),
+            store.clone(),
+            self.actions.message.clone(),
+        );
+        let job = Job::start(ctx, move || {
+            let result = match op {
+                Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
+                Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
+                Op::StageAll => {
+                    ruca_workspace::index::stage_worktree(&path, true).map(|()| String::new())
+                }
+                Op::Resolve(file, resolution) => {
+                    ruca_workspace::index::conflict::resolve(&store, &path, &file, resolution)
+                        .map(|()| String::new())
+                }
+                Op::Discard(paths) => {
+                    ruca_workspace::index::local_files::discard(&store, &path, &paths)
+                        .map(|()| String::new())
+                }
+                Op::Commit => commit_staged(&path, &message),
+                Op::CommitThen(then) => {
+                    let committed = commit_staged(&path, &message)?;
+                    return Ok(remote(&path, &then, Some(committed)));
+                }
+                Op::Remote(operations) => return Ok(remote(&path, &operations, None)),
+                Op::RebaseFromBase => {
+                    let base = base_commit(&path)?;
+                    change_branch(&path, BranchAction::Rebase { base: &base.1 })
+                        .map(|_| format!("Rebased onto {}.", base.0))
+                }
+                Op::Track(name, head) => {
+                    change_branch(
+                        &path,
+                        BranchAction::Create {
+                            name: &name,
+                            start: &head,
+                        },
+                    )?;
+                    change_branch(&path, BranchAction::Switch { name: &name })?;
+                    Ok(format!("Switched to {name}."))
+                }
+                Op::Switch(name) => change_branch(&path, BranchAction::Switch { name: &name })
+                    .map(|_| format!("Switched to {name}.")),
+                Op::CreateBranch(name) => {
+                    let head = GitInspect::History {
+                        limit: 1,
+                        skip: 0,
+                        path: None,
+                    };
+                    let log = inspect_git(&path, head)?;
+                    let start = log.text.split(' ').next().unwrap_or_default();
+                    change_branch(&path, BranchAction::Create { name: &name, start })?;
+                    change_branch(&path, BranchAction::Switch { name: &name })?;
+                    Ok(format!("Created {name}."))
+                }
+                Op::Merge(name, head) => {
+                    change_branch(&path, BranchAction::Merge { commit: &head })
+                        .map(|_| format!("Merged {name}."))
+                }
+                Op::Rebase(name, head) => {
+                    change_branch(&path, BranchAction::Rebase { base: &head })
+                        .map(|_| format!("Rebased onto {name}."))
+                }
+                Op::Continue(kind) => {
+                    change_branch(&path, BranchAction::Continue(kind)).map(|_| "Continued.".into())
+                }
+                Op::Abort(kind) => {
+                    change_branch(&path, BranchAction::Abort(kind)).map(|_| "Aborted.".into())
+                }
+            };
+            result.map(recovery::Outcome::Done)
         });
-        self.op = Some((job, after));
+        self.actions.start(context, job);
     }
 
     /// Asks before changes are thrown away.
@@ -1127,35 +1092,15 @@ impl Review {
         let mut clear_picked = false;
         let mut committed_all = false;
         let mut open_view = None;
-        if let Some((job, after)) = &self.op
-            && let Some(result) = job.poll()
-        {
-            match (after, &result) {
-                // The committed message is done with; a failed one stays to be sent again.
-                (After::ClearMessage, Ok(_)) => self.message.clear(),
-                (After::Branch(name), Ok(_)) => {
-                    self.new_branch.clear();
-                    switched = Some(Activation::Branch(name.clone()));
-                }
-                _ => {}
+        self.actions.poll_draft();
+        if let Some(done) = self.actions.poll() {
+            if let Some(branch) = done.branch {
+                self.new_branch.clear();
+                switched = Some(Activation::Branch(branch));
             }
-            let attempt = self.attempt.take();
-            self.failed = match &result {
-                Err(e) => attempt.map(|a| (a, e.to_string())),
-                Ok(_) => None,
-            };
-            self.notice = Some(result.map_err(|e| e.to_string()));
-            self.op = None;
             self.invalidate();
         }
-        if let Some(result) = self.drafting.as_ref().and_then(Job::poll) {
-            self.drafting = None;
-            match result {
-                Ok(message) => self.message = message,
-                Err(e) => self.notice = Some(Err(e.to_string())),
-            }
-        }
-        let working = self.op.is_some();
+        let working = self.actions.busy();
         let mut request = None;
         let mut draft = false;
         let busy = self.status.busy();
@@ -1238,18 +1183,20 @@ impl Review {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
                 let field = ui.add(
-                    egui::TextEdit::multiline(&mut self.message)
+                    egui::TextEdit::multiline(&mut self.actions.message)
+                        .id_salt(("commit-message", worktree))
                         .hint_text("Message")
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
                 // Orca's Command-Enter commits from the message.
-                let command_enter = field.has_focus()
+                let command_enter = field.has_focus() && !self.actions.has_dialog()
+                    && ui.memory(|memory| memory.top_modal_layer().is_none())
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
                 // Orca's Generate commit message, by the Source Control agent.
                 if let Some(agent) = &self.commit_agent {
                     ui.horizontal(|ui| {
-                        if self.drafting.is_some() {
+                        if self.actions.drafting.is_some() {
                             ui.add(egui::Spinner::new().size(12.0));
                             let writing = format!("{} is writing…", agent.id);
                             ui.label(egui::RichText::new(writing).size(12.0).weak());
@@ -1276,7 +1223,7 @@ impl Review {
                     Some("Resolve conflicts before committing")
                 } else if !staged {
                     Some("Stage at least one file to commit")
-                } else if self.message.trim().is_empty() {
+                } else if self.actions.message.trim().is_empty() {
                     Some("Enter a commit message")
                 } else {
                     None
@@ -1293,7 +1240,7 @@ impl Review {
                             Some(why) => commit.on_disabled_hover_text(why),
                             None => commit,
                         };
-                        if commit.clicked() || (command_enter && blocked.is_none()) {
+                        if !working && (commit.clicked() || (command_enter && blocked.is_none())) {
                             request = Some(Op::Commit);
                         }
                         // Orca's split button: commit, then push or sync.
@@ -1514,31 +1461,7 @@ impl Review {
                         });
                     });
                 }
-                match &self.notice {
-                    Some(Ok(text)) if !text.is_empty() => {
-                        ui.label(egui::RichText::new(text).size(12.0).weak());
-                    }
-                    Some(Err(error)) => {
-                        ui.colored_label(p.destructive, egui::RichText::new(error).size(12.0));
-                        // Orca's Fix with AI, for a commit or a push that failed.
-                        if let Some((attempt, output)) = &self.failed
-                            && controls::ghost_button(ui, true, "Fix with AI").clicked()
-                        {
-                            let at = worktree.display().to_string();
-                            ask_agent = Some(match attempt {
-                                Attempt::Commit(message, staged) => (
-                                    "fixCommitFailure",
-                                    crate::recipes::fix_commit(&at, message, staged, output),
-                                ),
-                                Attempt::Push(branch, changed) => (
-                                    "fixPushFailure",
-                                    crate::recipes::fix_push(&at, branch, changed, output),
-                                ),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
+                self.actions.notice(ui);
             });
 
         let fill = RowFill {
@@ -2319,11 +2242,15 @@ impl Review {
         if let Some(op) = request {
             self.start(ui.ctx(), worktree, store, op);
         }
-        if draft && let Some(agent) = self.commit_agent.clone() {
+        if draft
+            && !self.actions.busy()
+            && let Some(agent) = self.commit_agent.clone()
+        {
             let worktree = worktree.to_owned();
-            self.drafting = Some(Job::start(ui.ctx(), move || {
-                write_message(&worktree, &agent)
-            }));
+            self.actions.drafting = Some((
+                self.actions.message.clone(),
+                Job::start(ui.ctx(), move || write_message(&worktree, &agent)),
+            ));
         }
         self.discard_dialog(ui.ctx(), worktree, store);
         // Orca's Clear Notes, asked first.
