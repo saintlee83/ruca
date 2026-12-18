@@ -814,3 +814,84 @@ async fn owner_summaries_and_batch_actions_respect_board_scope_and_never_dispatc
     assert!(chats.history(selected, None, 2)?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn group_order_and_empty_removal_preserve_history_and_ignore_delayed_edits() -> Result<()> {
+    use ruca_remote::bot_admin::Command as Admin;
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let member = register(&chats, tmp.path(), "team")?;
+    let a = chats.create_group("first", &[member])?;
+    let b = chats.create_group("second", &[member])?;
+    let c = chats.create_group("third", &[member])?;
+    let d = chats.create_group("fourth", &[member])?;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    for group in [&a, &b, &c, &d] {
+        cmd.args(["--share-bot-group", &group.id]);
+    }
+    cmd.args(["--manage-bot-group", &b.id, "--annotate-bot-group", &c.id]);
+    for group in [&a, &b, &c] {
+        cmd.args(["--delete-empty-bot-group", &group.id, "1"]);
+    }
+    let runtime = profile.join("runtime");
+    let _host = start_command(cmd, &profile, "127.0.0.1:0", &runtime, None, &[])?;
+    let mut peer = Peer::open(&runtime).await?;
+    let order = "bots.groups.reorder";
+    let remove = "bots.groups.delete";
+    let approval = |id: &str| json!({"groupId":id,"revision":1});
+    let ordered = RuntimeRequest::BotAdmin(Box::new(Admin::ReorderGroup {
+        group_id: b.id.parse()?,
+        revision: 1,
+        sidebar_order: 0,
+    }));
+    let first = inspect(Offer::read_file(&runtime)?, ordered).await?;
+    assert_eq!(first["result"]["sidebarOrder"], 0, "{first}");
+    assert_eq!(first["result"]["revision"], 2);
+    assert_eq!(
+        result(&mut peer, "bots.groups.list", json!({})).await?["groups"][0]["id"],
+        b.id
+    );
+    assert_eq!(chats.groups(None, 1)?[0].id, b.id);
+    assert_eq!(chats.groups(Some(b.id.parse()?), 5)?.len(), 3);
+    assert_eq!(
+        peer.call(order, json!({"groupId":a.id,"revision":1,"sidebarOrder":2}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(peer.call(remove, approval(&b.id)).await?["ok"], false);
+    assert_eq!(
+        peer.call(remove, json!({"groupId":b.id,"revision":2}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(remove, approval(&d.id)).await?["error"]["code"],
+        "permission_denied"
+    );
+    result(
+        &mut peer,
+        "bots.groups.send",
+        json!({"groupId":c.id,"revision":1,"requestId":Uuid::new_v4(),"text":"keep this post"}),
+    )
+    .await?;
+    assert_eq!(peer.call(remove, approval(&c.id)).await?["ok"], false);
+    assert_eq!(
+        chats.group_history(c.id.parse()?, None, None, 5)?[0].text,
+        "keep this post"
+    );
+    let deleted = result(&mut peer, remove, approval(&a.id)).await?;
+    assert_eq!(result(&mut peer, remove, approval(&a.id)).await?, deleted);
+    assert_eq!(
+        result(&mut peer, "bots.groups.list", json!({})).await?["groups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(chats.new_group_room(a.id.parse()?, "no").is_err());
+    assert!(chats.bot(member).is_ok());
+    chats.new_group_room(d.id.parse()?, "empty but named")?;
+    assert!(chats.delete_empty_group(d.id.parse()?, 1).is_err());
+    Ok(())
+}

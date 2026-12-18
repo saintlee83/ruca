@@ -3079,7 +3079,8 @@ not send work to it or share its private information.
 | `--share-bot-profile BOT` | Read that role, including instructions, via `bot-admin roster` |
 | `--edit-bot-profile BOT` | Also replace the role at the reviewed revision, affecting future prompts |
 | `--create-bot-group SLOT_UUID BOT` | Create one group with exactly the configured roster. Repeat for each required member |
-| `--manage-bot-group GROUP` | View or change the name and member list with the current group revision |
+| `--manage-bot-group GROUP` | View or change the name, member list and sort key with the current group revision |
+| `--delete-empty-bot-group GROUP REVISION` | Remove this exact empty group once at the reviewed revision |
 | `--allow-group-member GROUP BOT` | Permit adding this additional bot to the managed group |
 | `--stop-bot-group GROUP` | Stop selected worker replies on one existing group post |
 
@@ -3092,6 +3093,12 @@ ruca-remote --pairing-file "$LINK" bot-admin create-group "$GROUP_SLOT" --name R
 ruca-remote --pairing-file "$LINK" bot-admin update-group "$GROUP" \
   --revision "$REVISION" --member "$BOT_ONE" --member "$BOT_TWO"
 ```
+
+`bot-admin reorder-group GROUP --revision N --sidebar-order 5` changes a
+single group's position. Ranked groups come first, with the UUID breaking
+ties. `bot-admin delete-empty-group GROUP --revision N` requires a separate
+grant. A new thread, post or worker chat blocks removal, even when the
+roster revision has not changed. Existing bots and their work stay in place.
 
 Role edits replace all role fields. Group edits with member arguments
 replace the entire roster. With no members specified, a name edit keeps

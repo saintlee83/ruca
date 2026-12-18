@@ -25,7 +25,21 @@ pub enum GroupCommand {
         #[arg(long, required = true)]
         bot: Vec<Uuid>,
     },
-    /// List groups by UUID.
+    /// Assign a sidebar order to this group at its reviewed revision.
+    Reorder {
+        group: Uuid,
+        #[arg(long)]
+        revision: u64,
+        #[arg(long)]
+        sidebar_order: u32,
+    },
+    /// Remove a reviewed group only if it has no discussions, threads or worker chats.
+    DeleteEmpty {
+        group: Uuid,
+        #[arg(long)]
+        revision: u64,
+    },
+    /// List groups by sidebar order, using the UUID to break ties.
     List {
         #[arg(long)]
         after: Option<Uuid>,
@@ -105,6 +119,18 @@ pub fn run(chats: &Chats, cmd: GroupCommand) -> io::Result<()> {
             "{}",
             serde_json::to_string_pretty(&chats.create_group(&name, &bot)?)?
         ),
+        GroupCommand::Reorder {
+            group,
+            revision,
+            sidebar_order,
+        } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.reorder_group(group, revision, sidebar_order)?)?
+        ),
+        GroupCommand::DeleteEmpty { group, revision } => {
+            chats.delete_empty_group(group, revision)?;
+            println!("{}", serde_json::json!({"deleted":group}));
+        }
         GroupCommand::List { after, limit } => println!(
             "{}",
             serde_json::to_string_pretty(&chats.groups(after, limit)?)?

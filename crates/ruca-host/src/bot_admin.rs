@@ -35,12 +35,15 @@ pub(super) struct Options {
     /// Add a required member to this new group slot. Repeat for the full roster.
     #[arg(long,num_args=2,value_names=["SLOT_UUID","BOT_UUID"],action=clap::ArgAction::Append)]
     create_bot_group: Vec<Uuid>,
-    /// Change this group's name or membership. Initially only the original members are eligible.
+    /// Change this group's name, order or membership. Initially only the original members are eligible.
     #[arg(long, value_name = "GROUP_UUID")]
     manage_bot_group: Vec<Uuid>,
     /// Also allow this local bot to join the selected managed group.
     #[arg(long,num_args=2,value_names=["GROUP_UUID","BOT_UUID"],action=clap::ArgAction::Append,requires="manage_bot_group")]
     allow_group_member: Vec<Uuid>,
+    /// Remove only this empty group at the exact revision reviewed by the owner.
+    #[arg(long,num_args=2,value_names=["GROUP_UUID","REVISION"],action=clap::ArgAction::Append)]
+    delete_empty_bot_group: Vec<String>,
     /// Permit stopping selected responses to one post at a time in this group.
     #[arg(long, value_name = "GROUP_UUID")]
     stop_bot_group: Vec<Uuid>,
@@ -49,6 +52,7 @@ pub(super) struct Grants {
     db: Pinned,
     profiles: BTreeMap<Uuid, bool>,
     groups: BTreeMap<Uuid, BTreeSet<Uuid>>,
+    empty_groups: BTreeMap<Uuid, u64>,
     stops: BTreeSet<Uuid>,
     slots: BTreeMap<Uuid, (Provider, PathBuf)>,
     group_slots: BTreeMap<Uuid, BTreeSet<Uuid>>,
@@ -99,6 +103,8 @@ pub(super) fn handles(method: &str) -> bool {
             | "bots.update"
             | "bots.groups.create"
             | "bots.groups.update"
+            | "bots.groups.reorder"
+            | "bots.groups.delete"
             | "bots.groups.stop"
     )
 }
@@ -143,7 +149,8 @@ impl Grants {
             + slots.len()
             + group_slots.len()
             + stops.len()
-            + options.manage_bot_group.len();
+            + options.manage_bot_group.len()
+            + options.delete_empty_bot_group.len() / 2;
         if total == 0 {
             return Ok(None);
         }
@@ -192,6 +199,16 @@ impl Grants {
                 "Choose at most 128 eligible members per group"
             );
         }
+        let mut empty_groups = BTreeMap::new();
+        for row in options.delete_empty_bot_group.chunks_exact(2) {
+            let id = row[0].parse::<Uuid>()?;
+            let revision = row[1].parse::<u64>()?;
+            ensure!(
+                revision > 0 && empty_groups.insert(id, revision).is_none(),
+                "Choose one reviewed revision per empty group"
+            );
+            chats.check_empty_group(id, revision)?;
+        }
         for group in &stops {
             chats.group(*group)?;
         }
@@ -199,6 +216,7 @@ impl Grants {
             db,
             profiles,
             groups,
+            empty_groups,
             stops,
             slots,
             group_slots,
@@ -237,11 +255,16 @@ impl Grants {
                 }
                 let mut groups = vec![];
                 for (id, allowed) in &self.groups {
-                    let group = chats.group(*id).map_err(fault)?;
+                    let group = match chats.group(*id) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        result => result.map_err(fault)?,
+                    };
                     if current_group(&group, allowed) {
-                        groups.push(json!({"group":group,"eligible":allowed}));
+                        groups.push(json!({"group":group,"eligible":allowed,
+                            "canDeleteEmpty":self.empty_groups.get(id)==Some(&group.revision)&&chats.check_empty_group(*id,group.revision).is_ok()}));
                     }
                 }
+                groups.sort_by_key(|v| v["group"]["sidebarOrder"].as_u64().unwrap_or(u64::MAX));
                 json!({"bots":bots,"groups":groups})
             }
             Create { slot, role: spec } => {
@@ -306,6 +329,30 @@ impl Grants {
                         .update_group(group_id, revision, name.as_deref(), &members)
                         .map_err(fault)?
                 )
+            }
+            ReorderGroup {
+                group_id,
+                revision,
+                sidebar_order,
+            } => {
+                let allowed = self.groups.get(&group_id).ok_or(DENIED)?;
+                if !current_group(&chats.group(group_id).map_err(fault)?, allowed) {
+                    return Err(DENIED);
+                }
+                json!(
+                    chats
+                        .reorder_group(group_id, revision, sidebar_order)
+                        .map_err(fault)?
+                )
+            }
+            DeleteEmptyGroup { group_id, revision } => {
+                if self.empty_groups.get(&group_id) != Some(&revision) {
+                    return Err(DENIED);
+                }
+                chats
+                    .delete_empty_group(group_id, revision)
+                    .map_err(fault)?;
+                json!({"deleted":group_id,"revision":revision})
             }
             StopGroup {
                 group_id,

@@ -587,10 +587,14 @@ impl Grants {
             Groups {} => {
                 let mut groups = Vec::new();
                 for id in &self.groups {
-                    let mut group = json!(chats.group(*id)?);
+                    let mut group = match chats.group(*id) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        row => json!(row?),
+                    };
                     group["canAnnotate"] = json!(self.options.annotate_bot_group.contains(id));
                     groups.push(group);
                 }
+                groups.sort_by_key(|g| g["sidebarOrder"].as_u64().unwrap_or(u64::MAX));
                 json!({"groups":groups})
             }
             Threads {

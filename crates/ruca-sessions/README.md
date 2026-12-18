@@ -360,6 +360,12 @@ ruca-session bot group stop GROUP_UUID --thread THREAD_UUID --post POST_NUMBER -
 
 Repeat `--to` to select a recipient, and use `--all` to select all current members. `--note` records only the owner's post. `--reply-to` extracts up to 2,048 characters of the owner's post and up to 512 characters of each member's response from a specified post in the same room, then delivers the excerpt along with a new message. Subsequent executions begin with an explicit transmission from the owner. `read` returns the room's post, the actual turn state, and the first 4,096 characters of each response. The full responses can be retrieved via the conversation's `chat history`. Use `--limit` and `--before` to read the previous page.
 
+`ruca-session bot group reorder GROUP_UUID --revision N --sidebar-order 5`
+sets a group sort key. The list uses ascending order, then the group UUID.
+Unranked groups follow ranked ones. `ruca-session bot group delete-empty
+GROUP_UUID --revision N` removes an empty group with no additional rooms,
+posts or worker chats. It leaves the member bots in place.
+
 `bot group update GROUP_UUID --revision N --bot BOT_A --bot BOT_C` replaces all members. `show` use the latest version read. If a member to be deleted is running, stop it first. Retries use the same request UUID and parameters, and previously accepted requests will not be re-executed. Reservations that cannot be executed due to host shutdown are marked as paused for that turn. This group is operated by the same host's owner via CLI, and does not provide members from other computers, automatic mention delivery based on bot responses, or image attachments.
 
 ### Link and snuz of work item

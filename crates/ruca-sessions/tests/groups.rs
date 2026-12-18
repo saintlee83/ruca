@@ -790,3 +790,56 @@ fn workspace_runs_isolate_current_workers_predecessors_and_stop() {
         "active"
     );
 }
+
+#[test]
+fn owner_group_positions_are_stable_and_deleting_an_empty_group_never_removes_its_bot() {
+    let f = Fixture::new();
+    let bot = f.bot("a");
+    let create = |name: &str| {
+        f.json(&["bot", "group", "create", "--name", name, "--bot", &bot])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = create("First");
+    let second = create("Second");
+    let pinned = f.json(&[
+        "bot",
+        "group",
+        "reorder",
+        &second,
+        "--revision",
+        "1",
+        "--sidebar-order",
+        "7",
+    ]);
+    assert_eq!(pinned["sidebarOrder"], 7);
+    assert_eq!(pinned["revision"], 2);
+    f.fail(&[
+        "bot",
+        "group",
+        "reorder",
+        &second,
+        "--revision",
+        "1",
+        "--sidebar-order",
+        "0",
+    ]);
+    assert_eq!(
+        f.json(&["bot", "group", "list", "--limit", "1"])[0]["id"],
+        second
+    );
+    assert_eq!(
+        f.json(&["bot", "group", "list", "--after", &second])[0]["id"],
+        first
+    );
+    f.fail(&["bot", "group", "delete-empty", &second, "--revision", "1"]);
+    let deleted = f.json(&["bot", "group", "delete-empty", &second, "--revision", "2"]);
+    assert_eq!(deleted["deleted"], second);
+    assert_eq!(
+        f.json(&["bot", "group", "delete-empty", &second, "--revision", "2"]),
+        deleted
+    );
+    assert_eq!(f.json(&["bot", "group", "show", &first])["members"][0], bot);
+    f.fail(&["bot", "group", "show", &second]);
+}

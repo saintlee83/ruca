@@ -33,6 +33,10 @@ crate::rpc_commands::rpc_commands! {
         group_id:Uuid,#[arg(long)]revision:u64,#[arg(long)]name:Option<String>,
         #[arg(long="member")]#[serde(default)]members:Vec<Uuid>,
     }
+    /// Set this group's sort key at its reviewed revision.
+    ReorderGroup=>"bots.groups.reorder"{group_id:Uuid,#[arg(long)]revision:u64,#[arg(long)]sidebar_order:u32}
+    /// Remove a reviewed empty group. No bot, thread or message is deleted.
+    DeleteEmptyGroup=>"bots.groups.delete"{group_id:Uuid,#[arg(long)]revision:u64}
     /// Stop replies to a particular post, optionally for just one recipient.
     StopGroup=>"bots.groups.stop"{
         group_id:Uuid,post:u64,#[arg(long)]thread:Option<Uuid>,#[arg(long)]bot:Option<Uuid>,
