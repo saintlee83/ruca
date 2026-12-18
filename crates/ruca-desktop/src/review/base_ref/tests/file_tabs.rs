@@ -526,3 +526,91 @@ fn a_submodule_row_opens_its_gitlink_when_the_users_format_is_diff_or_log() -> i
     assert_eq!(git(&path, &["config", "diff.submodule"]), "log");
     Ok(())
 }
+
+#[cfg(unix)]
+fn add_line_note(h: &mut Window, name: &str, text: &str, line: usize, expected: u32) {
+    let row = text.lines().nth(line).unwrap();
+    patch(h, row);
+    h.run_steps(2);
+    let rect = h.get_by_label_contains(row).rect();
+    let y = rect.top() + rect.height() * (line as f32 + 0.5) / (text.lines().count() + 1) as f32;
+    let pos = egui::pos2(rect.left() + 18.0, y);
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        h.run_steps(2);
+    }
+    h.get_by_label(&format!("{name}:{expected}"));
+    h.input_mut()
+        .events
+        .push(Event::Text("check this line".into()));
+    h.run_steps(2);
+    click(h, "Add note");
+    let workspace = h.state().workspace.as_ref().unwrap();
+    let note = h.state().review.notes[workspace].last().unwrap();
+    assert_eq!((note.path.as_str(), note.line), (name, expected));
+    assert_eq!(note.source, Some(Source::Unstaged));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_quoted_git_header_still_accepts_a_note_at_the_literal_path() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    let name = "quote\"tab\tback\\slash";
+    fs::write(path.join(name), "first\nold\n")?;
+    git(&path, &["--literal-pathspecs", "add", "--", name]);
+    git(&path, &["commit", "-qm", "quoted filename"]);
+    fs::write(path.join(name), "first\nnew line\n")?;
+    refresh(&mut h);
+    click(&mut h, name);
+    let patch = active(&h).target.read(&path)?.text;
+    assert!(patch.contains("+++ \"b/"));
+    let at = patch.lines().position(|line| line == "+new line").unwrap();
+    add_line_note(&mut h, name, &patch, at, 2);
+    finish_reads(&mut h);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn type_change_sections_fold_and_review_as_one_file_with_combined_counts() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    std::os::unix::fs::symlink("destination", path.join("link"))?;
+    git(&path, &["add", "link"]);
+    git(&path, &["commit", "-qm", "link"]);
+    fs::remove_file(path.join("link"))?;
+    fs::write(path.join("link"), "one\ntwo\nthree\n")?;
+    refresh(&mut h);
+    click(&mut h, "link");
+    patch(&mut h, "+three");
+    let text = active(&h).target.read(&path)?.text;
+    assert_eq!(text.matches("diff --git ").count(), 2);
+    h.get_by_label("+3 −1");
+    click(&mut h, "Viewed");
+    assert!(active(&h).viewed());
+    assert!(h.query_by_label_contains("+three").is_none());
+    assert!(h.query_by_label_contains("-destination").is_none());
+    click(&mut h, "Side by side");
+    assert!(h.query_by_label_contains("+three").is_none());
+    click(&mut h, "Next change");
+    h.get_by_label("Collapse file");
+    patch(&mut h, "+three");
+    click(&mut h, "Collapse file");
+    assert!(h.query_by_label_contains("+three").is_none());
+    click(&mut h, "Viewed");
+    assert!(!active(&h).viewed());
+    click(&mut h, "Side by side");
+    let at = text.lines().position(|line| line == "+two").unwrap();
+    add_line_note(&mut h, "link", &text, at, 2);
+    finish_reads(&mut h);
+    Ok(())
+}

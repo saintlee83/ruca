@@ -44,25 +44,53 @@ pub struct Note {
 
 /// The file a diff line belongs to and its line there, on the new side: a removed line is
 /// where it used to stand. File headers and hunk headers are no line of a file.
-fn locate(text: &str, lines: &[Line], index: usize) -> Option<(String, u32)> {
-    let (mut path, mut next) = (None, 0);
+fn locate(
+    text: &str,
+    lines: &[Line],
+    index: usize,
+    literal_path: Option<&str>,
+) -> Option<(String, u32)> {
+    let mut path = literal_path;
+    let mut next = 0u32;
+    let mut deleted = false;
     for (at, (line, kind)) in text.lines().zip(lines).enumerate() {
         match kind {
             Line::Meta => {
-                // A deleted file only has an old name.
-                if let Some(name) = line.strip_prefix("+++ b/") {
-                    path = Some(name);
-                } else if let Some(name) = line.strip_prefix("--- a/") {
-                    path = Some(name);
+                // The raw single-file record is authoritative. Git may quote
+                // its patch headers, and a deletion has no new-side name.
+                if literal_path.is_none() {
+                    if line.starts_with("diff --git ") {
+                        path = None;
+                    } else if let Some(name) = line
+                        .strip_prefix("+++ b/")
+                        .or_else(|| line.strip_prefix("--- a/"))
+                    {
+                        path = Some(name);
+                    }
                 }
             }
             Line::Hunk => {
-                let start = line.split(' ').nth(2)?.strip_prefix('+')?;
-                next = start.split(',').next()?.parse().ok()?;
+                let start = |range: &str, sign| {
+                    range
+                        .strip_prefix(sign)?
+                        .split(',')
+                        .next()?
+                        .parse::<u32>()
+                        .ok()
+                };
+                let mut ranges = line.split(' ').skip(1);
+                let old = ranges.next()?;
+                next = start(ranges.next()?, '+')?;
+                // A deletion-only section starts at +0,0. Use the old side
+                // for its lines and reserve line zero for whole-file notes.
+                deleted = next == 0;
+                if deleted {
+                    next = start(old, '-')?.max(1);
+                }
             }
             _ if at == index => return Some((path?.to_owned(), next)),
-            Line::Removed => {}
-            _ => next += 1,
+            Line::Removed if !deleted => {}
+            _ => next = next.saturating_add(1),
         }
         if at == index {
             return None;
@@ -392,11 +420,11 @@ impl DiffView {
 
     /// Scrolls to the diff of `path` the next time this is drawn. Reports whether it has one.
     pub fn reveal(&mut self, path: &str) -> bool {
-        let ending = format!(" b/{path}");
         self.reveal = self
-            .text
-            .lines()
-            .position(|line| line.starts_with("diff --git ") && line.ends_with(&ending));
+            .files
+            .iter()
+            .find(|(_, name, ..)| name == path)
+            .map(|(header, ..)| *header);
         // A file gone to is shown whole.
         if let Some(header) = self.reveal {
             self.fold(header, false);
@@ -434,9 +462,15 @@ impl DiffView {
     /// quote it in the patch header.
     pub(crate) fn for_file(text: String, path: &str) -> Self {
         let mut view = Self::new(text);
-        view.reveal(path);
-        if let Some((_, name, ..)) = view.files.first_mut() {
-            *name = path.to_owned();
+        // Git can emit a deletion and an addition for a single type
+        // change. The raw record already identified one path. Index only
+        // the first header so folding covers every section and stepping
+        // can still visit all hunks in the original patch.
+        if let Some((header, ..)) = view.files.first() {
+            let added = view.files.iter().map(|(_, _, added, _)| added).sum();
+            let removed = view.files.iter().map(|(_, _, _, removed)| removed).sum();
+            view.files = vec![(*header, path.to_owned(), added, removed)];
+            view.reveal(path);
         }
         view
     }
@@ -501,13 +535,10 @@ impl DiffView {
             && ui.memory(|memory| memory.focused().is_none())
             && ui.input(|i| i.key_pressed(egui::Key::F7));
         if step {
-            if self.files.len() == 1 {
-                self.fold(0, false);
-            }
             self.step(!ui.input(|i| i.modifiers.shift));
         }
         if self.split {
-            if self.files.len() != 1 || !self.folded.contains(&0) {
+            if !matches!(self.files.as_slice(), [(header, ..)] if self.folded.contains(header)) {
                 self.show_sides(ui, p);
             }
             return None;
@@ -870,22 +901,21 @@ impl DiffView {
 
     fn note_menu(&mut self, ui: &mut Ui) -> Option<Note> {
         let (index, text) = self.noting.as_mut()?;
-        // A file's header takes Orca's note on the whole file, line zero.
-        let header = || {
-            let line = self.text.lines().nth(*index)?;
-            let rest = line.strip_prefix("diff --git ")?;
-            Some((
-                rest.rsplit_once(" b/").map_or(rest, |(_, b)| b).to_owned(),
-                0,
-            ))
+        let literal = match self.files.as_slice() {
+            [(_, name, ..)] => Some(name.as_str()),
+            _ => None,
         };
-        let Some((path, line)) = locate(&self.text, &self.lines, *index).or_else(header) else {
+        // Both sections of a type change have a header, but they refer
+        // to the same whole-file note target.
+        let header = || {
+            let rest = self.text.lines().nth(*index)?.strip_prefix("diff --git ")?;
+            let name = literal.unwrap_or_else(|| rest.rsplit_once(" b/").map_or(rest, |(_, b)| b));
+            Some((name.to_owned(), 0))
+        };
+        let Some((path, line)) = locate(&self.text, &self.lines, *index, literal).or_else(header)
+        else {
             ui.label("Notes go on a line of a file, or on its header for the whole file.");
             return None;
-        };
-        let path = match self.files.as_slice() {
-            [(_, name, ..)] => name.clone(),
-            _ => path,
         };
         ui.set_width(300.0);
         let place = if line == 0 {
@@ -923,6 +953,34 @@ impl DiffView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_tabs_treat_quoted_delete_and_create_sections_as_one_note_target() {
+        let path = "a\\b";
+        let patch = concat!(
+            "diff --git \"a/a\\\\b\" \"b/a\\\\b\"\n",
+            "deleted file mode 120000\n--- \"a/a\\\\b\"\n+++ /dev/null\n",
+            "@@ -1 +0,0 @@\n-link\n",
+            "diff --git \"a/a\\\\b\" \"b/a\\\\b\"\n",
+            "new file mode 100644\n--- /dev/null\n+++ \"b/a\\\\b\"\n",
+            "@@ -0,0 +1,3 @@\n+one\n+two\n+three\n",
+        );
+        let mut view = DiffView::for_file(patch.into(), path);
+        assert_eq!(view.files, [(0, path.to_owned(), 3, 1)]);
+        let at = |line| locate(patch, &view.lines, line, Some(path));
+        assert_eq!(at(4), None);
+        assert_eq!(at(5), Some((path.to_owned(), 1)));
+        assert_eq!(at(11), Some((path.to_owned(), 1)));
+        assert_eq!(at(13), Some((path.to_owned(), 3)));
+        view.fold(0, true);
+        let (kept, _, _) = without_folded(patch, &view.lines, &view.files, &view.folded);
+        assert_eq!(kept, [0]);
+        for at in [5, 11, 5] {
+            view.step(true);
+            assert_eq!(view.at, Some(at));
+            assert!(view.folded.is_empty());
+        }
+    }
 
     #[test]
     fn a_folded_file_keeps_its_header_and_counts_its_lines() {
@@ -1037,7 +1095,7 @@ mod tests {
         assert_eq!(view.reveal, Some(13));
         assert!(!view.reveal("q"));
         // Notes name the file and the line on its new side.
-        let at = |index| locate(&view.text, &view.lines, index);
+        let at = |index| locate(&view.text, &view.lines, index, None);
         assert_eq!(at(0), None);
         assert_eq!(at(3), None);
         assert_eq!(at(4), Some(("q.sql".into(), 1)));
