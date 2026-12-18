@@ -252,6 +252,22 @@ impl Grid {
         self.scrollback.as_ref().map_or(0, |s| s.capacity)
     }
 
+    pub fn set_scrollback_capacity(&mut self, capacity: usize) -> usize {
+        let Some(state) = &mut self.scrollback else {
+            return 0;
+        };
+        state.capacity = capacity;
+        let dropped = state.rows.len().saturating_sub(capacity);
+        if dropped > 0 {
+            state.rows.drain(..dropped);
+            state.rows.shrink_to(capacity);
+            state.offset = state.offset.min(state.rows.len());
+            Self::grow_visible_scrollback(state, self.size);
+        }
+        // unbounded_len still tracks rows a later height change would pull.
+        dropped
+    }
+
     pub fn scrollback_len(&self) -> usize {
         self.scrollback.as_ref().map_or(0, |s| s.rows.len())
     }

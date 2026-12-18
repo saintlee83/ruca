@@ -163,6 +163,13 @@ impl Screen {
         self.grid().scrollback_capacity()
     }
 
+    /// Change the normal screen's history limit, even when the alternate
+    /// screen is in front. Returns how many oldest lines were discarded.
+    /// This is a local view change and does not emit scroll callbacks.
+    pub fn set_scrollback_capacity(&mut self, capacity: usize) -> usize {
+        self.grid.set_scrollback_capacity(capacity)
+    }
+
     /// Scrolls to the given position in the scrollback.
     ///
     /// This position indicates the offset from the top of the screen, and
