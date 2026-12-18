@@ -84,7 +84,9 @@ impl Desktop {
             && !matches!(
                 self.next,
                 Some(
-                    crate::Navigation::ResumeConversation(..) | crate::Navigation::ChatActivity(..)
+                    crate::Navigation::ResumeConversation(..)
+                        | crate::Navigation::ChatActivity(..)
+                        | crate::Navigation::OpenTab(..)
                 )
             )
             && self.prompt.is_none()

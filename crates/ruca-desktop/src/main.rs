@@ -825,6 +825,7 @@ struct Desktop {
     palette: Option<String>,
     /// The jump palette shows every workspace match, after its See more.
     palette_more: bool,
+    recent_tabs: sidebar::RecentTabs,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
     switcher: Option<workbench::TabSwitcher>,
     /// Orca's workspace board drawer, what its search holds, and the cards selected on it.
@@ -1101,6 +1102,7 @@ impl Desktop {
             card_notices: BTreeMap::new(),
             manual_switch: None,
             palette_more: false,
+            recent_tabs: Default::default(),
             switcher: None,
             board_open: false,
             board_search: String::new(),
