@@ -153,6 +153,19 @@ enum Action {
 
 #[derive(Subcommand)]
 enum ChatAction {
+    /// Inspect or change a personal chat title at a reviewed revision.
+    Title {
+        id: Uuid,
+        #[arg(long,requires="revision",conflicts_with_all=["regenerate","clear"])]
+        name: Option<String>,
+        /// Use the first visible user prompt, omitting internal provider context.
+        #[arg(long, requires = "revision", conflicts_with = "clear")]
+        regenerate: bool,
+        #[arg(long, requires = "revision")]
+        clear: bool,
+        #[arg(long)]
+        revision: Option<u64>,
+    },
     /// Extract issue and review URLs from one completed agent answer.
     References {
         id: Uuid,
@@ -361,6 +374,32 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
                 "{}",
                 serde_json::json!({"titles":chats.session_titles(&requests,None)?})
             );
+        }
+        ChatAction::Title {
+            id,
+            name,
+            regenerate,
+            clear,
+            revision,
+        } => {
+            use ruca_sessions::chat::titles::Change;
+            let change = match (name, regenerate, clear) {
+                (Some(name), false, false) => Some(Change::Rename(name)),
+                (None, true, false) => Some(Change::Regenerate),
+                (None, false, true) => Some(Change::Clear),
+                _ => None,
+            };
+            let result = match (revision, change) {
+                (Some(revision), Some(change)) => chats.change_title(id, revision, change)?,
+                (None, None) => chats.chat_title(id)?,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Select one title change and provide the current --revision",
+                    ));
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&result)?);
         }
         ChatAction::List => println!("{}", serde_json::to_string_pretty(&chats.list()?)?),
         ChatAction::References { id, turn, attach } => println!(

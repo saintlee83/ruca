@@ -3550,6 +3550,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     "This host does not support queue edit holds",
                 ))
             }
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::Rename { .. } | agent_chat::Command::RegenerateName { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::TITLE,
+                    "This host does not offer conversation title changes",
+                ))
+            }
             RuntimeRequest::ChatRecovery => Some((
                 agent_chat::CONTINUE,
                 "The host has not enabled chat continuation",

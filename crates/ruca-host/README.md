@@ -2213,6 +2213,13 @@ control to trusted clients. The agent runs on the host under its configured
 permissions. These commands cannot change its permission mode. The same
 restrictions on the installed worker apply as for paired runs.
 
+For a personal conversation, `chat "$CHAT" info` returns `canRename` and
+`titleRevision`. With control access and `ruca.agentChat.title.v1`, use
+`chat "$CHAT" rename --title "Release checklist" --revision 0`,
+`rename --clear --revision N` or `regenerate-name --revision N`.
+Regeneration uses visible prompt text locally. Read the current revision
+again if another window has changed the label.
+
 To let a trusted client create one conversation, generate a distinct slot
 UUID and start the host with `--create-agent-chat SLOT_UUID PROVIDER WORKTREE`
 and the same `--chat-session-worker` flag. Choose `codex`, `claude`, `gemini`

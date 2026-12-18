@@ -80,6 +80,8 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.createSupport"
             | "agentSession.create"
             | "agentSession.ensure"
+            | "agentSession.rename"
+            | "agentSession.regenerateName"
             | "agentSession.continueInterrupted"
             | "agentSession.restartResumable"
             | "agentSession.restartResumableDismiss"
@@ -307,6 +309,7 @@ impl Grants {
             caps.push(json!("ruca.agentChat.control.v1"));
             caps.push(json!(ruca_remote::agent_chat::CONTINUE));
             caps.push(json!(ruca_remote::agent_chat::QUEUE_HOLD));
+            caps.push(json!(ruca_remote::agent_chat::TITLE));
         }
         caps
     }
@@ -455,9 +458,10 @@ impl Grants {
                 .map(|t| summary(t, false));
             let queue = chats.queue_revisions(id).map_err(|_| UNAVAILABLE)?;
             let holds = chats.queue_holds(id).map_err(|_| UNAVAILABLE)?;
+            let title = chats.chat_title(id).map_err(|_| UNAVAILABLE)?;
             let options = chats.options(id, None, None).map_err(|_| UNAVAILABLE)?;
             return Ok(
-                json!({"sessionId":id,"provider":info.provider,"latest":latest,"queue":queue,"holds":holds,"options":options,"reasoningEffort":options.reasoning_effort}),
+                json!({"sessionId":id,"provider":info.provider,"latest":latest,"queue":queue,"holds":holds,"title":title.title,"titleRevision":title.revision,"options":options,"reasoningEffort":options.reasoning_effort}),
             );
         }
         let chats = self.db.lock(UNAVAILABLE)?;
@@ -608,7 +612,14 @@ fn execute(
         Info {} => {
             let info = chats.info(id)?;
             let latest = chats.history(id, None, 1)?.pop().map(|t| summary(t, true));
-            let mut row = json!({"sessionId":id,"title":info.title,"provider":info.provider,"createdMs":info.created_ms,"latest":latest,"writable":control});
+            let title = chats.chat_title(id)?;
+            let label = if title.editable {
+                title.title
+            } else {
+                info.title
+            };
+            let mut row = json!({"sessionId":id,"title":label,"titleRevision":title.revision,
+                "canRename":control&&title.editable,"provider":info.provider,"createdMs":info.created_ms,"latest":latest,"writable":control});
             if control {
                 let offer = offers.current(chats, id)?;
                 if offer.is_object() && row["latest"]["turn"] == offer["turn"] {
@@ -617,6 +628,24 @@ fn execute(
             }
             row
         }
+        Rename {
+            revision,
+            title,
+            clear,
+        } => {
+            use ruca_sessions::chat::titles::Change;
+            let action = match (title, clear) {
+                (None, true) => Change::Clear,
+                (Some(title), false) => Change::Rename(title),
+                _ => return Err(invalid()),
+            };
+            json!(chats.change_title(id, revision, action)?)
+        }
+        RegenerateName { revision } => json!(chats.change_title(
+            id,
+            revision,
+            ruca_sessions::chat::titles::Change::Regenerate
+        )?),
         Continue { turn_item_id } => offers.apply(
             chats,
             id,

@@ -274,6 +274,26 @@ ruca-session chat handoff CHAT_UUID --full
 
 `chat handoff` creates a JSON file in `sessions/handoffs` in the current profile. It includes completed and imported turns from the selected chat in chronological order. It includes 12 recent turns by default and up to 32, retaining the first 2,048 characters of each message. Check `truncated` and the omitted-turn count for scope. The `--full` option exports the entire chat, including the state and stored text of incomplete and failed turns. Exports over 50,000 turns or 64 MiB of text are rejected. The `snapshot` field is the file path. The `prompt` field is text the owner can send to a follow-up agent that can read the file. The owner invokes the provider or sends the file separately. Review the path and contents before sharing, since the snapshot includes excerpts from the selected chat.
 
+### Personal chat titles
+
+`ruca-session chat title CHAT_UUID` returns the saved label, its revision and
+whether the chat can be renamed. A new conversation starts at revision 0.
+
+```sh
+ruca-session chat title "$CHAT" --name "Release checklist" --revision 0
+ruca-session chat title "$CHAT" --regenerate --revision 1
+ruca-session chat title "$CHAT" --clear --revision 2
+```
+
+Use the revision returned by each command. A no-op leaves it unchanged.
+Regeneration uses the first visible user prompt from up to 16 opening turns
+and filters provider context locally. Clearing restores the default preview
+and preserves the revision history. Labels can be up to 96 UTF-16 units
+on a single line. Renames are reflected in conversation lists, history,
+search result titles and handoff previews. They do not change the transcript
+or provider thread. Imported archives and bot, group and run conversations
+keep their original naming rules.
+
 ### Bot conversations and work items
 
 When you specify a name to open a bot's conversation, reopening the same conversation with the same name returns the same conversation ID. Omitting a name opens `home` conversation. `chat send`·`history`·`cancel` represent regular conversations using the bot's provider, workspace, and role.

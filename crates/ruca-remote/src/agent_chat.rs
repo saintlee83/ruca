@@ -1,6 +1,7 @@
 //! Session-specific chat access on paired Ruca hosts.
 use serde_json::Value;
 use uuid::Uuid;
+pub const TITLE: &str = "ruca.agentChat.title.v1";
 pub const QUEUE_HOLD: &str = "ruca.agentChat.editHold.v1";
 pub const CONTINUE: &str = "ruca.agentChat.continue.v1";
 pub const CREATE: &str = "ruca.agentChat.create.v1";
@@ -46,6 +47,14 @@ fn page() -> u16 {
 crate::rpc_commands::rpc_commands! {
     /// Show provider, title, latest state and access permissions.
     Info => "agentSession.ensure" {}
+    /// Rename the conversation or clear the stored label, using the revision from info.
+    Rename=>"agentSession.rename"{
+        #[arg(long)]revision:u64,
+        #[arg(long,conflicts_with="clear",required_unless_present="clear")]title:Option<String>,
+        #[arg(long)]#[serde(default)]clear:bool,
+    }
+    /// Name the conversation from its first visible prompt without contacting a provider.
+    RegenerateName=>"agentSession.regenerateName"{#[arg(long)]revision:u64}
     /// Read recent turns, including text previews, in chronological order.
     History => "agentSession.history" {
         #[arg(long)] before:Option<u64>,

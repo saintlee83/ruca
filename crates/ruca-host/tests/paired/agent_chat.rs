@@ -40,6 +40,17 @@ async fn exact_chat_is_read_only_and_expires_with_its_catalog_registration() -> 
     let base = json!({"sessionId":chat});
     let meta = result(&mut peer, info, base.clone()).await?;
     assert_eq!(meta["writable"], false);
+    assert_eq!(meta["canRename"], false);
+    for c in [&mut peer, &mut phone] {
+        assert_eq!(
+            c.call(
+                "agentSession.rename",
+                json!({"sessionId":chat,"revision":0,"title":"no"})
+            )
+            .await?["error"]["code"],
+            "permission_denied"
+        );
+    }
     let models = result(&mut peer, "agentSession.modelCatalog", base.clone()).await?;
     assert_eq!(
         models["models"][0]["id"],
@@ -158,6 +169,30 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     let _host = start_command(command, &profile, "127.0.0.1:0", &runtime, None, &[])?;
     let mut peer = Peer::open(&runtime).await?;
     let base = json!({"sessionId":chat});
+    let info = result(&mut peer, "agentSession.ensure", base.clone()).await?;
+    assert_eq!(info["titleRevision"], 0);
+    assert_eq!(info["canRename"], true);
+    let rename = RuntimeRequest::Chat(Box::new(Request {
+        chat,
+        command: Chat::Rename {
+            revision: 0,
+            title: Some("개인 대화".into()),
+            clear: false,
+        },
+    }));
+    assert_eq!(
+        inspect(Offer::read_file(&runtime)?, rename).await?["result"]["revision"],
+        1
+    );
+    assert_eq!(chats.info(chat)?.title.as_deref(), Some("개인 대화"));
+    assert_eq!(
+        peer.call(
+            "agentSession.rename",
+            json!({"sessionId":chat,"revision":0,"clear":true})
+        )
+        .await?["error"]["code"],
+        "chat_changed"
+    );
     let empty = result(&mut peer, "agent.read", json!({"id":chat})).await?;
     assert_eq!(empty["entries"], json!([]));
     let model = "agentSession.setOption";
@@ -251,6 +286,15 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
         );
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
+    let generated = result(
+        &mut peer,
+        "agentSession.regenerateName",
+        json!({"sessionId":chat,"revision":1}),
+    )
+    .await?;
+    assert_eq!(generated["title"], "new text");
+    assert_eq!(generated["revision"], 2);
+    assert_eq!(chats.info(chat)?.title.as_deref(), Some("new text"));
     let last = result(&mut peer, "agent.read", json!({"id":chat,"limit":1})).await?;
     assert_eq!(last["entries"][0]["text"], "완료 verified");
     assert_eq!(last["entries"][0]["role"], "assistant");
