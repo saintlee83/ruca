@@ -240,14 +240,17 @@ impl Keyboard {
         let all = mode.enabled(Flags::ALL_KEYS);
         let enhanced = all || mode.enabled(Flags::DISAMBIGUATE);
         let events = mode.enabled(Flags::EVENT_TYPES);
+        // Event reporting can be requested independently. Non-text shortcuts
+        // need an encoded press to track subsequent repeats and releases.
+        let report = enhanced || events;
         let kind = if repeat { 2 } else { 1 };
         let mut text = None;
         let code = if let Some(code) = Code::function(key) {
-            if !enhanced && !events && key == Key::Enter && m.shift && !m.alt && !m.ctrl {
+            if !report && key == Key::Enter && m.shift && !m.alt && !m.ctrl {
                 return b"\x1b\r".to_vec();
             }
             let plain = !m.ctrl && !m.shift && !m.alt;
-            if (!enhanced && !events)
+            if !report
                 || (!all && plain && matches!(key, Key::Enter | Key::Tab | Key::Backspace))
                 || (!enhanced && plain && key == Key::Escape)
             {
@@ -276,7 +279,7 @@ impl Keyboard {
             }
             if m.alt && mode.option_as_alt && !m.ctrl {
                 text = None;
-                if !enhanced {
+                if !report {
                     return vec![
                         0x1b,
                         if m.shift {
@@ -287,10 +290,10 @@ impl Keyboard {
                     ];
                 }
             }
-            if !all && !m.ctrl && (!m.alt || !enhanced) {
+            if !all && !m.ctrl && (!m.alt || !report) {
                 return text.map(|s| s.into_bytes()).unwrap_or_default();
             }
-            if !enhanced {
+            if !report {
                 return key_input(key, m, mode.application_cursor);
             }
             let Some(code) = Code::printable(key, physical_key, m.shift, text.as_deref()) else {

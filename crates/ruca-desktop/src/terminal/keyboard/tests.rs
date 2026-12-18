@@ -95,6 +95,51 @@ fn navigation_and_function_keys_use_letter_tilde_or_unicode_forms() {
 }
 
 #[test]
+fn event_types_alone_distinguish_modified_presses_repeats_and_releases() {
+    let mut keyboard = Keyboard::default();
+    let no_text = &mut std::iter::empty().peekable();
+    let events = mode(Flags::EVENT_TYPES);
+    for (key, mods, prefix) in [
+        (Key::A, CTRL, "97;5"),
+        (Key::B, ALT, "98;3"),
+        (Key::I, CTRL | SHIFT, "105;6"),
+        (Key::Slash, CTRL | ALT, "47;7"),
+    ] {
+        for (kind, suffix) in [(1, "u"), (2, ":2u"), (3, ":3u")] {
+            assert_eq!(
+                keyboard.key(stroke(key, mods, kind), no_text, events),
+                format!("\x1b[{prefix}{suffix}").as_bytes(),
+                "{key:?} event {kind}"
+            );
+        }
+    }
+    // Text-producing keys still deliver only their UTF-8 text.
+    for kind in [1, 2] {
+        let mut following = std::iter::once(Event::Text("A".into())).peekable();
+        assert_eq!(
+            keyboard.key(stroke(Key::A, SHIFT, kind), &mut following, events),
+            b"A"
+        );
+        assert!(following.next().is_none());
+    }
+    assert!(
+        keyboard
+            .key(stroke(Key::A, SHIFT, 3), no_text, events)
+            .is_empty()
+    );
+    // Alternate reporting alone affects only keys that already use escape codes.
+    assert_eq!(press(Key::A, CTRL, Flags::ALTERNATE_KEYS), [1]);
+    assert_eq!(
+        press(
+            Key::A,
+            CTRL | SHIFT,
+            Flags::ALTERNATE_KEYS | Flags::EVENT_TYPES
+        ),
+        b"\x1b[97:65;6u"
+    );
+}
+
+#[test]
 fn event_types_are_sent_only_for_presses_this_pane_reported() {
     let mut keyboard = Keyboard::default();
     let no_text = &mut std::iter::empty().peekable();
@@ -270,11 +315,12 @@ fn only_the_focused_grid_encodes_keys_and_reattach_never_replies_to_old_queries(
     use std::time::{Duration, Instant};
     let root = tempfile::tempdir()?;
     let store = ruca_sessions::Store::at(&root.path().join("profile"))?;
-    let expected = "\x1b[105;5u\x1b[105;5:3u\x1b[13;2uA한글\x1b[200~paste\x1b[201~!".as_bytes();
+    let expected =
+        "\x1b[105;5u\x1b[105;5:2u\x1b[105;5:3u\x1b[13;2uA한글\x1b[200~paste\x1b[201~!".as_bytes();
     // The first read consumes the owner's keyboard and DA replies. The second
     // detects stale probe answers, unfocused input and duplicated text.
     let script = r#"stty raw -echo min 0 time 80
-printf '\033[>3u\033[?2004h\033[?u\033[c'
+printf '\033[>2u\033[?2004h\033[?u\033[c'
 dd bs=1 count=12 of=/dev/null 2>/dev/null
 printf ready
 dd bs=1 count="$1" of=captured 2>/dev/null"#;
@@ -320,6 +366,7 @@ dd bs=1 count="$1" of=captured 2>/dev/null"#;
     h.step();
     h.input_mut().events.extend([
         stroke(Key::I, CTRL, 1),
+        stroke(Key::I, CTRL, 2),
         stroke(Key::I, CTRL, 3),
         stroke(Key::Enter, SHIFT, 1),
         stroke(Key::Enter, SHIFT, 3),
