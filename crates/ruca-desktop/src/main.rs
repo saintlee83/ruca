@@ -874,7 +874,7 @@ struct Desktop {
     md_toc: bool,
     md_scroll_to: Option<usize>,
     side_previews: std::collections::HashSet<PathBuf>,
-    md_images: std::collections::HashSet<String>,
+    md_images: HashMap<String, image_decode::Link>,
     /// Orca's review note being written on a Markdown selection.
     selection_note: String,
     /// The editor header's name being edited in place.
@@ -3109,11 +3109,7 @@ impl Desktop {
         } else if watch.take() {
             self.watched_at = std::time::Instant::now();
             self.review.invalidate();
-            // A picture may be one of the files that changed: each is read again when shown.
-            self.pictures.clear();
-            for uri in self.md_images.drain() {
-                ctx.forget_image(&uri);
-            }
+            self.refresh_pictures(ctx);
             if let Some(explorer) = &mut self.explorer {
                 // A failed read shows when the tree is refreshed by hand.
                 let _ = explorer.refresh();
@@ -3381,8 +3377,14 @@ impl Desktop {
         terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.workbench(ctx);
         self.settings.claude_diff_panel_notice_seen |= terminal::claude_panel::seen(ctx);
-        self.pictures
-            .retain(|_, image| image.seen == ctx.cumulative_pass_nr());
+        let pass = ctx.cumulative_pass_nr();
+        self.pictures.retain(|_, image| image.seen == pass);
+        self.md_images.retain(|uri, image| {
+            if image.seen != pass {
+                ctx.forget_image(uri);
+            }
+            image.seen == pass
+        });
         self.disk_change_dialog(ctx);
         self.history_dialog(ctx);
         self.review.base_dialog(

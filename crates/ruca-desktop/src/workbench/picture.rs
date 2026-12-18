@@ -167,11 +167,14 @@ impl Desktop {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
         let picture = self.pictures.entry(key.clone()).or_insert_with(|| {
+            let revision = crate::image_decode::Revision::read(&explorer.root, file);
             let root = explorer.root.try_clone();
             let path = file.to_owned();
-            Playback::start(vector, move || {
+            let mut picture = Playback::start(vector, move || {
                 crate::document::read_file(&root?, &path, 16 << 20)
-            })
+            });
+            picture.revision = revision;
+            picture
         });
         picture.update(ui.ctx(), egui::TextureOptions::LINEAR);
         let size = vec2(
@@ -301,10 +304,14 @@ impl Desktop {
             return;
         }
         let painter = ui.painter_at(area);
+        let display = view.rect(area, fit);
+        if ready && vector {
+            picture.display_svg(ui.ctx(), display.size());
+        }
         if ready && let (Some(texture), Some(image)) = (&picture.texture, &picture.image) {
             painter.image(
                 texture.id(),
-                view.rect(area, fit),
+                display,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
                 Color32::WHITE,
             );

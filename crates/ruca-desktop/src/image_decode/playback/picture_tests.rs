@@ -4,10 +4,15 @@ use image::ImageFormat::*;
 
 fn read(bytes: &[u8], vector: bool, count: usize) -> io::Result<Vec<Frame>> {
     let mut frames = vec![];
-    stream(bytes, vector, |frame| {
-        frames.push(frame);
-        frames.len() < count
-    })?;
+    stream(
+        bytes,
+        vector,
+        |_| true,
+        |frame| {
+            frames.push(frame);
+            frames.len() < count
+        },
+    )?;
     Ok(frames)
 }
 
@@ -54,7 +59,7 @@ fn webp_checks_the_whole_input_before_static_or_animated_decode() -> io::Result<
         bytes.extend_from_slice(b"trailing");
         assert!(validate_webp(&bytes).is_err());
         assert!(decode(&bytes).is_err());
-        assert!(stream(&bytes, false, |_| panic!("unexpected frame")).is_err());
+        assert!(stream(&bytes, false, |_| true, |_| panic!("unexpected frame")).is_err());
     }
     Ok(())
 }
@@ -141,4 +146,109 @@ fn frame_budget_preserves_slower_timings_and_tiny_frame_defaults() {
     assert_eq!(frame_delay(ms(11), largest), ms(500));
     assert_eq!(frame_delay(ms(0), largest), ms(500));
     assert_eq!(frame_delay(ms(750), largest), ms(750));
+}
+
+#[test]
+fn animated_containers_pay_for_all_encoded_bytes_only_at_loop_boundaries() -> io::Result<()> {
+    assert_eq!(loop_interval(128), Duration::from_millis(100));
+    assert_eq!(loop_interval(16 << 20), Duration::from_millis(500));
+
+    // Keep the 2×2 frames unchanged and give each file an ordinary metadata block.
+    let mut gif = fixtures::gif();
+    assert_eq!(gif.pop(), Some(0x3b));
+    gif.extend_from_slice(&[0x21, 0xfe]);
+    for _ in 0..16_384 {
+        gif.push(255);
+        gif.extend_from_slice(&[b'a'; 255]);
+    }
+    gif.extend_from_slice(&[0, 0x3b]);
+    let mut webp = fixtures::webp(0, 2);
+    webp[20] |= 4;
+    webp.extend_from_slice(b"XMP ");
+    webp.extend_from_slice(&(4_u32 << 20).to_le_bytes());
+    webp.resize(webp.len() + (4 << 20), b' ');
+    let riff = (webp.len() - 8) as u32;
+    webp[4..8].copy_from_slice(&riff.to_le_bytes());
+    for bytes in [gif, webp] {
+        let mut waits = Vec::new();
+        let mut sequence = Vec::new();
+        stream(
+            &bytes,
+            false,
+            |interval| {
+                waits.push(interval);
+                waits.len() < 2
+            },
+            |frame| {
+                assert_eq!(frame.delay, Some(Duration::from_millis(50)));
+                sequence.push(frame.pixels.pixels[0].to_array());
+                true
+            },
+        )?;
+        assert_eq!(sequence, [RED, BLUE, RED, BLUE]);
+        assert_eq!(waits, [loop_interval(bytes.len()); 2]);
+        assert!(waits[0] > Duration::from_millis(125));
+    }
+    Ok(())
+}
+
+#[test]
+fn repeat_reuses_orientation_and_preserves_long_frame_delays() -> io::Result<()> {
+    use image::{ColorType, ImageResult, metadata::Orientation};
+    use std::cell::Cell;
+
+    struct Decoder<'a>(&'a Cell<usize>);
+    impl ImageDecoder for Decoder<'_> {
+        fn dimensions(&self) -> (u32, u32) {
+            (2, 3)
+        }
+        fn color_type(&self) -> ColorType {
+            ColorType::Rgba8
+        }
+        fn orientation(&mut self) -> ImageResult<Orientation> {
+            self.0.set(self.0.get() + 1);
+            Ok(Orientation::Rotate90)
+        }
+        fn read_image(self, _: &mut [u8]) -> ImageResult<()> {
+            unreachable!()
+        }
+        fn read_image_boxed(self: Box<Self>, _: &mut [u8]) -> ImageResult<()> {
+            unreachable!()
+        }
+    }
+    impl<'a> AnimationDecoder<'a> for Decoder<'a> {
+        fn loop_count(&self) -> LoopCount {
+            LoopCount::Finite(std::num::NonZeroU32::new(3).unwrap())
+        }
+        fn into_frames(self) -> image::Frames<'a> {
+            image::Frames::new(Box::new((0..2).map(|_| {
+                Ok(image::Frame::from_parts(
+                    image::RgbaImage::new(2, 3),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(750, 1),
+                ))
+            })))
+        }
+    }
+    let calls = Cell::new(0);
+    let mut frames = 0;
+    let mut waits = 0;
+    animate(
+        16 << 20,
+        Decoder(&calls),
+        || Ok(Decoder(&calls)),
+        |_| {
+            waits += 1;
+            true
+        },
+        |frame| {
+            frames += 1;
+            assert_eq!(frame.pixels.size, [3, 2]);
+            assert_eq!(frame.delay, Some(Duration::from_millis(750)));
+            true
+        },
+    )?;
+    assert_eq!((calls.get(), frames, waits), (1, 6, 2));
+    Ok(())
 }
