@@ -195,6 +195,22 @@ fn stream(data: &[u8], vector: bool, mut emit: impl FnMut(Frame) -> bool) -> io:
     Ok(())
 }
 
+// A tiny frame patch can still require compositing and uploading the
+// whole canvas. Limit each playback to 32 Mi pixels/s (128 MiB/s RGBA).
+const PIXELS_PER_SECOND: u64 = 32 * 1024 * 1024;
+
+fn frame_delay(requested: Duration, pixels: usize) -> Duration {
+    let delay = if requested < Duration::from_millis(11) {
+        Duration::from_millis(100)
+    } else {
+        requested
+    };
+    let nanos = (pixels as u64)
+        .saturating_mul(1_000_000_000)
+        .div_ceil(PIXELS_PER_SECOND);
+    delay.max(Duration::from_nanos(nanos))
+}
+
 fn animate<'a, D: AnimationDecoder<'a> + ImageDecoder>(
     bytes: usize,
     open: impl Fn() -> image::ImageResult<D>,
@@ -211,18 +227,15 @@ fn animate<'a, D: AnimationDecoder<'a> + ImageDecoder>(
         for frame in decoder.into_frames() {
             let frame = frame.map_err(io::Error::other)?;
             let delay: Duration = frame.delay().into();
-            let delay = if delay < Duration::from_millis(11) {
-                Duration::from_millis(100)
-            } else {
-                delay
-            };
             let mut image = DynamicImage::ImageRgba8(frame.into_buffer());
             if let Some(orientation) = orientation {
                 image.apply_orientation(orientation);
             }
+            let canvas = pixels(image);
+            let delay = frame_delay(delay, canvas.pixels.len());
             count += 1;
             if !emit(Frame {
-                pixels: Arc::new(pixels(image)),
+                pixels: Arc::new(canvas),
                 delay: Some(delay),
                 bytes,
             }) {
