@@ -534,3 +534,35 @@ fn changes_mode_needs_a_named_text_document_and_a_live_worktree_marker() -> io::
     assert!(!available(root, &binary, false));
     Ok(())
 }
+
+#[test]
+fn diff_preferences_keep_editor_spaces_cursor_and_the_index_in_both_layouts() -> io::Result<()> {
+    for split in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let mut h = fixture(temp.path())?;
+        let root = h.state().workspace.clone().unwrap();
+        h.state_mut().settings.split_diff = split;
+        let index = fs::read(root.join(".git/index"))?;
+        click_source(&mut h, "right.txt");
+        command(&mut h, Key::A);
+        let draft = "   first before  \nremoved\n\tshared\nlast before   \n";
+        type_text(&mut h, draft);
+        command(&mut h, Key::A);
+        toggle(&mut h);
+        wait(&mut h, "Whitespace Off");
+        let selected = selection(&h, "right.txt");
+        assert_eq!(selected, 0..draft.chars().count());
+        assert_eq!(h.query_by_label("first before").is_some(), split);
+        click(&mut h, "Whitespace Off", false);
+        h.get_by_label("first before");
+        assert!(h.state().settings.diff_show_whitespace);
+        click(&mut h, "Whitespace On", false);
+        assert_eq!(h.query_by_label("first before").is_some(), split);
+        assert_eq!(texts(&h), ["# Header\n", draft]);
+        assert_eq!(selection(&h, "right.txt"), selected);
+        assert!(h.state().has_edits());
+        assert_eq!(fs::read(root.join(".git/index"))?, index);
+        assert_eq!(fs::read_to_string(root.join("right.txt"))?, "disk only\n");
+    }
+    Ok(())
+}

@@ -177,3 +177,65 @@ fn equal_patch_text_does_not_transfer_a_review_to_other_scopes_or_worktrees() ->
     h.get_by_label_contains("+alpha");
     Ok(())
 }
+
+#[test]
+fn diff_preferences_do_not_restage_the_patch_or_change_other_files_review_state() -> io::Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let (mut h, path, _) = fixture(temp.path())?;
+    h.state_mut().follows_disk = false;
+    fs::write(path.join("a.txt"), "  base  \n")?;
+    git(&path, &["add", "b.txt"]);
+    refresh(&mut h);
+    let snapshot = || {
+        (
+            fs::read(path.join(".git/index")).unwrap(),
+            git(&path, &["diff", "--cached", "--binary"]),
+            ["a.txt", "b.txt", "guide.md"].map(|name| fs::read(path.join(name)).unwrap()),
+        )
+    };
+    let initial = snapshot();
+    let original = h
+        .state()
+        .review
+        .diff
+        .result
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .text
+        .clone();
+    assert!(original.contains("+  base  "));
+    assert!(h.query_by_label_contains("+  base  ").is_none());
+    click(&mut h, "Mark guide.md as viewed");
+    click(&mut h, "Show file tree");
+    click(&mut h, "a.txt  +1 −1");
+    click(&mut h, "Whitespace Off");
+    h.get_by_label_contains("+  base  ");
+    h.get_by_label("Unmark guide.md as viewed");
+    h.get_by_label("Expand guide.md");
+    assert!(h.state().settings.diff_show_whitespace);
+    click(&mut h, "One column");
+    click(&mut h, "Hide file tree");
+    click(&mut h, "Whitespace On");
+    assert!(!h.state().settings.diff_show_whitespace);
+    h.get_by_label("Unmark guide.md as viewed");
+    h.get_by_label("Expand guide.md");
+    assert!(h.query_by_label_contains("+  base  ").is_none());
+    assert!(
+        h.state()
+            .review
+            .patch
+            .as_ref()
+            .unwrap()
+            .view
+            .matches_patch(&original)
+    );
+    click(&mut h, "Staged");
+    ready(&mut h);
+    h.get_by_label_contains("+bravo");
+    assert!(h.query_by_label("Mark a.txt as viewed").is_none());
+    assert_eq!(snapshot(), initial);
+    Ok(())
+}

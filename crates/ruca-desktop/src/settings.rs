@@ -154,7 +154,7 @@ impl Pane {
             Self::Shortcuts => "Keyboard shortcuts for common actions.",
             Self::Stats => "Ruca stats: agents started, time agents ran and pull requests opened.",
             Self::Advanced => "Low-level compatibility settings for troubleshooting.",
-            Self::Plugins => "Add, turn on and remove plugins: background code and app themes.",
+            Self::Plugins => "Manage background plugins and app themes on this computer.",
         }
     }
 
@@ -255,7 +255,9 @@ impl Pane {
                 "Editor word wrap",
                 "Inline git blame",
                 "Default diff view",
+                "Show whitespace in diffs",
                 "Diff word wrap",
+                "Default diff file tree",
             ],
             Self::Notifications => &[
                 "Enable notifications",
@@ -283,6 +285,19 @@ impl Pane {
         }
         if self == Self::General && general::matches(setting, wanted) {
             return true;
+        }
+        if self == Self::Input {
+            let aliases = match setting {
+                "Default diff view" => "diff inline side-by-side split",
+                "Show whitespace in diffs" => {
+                    "diff whitespace spaces tab characters tabs trim indentation leading whitespace trailing whitespace"
+                }
+                "Default diff file tree" => "combined diff sidebar file tree",
+                _ => "",
+            };
+            if !aliases.is_empty() && aliases.contains(wanted) {
+                return true;
+            }
         }
         if self == Self::Appearance {
             let aliases = match setting {
@@ -344,7 +359,7 @@ impl Pane {
             }
             Self::Stats => "activity usage agents started time",
             Self::Advanced => "diagnostics doctor git token disk",
-            Self::Plugins => "plugin extension worker theme pack install",
+            Self::Plugins => "plugin extension worker theme pack install local only this computer",
         };
         self.title().to_lowercase().contains(wanted)
             || words.contains(wanted)
@@ -1591,10 +1606,36 @@ impl Desktop {
                     ui,
                     "Preferred presentation format for showing git diffs by default.",
                 );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Show whitespace in diffs").size(14.0));
+                    let options = [(false, "Off"), (true, "On")];
+                    if let Some(show) =
+                        controls::segmented(ui, self.settings.diff_show_whitespace, &options)
+                    {
+                        self.settings.diff_show_whitespace = show;
+                    }
+                });
+                quiet(
+                    ui,
+                    "Show leading and trailing whitespace differences in diffs.",
+                );
                 controls::switch_row(ui, &mut self.settings.diff_word_wrap, "Diff word wrap");
                 quiet(
                     ui,
                     "Wrap long lines in diff editors instead of requiring horizontal scrolling.",
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Default diff file tree").size(14.0));
+                    let options = [(true, "Shown"), (false, "Hidden")];
+                    if let Some(shown) =
+                        controls::segmented(ui, self.settings.diff_tree_visible, &options)
+                    {
+                        self.settings.diff_tree_visible = shown;
+                    }
+                });
+                quiet(
+                    ui,
+                    "Show or hide the file tree when opening combined diff views.",
                 );
             }
             Pane::Notifications => {

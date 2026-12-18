@@ -21,6 +21,12 @@ pub struct Remote {
 }
 
 impl Remote {
+    /// A picked destination can outlive an individual status request. Its
+    /// presence does not establish a connection or change the local profile.
+    pub(crate) fn has_destination(&self) -> bool {
+        self.file.is_some()
+    }
+
     fn request(&mut self, query: Query, ctx: &egui::Context) {
         let Some(path) = self.file.clone() else {
             return;
@@ -206,5 +212,35 @@ impl Remote {
         if !open {
             *self = Self::default();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn plugin_settings_explain_local_scope_without_opening_the_selected_link() -> std::io::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .open_settings(&ctx, Some(crate::settings::Pane::Plugins));
+        h.run_steps(3);
+        assert!(h.query_by_label("Local only").is_none());
+        let private = temp.path().join("private-link-name");
+        h.state_mut().remote.file = Some(private.clone());
+        h.run_steps(4);
+        h.get_by_label("Local only");
+        h.get_by_label_contains("This page manages plugins on this computer.");
+        assert!(h.query_by_label_contains("private-link-name").is_none());
+        assert!(h.state().remote.pending.is_none() && h.state().remote.reply.is_none());
+        assert!(!private.exists());
+        h.state_mut().remote = Remote::default();
+        h.run_steps(2);
+        assert!(h.query_by_label("Local only").is_none());
+        Ok(())
     }
 }
