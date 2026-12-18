@@ -16,6 +16,7 @@ use std::{
 pub(crate) mod appearance;
 mod composer;
 mod continuation;
+mod documents;
 mod find;
 pub(crate) mod hidden;
 mod message;
@@ -105,6 +106,7 @@ pub(super) struct Chat {
     model: Option<String>,
     reasoning: model_choice::Reasoning,
     pictures: pictures::Pictures,
+    documents: documents::Documents,
     /// What the agent may do without asking; none leaves it to the agent's settings.
     permission: Option<String>,
     /// Orca's transcript: the long prompts unfolded, Jump to latest asked, and the turn
@@ -356,6 +358,7 @@ impl Default for Chat {
             rail: false,
             rail_filter: String::new(),
             pictures: Default::default(),
+            documents: Default::default(),
             pinned: false,
             open_tab: None,
             focus_composer: false,
@@ -407,6 +410,7 @@ impl Chat {
         }
         self.prompt = self.drafts.remove(&self.current).unwrap_or_default();
         self.pictures.switch(previous, self.current);
+        self.documents.switch(previous, self.current);
         self.replies.leave();
         self.dismissed_picker = None;
         self.older_active = None;
@@ -564,6 +568,27 @@ impl Chat {
             .queue_edit(chat, queued.id, queued.revision, None)
     }
 
+    fn attach_paths(
+        &mut self,
+        ctx: &egui::Context,
+        to: Option<documents::Destination<'_>>,
+        paths: Vec<PathBuf>,
+    ) {
+        let (images, others): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
+            path.extension().is_some_and(|ext| {
+                pictures::TYPES
+                    .iter()
+                    .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+            })
+        });
+        if let Some(to) = to {
+            self.documents.pick(to, others);
+        }
+        if let Err(e) = self.pictures.pick(ctx, images) {
+            self.error = Some(e.to_string());
+        }
+    }
+
     fn poll_send(&mut self) {
         if let Some(result) = self.pending.as_ref().and_then(|p| p.request.poll()) {
             let sent = self.pending.take().unwrap();
@@ -573,6 +598,8 @@ impl Chat {
                     self.replies.sent(sent.reply);
                     if sent.typed {
                         self.pictures
+                            .sent(sent.conversation, self.current == sent.conversation);
+                        self.documents
                             .sent(sent.conversation, self.current == sent.conversation);
                     }
                     if self.current == sent.conversation {
@@ -721,12 +748,25 @@ impl Chat {
                 self.pictures.paste_scope(cwd, self.current, agent, account)
             });
         self.pictures.keep_pastes(paste_owner);
-        let viewing = self.pictures.begin(
-            ui,
-            assets,
-            &self.turns,
-            replyable && !submitting && self.editing.is_none() && self.before.is_none(),
-        );
+        let documents =
+            paste_owner
+                .filter(|_| self.bot.is_none())
+                .map(|id| documents::Destination {
+                    id,
+                    workspace,
+                    chat: self.current,
+                    identity: selected.map(documents::identity),
+                    sessions,
+                });
+        let reviewing = self.documents.begin(ui, documents);
+        let viewing = reviewing
+            || self.pictures.begin(
+                ui,
+                assets,
+                &self.turns,
+                replyable && !submitting && self.editing.is_none() && self.before.is_none(),
+                documents.map(|_| &mut self.documents),
+            );
         let previous = self.current;
         let p = theme::palette(ui.ctx());
         let mut open_tab = None;
@@ -889,28 +929,17 @@ impl Chat {
         let mut exit_goal = false;
         let mut edit = None;
         let mut save_edit = false;
-        // Orca takes pictures dropped on the chat into the composer.
-        let dropped: Vec<PathBuf> = ui.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| f.path.clone())
-                .collect()
-        });
-        if editable
-            && supports_images
-            && !dropped.is_empty()
-            && ui.rect_contains_pointer(ui.max_rect())
-        {
-            let paths = dropped.into_iter().filter(|path| {
-                path.extension().is_some_and(|ext| {
-                    pictures::TYPES
-                        .iter()
-                        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-                })
+        // A drop belongs to the visible destination under the pointer.
+        if editable && supports_images && ui.rect_contains_pointer(ui.max_rect()) {
+            let paths: Vec<_> = ui.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect()
             });
-            if let Err(e) = self.pictures.pick(ui.ctx(), paths) {
-                self.error = Some(e.to_string());
+            if !paths.is_empty() {
+                self.attach_paths(ui.ctx(), documents, paths);
             }
         }
         let mut chosen_model: Option<Option<String>> = None;
@@ -1233,6 +1262,7 @@ impl Chat {
                             {
                                 stop = !self.replies.cancel(self.current) && active;
                             }
+                            self.documents.rows(ui, documents, editable);
                             if !self.pictures.is_empty() {
                                 self.pictures.draft_row(ui, editable);
                                 if !supports_images {
@@ -1277,11 +1307,12 @@ impl Chat {
                                 self.transcript.dismiss(self.current);
                             }
                             let has_text = !self.prompt.trim().is_empty();
-                            let notes_only = self.pictures.has_notes()
+                            let attachments_only = (self.pictures.has_notes() || !self.documents.is_empty())
                                 && !self.replies.selected(self.current) && !self.goal_mode;
                             let ready = editable && !image_paste && !continuing && self.pictures.ready()
+                                && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)
-                                && (has_text || notes_only);
+                                && (has_text || attachments_only);
                             send = ready && submit;
                             // Orca's bottom row: attach and permissions on the left, the
                             // model and the round send button on the right.
@@ -1304,6 +1335,15 @@ impl Chat {
                                         && let Err(e)=self.pictures.pick(ui.ctx(),paths)
                                     {
                                         self.error=Some(e.to_string());
+                                    }
+                                    if let Some(to) = documents {
+                                        let button = ui.add_enabled_ui(editable, |ui| {
+                                            controls::small_icon_button(ui, Icon::named("Paperclip"), "Attach files")
+                                        }).inner;
+                                        if let Some(paths) = crate::picker::files(&button, field_id.with(to.id)) && editable {
+                                            send = false;
+                                            self.attach_paths(ui.ctx(), Some(to), paths);
+                                        }
                                     }
                                     // Orca's permission chip, amber once the agent is not asked.
                                     if !matches!(agent, Provider::OpenCode) {
@@ -1384,7 +1424,7 @@ impl Chat {
                                         // Orca's round send button; while a turn runs with
                                         // nothing written it stops the turn, and what is
                                         // written queues.
-                                        if active && !has_text && self.pictures.is_empty() {
+                                        if active && !has_text && self.pictures.is_empty() && self.documents.is_empty() {
                                             if round_button(
                                                 ui,
                                                 Icon::Square,
@@ -1692,7 +1732,7 @@ impl Chat {
                                                     assets,
                                                     t.session,
                                                     false,
-                                                    &shown_prompt,
+                                                    documents::authored(&shown_prompt),
                                                 );
                                                 let can_reply = replyable
                                                     && t.state != "queued"
@@ -2038,7 +2078,7 @@ impl Chat {
             self.continuation.dismiss();
             self.transcript.dismiss(self.current);
         }
-        if send && queues && self.pictures.is_empty() {
+        if send && queues && self.pictures.is_empty() && self.documents.is_empty() {
             self.error = self.enqueue(sessions).err().map(|e| e.to_string());
         } else if !active
             && !send
@@ -2066,6 +2106,17 @@ impl Chat {
             });
         } else if send {
             let (prompt, reply) = self.outgoing();
+            if !self.documents.is_empty() && self.current.is_none() && self.provider != agent {
+                self.error = Some("The attachment destination changed.".into());
+                return;
+            }
+            let approved = match self.documents.snapshot(documents) {
+                Ok(approved) => approved,
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    return;
+                }
+            };
             let provider = self.provider;
             let model = self.model.clone();
             let codex = self.reasoning.pick(&model);
@@ -2090,7 +2141,8 @@ impl Chat {
             }
             let bot = self.bot;
             let current = self.current;
-            let as_goal = self.goal_mode;
+            // File consent applies to this message only, never to the persistent goal.
+            let goal = self.goal_mode.then(|| prompt.clone());
             let cwd = cwd.to_owned();
             let sessions = sessions.clone();
             self.pending = Some(Pending {
@@ -2099,6 +2151,7 @@ impl Chat {
                 reply,
                 request: Job::start(ui.ctx(), move || {
                     let chats = sessions.chats()?;
+                    let prompt = approved.prepare(&chats, current, prompt)?;
                     if current.is_none()
                         && let Some(id) = bot
                     {
@@ -2127,8 +2180,8 @@ impl Chat {
                         }
                     };
                     // Orca's Sent as goal: the message is kept as the conversation's goal too.
-                    if as_goal {
-                        chats.options(id, None, Some(Some(prompt.clone())))?;
+                    if let Some(goal) = goal {
+                        chats.options(id, None, Some(Some(goal)))?;
                     }
                     pictures::deliver(
                         &chats,

@@ -29,15 +29,16 @@ impl Source {
     }
 }
 
-struct Text {
-    body: String,
+pub(in crate::chat) struct Text {
+    pub(in crate::chat) body: String,
     lines: Vec<usize>,
-    partial: bool,
+    pub(in crate::chat) partial: bool,
+    pub(in crate::chat) includable: bool,
     revision: Option<Revision>,
 }
 
 impl Text {
-    fn new(mut bytes: Vec<u8>, partial: bool) -> io::Result<Self> {
+    pub(in crate::chat) fn new(mut bytes: Vec<u8>, partial: bool) -> io::Result<Self> {
         let partial = partial || bytes.len() > READ_CHUNK;
         bytes.truncate(READ_CHUNK);
         if let Err(error) = std::str::from_utf8(&bytes)
@@ -70,6 +71,7 @@ impl Text {
             }
         }
         Ok(Self {
+            includable: !partial && crate::chat::documents::eligible(&body),
             body,
             lines,
             partial,
@@ -77,7 +79,7 @@ impl Text {
         })
     }
 
-    fn show(&self, ui: &mut Ui) {
+    pub(in crate::chat) fn show(&self, ui: &mut Ui) {
         if self.partial {
             ui.label("Showing the first 256 KiB. Copy is disabled for partial previews.");
         }
@@ -110,7 +112,18 @@ impl Preview {
                 let (id, chat, name, store) =
                     (*id, scope.owner, name.clone(), scope.sessions.clone());
                 Job::start(ctx, move || {
-                    let (item, bytes) = store.chats()?.read_attachment(chat, id, 0, READ_CHUNK)?;
+                    let chats = store.chats()?;
+                    let (item, bytes) = chats.read_attachment(chat, id, 0, READ_CHUNK)?;
+                    let (item, bytes) =
+                        if item.size <= ruca_sessions::chat::attachments::CHUNK as u64 {
+                            chats.verified_attachment(
+                                chat,
+                                id,
+                                ruca_sessions::chat::attachments::CHUNK as u64,
+                            )?
+                        } else {
+                            (item, bytes)
+                        };
                     if item.name != name || !item.ready {
                         return Err(io::Error::other("This attachment changed."));
                     }
@@ -135,7 +148,12 @@ impl Preview {
         }
     }
 
-    pub fn show(&mut self, host: &Ui, scope: Option<Scope<'_>>) -> bool {
+    pub fn show(
+        &mut self,
+        host: &Ui,
+        scope: Option<Scope<'_>>,
+        documents: Option<&mut crate::chat::documents::Documents>,
+    ) -> bool {
         self.data.poll();
         if let Source::Local { path, .. } = &self.source
             && let Load::Ready(text) = &self.data
@@ -179,7 +197,25 @@ impl Preview {
                     Load::Failed(why) => {
                         ui.colored_label(ui.visuals().error_fg_color, why);
                     }
-                    Load::Ready(text) => text.show(ui),
+                    Load::Ready(text) => {
+                        if let (Some(target), Some(docs), Source::Saved { id, name }) =
+                            (scope, documents, &self.source)
+                        {
+                            let info = if text.includable {
+                                crate::chat::documents::EXPLANATION
+                            } else {
+                                crate::chat::documents::LIMIT_NOTICE
+                            };
+                            ui.label(info);
+                            if controls::ghost_button(ui, text.includable, "Include contents")
+                                .clicked()
+                            {
+                                docs.include_saved(target.owner, *id, name.clone(), &text.body);
+                                close = true;
+                            }
+                        }
+                        text.show(ui);
+                    }
                 }
             });
         close || dialog.should_close()

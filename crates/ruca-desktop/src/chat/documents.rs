@@ -1,0 +1,480 @@
+//! General files have no provider upload field. A selected file is only a
+//! draft chip until the user chooses an explicit workspace reference or
+//! reviews and approves including its UTF-8 text in this message.
+
+mod source;
+use super::{Job, Store, Uuid, Workspace, controls, egui, pictures::media::text::Text};
+use crate::icons::Icon;
+use cap_std::fs::Dir;
+use egui::{Id, RichText, Ui};
+use ruca_sessions::chat::{Chats, Conversation, attachments::CHUNK};
+use source::{Permission, Review, Source};
+use std::{collections::HashMap, io, path::PathBuf};
+
+const MAX_FILES: usize = 16;
+const MAX_PROMPT: usize = 128 * 1024;
+pub(super) const EXPLANATION: &str = "Choosing Include contents sends this text with your next message and saves it in chat history. Check for sensitive information first.";
+pub(super) const LIMIT_NOTICE: &str =
+    "Only complete UTF-8 documents up to 64 KiB without hidden characters can be included.";
+pub(super) use source::eligible;
+
+pub(super) fn identity(chat: &Conversation) -> Id {
+    let account = chat.account.as_ref().map(|a| a.name.as_str());
+    Id::new((
+        chat.id,
+        &chat.cwd,
+        std::mem::discriminant(&chat.provider),
+        account,
+    ))
+}
+
+/// The text of a document may itself contain @references. Those were
+/// not independently chosen workspace images and must not trigger reads.
+pub(super) fn authored(prompt: &str) -> &str {
+    prompt
+        .split_once("\n\nAttachment: ")
+        .map_or(prompt, |(typed, _)| typed)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Destination<'a> {
+    pub id: Id,
+    pub workspace: Workspace<'a>,
+    pub chat: Option<Uuid>,
+    pub identity: Option<Id>,
+    pub sessions: &'a Store,
+}
+
+impl Destination<'_> {
+    fn root(self) -> io::Result<Dir> {
+        let files = self
+            .workspace
+            .files
+            .filter(|files| files.path == self.workspace.cwd)
+            .ok_or_else(|| io::Error::other("Reopen this file's workspace."))?;
+        files.root.try_clone()
+    }
+}
+
+struct Pick {
+    id: Uuid,
+    source: Source,
+    approved: Option<Permission>,
+    checking: Option<Job<Permission>>,
+}
+
+#[derive(Default)]
+struct Bucket {
+    owner: Option<Id>,
+    items: Vec<Pick>,
+}
+
+enum Action {
+    None,
+    Remove,
+    Reference,
+    Review,
+}
+
+impl Pick {
+    fn row(&self, ui: &mut Ui, editable: bool, restore: bool) -> Action {
+        let mut action = Action::None;
+        ui.horizontal_wrapped(|ui| {
+            let name = self.source.name();
+            let label = match &self.approved {
+                Some(Permission::Reference { token, .. }) => format!("Reference · {token}"),
+                Some(Permission::Contents { text, .. }) => {
+                    format!("Contents · {name} · {} bytes", text.len())
+                }
+                None if matches!(self.source, Source::External(..)) => {
+                    format!("External file · {name}")
+                }
+                None => name.into(),
+            };
+            let clear = ui.add_enabled_ui(editable, |ui| {
+                controls::small_icon_button(ui, Icon::Close, &format!("Remove file {name}"))
+            });
+            if clear.inner.clicked() {
+                action = Action::Remove;
+            }
+            let checking = self.checking.is_some();
+            let title = ui.add(egui::Label::new(RichText::new(&label).small()).truncate());
+            title.on_hover_text(&label);
+            if checking {
+                ui.spinner();
+            }
+            if let Some(token) = self.source.token() {
+                let label = if matches!(self.approved, Some(Permission::Reference { .. })) {
+                    "Refresh @reference"
+                } else {
+                    "Use @reference"
+                };
+                let button = egui::Button::new(label).small();
+                let hint = format!("Send {token}. The agent can read the file when it runs.");
+                if ui
+                    .add_enabled(editable && !checking, button)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    action = Action::Reference;
+                }
+            }
+            let button = egui::Button::new("Review contents").small();
+            let inspect = ui.add_enabled(editable && !checking, button);
+            // The confirmation changes these rows. Return to the live button
+            // for this pick rather than reusing a pre-dialog widget id.
+            if restore {
+                inspect.request_focus();
+            }
+            if inspect.clicked() {
+                action = Action::Review;
+            }
+        });
+        action
+    }
+}
+
+struct Dialog {
+    target: Uuid,
+    read: Job<Review>,
+    loaded: Option<io::Result<Review>>,
+}
+
+#[derive(Default)]
+pub(super) struct Documents {
+    active: Bucket,
+    parked: HashMap<Option<Uuid>, Bucket>,
+    review: Option<Dialog>,
+    notice: Option<String>,
+    last_frame: Option<u64>,
+    restore: Option<Uuid>,
+}
+
+impl Documents {
+    pub fn switch(&mut self, old: Option<Uuid>, new: Option<Uuid>) {
+        self.review = None;
+        self.restore = None;
+        self.notice = None;
+        let outgoing = std::mem::take(&mut self.active);
+        if !outgoing.items.is_empty() {
+            self.parked.insert(old, outgoing);
+        }
+        self.active = self.parked.remove(&new).unwrap_or_default();
+    }
+
+    pub fn sent(&mut self, owner: Option<Uuid>, here: bool) {
+        if here {
+            self.active.items.clear();
+            self.notice = None;
+            self.review = None;
+        } else {
+            self.parked.remove(&owner);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.active.items.is_empty()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.review.is_none()
+            && self
+                .active
+                .items
+                .iter()
+                .all(|item| item.approved.is_some() && item.checking.is_none())
+    }
+
+    fn insert(&mut self, source: Source, approved: Option<Permission>) -> io::Result<()> {
+        if let Some(old) = self.active.items.iter_mut().find(|p| p.source == source) {
+            if approved.is_some() {
+                old.approved = approved;
+                old.checking = None;
+            }
+            return Ok(());
+        }
+        if self.active.items.len() >= MAX_FILES {
+            return Err(io::Error::other("Choose at most 16 files."));
+        }
+        self.active.items.push(Pick {
+            id: Uuid::new_v4(),
+            source,
+            approved,
+            checking: None,
+        });
+        Ok(())
+    }
+
+    pub fn pick(&mut self, where_to: Destination<'_>, paths: Vec<PathBuf>) {
+        if paths.is_empty() || self.active.owner != Some(where_to.id) {
+            return;
+        }
+        self.notice = None;
+        for path in paths {
+            let add = Source::chosen(where_to.workspace.cwd, path)
+                .and_then(|source| self.insert(source, None));
+            if let Err(err) = add {
+                self.notice = Some(err.to_string());
+            }
+        }
+    }
+
+    pub fn include_saved(&mut self, chat: Uuid, id: Uuid, name: String, text: &str) {
+        let source = Source::Stored { chat, id, name };
+        let result = source
+            .approve(text, None)
+            .and_then(|approved| self.insert(source, Some(approved)));
+        self.notice = result.err().map(|e| e.to_string());
+    }
+
+    pub fn release_hidden(&mut self, frame: u64) {
+        if self.last_frame.is_some_and(|last| last < frame) {
+            self.review = None;
+            self.restore = None;
+        }
+    }
+
+    pub fn begin(&mut self, host: &Ui, to: Option<Destination<'_>>) -> bool {
+        let ctx = host.ctx();
+        self.last_frame = Some(ctx.cumulative_frame_nr());
+        let owner = to.map(|destination| destination.id);
+        if self.active.owner != owner {
+            if !self.is_empty() {
+                self.notice = Some("The destination changed. Choose your files again.".into());
+            }
+            self.active = Bucket {
+                owner,
+                ..Default::default()
+            };
+            self.review = None;
+            self.restore = None;
+        }
+        for item in &mut self.active.items {
+            if let Some(result) = item.checking.as_ref().and_then(Job::poll) {
+                item.checking = None;
+                match result {
+                    Ok(approval) => item.approved = Some(approval),
+                    Err(e) => self.notice = Some(e.to_string()),
+                }
+            }
+        }
+        let Some(mut dialog) = self.review.take() else {
+            return false;
+        };
+        let Some(item) = self.active.items.iter_mut().find(|p| p.id == dialog.target) else {
+            return false;
+        };
+        if dialog.loaded.is_none() {
+            dialog.loaded = dialog.read.poll();
+        }
+        let size = ctx.screen_rect().size();
+        let mut close = false;
+        let response = egui::Modal::new(host.id().with(("review-document", item.id)))
+            .frame(controls::dialog_frame(ctx).inner_margin(14))
+            .show(ctx, |ui| {
+                ui.set_width((size.x - 60.).clamp(240., 940.));
+                ui.set_height((size.y - 96.).clamp(180., 660.));
+                ui.horizontal(|ui| {
+                    close = controls::ghost_button(ui, true, "Cancel").clicked();
+                    let title = RichText::new(item.source.name()).strong();
+                    ui.add(egui::Label::new(title).truncate());
+                });
+                match &dialog.loaded {
+                    None => {
+                        ui.spinner();
+                    }
+                    Some(Err(e)) => {
+                        ui.colored_label(ui.visuals().error_fg_color, e.to_string());
+                    }
+                    Some(Ok(review)) => {
+                        let allowed = review.text.includable;
+                        ui.label(if allowed { EXPLANATION } else { LIMIT_NOTICE });
+                        if controls::ghost_button(ui, allowed, "Include contents").clicked() {
+                            let permission =
+                                item.source.approve(&review.text.body, review.stamp.clone());
+                            match permission {
+                                Ok(approved) => {
+                                    item.approved = Some(approved);
+                                    self.notice = None;
+                                }
+                                Err(e) => self.notice = Some(e.to_string()),
+                            }
+                            close = true;
+                        }
+                        ui.separator();
+                        review.text.show(ui);
+                    }
+                }
+            });
+        if close || response.should_close() {
+            self.restore = Some(dialog.target);
+            ctx.request_repaint();
+        } else {
+            self.review = Some(dialog);
+        }
+        true
+    }
+
+    pub fn rows(&mut self, ui: &mut Ui, to: Option<Destination<'_>>, editable: bool) {
+        if let Some(notice) = &self.notice {
+            let dismissed = ui
+                .horizontal_wrapped(|ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, notice);
+                    ui.small_button("Dismiss file notice").clicked()
+                })
+                .inner;
+            if dismissed {
+                self.notice = None;
+            }
+        }
+        let Some(to) = to.filter(|_| !self.is_empty()) else {
+            return;
+        };
+        if self.active.items.iter().any(|item| item.approved.is_none()) {
+            ui.label(
+                RichText::new(
+                    "Choose how to send each file. A reference sends only the relative @path.",
+                )
+                .small()
+                .weak(),
+            );
+        }
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .id_salt("document-picks")
+            .max_height(148.)
+            .show(ui, |ui| {
+                for item in &mut self.active.items {
+                    let restore = self.restore == Some(item.id)
+                        && editable
+                        && ui.memory(|m| m.top_modal_layer().is_none());
+                    if restore {
+                        self.restore = None;
+                    }
+                    let action = ui
+                        .push_id(item.id, |ui| item.row(ui, editable, restore))
+                        .inner;
+                    match action {
+                        Action::None => (),
+                        Action::Remove => remove = Some(item.id),
+                        Action::Reference => {
+                            self.notice = None;
+                            item.approved = None;
+                            let source = item.source.clone();
+                            let root = to.root();
+                            item.checking =
+                                Some(Job::start(ui.ctx(), move || source.reference(&root?)));
+                        }
+                        Action::Review => {
+                            let source = item.source.clone();
+                            let root = source.root(to);
+                            let (sessions, chat) = (to.sessions.clone(), to.chat);
+                            let read = Job::start(ui.ctx(), move || {
+                                source.review(&sessions.chats()?, chat, root?.as_ref())
+                            });
+                            self.review = Some(Dialog {
+                                target: item.id,
+                                read,
+                                loaded: None,
+                            });
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
+            });
+        if let Some(id) = remove {
+            self.active.items.retain(|p| p.id != id);
+            self.notice = None;
+        }
+    }
+
+    pub fn snapshot(&self, to: Option<Destination<'_>>) -> io::Result<Delivery> {
+        if self.is_empty() {
+            return Ok(Delivery::default());
+        }
+        let to = to
+            .filter(|to| Some(to.id) == self.active.owner && self.ready())
+            .ok_or_else(|| io::Error::other("Review each file before sending."))?;
+        let mut selected = Vec::new();
+        let mut root = None;
+        for pick in &self.active.items {
+            if matches!(pick.source, Source::Workspace(..)) && root.is_none() {
+                root = Some(to.root()?);
+            }
+            let permission = pick
+                .approved
+                .clone()
+                .ok_or_else(|| io::Error::other("Choose how to send each file."))?;
+            selected.push((pick.source.clone(), permission));
+        }
+        Ok(Delivery {
+            root,
+            selected,
+            target: to.chat.zip(to.identity),
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Delivery {
+    target: Option<(Uuid, Id)>,
+    root: Option<Dir>,
+    selected: Vec<(Source, Permission)>,
+}
+
+impl Delivery {
+    /// Only an explicit Send/Queue reaches this step. Validate every choice
+    /// before the first upload, conversation creation or goal update.
+    pub fn prepare(
+        self,
+        chats: &Chats,
+        chat: Option<Uuid>,
+        mut prompt: String,
+    ) -> io::Result<String> {
+        if self.selected.is_empty() {
+            return Ok(prompt);
+        }
+        if self.target.map(|(owner, _)| owner) != chat {
+            return Err(io::Error::other("The attachment destination changed."));
+        }
+        if let Some((owner, expected)) = self.target {
+            let current = chats.info(owner)?;
+            if current.imported.is_some()
+                || current.account.as_ref().is_some_and(|a| !a.active)
+                || identity(&current) != expected
+            {
+                return Err(io::Error::other("The attachment destination changed."));
+            }
+        }
+        for (source, approval) in &self.selected {
+            source.verify(approval, chats, chat, self.root.as_ref())?;
+        }
+        for (_, approval) in &self.selected {
+            if let Permission::Reference { token, .. } = approval {
+                if !prompt.is_empty() {
+                    prompt.push('\n');
+                }
+                prompt.push_str(token);
+            }
+        }
+        // Same wire text as ruca-session chat send --attach-text, including
+        // its per-document limit. No binary uploads or external paths.
+        for (source, approval) in self.selected {
+            if let Permission::Contents { text, .. } = approval {
+                let header = format!("\n\nAttachment: {}\n", source.name());
+                if text.len() > CHUNK || prompt.len() + header.len() + text.len() > MAX_PROMPT {
+                    return Err(io::Error::other("Prompt with attachments exceeds 128 KiB."));
+                }
+                prompt.push_str(&header);
+                prompt.push_str(&text);
+            }
+        }
+        if prompt.len() > MAX_PROMPT {
+            return Err(io::Error::other("Prompt with attachments exceeds 128 KiB."));
+        }
+        Ok(prompt)
+    }
+}
+
+#[cfg(test)]
+mod tests;
