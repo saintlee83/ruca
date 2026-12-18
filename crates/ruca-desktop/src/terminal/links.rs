@@ -2,9 +2,11 @@
 //! in UTF-8, then map the original displayed span back onto the VT grid.
 use super::{Link, cells::Line};
 use cap_std::fs::Dir;
+use regex::Regex;
 use std::{
     ops::Range,
     path::{Component, Path, PathBuf},
+    sync::LazyLock,
 };
 
 #[derive(Clone, Copy)]
@@ -238,6 +240,96 @@ pub(crate) fn diagnostic(word: &str) -> Option<(&str, Position)> {
     ))
 }
 
+/// Stack traces wrap a path in parentheses, but a spaced path can itself
+/// contain a parenthesized folder. Only a separator after ')' distinguishes
+/// such a folder from the closing wrapper or a suffix like " (deleted)".
+fn spaced_frames(text: &str, clicked: usize, exists: impl Fn(&str) -> bool) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    if !text.contains(' ') || !(text.contains(")/") || text.contains(")\\")) {
+        return spans;
+    }
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?:[^\s()\[\]{}'",;<>|`]|\([^()\s]*\)[\\/])+"#).unwrap());
+    static ROOTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:~|\.{1,2}|[A-Za-z]:)?[\\/]").unwrap());
+    static FILENAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\.[\p{L}\p{N}][\p{L}\p{N}\p{M}_+-]*(?::[0-9]+){0,2}[.:!?]*$").unwrap()
+    });
+
+    // Grow at most ten words. A dot can be part of a spaced directory or
+    // filename, so only a location, punctuation or a new link ends a frame.
+    let words: Vec<_> = WORD.find_iter(text).collect();
+    for (i, first) in words.iter().enumerate() {
+        if first.start() > clicked {
+            break;
+        }
+        let base = first.as_str();
+        let explicit = base.contains(['/', '\\']);
+        if base.contains("://") || base.contains('(') || diagnostic(base).is_some() {
+            continue;
+        }
+        let before = spans.len();
+        let mut end = first.end();
+        let mut folder = false;
+        let mut filename = false;
+        for next in words[i + 1..].iter().take(10) {
+            let word = next.as_str();
+            let gap = &text[end..next.start()];
+            if gap.is_empty()
+                || !gap.bytes().all(|b| b == b' ')
+                || ROOTED.is_match(word)
+                || word.contains("://")
+            {
+                break;
+            }
+            // Two adjacent paths are separate only if the first is real.
+            // A dotted prefix outside the workspace is still authoritative.
+            if word.contains(['/', '\\'])
+                && (filename
+                    || (!folder && !word.contains('(') && FILENAME.is_match(base) && exists(base)))
+            {
+                break;
+            }
+            end = next.end();
+            folder |= word.contains('(');
+            let trimmed = word.trim_end_matches(['.', ':']);
+            let location = diagnostic(trimmed).is_some();
+            if folder && !trimmed.ends_with(['/', '\\']) {
+                let word_span = next.start()..next.start() + trimmed.len();
+                // After a complete leaf (even a missing Makefile), a new
+                // slash-qualified word can be a separate link. Keep the
+                // longer reading first for real folders like "My Documents".
+                if spans.len() > before
+                    && word_span.contains(&clicked)
+                    && trimmed.contains(['/', '\\'])
+                    && !trimmed.contains('(')
+                {
+                    spans.push(word_span.clone());
+                }
+                spans.push(first.start()..word_span.end);
+                filename |= FILENAME.is_match(trimmed);
+            }
+            if location || trimmed != word {
+                break;
+            }
+        }
+        // Keep shorter readings of the same start, even before the pointer.
+        // A real file there can leave a standalone link after it.
+        if !spans[before..].iter().any(|span| span.contains(&clicked)) {
+            spans.truncate(before);
+        } else if exists(base) {
+            // An existing independent file can precede a second path.
+            spans.push(first.range());
+        } else if explicit {
+            // Never try an explicit directory again with its prefix removed.
+            break;
+        }
+    }
+    // The prefix before the next space can itself name a real file.
+    spans.sort_by_key(|span| std::cmp::Reverse((span.contains(&clicked), span.len())));
+    spans
+}
+
 fn resolve(word: &str, workspace: Workspace<'_>, cwd: &Path) -> Option<Source> {
     if let Some((file, at)) = diagnostic(word)
         && let Some(source) = workspace.source(cwd, file, Some(at))
@@ -271,6 +363,34 @@ pub(super) fn at(
         return Some((columns.clone(), Link::Url((*word).to_owned())));
     }
     let workspace = files?;
+    let clicked = line.byte_at(column)?;
+    let grep_field = || {
+        grep(text).find_map(|(split, end, at)| {
+            workspace
+                .source(cwd, &text[..split], Some(at))
+                .map(|source| (0..end, source))
+        })
+    };
+    // An unresolved frame must not fall back to an unrelated "copy" or
+    // "file.rs" in the pane's cwd. A verified shorter path ends before
+    // the pointer only when a separate link follows it.
+    let frames = spaced_frames(text, clicked, |base| {
+        workspace.source(cwd, base, None).is_some()
+    });
+    if let Some(first) = frames.first() {
+        let whole = frames.iter().find_map(|span| {
+            resolve(&text[span.clone()], workspace, cwd).map(|source| (span.clone(), source))
+        });
+        // Only a frame starting at column zero can itself be grep output.
+        let context = (first.start == 0).then(grep_field).flatten();
+        let (span, source) = context
+            .into_iter()
+            .chain(whole)
+            .max_by_key(|(span, _)| (span.contains(&clicked), span.len()))?;
+        if span.contains(&clicked) {
+            return Some((line.columns(span), Link::File(source)));
+        }
+    }
     // A literal filename, including Go's !capital escapes or -12-, wins
     // over alternate readings of the same word.
     if let Some((columns, word)) = &ordinary
@@ -278,14 +398,10 @@ pub(super) fn at(
     {
         return Some((columns.clone(), Link::File(source)));
     }
-    for (split, end, at) in grep(text) {
-        if let Some(source) = workspace.source(cwd, &text[..split], Some(at)) {
-            let columns = line.columns(0..end);
-            if columns.contains(&column) {
-                return Some((columns, Link::File(source)));
-            }
-            break;
-        }
+    if let Some((span, source)) = grep_field()
+        && span.contains(&clicked)
+    {
+        return Some((line.columns(span), Link::File(source)));
     }
     let (columns, word) = ordinary?;
     // A loader chain can link its individual path segments if the
