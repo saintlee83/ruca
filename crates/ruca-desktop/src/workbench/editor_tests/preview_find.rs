@@ -522,3 +522,42 @@ fn preview_find_table_cells_join_their_own_inline_runs_only() -> io::Result<()> 
     h.get_by_label("No results");
     Ok(())
 }
+
+#[test]
+fn preview_find_keeps_reference_links_in_both_directions_across_headings() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let body = "See [guide][g].\n\nTitle\n=====\n\n[g]: https://example.org\n\n[before]: https://before.invalid\n\n## Later\n\n[back][BEFORE]\n\n```md\n[guide][g]\n[bogus]: https://code.invalid\n```\n\n[plain][bogus]\n";
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "other"), ("guide.md", body)],
+        false,
+    )?;
+    click_source(&mut h, "guide.md");
+    toggle(&mut h);
+    for (label, target) in [
+        ("guide", "https://example.org"),
+        ("back", "https://before.invalid"),
+    ] {
+        h.get_by_label(label).click();
+        h.step();
+        assert!(
+            h.output().platform_output.commands.iter().any(
+                |command| matches!(command, egui::OutputCommand::OpenUrl(url) if url.url == target)
+            ),
+            "expected the rendered {label} link to open {target}"
+        );
+    }
+    for (query, status) in [
+        ("guide", "1/2"),
+        ("[guide][g]", "1/1"),
+        ("[plain][bogus]", "1/1"),
+        ("code.invalid", "1/1"),
+        ("example.org", "No results"),
+        ("before.invalid", "No results"),
+    ] {
+        text_query(&mut h, query);
+        h.get_by_label(status);
+    }
+    assert_eq!(texts(&h)[1], body);
+    Ok(())
+}

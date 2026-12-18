@@ -3,8 +3,9 @@
 //! at a time so a table of contents can scroll to each.
 
 use eframe::egui::{self, Align, RichText, Ui};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};
+use std::{borrow::Cow, collections::BTreeMap};
 
 /// The front matter of a Markdown text, between its first two `---` lines, and the rest.
 pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {
@@ -31,6 +32,25 @@ pub struct Section<'a> {
     pub title: String,
     pub line: usize,
     pub text: &'a str,
+    references: BTreeMap<usize, &'a str>,
+}
+
+impl Section<'_> {
+    /// CommonMarkViewer parses each independently laid-out section afresh.
+    /// Supply only definitions actually resolved by the document parser,
+    /// preserving escapes, multiline titles and the first definition of a label.
+    fn rendered_source(&self) -> Cow<'_, str> {
+        if self.references.is_empty() {
+            return Cow::Borrowed(self.text);
+        }
+        let mut text = String::new();
+        for definition in self.references.values() {
+            text.push_str(definition);
+            text.push_str("\n\n");
+        }
+        text.push_str(self.text);
+        Cow::Owned(text)
+    }
 }
 
 // Use the same extensions as the preview renderer when deciding what is
@@ -88,13 +108,25 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
         title: String::new(),
         line: first_line,
         text: "",
+        references: BTreeMap::new(),
     };
     let mut start = 0;
     let mut depth = 0;
     let mut heading = false;
-    for (event, span) in parser(text).into_offset_iter() {
+    let mut events = parser(text).into_offset_iter();
+    while let Some((event, span)) = events.next() {
         match event {
             Event::Start(tag) => {
+                if let Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. } = &tag
+                    && matches!(
+                        link_type,
+                        LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+                    )
+                    && let Some(definition) = events.reference_definitions().get(id)
+                {
+                    let range = definition.span.clone();
+                    section.references.insert(range.start, &text[range]);
+                }
                 if depth == 0
                     && let Tag::Heading { level, .. } = tag
                 {
@@ -110,6 +142,7 @@ pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
                         title: String::new(),
                         line,
                         text: "",
+                        references: BTreeMap::new(),
                     };
                     heading = true;
                 }
@@ -249,7 +282,8 @@ pub fn show(
     };
     for (index, section) in sections(text, first_line).iter().enumerate() {
         let top = ui.cursor().top();
-        let rendered = egui_commonmark::CommonMarkViewer::new().show(ui, cache, section.text);
+        let rendered =
+            egui_commonmark::CommonMarkViewer::new().show(ui, cache, &section.rendered_source());
         geometry.sections.push(rendered.response.rect);
         if scroll_to == Some(index) {
             let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + 40.0);
