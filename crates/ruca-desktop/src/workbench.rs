@@ -1946,6 +1946,10 @@ impl Desktop {
                 path: path.as_path(),
                 root: &explorer.root,
             });
+        let chat_workspace = crate::chat::Workspace {
+            cwd: &path,
+            files: links,
+        };
         match front {
             Some(Tab::Terminal(split)) => match split.show(
                 ui,
@@ -2021,7 +2025,7 @@ impl Desktop {
                     chat.show_styled(
                         ui,
                         &self.sessions,
-                        &path,
+                        chat_workspace,
                         &mut self.settings.chat_width,
                         &mut self.settings.chat_appearance,
                         details.as_ref(),
@@ -2036,7 +2040,7 @@ impl Desktop {
                 chat.show_styled(
                     ui,
                     &self.sessions,
-                    &path,
+                    chat_workspace,
                     width,
                     &mut self.settings.chat_appearance,
                     details.as_ref(),
@@ -2061,7 +2065,7 @@ impl Desktop {
                 chat.show_styled(
                     ui,
                     &self.sessions,
-                    &path,
+                    chat_workspace,
                     width,
                     &mut self.settings.chat_appearance,
                     details.as_ref(),

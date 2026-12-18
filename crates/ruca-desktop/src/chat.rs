@@ -56,6 +56,12 @@ pub(crate) fn provider_of(agent: &str) -> Option<Provider> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Workspace<'a> {
+    pub cwd: &'a Path,
+    pub files: Option<crate::terminal::LinkWorkspace<'a>>,
+}
+
 struct Pending {
     conversation: Option<Uuid>,
     typed: bool,
@@ -85,6 +91,8 @@ pub(super) struct Chat {
     older_active: Option<bool>,
     updated: Option<Instant>,
     loaded: bool,
+    /// The workspace whose canonical directory matched the current chat list.
+    loaded_workspace: Option<PathBuf>,
     before: Option<u64>,
     transcript: transcript::Transcript,
     appearance: Option<appearance::Resolved>,
@@ -323,6 +331,7 @@ impl Default for Chat {
             older_active: None,
             updated: None,
             loaded: false,
+            loaded_workspace: None,
             before: None,
             transcript: Default::default(),
             appearance: None,
@@ -422,6 +431,7 @@ impl Chat {
 
     fn load(&mut self, sessions: &Store, cwd: &Path) -> io::Result<()> {
         self.older_active = None;
+        self.loaded_workspace = None;
         let chats = sessions.chats()?;
         let path = cwd.canonicalize()?;
         if !self.pinned || self.current.is_some() {
@@ -454,6 +464,7 @@ impl Chat {
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
             self.queued = chats.queue_list(id)?;
+            self.pictures.check_open_attachment(&chats, id);
         } else {
             self.turns.clear();
             self.queued.clear();
@@ -485,6 +496,7 @@ impl Chat {
                 self.reasoning.effort = seed.effort;
             }
         }
+        self.loaded_workspace = Some(cwd.to_owned());
         Ok(())
     }
 
@@ -596,7 +608,7 @@ impl Chat {
         self.show_styled(
             ui,
             sessions,
-            cwd,
+            Workspace { cwd, files: None },
             width,
             &mut appearance::Preferences::default(),
             details,
@@ -607,11 +619,12 @@ impl Chat {
         &mut self,
         ui: &mut egui::Ui,
         sessions: &Store,
-        cwd: &Path,
+        workspace: Workspace<'_>,
         width: &mut String,
         preferences: &mut appearance::Preferences,
         details: Option<&Details>,
     ) {
+        let cwd = workspace.cwd;
         let pane_height = ui.available_height();
         let style = preferences.resolve(ui.ctx(), width);
         let content_width = style.width;
@@ -629,7 +642,12 @@ impl Chat {
         }
         let continuing = self.continuation.waiting();
         let submitting = continuing || self.pending.is_some();
-        if self.transcript.begin(ui, self.current) {
+        if self.transcript.begin(ui, self.current)
+            || self
+                .loaded_workspace
+                .as_ref()
+                .is_some_and(|path| path != cwd)
+        {
             self.updated = None;
         }
         if self
@@ -650,9 +668,19 @@ impl Chat {
         let selected = self.list.iter().find(|c| Some(c.id) == self.current);
         let replyable = selected
             .is_some_and(|c| c.imported.is_none() && c.account.as_ref().is_none_or(|a| a.active));
+        let assets = selected
+            .filter(|chat| chat.imported.is_none() && self.loaded_workspace.as_deref() == Some(cwd))
+            .map(|chat| pictures::Scope {
+                sessions,
+                owner: chat.id,
+                // load() already scoped this conversation by canonical cwd.
+                // The explorer's Windows path may omit the verbatim prefix.
+                files: workspace.files.filter(|files| files.path == cwd),
+            });
         let viewing = self.pictures.begin(
             ui,
-            sessions,
+            assets,
+            &self.turns,
             replyable && !submitting && self.editing.is_none() && self.before.is_none(),
         );
         let label = |c: &Conversation| {
@@ -749,6 +777,7 @@ impl Chat {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 preferences.gear(ui, width);
+                self.pictures.attachment_button(ui, assets);
                 if controls::small_icon_button(ui, Icon::List, "Your messages").clicked() {
                     self.rail = !self.rail;
                 }
@@ -969,7 +998,14 @@ impl Chat {
                         });
                     }
                     for (index, queued) in self.queued.iter().enumerate() {
-                        self.pictures.saved_row(ui,sessions,self.current,&queued.image_attachments,&queued.prompt,40.0);
+                        self.pictures.saved_row(
+                            ui,
+                            sessions,
+                            assets.map(|s| s.owner),
+                            &queued.image_attachments,
+                            &queued.prompt,
+                            None,
+                        );
                         if let Some(editing) = &mut self.editing && editing.id == queued.id {
                             (save_edit, cancel_edit) = editing.show(ui);
                             continue;
@@ -1600,10 +1636,10 @@ impl Chat {
                                                 self.pictures.saved_row(
                                                     ui,
                                                     sessions,
-                                                    self.current,
+                                                    assets.map(|s| s.owner),
                                                     &t.image_attachments,
                                                     &t.prompt,
-                                                    88.0,
+                                                    Some(t.session),
                                                 );
                                                 if let Some(quote) = &quote {
                                                     reply::summary(ui, quote);
@@ -1625,6 +1661,13 @@ impl Chat {
                                                     t.number,
                                                     false,
                                                     message.rect,
+                                                );
+                                                self.pictures.references(
+                                                    ui,
+                                                    assets,
+                                                    t.session,
+                                                    false,
+                                                    &shown_prompt,
                                                 );
                                                 let can_reply = replyable
                                                     && t.state != "queued"
@@ -1731,6 +1774,10 @@ impl Chat {
                                         |ui| message.show(ui, &mut self.markdown, &t.answer),
                                     );
                                     self.replies.reveal(ui, t.number, true, answer.rect);
+                                    if !running {
+                                        self.pictures
+                                            .references(ui, assets, t.session, true, &t.answer);
+                                    }
                                     let can_reply =
                                         replyable && !running && !t.answer.trim().is_empty();
                                     let (reply, find) = reply::menu(
@@ -1856,6 +1903,8 @@ impl Chat {
                 // A turn is scrolled to once.
                 self.scroll_target = scroll_to_turn;
             });
+
+        self.pictures.finish(ui);
 
         // Handle both Continue and its own Retry before draft submission
         // and automatic queue dispatch. Never borrow the text or attachments.
