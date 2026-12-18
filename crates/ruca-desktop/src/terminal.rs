@@ -418,10 +418,7 @@ impl Terminal {
     pub fn run(&mut self, command: &str) {
         match self.send_input(format!("{command}\r").as_bytes()) {
             // Back to the newest output, where the command's result appears.
-            Ok(()) => {
-                self.terminal_input(false);
-                self.session.scroll(isize::MIN);
-            }
+            Ok(()) => self.session.scroll(isize::MIN),
             Err(err) => self.error = Some(err.to_string()),
         }
     }
@@ -435,10 +432,7 @@ impl Terminal {
         self.paste(text);
         if enter {
             match self.send_input(b"\r") {
-                Ok(()) => {
-                    self.terminal_input(false);
-                    self.session.scroll(isize::MIN);
-                }
+                Ok(()) => self.session.scroll(isize::MIN),
                 Err(err) => self.error = Some(err.to_string()),
             }
         }
@@ -449,8 +443,6 @@ impl Terminal {
         let bracketed = self.session.with_screen(|s| s.bracketed_paste());
         if let Err(err) = self.send_input(&paste(text, bracketed)) {
             self.error = Some(err.to_string());
-        } else if !text.is_empty() {
-            self.terminal_input(true);
         }
     }
 
@@ -786,8 +778,11 @@ impl Terminal {
                     });
                 }
             }
-            if !words.is_empty() {
-                self.paste(&(words.join(" ") + " "));
+            let bracketed = self.session.with_screen(|s| s.bracketed_paste());
+            if !words.is_empty()
+                && let Err(err) = self.send_input(&paste(&(words.join(" ") + " "), bracketed))
+            {
+                self.error = Some(err.to_string());
             }
         }
         if focused {
@@ -813,10 +808,6 @@ impl Terminal {
             };
             let mut events = ui.input(|i| i.events.clone()).into_iter().peekable();
             while let Some(event) = events.next() {
-                let pending = self
-                    .linked_chat
-                    .as_ref()
-                    .and_then(|_| agent_chat::draft_change(&event, events.peek()));
                 let bytes = match event {
                     Event::Copy | Event::Cut => {
                         let source =
@@ -890,9 +881,6 @@ impl Terminal {
                 if running && !bytes.is_empty() {
                     match self.send_input(&bytes) {
                         Ok(()) => {
-                            if let Some(pending) = pending {
-                                self.terminal_input(pending);
-                            }
                             self.selection = None;
                             self.session.scroll(isize::MIN);
                             self.error = None;

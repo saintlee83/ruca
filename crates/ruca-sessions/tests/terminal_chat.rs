@@ -1,7 +1,11 @@
 //! Run the real detached worker against a private, synthetic CLI.
 #![cfg(unix)]
 
-use ruca_sessions::{Session, State, Store, TerminalChat, Uuid, chat::Provider};
+use ruca_sessions::{
+    Session, State, Store, TerminalChat, Uuid,
+    chat::Provider,
+    control::{Control, open_directory},
+};
 use std::{
     fs, io,
     os::unix::fs::{PermissionsExt, symlink},
@@ -75,11 +79,59 @@ while IFS= read -r line; do printf 'received <%s>\n' "$line"; done"#,
     worker.0.submit_terminal_chat(source, b"first")?;
     let mut reattached = store.open(worker.0.id())?;
     reattached.send(b"second")?;
+    // The line is protected even while awaiting a previous delayed Enter.
+    assert!(worker.0.terminal_chat_input_pending()?);
+    assert_eq!(
+        worker
+            .0
+            .submit_terminal_chat(source, b"intruder")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
     wait(&worker.0, "received <first>")?;
     assert!(start.elapsed() >= Duration::from_millis(500));
     reattached.send(b"\r")?;
     wait(&worker.0, "received <second>")?;
 
+    // Acknowledgement means the worker dequeued the text. A different
+    // client must still see the line after reopening its attachment.
+    let directory = open_directory(root)?;
+    reattached.control(&directory, "edit", Control::Input("partial"))?;
+    let mut other = store.open(worker.0.id())?;
+    assert!(other.terminal_chat_input_pending()?);
+    other.control(
+        &directory,
+        "fit",
+        Control::Fit {
+            client: "other",
+            rows: 24,
+            cols: 80,
+        },
+    )?;
+    assert_eq!(
+        other
+            .submit_terminal_chat(source, b"intruder")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    reattached.control(&directory, "accept", Control::Input("\r"))?;
+    wait(&worker.0, "received <partial>")?;
+    // Receipt replay must not restore the earlier line.
+    reattached.control(&directory, "edit", Control::Input("partial"))?;
+    assert!(!other.terminal_chat_input_pending()?);
+    other.send(b"direct")?;
+    wait(&worker.0, "direct")?;
+    assert!(reattached.terminal_chat_input_pending()?);
+    assert!(
+        reattached
+            .submit_terminal_chat(source, b"intruder")
+            .is_err()
+    );
+    other.control(&directory, "done", Control::Input("\r"))?;
+    wait(&worker.0, "received <direct>")?;
+    assert!(!ruca_sessions::plain_transcript(&worker.0.transcript()?).contains("intruder"));
     reattached.submit_terminal_chat(source, b"never-submit")?;
     wait(&worker.0, "never-submit")?;
     worker.0.stop()?;

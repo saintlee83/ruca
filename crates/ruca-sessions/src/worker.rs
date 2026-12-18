@@ -135,15 +135,16 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     // Only a verified chat worker owns the extra column. Plain sessions
     // and older databases keep their existing input format.
     let input_sql = if linked {
-        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter FROM input i
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body FROM input i
          LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
     } else if boot.interactive_workspace {
-        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,0 FROM input i
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,0,0 FROM input i
          LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
     } else {
-        "SELECT id,data,0,NULL,NULL,0 FROM input ORDER BY id LIMIT 1"
+        "SELECT id,data,0,NULL,NULL,0,0 FROM input ORDER BY id LIMIT 1"
     };
     let mut enter_due = None;
+    let mut line = terminal_chat::InputLine::default();
     let (state, code) = loop {
         let (stop, reset): (bool, bool) = db
             .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -183,11 +184,12 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                         r.get::<_, bool>(2)?,
                         r.get::<_, Option<u16>>(3)?.zip(r.get::<_, Option<u16>>(4)?),
                         r.get::<_, bool>(5)?,
+                        r.get::<_, bool>(6)?,
                     ))
                 })
                 .optional()
                 .map_err(db_err)?;
-            let Some((id, bytes, remote, new_size, chat_enter)) = input else {
+            let Some((id, bytes, remote, new_size, chat_enter, chat_body)) = input else {
                 break;
             };
             if chat_enter {
@@ -212,7 +214,12 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                 }
             }
             enter_due = None;
-            if remote {
+            let pending = if linked && !chat_enter && !chat_body && new_size.is_none() {
+                line.feed(&bytes)
+            } else {
+                None
+            };
+            if remote || pending.is_some() {
                 let tx = db
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(db_err)?;
@@ -222,6 +229,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                         params![rows, cols],
                     )
                     .map_err(db_err)?;
+                }
+                if let Some(pending) = pending {
+                    tx.execute("UPDATE terminal_chat SET line_pending=?", [pending])
+                        .map_err(db_err)?;
                 }
                 tx.execute("DELETE FROM input WHERE id=?", [id])
                     .map_err(db_err)?;

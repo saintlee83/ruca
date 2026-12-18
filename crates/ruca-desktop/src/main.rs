@@ -1377,7 +1377,6 @@ impl Desktop {
                         if restored {
                             let now = std::time::Instant::now();
                             terminal.note = Some(("--- session restored ---", now));
-                            terminal.terminal_input(saved.terminal_drafts.contains(&id));
                             if !showing_chat && saved.terminal_chats.contains(&id) {
                                 showing_chat = terminal.show_chat(&here).is_ok();
                             }
@@ -1690,9 +1689,6 @@ impl Desktop {
                         for pane in split.leaves() {
                             if pane.chat_visible() {
                                 saved.terminal_chats.push(pane.id());
-                            }
-                            if pane.has_terminal_input() {
-                                saved.terminal_drafts.push(pane.id());
                             }
                         }
                         Some(SavedTab::Terminal(split.map(&Terminal::id)))

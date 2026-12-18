@@ -1,5 +1,8 @@
 //! A private link from an interactive PTY launched by Continue in CLI to the
 //! exact local conversation and provider thread supplied to that launch.
+mod input;
+pub(super) use input::InputLine;
+
 use super::{Connection, OsString, Path, Session, Store, Uuid, db_err, invalid, io, params};
 use crate::chat::{Chats, Provider, Turn};
 
@@ -67,8 +70,10 @@ impl TerminalChat {
     pub(super) fn record(self, db: &Connection, terminal: Uuid) -> io::Result<()> {
         db.execute_batch(
             "CREATE TABLE terminal_chat(terminal TEXT PRIMARY KEY, chat TEXT NOT NULL,
-                provider TEXT NOT NULL, thread TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0);
-             ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0",
+                provider TEXT NOT NULL, thread TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0,
+                line_pending INTEGER NOT NULL DEFAULT 0);
+             ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE input ADD COLUMN chat_body INTEGER NOT NULL DEFAULT 0",
         )
         .map_err(db_err)?;
         db.execute(
@@ -113,7 +118,7 @@ impl Session {
         if !known {
             return Ok(None);
         }
-        let (chat, provider, thread, ready): (String, String, String, bool) = self
+        let (chat, provider, thread, ready): (String, String, String, i64) = self
             .db
             .query_row(
                 "SELECT chat,provider,thread,ready FROM terminal_chat WHERE terminal=?1",
@@ -121,7 +126,7 @@ impl Session {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .map_err(db_err)?;
-        if require_ready && !ready {
+        if require_ready && ready != 2 {
             return Ok(None);
         }
         let source = TerminalChat::new(
@@ -152,6 +157,15 @@ impl Session {
         let Some((source, _)) = self.conversation(false)? else {
             return Ok(false);
         };
+        // Version 1 only ordered chat writes. It did not track a line
+        // being composed by another client. Never opt an old database in.
+        if !self
+            .db
+            .column_exists(None, "terminal_chat", "line_pending")
+            .map_err(db_err)?
+        {
+            return Ok(false);
+        }
         if source.command() != argv {
             return Err(invalid(
                 "The launch command does not resume the original conversation.",
@@ -159,11 +173,29 @@ impl Session {
         }
         self.db
             .execute(
-                "UPDATE terminal_chat SET ready=1 WHERE terminal=?",
+                "UPDATE terminal_chat SET ready=2 WHERE terminal=?",
                 [self.id.to_string()],
             )
             .map_err(db_err)?;
         Ok(true)
+    }
+
+    /// Both sides of dequeue count. Before the worker sees raw input it
+    /// remains in the FIFO. The worker publishes its line state atomically
+    /// with removal, so there is no gap in which another client can submit.
+    fn pending_input(db: &Connection, id: Uuid) -> io::Result<bool> {
+        db.query_row(
+            "SELECT line_pending OR EXISTS(
+                SELECT 1 FROM input WHERE length(data)>0 AND chat_enter=0 AND chat_body=0
+            ) FROM terminal_chat WHERE terminal=? AND ready=2",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(db_err)
+    }
+
+    pub fn terminal_chat_input_pending(&self) -> io::Result<bool> {
+        Self::pending_input(&self.db, self.id)
     }
 
     /// Publish both writes together. The owning worker keeps the delayed
@@ -179,7 +211,18 @@ impl Session {
             .db
             .transaction_with_behavior(super::TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        if Self::pending_input(&tx, self.id)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Finish or cancel the current terminal input before sending a chat message.",
+            ));
+        }
         Self::queue_input(&tx, body)?;
+        tx.execute(
+            "UPDATE input SET chat_body=1 WHERE id=last_insert_rowid()",
+            [],
+        )
+        .map_err(db_err)?;
         Self::queue_input(&tx, b"\r")?;
         tx.execute(
             "UPDATE input SET chat_enter=1 WHERE id=last_insert_rowid()",
@@ -275,6 +318,15 @@ mod tests {
         assert_eq!(reopened.terminal_chat()?, None);
         assert!(reopened.enable_terminal_chat(&other.command()).is_err());
         assert_eq!(reopened.terminal_chat()?, None);
+        reopened
+            .db
+            .execute("UPDATE terminal_chat SET ready=1", [])
+            .unwrap();
+        assert_eq!(
+            reopened.terminal_chat()?,
+            None,
+            "an older worker cannot guard all clients"
+        );
         assert!(reopened.enable_terminal_chat(&source.command())?);
         assert_eq!(reopened.terminal_chat()?, Some(source));
         assert!(reopened.terminal_chat_history(other, None, 1).is_err());

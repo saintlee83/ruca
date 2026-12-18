@@ -184,14 +184,8 @@ impl Terminal {
         let Some(images) = &mut self.pasted else {
             return;
         };
-        let mut pending = false;
-        let result = images.poll(|input| {
-            pending = !input.ends_with(b"\r");
-            self.session.send(input)
-        });
-        match result {
+        match images.poll(|input| self.session.send(input)) {
             Some(Ok(chip)) => {
-                self.terminal_input(pending);
                 self.remember_image(chip);
                 self.selection = None;
                 self.session.scroll(isize::MIN);

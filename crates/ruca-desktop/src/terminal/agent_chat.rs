@@ -8,32 +8,6 @@ use std::path::Path;
 
 const PAGE: u16 = 25;
 
-/// Applied only when the corresponding key actually reached the PTY.
-/// The keyboard encoder can consume a key and its Text partner together.
-pub(super) fn draft_change(event: &egui::Event, next: Option<&egui::Event>) -> Option<bool> {
-    use egui::Event;
-    match event {
-        Event::Text(s) | Event::Paste(s) | Event::Ime(egui::ImeEvent::Commit(s))
-            if !s.is_empty() =>
-        {
-            Some(true)
-        }
-        Event::Copy => Some(false), // Ctrl+C without a selection
-        Event::Key {
-            key,
-            modifiers,
-            pressed: true,
-            ..
-        } => match key {
-            Key::Enter => Some(modifiers.shift),
-            Key::C | Key::U if modifiers.ctrl => Some(false),
-            _ if matches!(next,Some(Event::Text(s)) if !s.is_empty()) => Some(true),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 pub(super) struct LinkedChat {
     source: TerminalChat,
     visible: bool,
@@ -199,6 +173,7 @@ impl Terminal {
             .session
             .session
             .terminal_chat_history(view.source, None, PAGE)?;
+        view.terminal_input = self.session.session.terminal_chat_input_pending()?;
         view.revision = None;
         view.visible = true;
         self.keyboard.clear();
@@ -210,18 +185,6 @@ impl Terminal {
         if let Some(view) = self.linked_chat.as_mut() {
             view.visible = false;
             view.composing = false;
-        }
-    }
-
-    pub(crate) fn has_terminal_input(&self) -> bool {
-        self.linked_chat
-            .as_ref()
-            .is_some_and(|view| view.terminal_input)
-    }
-
-    pub(crate) fn terminal_input(&mut self, pending: bool) {
-        if let Some(view) = self.linked_chat.as_mut() {
-            view.terminal_input = pending;
         }
     }
 
@@ -261,6 +224,13 @@ impl Terminal {
             view.revision = Some(self.session.screen_revision());
         }
         if !self.ended {
+            // A different client can start or finish typing while the
+            // composer is visible. Admission rechecks under the FIFO lock.
+            view.terminal_input = self
+                .session
+                .session
+                .terminal_chat_input_pending()
+                .unwrap_or(true);
             request_terminal_repaint(ui.ctx(), self.session.active_at.elapsed());
         }
         let response = egui::Frame::new()

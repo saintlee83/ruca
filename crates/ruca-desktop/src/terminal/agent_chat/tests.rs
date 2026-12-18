@@ -79,7 +79,7 @@ impl Fixture {
             .open(root.join("owner.lock"))?;
         owner.lock()?;
         let db = Connection::open(root.join("session.sqlite3")).unwrap();
-        db.execute("UPDATE terminal_chat SET ready=1", []).unwrap();
+        db.execute("UPDATE terminal_chat SET ready=2", []).unwrap();
         db.execute("UPDATE session SET state='running',error=NULL,stop=0", [])
             .unwrap();
         assert_eq!(
@@ -299,7 +299,7 @@ fn a_hidden_split_tab_switches_only_its_active_leaf_and_sends_to_its_live_input(
     text(&mut h, "separate draft");
     h.key_press(Key::Enter);
     h.run_steps(3);
-    assert!(right.pane(&h).has_terminal_input());
+    assert!(right.pane(&h).linked_chat.as_ref().unwrap().terminal_input);
     assert_eq!(right.input(), format!("{draft}\rterminal input").as_bytes());
     assert_eq!(
         right.pane(&h).linked_chat.as_ref().unwrap().draft,
@@ -357,7 +357,7 @@ fn reopening_restores_the_hidden_view_without_the_draft_or_a_second_worker() -> 
     assert_eq!(pane.chat_source(), Some(agent.source));
     assert_eq!(h.ctx.memory(|m| m.focused()), Some(pane.input_id()));
     assert!(pane.linked_chat.as_ref().unwrap().draft.is_empty());
-    assert!(pane.has_terminal_input());
+    assert!(pane.linked_chat.as_ref().unwrap().terminal_input);
     assert_eq!(h.state().sessions.list()?.len(), 1);
     assert_eq!(agent.input(), b"unsent CLI text");
     click(&mut h, "Close Pane");
@@ -447,7 +447,7 @@ fn a_full_queue_keeps_both_writes_out_and_retains_the_draft_for_retry() -> io::R
     for _ in 0..31 {
         agent
             .db
-            .execute("INSERT INTO input(data) VALUES(X'41')", [])
+            .execute("INSERT INTO input(data) VALUES(X'')", [])
             .unwrap();
     }
     let mut h = paint(app);
@@ -460,7 +460,14 @@ fn a_full_queue_keeps_both_writes_out_and_retains_the_draft_for_retry() -> io::R
     assert!(view.error.as_deref().unwrap().contains("hidden character"));
     assert_eq!(view.draft, "first\nsecond");
     click(&mut h, "Send");
-    assert_eq!(agent.input(), [b'A'; 31]);
+    assert!(agent.input().is_empty());
+    assert_eq!(
+        agent
+            .db
+            .query_row("SELECT COUNT(*) FROM input", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        31
+    );
     assert_eq!(
         agent.pane(&h).linked_chat.as_ref().unwrap().draft,
         "first\nsecond"
@@ -469,5 +476,88 @@ fn a_full_queue_keeps_both_writes_out_and_retains_the_draft_for_retry() -> io::R
     h.key_press(Key::Enter);
     h.run_steps(3);
     assert_eq!(agent.input(), b"\x1b[200~first\rsecond\x1b[201~\r");
+    Ok(())
+}
+
+#[test]
+fn another_attachment_can_start_and_finish_a_line_while_chat_is_visible() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let agent = Fixture::new(&app, &path)?;
+    let pane = agent.terminal(&app, "Original")?;
+    let mut client = app.sessions.open(agent.id)?;
+    app.benches.insert(
+        path.clone(),
+        Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0),
+    );
+    let mut h = paint(app);
+    click(&mut h, "Continue in chat");
+    text(&mut h, "my draft");
+    client.send(b"another client")?;
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(agent.input(), b"another client");
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Send")
+            .accesskit_node()
+            .is_disabled()
+    );
+    // Model the detached worker acknowledgement without running a CLI.
+    agent
+        .db
+        .execute_batch(
+            "BEGIN IMMEDIATE; UPDATE terminal_chat SET line_pending=1; DELETE FROM input; COMMIT;",
+        )
+        .unwrap();
+    click(&mut h, "Continue in terminal");
+    click(&mut h, "Continue in chat");
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Send")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(
+        agent.pane(&h).linked_chat.as_ref().unwrap().draft,
+        "my draft"
+    );
+    agent
+        .db
+        .execute("UPDATE terminal_chat SET line_pending=0", [])
+        .unwrap();
+    h.run_steps(2);
+    click(&mut h, "Send");
+    assert_eq!(agent.input(), b"my draft\r");
+    Ok(())
+}
+
+#[test]
+fn raw_and_chat_clients_cannot_insert_between_the_input_check_and_submission() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (app, path) = window(root.path())?;
+    let agent = Fixture::new(&app, &path)?;
+    let source = agent.source;
+    for _ in 0..8 {
+        let mut raw = app.sessions.open(agent.id)?;
+        let mut chat = app.sessions.open(agent.id)?;
+        let start = std::sync::Barrier::new(2);
+        let result = std::thread::scope(|scope| {
+            let typing = scope.spawn(|| {
+                start.wait();
+                raw.send(b"other")
+            });
+            start.wait();
+            let result = chat.submit_terminal_chat(source, b"message");
+            typing.join().unwrap().unwrap();
+            result
+        });
+        match result {
+            Ok(()) => assert_eq!(agent.input(), b"message\rother"),
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                assert_eq!(agent.input(), b"other");
+            }
+        }
+        agent.db.execute("DELETE FROM input", []).unwrap();
+    }
     Ok(())
 }
