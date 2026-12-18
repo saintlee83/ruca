@@ -5,8 +5,12 @@ use eframe::egui;
 use ruca_sessions::Uuid;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::io;
 use std::path::Path;
+
+mod saving;
+pub(crate) use saving::WindowWrites;
 
 const FILE: &str = "desktop.json";
 
@@ -593,21 +597,13 @@ impl Saved {
     /// The remembered state, or the defaults when there is none, and whether a file was there
     /// that could not be read, which must then not be written over.
     pub fn load(profile: &Path) -> (Self, bool) {
-        match std::fs::read(profile.join(FILE)) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(saved) => (saved, false),
-                Err(_) => (Self::default(), true),
-            },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (Self::default(), false),
-            Err(_) => (Self::default(), true),
-        }
+        let (saved, locked, _) = WindowWrites::load(profile);
+        (saved, locked)
     }
 
+    #[cfg(test)]
     pub fn store(&self, profile: &Path) -> io::Result<()> {
-        // Written beside the target and renamed, so a crash never leaves half a file.
-        let partial = profile.join(format!("{FILE}.partial"));
-        std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(partial, profile.join(FILE))
+        saving::replace(profile, &serde_json::to_vec_pretty(self)?)
     }
 }
 

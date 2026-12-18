@@ -1,0 +1,133 @@
+use super::*;
+use crate::{Page, Store, tests::window};
+use egui_kittest::kittest::Queryable;
+
+#[test]
+fn a_failed_save_keeps_the_last_snapshot_and_retry_writes_the_latest_tabs() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let ctx = h.ctx.clone();
+    let profile = h.state().store.profile_dir().to_owned();
+    h.state_mut().save_state(&ctx);
+    let bytes = fs::read(profile.join(FILE))?;
+    let saved = h.state().saved.clone();
+    // A real competing writer. No permission changes in the user's profile.
+    let other = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.join(LOCK))?;
+    other.try_lock()?;
+    h.state_mut().right_sidebar_open = saved.right_sidebar_hidden;
+    h.state_mut().save_state(&ctx);
+    assert!(h.state().saved == saved);
+    assert_eq!(fs::read(profile.join(FILE))?, bytes);
+    h.run_steps(3);
+    h.get_by_label("Saving stopped");
+    let path = h.state().workspace.clone().unwrap();
+    let id = ruca_sessions::Uuid::new_v4();
+    h.state_mut()
+        .benches
+        .get_mut(&path)
+        .unwrap()
+        .reveal(crate::tabs::Tab::Draft(id));
+    drop(other);
+    // Do not repeatedly write behind the notice, even if the lock was released.
+    h.state_mut().save_state(&ctx);
+    assert_eq!(fs::read(profile.join(FILE))?, bytes);
+    h.get_by_label("Retry saving").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Saving stopped").is_none());
+    let (restored, locked) = Saved::load(&profile);
+    assert!(!locked);
+    assert_ne!(restored.right_sidebar_hidden, saved.right_sidebar_hidden);
+    assert!(
+        restored.workspaces[path.to_str().unwrap()]
+            .tabs
+            .iter()
+            .any(|tab| { matches!(tab,crate::state::SavedTab::Draft(other) if *other == id) })
+    );
+    Ok(())
+}
+
+#[test]
+fn an_older_window_cannot_overwrite_a_newer_state_even_after_retry_or_exit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let profile = h.state().store.profile_dir().to_owned();
+    let ctx = h.ctx.clone();
+    let mut second = Desktop::new(Store::new(profile.clone()))?;
+    second.settings.show_whitespace = !second.settings.show_whitespace;
+    second.save_state(&ctx);
+    assert!(second.window_writes.stopped.is_none());
+    let latest = fs::read(profile.join(FILE))?;
+    h.state_mut().window_writes.remember_context(&ctx);
+    h.state_mut().page = Page::Settings;
+    h.state_mut().save_state(&ctx);
+    h.run_steps(3);
+    h.get_by_label("Retry saving").click();
+    h.run_steps(3);
+    h.get_by_label("Saving stopped");
+    h.get_by_label("Desktop state changed on disk. Reopen Ruca to load the other version.");
+    h.state_mut().finish_window_writes();
+    assert_eq!(fs::read(profile.join(FILE))?, latest);
+    Ok(())
+}
+
+#[test]
+fn quit_flushes_a_change_before_the_first_timer_and_respects_unreadable_state() -> io::Result<()> {
+    for locked in [false, true] {
+        let root = tempfile::tempdir()?;
+        let profile = root.path().join("state");
+        if locked {
+            fs::create_dir_all(&profile)?;
+            fs::write(profile.join(FILE), b"broken")?;
+        }
+        let mut h = window(root.path())?;
+        let ctx = h.ctx.clone();
+        h.state_mut().window_writes.remember_context(&ctx);
+        h.state_mut().page = Page::Tasks;
+        h.state_mut().finish_window_writes();
+        if locked {
+            assert_eq!(fs::read(profile.join(FILE))?, b"broken");
+            assert!(!profile.join(LOCK).exists());
+        } else {
+            assert_eq!(Saved::load(&profile).0.page, Page::Tasks);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unique_tempfiles_and_exact_bytes_protect_an_external_edit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    fs::write(dir.join("desktop.json.partial"), b"unrelated")?;
+    let (mut saved, locked, mut state) = WindowWrites::load(dir);
+    assert!(!locked);
+    state.store(dir, &saved)?;
+    assert_eq!(fs::read(dir.join("desktop.json.partial"))?, b"unrelated");
+    let external = br#"{"unknownSetting":true}"#;
+    fs::write(dir.join(FILE), external)?;
+    saved.page = Page::Tasks;
+    assert_eq!(
+        state.store(dir, &saved).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(dir.join(FILE))?, external);
+    fs::remove_file(dir.join(FILE))?;
+    assert!(state.store(dir, &saved).is_err());
+    assert!(!dir.join(FILE).exists());
+    Ok(())
+}
+
+#[test]
+fn a_failed_replacement_cleans_just_its_own_temporary_file() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    fs::create_dir(dir.join(FILE))?;
+    assert!(replace(dir, b"{}").is_err());
+    assert_eq!(fs::read_dir(dir)?.count(), 1);
+    assert!(dir.join(FILE).is_dir());
+    Ok(())
+}

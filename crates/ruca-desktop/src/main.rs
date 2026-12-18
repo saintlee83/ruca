@@ -728,6 +728,7 @@ struct Desktop {
     /// over it until a restart; the notice is shown once.
     save_locked: bool,
     restore_notice: bool,
+    window_writes: state::WindowWrites,
     saved_at: std::time::Instant,
     settings: state::Settings,
     /// Native full screen waits until the first window has appeared.
@@ -984,7 +985,7 @@ struct Desktop {
 
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
-        let (saved, save_locked) = state::Saved::load(store.profile_dir());
+        let (saved, save_locked, window_writes) = state::WindowWrites::load(store.profile_dir());
         let browser_url = saved.browser_url.clone();
         // The review notes written before the window closed come back with it.
         let notes = saved
@@ -1034,6 +1035,7 @@ impl Desktop {
             saved,
             save_locked,
             restore_notice: save_locked,
+            window_writes,
             saved_at: std::time::Instant::now(),
             review: {
                 let mut review = review::Review::default();
@@ -1846,16 +1848,6 @@ impl Desktop {
                 .filter(|(_, notes)| !notes.is_empty())
                 .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
                 .collect(),
-        }
-    }
-
-    /// Writes the window state to the profile when it changed.
-    fn save_state(&mut self, ctx: &egui::Context) {
-        let now = self.snapshot(ctx);
-        if now != self.saved && !self.save_locked {
-            // Best effort: the window works the same without a remembered layout.
-            let _ = now.store(self.store.profile_dir());
-            self.saved = now;
         }
     }
 
@@ -3325,6 +3317,7 @@ impl Desktop {
         }
         self.apply_scrollback();
         self.apply_workspace_fonts(ctx);
+        self.saving_notice(ctx);
         crate::diff::set_wrap(ctx, self.settings.diff_word_wrap);
         // The source control panel and the changes tab both read these.
         self.review.upstream = self.settings.compare_upstream;
@@ -3491,6 +3484,7 @@ impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.file_copy.finish_writes();
+        self.finish_window_writes();
         #[cfg(target_os = "macos")]
         lifecycle::record(c"shutdown callback");
     }
@@ -3499,6 +3493,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os = "macos")]
         self.mac_menu_action(ctx);
         self.show(ctx);
+        self.window_writes.remember_context(ctx);
         terminal::finish_paste_frame(ctx);
         self.present_picker(ctx, frame);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);
