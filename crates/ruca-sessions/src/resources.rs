@@ -1,6 +1,8 @@
 //! Read only live PTY trees whose launch-directory identity matches a selected worktree.
 pub(crate) mod children;
 mod native;
+#[cfg(all(test, unix))]
+mod sampling_tests;
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 
@@ -128,10 +130,42 @@ fn identity(session: &Session) -> io::Result<Option<(u32, u64, u32, u64)>> {
         .optional().map_err(db_err)
 }
 
+/// Reuse one sampler across local polls. It keeps only bounded in-memory
+/// file metadata for confirmed final sessions, never a connection or a
+/// process identity. Platforms without a reliable change stamp rescan.
+#[derive(Default)]
+pub struct Sampler {
+    finished: activity::Finished,
+}
+
+impl Sampler {
+    pub fn measure(
+        &mut self,
+        profile: &Path,
+        dirs: &[(&Path, &fs::File)],
+        include_chats: bool,
+    ) -> io::Result<Report> {
+        let report = measure_with(profile, dirs, include_chats, Some(&mut self.finished));
+        if report.is_err() {
+            self.finished = activity::Finished::default();
+        }
+        report
+    }
+}
+
 pub fn measure(
     profile: &Path,
     dirs: &[(&Path, &fs::File)],
     include_chats: bool,
+) -> io::Result<Report> {
+    measure_with(profile, dirs, include_chats, None)
+}
+
+fn measure_with(
+    profile: &Path,
+    dirs: &[(&Path, &fs::File)],
+    include_chats: bool,
+    finished: Option<&mut activity::Finished>,
 ) -> io::Result<Report> {
     let mut roots = Vec::new();
     let mut result = Report {
@@ -142,10 +176,11 @@ pub fn measure(
     // Even when a terminal starts another managed PTY, its worker belongs to the other
     // session. Only read local identity records for this boundary, never its process details.
     let mut boundaries = HashSet::new();
-    activity::visit_bound(
+    activity::visit_bound_with(
         profile,
         dirs,
         include_chats,
+        finished,
         |session| {
             if let Some((worker, born, _, _)) = identity(session)? {
                 boundaries.insert((worker, born));

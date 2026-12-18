@@ -1,7 +1,9 @@
 //! Read PTY and structured turn liveness without exposing transcript content or control.
 mod checkout;
+mod finished;
 use super::*;
 pub use checkout::checkout_busy;
+pub(crate) use finished::Finished;
 use std::fs::File;
 
 #[derive(Default)]
@@ -117,6 +119,19 @@ pub(crate) fn visit_bound(
     profile: &Path,
     dirs: &[(&Path, &File)],
     include_chats: bool,
+    record: impl FnMut(&Session) -> io::Result<()>,
+    visit: impl FnMut(usize, Session, bool, Option<u64>, Vec<u8>, Option<&Connection>) -> io::Result<()>,
+) -> io::Result<()> {
+    visit_bound_with(profile, dirs, include_chats, None, record, visit)
+}
+
+/// Only resource sampling may omit confirmed final rows. Activity and
+/// history use those rows for timestamps, interrupted turns and names.
+pub(crate) fn visit_bound_with(
+    profile: &Path,
+    dirs: &[(&Path, &File)],
+    include_chats: bool,
+    finished: Option<&mut Finished>,
     mut record: impl FnMut(&Session) -> io::Result<()>,
     mut visit: impl FnMut(
         usize,
@@ -128,9 +143,12 @@ pub(crate) fn visit_bound(
     ) -> io::Result<()>,
 ) -> io::Result<()> {
     if dirs.is_empty() || !profile.join("sessions").try_exists()? {
+        if let Some(index) = finished {
+            *index = Finished::default();
+        }
         return Ok(());
     }
-    visit_profile(profile, include_chats, |session, chats| {
+    visit_profile(profile, include_chats, finished, |session, chats| {
         record(&session)?;
         let cwd: Vec<u8> = session
             .db
@@ -148,9 +166,15 @@ pub(crate) fn visit_bound(
     })
 }
 
+fn read_session(id: Uuid, directory: PathBuf) -> io::Result<Session> {
+    let db = read_only(&directory.join("session.sqlite3"))?;
+    Session::from_db(id, directory, db)
+}
+
 fn visit_profile(
     profile: &Path,
     include_chats: bool,
+    finished: Option<&mut Finished>,
     mut recording: impl FnMut(Session, Option<&Connection>) -> io::Result<()>,
 ) -> io::Result<()> {
     // SQLite NOFOLLOW also rejects system aliases such as macOS /var. Resolve the owner-selected
@@ -163,6 +187,7 @@ fn visit_profile(
     let chats = (include_chats && chat_path.try_exists()?)
         .then(|| read_only(&chat_path))
         .transpose()?;
+    let mut next = Finished::default();
     for entry in root.read_dir()? {
         let entry = entry?;
         let Some(id) = entry
@@ -174,9 +199,16 @@ fn visit_profile(
         };
         let directory = entry.path();
         private::existing_directory(&directory)?;
-        let db = read_only(&directory.join("session.sqlite3"))?;
-        let session = Session::from_db(id, directory, db)?;
-        recording(session, chats.as_ref())?;
+        if let Some(previous) = finished.as_deref() {
+            next.visit(previous, id, directory, |session| {
+                recording(session, chats.as_ref())
+            })?;
+        } else {
+            recording(read_session(id, directory)?, chats.as_ref())?;
+        }
+    }
+    if let Some(finished) = finished {
+        *finished = next;
     }
     Ok(())
 }
@@ -197,7 +229,7 @@ pub fn remembered_worktree_names(
         .expect("managed path includes a project name");
     // The stored cwd is already canonical. Do not resolve a replaced managed parent: its
     // new target could be an unrelated directory whose session basenames are private.
-    visit_profile(profile, false, |s, _| {
+    visit_profile(profile, false, None, |s, _| {
         let cwd: Vec<u8> =
             s.db.query_row("SELECT cwd FROM session", [], |r| r.get(0))
                 .map_err(db_err)?;
