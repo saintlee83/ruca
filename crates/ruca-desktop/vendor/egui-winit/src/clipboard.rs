@@ -79,16 +79,32 @@ pub fn take_copy_cut_key(ctx: &egui::Context, target: egui::Id) -> Option<egui::
     })
 }
 
-/// Opt in to an ordered non-text paste event on macOS. The handler returns
+/// Keep only the backend identity, never a native display pointer. Both
+/// DISPLAY and WAYLAND_DISPLAY can be set in the same session.
+pub(crate) fn remember_display(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    display: Option<RawDisplayHandle>,
+) {
+    let id = egui::Id::new(("wayland-clipboard", viewport));
+    let wayland = matches!(display, Some(RawDisplayHandle::Wayland(_)));
+    ctx.data_mut(|data| data.insert_temp(id, wayland));
+}
+
+#[doc(hidden)]
+pub fn uses_wayland(ctx: &egui::Context) -> bool {
+    let id = egui::Id::new(("wayland-clipboard", ctx.viewport_id()));
+    ctx.data(|data| data.get_temp(id)).unwrap_or_default()
+}
+
+/// Opt in to an ordered non-text paste event. The handler returns
 /// true only when a focused widget can handle the otherwise discarded paste.
-#[cfg(target_os = "macos")]
 pub fn on_non_text_paste(ctx: &egui::Context, handler: fn(&egui::Context) -> bool) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::new("non-text-paste"), handler));
 }
 
 /// Preserve text paste priority. A single empty Paste marks the exact place
 /// of an accepted non-text request in the input stream.
-#[cfg(target_os = "macos")]
 pub fn paste_event(
     ctx: &egui::Context,
     contents: Option<String>,
@@ -97,8 +113,9 @@ pub fn paste_event(
     if let Some(text) = contents.filter(|text| !text.is_empty()) {
         return Some(egui::Event::Paste(text.replace("\r\n", "\n")));
     }
-    let handle =
-        ctx.data(|data| data.get_temp::<fn(&egui::Context) -> bool>(egui::Id::new("non-text-paste")))?;
+    let handle = ctx.data(|data| {
+        data.get_temp::<fn(&egui::Context) -> bool>(egui::Id::new("non-text-paste"))
+    })?;
     (!repeat && handle(ctx)).then(|| egui::Event::Paste(String::new()))
 }
 
