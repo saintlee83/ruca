@@ -1,0 +1,347 @@
+use super::*;
+use crate::{
+    Store, Tab, configure_style, image_decode::fixtures, navigation::Navigation, tabs::Tabs,
+};
+use egui::{Event, Key, Modifiers, accesskit::Role};
+use egui_kittest::{Harness, kittest::Queryable};
+use std::{
+    fs, io,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+type Window = Harness<'static, Desktop>;
+
+fn window(root: &Path) -> io::Result<(Window, PathBuf)> {
+    let dir = root.join("project");
+    fs::create_dir(&dir)?;
+    let store = Store::new(root.join("state"));
+    store.add(&dir)?;
+    let mut app = Desktop::new(store)?;
+    app.sidebar_open = false;
+    app.right_sidebar_open = false;
+    let path = app.workspace.clone().unwrap();
+    app.benches.insert(path.clone(), Tabs::default());
+    let mut h = Harness::builder()
+        .with_size(vec2(960., 660.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    configure_style(&h.ctx);
+    h.run_steps(3);
+    Ok((h, path))
+}
+
+fn wait(h: &mut Window, name: &str) {
+    let until = Instant::now() + Duration::from_secs(10);
+    let file = h.state().workspace.as_ref().unwrap().join(name);
+    loop {
+        h.step();
+        if let Some(viewer) = h.state().pictures.get(&file)
+            && (viewer.image.is_some() || viewer.error.is_some())
+        {
+            return;
+        }
+        assert!(Instant::now() < until, "still loading {name}");
+        std::thread::yield_now();
+    }
+}
+
+fn open(h: &mut Window, name: &str) {
+    h.state_mut().next = Some(Navigation::File(name.into()));
+    h.run_steps(2);
+    wait(h, name);
+    assert!(matches!(h.state().front_tab(),Some(Tab::Image(path)) if path == Path::new(name)));
+    assert!(h.state().explorer.as_ref().unwrap().documents.is_empty());
+}
+
+fn canvas(h: &Window, name: &str) -> egui::Response {
+    let key = id(h.state().workspace.as_ref().unwrap(), Path::new(name));
+    h.ctx.read_response(key).expect("image pane")
+}
+
+fn state(h: &Window, name: &str) -> View {
+    let key = canvas(h, name).id;
+    h.ctx
+        .data(|d| d.get_temp::<View>(key))
+        .expect("decoded view")
+}
+
+fn copied(h: &Window) -> Option<&egui::ColorImage> {
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyImage(image) => Some(image),
+            _ => None,
+        })
+}
+
+fn zoom(h: &mut Window, key: Key) {
+    let app_zoom = h.ctx.zoom_factor();
+    h.key_press_modifiers(Modifiers::COMMAND, key);
+    h.run_steps(3);
+    assert_eq!(
+        h.ctx.zoom_factor(),
+        app_zoom,
+        "should only zoom the current picture"
+    );
+}
+
+#[test]
+fn animated_gif_and_webp_show_new_pixels_in_one_texture_and_copy_the_visible_frame()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    for (name, bytes) in [
+        ("one.GIF", fixtures::gif()),
+        ("two.WeBp", fixtures::webp(0, 2)),
+    ] {
+        let file = dir.join(name);
+        fs::write(&file, bytes)?;
+        open(&mut h, name);
+        let first = &h.state().pictures[&file];
+        assert!(first.error.is_none(), "{:?}", first.error);
+        let texture = first.texture.as_ref().unwrap().id();
+        let prior = first.image.as_ref().unwrap().pixels[0];
+        let until = Instant::now() + Duration::from_secs(5);
+        while h.state().pictures[&file].image.as_ref().unwrap().pixels[0] == prior {
+            h.step();
+            assert!(
+                Instant::now() < until,
+                "a second frame should have appeared"
+            );
+        }
+        assert_eq!(
+            h.state().pictures[&file].texture.as_ref().unwrap().id(),
+            texture
+        );
+        h.get_by_label("Copy as PNG").click();
+        h.step();
+        let copy = copied(&h).expect("egui clipboard image command");
+        assert_eq!(copy.size, [2, 2]);
+        assert_eq!(
+            copy.pixels,
+            h.state().pictures[&file].image.as_ref().unwrap().pixels
+        );
+        assert_eq!(
+            h.state().pictures.len(),
+            1,
+            "inactive tabs release playback"
+        );
+    }
+    let saved = h.state().snapshot(&h.ctx);
+    saved.store(h.state().store.profile_dir())?;
+    drop(h);
+    let restored = Desktop::new(Store::new(root.path().join("state")))?;
+    assert!(matches!(restored.front_tab(), Some(Tab::Image(p)) if p == Path::new("two.WeBp")));
+    assert_eq!(
+        restored.benches[&dir]
+            .list
+            .iter()
+            .filter(|tab| matches!(tab, Tab::Image(_)))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn zoom_starts_at_fit_and_pan_is_per_image_and_retained_across_tab_switches() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    let bytes = fixtures::raster(image::ImageFormat::Png, 1440, 960);
+    fs::write(dir.join("wide.png"), &bytes)?;
+    fs::write(dir.join("other.png"), &bytes)?;
+    open(&mut h, "wide.png");
+    let area = canvas(&h, "wide.png").rect;
+    let fit = state(&h, "wide.png").fit_scale(area, false);
+    assert!(fit < 0.8);
+    zoom(&mut h, Key::Equals);
+    assert_eq!(state(&h, "wide.png").zoom, STEP);
+    h.get_by_label("Actual Size").click();
+    h.run_steps(3);
+    let actual = state(&h, "wide.png");
+    assert!((actual.zoom * fit - 1.).abs() < 0.001);
+    let point = area.center();
+    let event = |pos, pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Modifiers::ALT,
+    };
+    h.input_mut()
+        .events
+        .extend([Event::PointerMoved(point), event(point, true)]);
+    h.step();
+    let moved = point + vec2(50., 25.);
+    h.input_mut().events.push(Event::PointerMoved(moved));
+    h.step();
+    h.input_mut().events.push(event(moved, false));
+    h.run_steps(2);
+    let moved = state(&h, "wide.png");
+    assert!(moved.center.x < actual.center.x - 35.);
+    open(&mut h, "other.png");
+    assert_eq!(state(&h, "other.png").zoom, 1.);
+    h.get_by_role_and_label(Role::Button, "wide.png").click();
+    h.run_steps(2);
+    wait(&mut h, "wide.png");
+    assert_eq!(state(&h, "wide.png").center, moved.center);
+    zoom(&mut h, Key::Num0);
+    assert_eq!(state(&h, "wide.png").zoom, 1.);
+    assert_eq!(state(&h, "wide.png").center, actual.size * 0.5);
+    Ok(())
+}
+
+#[test]
+fn failed_preview_is_read_only_until_a_successful_reload_then_context_copy_is_full_size()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    let file = dir.join("vector.SVG");
+    fs::write(&file, "not an SVG")?;
+    open(&mut h, "vector.SVG");
+    h.get_by_label_contains("Failed to load file preview");
+    assert!(h.state().pictures[&file].texture.is_none());
+    fs::write(&file, fixtures::SVG)?;
+    h.get_by_label("Reload").click();
+    h.run_steps(2);
+    wait(&mut h, "vector.SVG");
+    assert_eq!(state(&h, "vector.SVG").size, vec2(4., 3.));
+    let center = canvas(&h, "vector.SVG").rect.center();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(center),
+            Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        h.step();
+    }
+    h.run_steps(3);
+    h.get_by_label("Copy Image").click();
+    h.step();
+    let copy = copied(&h).expect("copy through the context menu");
+    assert_eq!(copy.size, [4, 3]);
+    assert_eq!(copy.pixels[0].to_array(), fixtures::RED);
+    Ok(())
+}
+
+#[test]
+fn anchored_zoom_stays_over_the_same_image_pixel_and_pan_cannot_lose_the_content() {
+    let area = Rect::from_min_size(Pos2::new(120., 60.), vec2(500., 300.));
+    let mut view = View::new(vec2(4000., 2400.));
+    let fit = view.fit_scale(area, false);
+    let point = area.center() + vec2(22., 11.);
+    let pixel = (point - view.rect(area, fit).min) / fit;
+    view.zoom_at(area, fit, 1. / fit, point);
+    assert!(((point - view.rect(area, fit).min) - pixel).length() < 0.01);
+    view.center = vec2(-1e6, 1e6);
+    view.contain(area, fit);
+    let rect = view.rect(area, fit);
+    assert_eq!(rect.left(), area.left());
+    assert_eq!(rect.bottom(), area.bottom());
+}
+
+#[test]
+fn a_split_zooms_the_clicked_or_hovered_picture_without_changing_the_window() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    for file in ["left.png", "right.png"] {
+        fs::write(
+            dir.join(file),
+            fixtures::raster(image::ImageFormat::Png, 1024, 64),
+        )?;
+        open(&mut h, file);
+    }
+    let tabs = h.state_mut().benches.get_mut(&dir).unwrap();
+    tabs.move_to_group(tabs.front, true, false, false);
+    h.run_steps(4);
+    wait(&mut h, "left.png");
+    let left = canvas(&h, "left.png").rect;
+    let right = canvas(&h, "right.png").rect;
+    assert!(left.right() <= right.left());
+    let point = left.center() + vec2(12., 0.);
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(point),
+            Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        h.step();
+    }
+    let actual = state(&h, "left.png");
+    assert!((actual.zoom * actual.fit_scale(left, false) - 1.).abs() < 0.01);
+    assert_eq!(state(&h, "right.png").zoom, 1.);
+    let app_zoom = h.ctx.zoom_factor();
+    h.input_mut().events.extend([
+        Event::PointerMoved(right.center()),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., 48.),
+            modifiers: Modifiers::CTRL,
+        },
+    ]);
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), app_zoom);
+    assert!(state(&h, "right.png").zoom > 1.);
+    assert_eq!(state(&h, "left.png").zoom, actual.zoom);
+    zoom(&mut h, Key::Num0);
+    assert_eq!(state(&h, "left.png").zoom, 1.);
+    assert!(state(&h, "right.png").zoom > 1.);
+    Ok(())
+}
+
+#[test]
+fn a_picture_remembered_as_a_text_file_reopens_in_the_viewer() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    fs::write(
+        dir.join("old.webp"),
+        fixtures::raster(image::ImageFormat::WebP, 12, 8),
+    )?;
+    open(&mut h, "old.webp");
+    let mut saved = h.state().snapshot(&h.ctx);
+    let key = dir.to_str().unwrap();
+    let strip = saved.workspaces.get_mut(key).unwrap();
+    let tab = strip
+        .tabs
+        .iter_mut()
+        .find(|t| matches!(t, crate::state::SavedTab::Image(_)))
+        .unwrap();
+    *tab = crate::state::SavedTab::File("old.webp".into());
+    saved.store(h.state().store.profile_dir())?;
+    drop(h);
+    let restored = Desktop::new(Store::new(root.path().join("state")))?;
+    assert!(matches!(restored.front_tab(),Some(Tab::Image(name)) if name==Path::new("old.webp")));
+    assert!(restored.explorer.as_ref().unwrap().documents.is_empty());
+    Ok(())
+}
+
+#[test]
+fn reload_preserves_the_view_only_while_dimensions_match() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    let file = dir.join("change.webp");
+    fs::write(&file, fixtures::raster(image::ImageFormat::WebP, 16, 8))?;
+    open(&mut h, "change.webp");
+    h.get_by_label("Zoom in").click();
+    h.run_steps(2);
+    assert_eq!(state(&h, "change.webp").zoom, STEP);
+    for width in [16, 24] {
+        fs::write(&file, fixtures::raster(image::ImageFormat::WebP, width, 8))?;
+        h.get_by_label("Reload").click();
+        h.run_steps(2);
+        wait(&mut h, "change.webp");
+        let current = state(&h, "change.webp");
+        assert_eq!(current.size, vec2(width as f32, 8.));
+        assert_eq!(current.zoom, if width == 16 { STEP } else { 1. });
+    }
+    Ok(())
+}

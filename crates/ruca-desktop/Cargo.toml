@@ -33,7 +33,9 @@ eframe = { version = "0.32.3", default-features = false, features = ["accesskit"
 egui-winit = { version = "=0.32.3", default-features = false }
 rfd = "0.15"
 egui_extras = { version = "0.32", default-features = false, features = ["image", "svg", "syntect"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "tiff", "gif", "webp"] }
+# Already used by egui_extras. Validate the SVG viewport before rasterizing.
+resvg = { version = "0.45", default-features = false }
 trash = "5"
 ignore = "0.4"
 notify = "8.2.0"
