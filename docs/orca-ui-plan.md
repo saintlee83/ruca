@@ -784,6 +784,11 @@ The [December 19 comparison](https://github.com/stablyai/orca/compare/056ed2fd80
 | Interaction | What to check |
 | --- | --- |
 | Leave a split comparison open | With three tabs in two groups, open General, Getting started and Terminal, then return to the app. The same comparison, Markdown preview and selected files should remain visible. |
+| Resize a split | Drag the divider between groups and a divider inside a terminal tab to different positions. Quit and reopen. Check both proportions, then shrink the window and enlarge it again. |
+| Split in another project's directory | From a shell in workspace A, change to the root of workspace B and split. With a shell that reports its directory, the child should start in B and stay on A’s strip. Reopen B first. Its Sessions list should omit A’s child. |
+| Open a folder in the built-in terminal | Set a custom shell and arguments. Open a folder with spaces in its name from Explorer. The active group should gain one shell in that folder with the chosen arguments. |
+| Switch during Korean composition | Begin composing a character, then change tabs or open Settings. The new field should receive neither the unfinished character nor its confirmation key. Return to the terminal and type normally. |
+| Return to an existing chat | Leave the cursor in the middle of a draft. Open a second chat in the same group, then close it or select the original tab in **+** search. Type immediately and verify the insertion point. |
 | Resume an interrupted reply | Only the latest eligible conversation resumes. An existing draft stays in the composer. |
 | Review a document in chat | Check the workspace path or review the full UTF-8 text. Changing the file after approval should require a new review. Dropping onto the transcript leaves the draft alone. |
 | Reopen a draft after opting in | Typed text should return to the matching account, workspace and conversation. A new unsent tab has a separate identity. Queue acceptance clears the stored text. |

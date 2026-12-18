@@ -171,7 +171,7 @@ cargo app
 2. 별도 워크트리에서 작업하려면 **New workspace**를 선택하세요. 기준 브랜치를 정하고 필요한 경우 에이전트도 고르세요.
 3. 처음 방문한 빈 작업공간에는 셸이 하나 열립니다. 각 탭 표시줄의 <kbd>+</kbd> 버튼으로 해당 그룹에 터미널이나 채팅을 여세요. 변경 내용은 **Changes**에서 확인할 수 있습니다.
 
-설정은 작업 영역에 열립니다. **Back to app**을 누르면 원래 화면과 입력 위치로 돌아갑니다. [설정과 탭 단축키](../orca-ui-plan.md#settings-and-tab-workflows)
+설정에서 **Back to app**을 누르면 원래 화면과 입력 위치로 돌아갑니다. 탭 그룹이나 터미널 사이의 구분선을 끌어 크기를 조절하면 작업공간을 다시 열 때도 분할 비율이 유지됩니다. [설정과 탭 단축키](../orca-ui-plan.md#settings-and-tab-workflows)
 
 macOS에서는 **Settings → Terminal → Terminal application**에서 [터미널 앱](../usage.md#terminal-application-on-macos)을 선택하세요. iTerm2, Ghostty, WezTerm 등으로 새 셸을 열 수 있습니다. 분할 창과 에이전트는 Ruca 안에서 실행됩니다. 앱 업데이트 후에는 새 터미널을 열어 [글꼴 합자와 색상](../usage.md#terminal-fonts-and-colors)을 확인하세요.
 
