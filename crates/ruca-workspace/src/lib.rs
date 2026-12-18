@@ -398,7 +398,11 @@ impl Store {
                     .ok_or_else(|| invalid("Unknown sparse preset"))
             })
             .transpose()?;
-        let base = base.or(settings.base_ref.as_deref()).unwrap_or("HEAD");
+        let base = if existing {
+            git::Start::Existing
+        } else {
+            git::Start::New(base.or(settings.base_ref.as_deref()).unwrap_or("HEAD"))
+        };
         let workspace = if let Some(path) = destination {
             git::add_worktree(
                 self.profile_dir(),
@@ -408,7 +412,6 @@ impl Store {
                 false,
                 base,
                 parent,
-                existing,
             )?
         } else {
             if project.kind != ProjectKind::Git {
@@ -435,7 +438,6 @@ impl Store {
                 true,
                 base,
                 parent,
-                existing,
             )?
         };
         if let Some(dirs) = dirs {
