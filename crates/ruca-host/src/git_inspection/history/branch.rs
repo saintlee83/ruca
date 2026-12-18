@@ -1,7 +1,7 @@
 use super::super::{BAD, Fault, LARGE, MAX_BLOB, MAX_REFS, MAX_ROWS, upstream};
 use git2::{Commit, DiffFindOptions, FileMode, ObjectType, Oid, Repository};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 pub(super) fn describe(full: &str, revision: Oid) -> Value {
     let names = [
@@ -45,7 +45,7 @@ pub(super) struct Range {
     pub base: Oid,
     pub summary: Value,
     // No tracking tip means all branch commits are unpushed.
-    pub unpushed: Option<HashSet<Oid>>,
+    pub unpushed: Option<BTreeSet<Oid>>,
 }
 
 pub(super) fn range(repo: &Repository, head: Oid, name: &str, base: Oid) -> Result<Range, Fault> {
@@ -56,7 +56,7 @@ pub(super) fn range(repo: &Repository, head: Oid, name: &str, base: Oid) -> Resu
         walk.push(head).map_err(|_| BAD)?;
         walk.hide(base).map_err(|_| BAD)?;
         walk.hide(tip).map_err(|_| BAD)?;
-        let mut ids = HashSet::new();
+        let mut ids = BTreeSet::new();
         for id in walk {
             if ids.len() == 10_000 {
                 return Err(LARGE);
@@ -67,7 +67,7 @@ pub(super) fn range(repo: &Repository, head: Oid, name: &str, base: Oid) -> Resu
     }
     Ok(Range {
         base,
-        summary: json!({"baseRef":describe(name,base),"ahead":ahead,"behind":behind,"unpushed":unpushed.as_ref().map_or(ahead, HashSet::len)}),
+        summary: json!({"baseRef":describe(name,base),"ahead":ahead,"behind":behind,"unpushed":unpushed.as_ref().map_or(ahead, BTreeSet::len)}),
         unpushed,
     })
 }
