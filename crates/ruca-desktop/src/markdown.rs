@@ -3,6 +3,7 @@
 //! at a time so a table of contents can scroll to each.
 
 use eframe::egui::{self, Align, RichText, Ui};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};
 
 /// The front matter of a Markdown text, between its first two `---` lines, and the rest.
@@ -32,47 +33,69 @@ pub struct Section<'a> {
     pub text: &'a str,
 }
 
-/// The text cut at each ATX heading outside a fenced code block. What comes before the first
-/// heading is a section of level zero. `first_line` is the line the text starts on.
+// Use the same extensions as the preview renderer when deciding what is
+// a heading or an image, rather than syntax inside a code block.
+fn parser(text: &str) -> Parser<'_> {
+    Parser::new_ext(
+        text,
+        Options::ENABLE_TABLES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_DEFINITION_LIST,
+    )
+}
+
+/// Split on top-level headings only. Let CommonMark distinguish headings
+/// from literal lines inside indented code, nested lists and longer fences.
 pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
-    let mut out = vec![];
-    let (mut start, mut at, mut fenced) = (0, 0, false);
-    let mut current: (usize, String, usize) = (0, String::new(), first_line);
-    for (index, line) in text.split_inclusive('\n').enumerate() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fenced = !fenced;
-        }
-        let level = trimmed.chars().take_while(|c| *c == '#').count();
-        let heading = !fenced
-            && (1..=6).contains(&level)
-            && trimmed[level..].starts_with([' ', '\t', '\n', '\r']);
-        if heading {
-            if at > start || current.0 > 0 {
-                out.push(Section {
-                    level: current.0,
-                    title: current.1.clone(),
-                    line: current.2,
-                    text: &text[start..at],
-                });
+    let mut out = Vec::new();
+    let mut section = Section {
+        level: 0,
+        title: String::new(),
+        line: first_line,
+        text: "",
+    };
+    let mut start = 0;
+    let mut depth = 0;
+    let mut heading = false;
+    for (event, span) in parser(text).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0
+                    && let Tag::Heading { level, .. } = tag
+                {
+                    let at = span.start;
+                    section.text = &text[start..at];
+                    let line = section.line + section.text.bytes().filter(|b| *b == b'\n').count();
+                    if at > start {
+                        out.push(section);
+                    }
+                    start = at;
+                    section = Section {
+                        level: level as usize,
+                        title: String::new(),
+                        line,
+                        text: "",
+                    };
+                    heading = true;
+                }
+                depth += 1;
             }
-            let title = trimmed[level..]
-                .trim()
-                .trim_end_matches('#')
-                .trim()
-                .to_owned();
-            current = (level, title, first_line + index);
-            start = at;
+            Event::End(tag) => {
+                depth -= 1;
+                if matches!(tag, TagEnd::Heading(_)) {
+                    heading = false;
+                }
+            }
+            Event::Text(label) | Event::Code(label) if heading => section.title.push_str(&label),
+            Event::SoftBreak if heading => section.title.push(' '),
+            _ => {}
         }
-        at += line.len();
     }
-    if at > start || current.0 > 0 {
-        out.push(Section {
-            level: current.0,
-            title: current.1,
-            line: current.2,
-            text: &text[start..],
-        });
+    if start < text.len() {
+        section.text = &text[start..];
+        out.push(section);
     }
     out
 }
@@ -110,12 +133,26 @@ pub fn with_pictures(
     given: &mut std::collections::HashSet<String>,
     read: impl Fn(&Path) -> Option<Vec<u8>>,
 ) -> String {
+    if !text.contains("![") {
+        return text.to_owned();
+    }
+    // An image-looking literal in inline or fenced code is part of the
+    // rendered text. It must never become a private loader URL.
+    let images: std::collections::HashSet<_> = parser(text)
+        .into_offset_iter()
+        .filter_map(|(event, span)| {
+            matches!(event, Event::Start(Tag::Image { .. })).then_some(span.start)
+        })
+        .collect();
     let link = regex::Regex::new(r#"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(\s+"[^"]*")?\s*\)"#)
         .expect("a fixed pattern");
     let workspace = crate::slash_path(workspace);
     let prefix = if workspace.starts_with('/') { "" } else { "/" };
     link.replace_all(text, |found: &regex::Captures<'_>| {
         let whole = found[0].to_owned();
+        if !images.contains(&found.get(0).unwrap().start()) {
+            return whole;
+        }
         let Some(path) = resolve(dir, &found[2]) else {
             return whole;
         };
@@ -136,6 +173,12 @@ pub fn with_pictures(
     .into_owned()
 }
 
+pub(crate) struct Geometry {
+    pub front_open: bool,
+    pub body_top: f32,
+    pub sections: Vec<egui::Rect>,
+}
+
 /// Draws the preview: the front matter's lines, then each section. Scrolls to the section
 /// `scroll_to` names, when one does.
 pub fn show(
@@ -145,9 +188,10 @@ pub fn show(
     first_line: usize,
     front: Option<&str>,
     scroll_to: Option<usize>,
-) {
+) -> Geometry {
+    let mut front_open = false;
     if let Some(front) = front {
-        egui::CollapsingHeader::new(RichText::new("Front Matter").size(12.5))
+        let response = egui::CollapsingHeader::new(RichText::new("Front Matter").size(12.5))
             .default_open(true)
             .show(ui, |ui| {
                 egui::Grid::new("front-matter")
@@ -162,16 +206,24 @@ pub fn show(
                         }
                     });
             });
+        front_open = response.fully_open();
         ui.add_space(8.0);
     }
+    let mut geometry = Geometry {
+        front_open,
+        body_top: ui.cursor().top(),
+        sections: Vec::new(),
+    };
     for (index, section) in sections(text, first_line).iter().enumerate() {
         let top = ui.cursor().top();
-        egui_commonmark::CommonMarkViewer::new().show(ui, cache, section.text);
+        let rendered = egui_commonmark::CommonMarkViewer::new().show(ui, cache, section.text);
+        geometry.sections.push(rendered.response.rect);
         if scroll_to == Some(index) {
             let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + 40.0);
             ui.scroll_to_rect(rect, Some(Align::TOP));
         }
     }
+    geometry
 }
 
 #[cfg(test)]
