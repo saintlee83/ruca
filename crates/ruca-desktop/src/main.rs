@@ -1027,7 +1027,7 @@ impl Desktop {
             settings: saved.settings.clone(),
             tasks: issues::Tasks::new(saved.task_view, saved.task_source),
             // Orca's onboarding opens by itself once, on the first launch.
-            onboarding: (!cfg!(test) && !saved.settings.onboarded)
+            onboarding: (!cfg!(test) && !save_locked && !saved.settings.onboarded)
                 .then(onboarding::Onboarding::new),
             fullscreen_pending: saved.window.fullscreen,
             #[cfg(target_os = "macos")]
@@ -3452,19 +3452,7 @@ impl Desktop {
         self.agent_fork_dialog(ctx);
         self.review_recovery_dialog(ctx);
         self.open_failed_dialog(ctx);
-        if std::mem::take(&mut self.restore_notice) {
-            crate::toast::action(
-                ctx,
-                "Session restore failed",
-                "Changes won't be saved until restart. Your previous tabs are safe on disk.",
-                "Restart now",
-                RESTORE_FAILED,
-                f64::INFINITY,
-            );
-        }
-        if crate::toast::acted(ctx, RESTORE_FAILED) && self.next.is_none() {
-            self.next = Some(Navigation::Restart);
-        }
+        self.desktop_recovery(ctx);
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
         self.storage_notice(ctx, quiet);
