@@ -3391,6 +3391,7 @@ impl Desktop {
                 Command::ToggleSidebar
                     | Command::OpenTasks
                     | Command::ToggleBoard
+                    | Command::ToggleSleeping
                     | Command::NewWorkspace
                     | Command::HistoryBack
                     | Command::HistoryForward
@@ -3431,6 +3432,11 @@ impl Desktop {
                 }
             }
             Command::JumpPalette => self.palette = Some(String::new()),
+            Command::ToggleSleeping => {
+                self.settings.hide_sleeping_workspaces = !self.settings.hide_sleeping_workspaces;
+                self.scroll_to_current = true;
+                ctx.request_repaint();
+            }
             Command::FocusWorkspaces => {
                 self.page = Page::Workbench;
                 self.sidebar_open = true;
