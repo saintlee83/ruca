@@ -2,6 +2,17 @@ use super::*;
 use std::collections::HashSet;
 
 #[test]
+fn only_sounds_with_a_volume_slider_can_be_muted_by_the_saved_preset_volume() {
+    for windows in [false, true] {
+        assert!(!volume_control("system", windows));
+        assert!(!volume_control("none", windows));
+        assert!(volume_control("ding", windows));
+    }
+    assert!(!volume_control(r"C:\Sounds\ding.wav", true));
+    assert!(volume_control("/home/test/alert.wav", false));
+}
+
+#[test]
 fn each_preset_is_a_distinct_short_pcm_cue_with_silent_edges_and_local_gain() {
     let mut seen = HashSet::new();
     for &(id, name, _) in PRESETS {

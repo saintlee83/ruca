@@ -39,6 +39,10 @@ fn title(sound: &str) -> String {
     }
 }
 
+fn volume_control(sound: &str, windows: bool) -> bool {
+    !matches!(sound, "system" | "none") && (!windows || PRESETS.iter().any(|p| p.0 == sound))
+}
+
 pub(crate) fn chooser(ui: &mut egui::Ui, settings: &mut Settings) {
     let sound = &mut settings.notify_sound;
     let mut choose = false;
@@ -84,7 +88,7 @@ pub(crate) fn chooser(ui: &mut egui::Ui, settings: &mut Settings) {
         }
     }
     let custom = !matches!(sound.as_str(), "system" | "none");
-    if custom && (!cfg!(windows) || PRESETS.iter().any(|p| p.0 == sound.as_str())) {
+    if volume_control(sound, cfg!(windows)) {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("Notification sound volume").size(14.));
             let slider =
@@ -114,7 +118,7 @@ pub(super) fn play(sound: &str, volume: u8, feedback: Option<&egui::Context>) {
         feedback: Option<egui::Context>,
     }
     static PLAYER: OnceLock<SyncSender<Cue>> = OnceLock::new();
-    if sound == "none" || (sound != "system" && volume == 0) {
+    if sound == "none" || (volume == 0 && volume_control(sound, cfg!(windows))) {
         return;
     }
     let tx = PLAYER.get_or_init(|| {
