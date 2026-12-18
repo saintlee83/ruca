@@ -711,8 +711,9 @@ impl Desktop {
         let tab = match tabs.closed.pop() {
             Some(ClosedTab::Terminal(snapshot)) => {
                 let rows = self.settings.scrollback_rows;
+                let owner = workspace.to_owned();
                 return self.reopen_terminal(ctx, workspace, snapshot, move |store, cwd, argv| {
-                    Terminal::open(store, cwd, argv, rows)
+                    Terminal::open(store, &owner, cwd, argv, rows)
                 });
             }
             Some(ClosedTab::Tool(tab)) => *tab,
@@ -3967,7 +3968,10 @@ impl Desktop {
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| {
-                        match self.history.show(ui, &self.sessions, &path) {
+                        match self
+                            .history
+                            .show(ui, &self.sessions, &path, &self.terminal_owners())
+                        {
                             Ok(Some(id)) => {
                                 self.attach_session(path.clone(), id, second);
                                 self.history_open = None;

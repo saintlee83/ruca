@@ -60,12 +60,19 @@ impl Desktop {
         }
         let sessions = self.sessions.clone();
         s.last = Some(Instant::now());
-        s.pending = Some(Job::start(ctx, move || {
+        let owners = self.terminal_owners();
+        self.sleeping.pending = Some(Job::start(ctx, move || {
             let mut live = Live::default();
-            for info in sessions.list()? {
+            for (info, recorded) in sessions.list_for_desktop()? {
                 if matches!(info.state, State::Running | State::Starting) {
-                    live.ids.insert(info.id);
-                    let path = ruca_workspace::canonical_path(&info.cwd).unwrap_or(info.cwd);
+                    let path = if let Some(owner) = owners.owner(&info, recorded.as_deref()) {
+                        // A stale duplicate in a second saved strip must not
+                        // mark that workspace awake as well.
+                        owner.to_owned()
+                    } else {
+                        live.ids.insert(info.id);
+                        ruca_workspace::canonical_path(&info.cwd).unwrap_or(info.cwd)
+                    };
                     live.dirs.insert(path);
                 }
             }

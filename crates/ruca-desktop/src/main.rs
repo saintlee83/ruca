@@ -59,6 +59,7 @@ mod status_bar;
 mod storage_notice;
 mod tabs;
 mod terminal;
+mod terminal_owners;
 mod terminal_session;
 mod terminal_themes;
 mod theme;
@@ -678,9 +679,9 @@ struct Creation {
     result: job::Job<(Workspace, Option<ruca_workspace::local_base::Report>)>,
 }
 
-/// The running sessions of `cwd`, oldest first: the tabs a workspace reopens with.
-fn running_in(mut sessions: Vec<ruca_sessions::Info>, cwd: &Path) -> Vec<ruca_sessions::Uuid> {
-    sessions.retain(|s| s.cwd == cwd && s.state == ruca_sessions::State::Running);
+/// Unplaced running sessions reopen in launch order within their own workspace.
+fn running_sessions(mut sessions: Vec<ruca_sessions::Info>) -> Vec<ruca_sessions::Uuid> {
+    sessions.retain(|s| s.state == ruca_sessions::State::Running);
     sessions.sort_by_key(|s| s.created_ms);
     sessions.iter().map(|s| s.id).collect()
 }
@@ -1360,21 +1361,16 @@ impl Desktop {
             }
             return Ok(());
         }
-        let known = self.sessions.list()?;
+        let known = self
+            .terminal_owners()
+            .in_workspace(&self.sessions, workspace)?;
         let here = workspace.canonicalize()?;
-        // A pane the saved tabs name is the workspace's wherever it started: a split opens
-        // where the pane beside it last said it was, which may be a folder inside.
-        let ended: Vec<ruca_sessions::Uuid> = known
+        let mut ended: std::collections::HashSet<_> = known
             .iter()
             .filter(|s| s.state != ruca_sessions::State::Running)
             .map(|s| s.id)
             .collect();
-        let live: Vec<ruca_sessions::Uuid> = known
-            .iter()
-            .filter(|s| s.state == ruca_sessions::State::Running)
-            .map(|s| s.id)
-            .collect();
-        let mut running = running_in(known, &here);
+        let mut running = running_sessions(known);
         let saved = workspace
             .to_str()
             .and_then(|key| self.saved.workspaces.get(key))
@@ -1410,8 +1406,7 @@ impl Desktop {
                                 running.remove(at);
                                 true
                             }
-                            None if live.contains(&id) => true,
-                            None if ended.contains(&id) => false,
+                            None if ended.remove(&id) => false,
                             None => return None,
                         };
                         let mut terminal = Terminal::attach_with_scrollback(
@@ -8832,7 +8827,13 @@ mod tests {
             session("/w", Running, 20),
         ];
         let expected = vec![list[3].id, list[0].id];
-        assert_eq!(running_in(list, Path::new("/w")), expected);
+        let owners = terminal_owners::Owners::default();
+        let here = Path::new("/w");
+        let here_only = list
+            .into_iter()
+            .filter(|info| owners.includes(info, None, here, here))
+            .collect();
+        assert_eq!(running_sessions(here_only), expected);
     }
 
     #[test]

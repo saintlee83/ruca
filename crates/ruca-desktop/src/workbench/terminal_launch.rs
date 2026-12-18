@@ -129,6 +129,7 @@ impl Desktop {
                 .filter(|dir| dir.is_dir())
         });
         let cwd = reported.unwrap_or_else(|| workspace.clone());
+        let owner = workspace.clone();
         let rows = self.settings.scrollback_rows;
         #[cfg(test)]
         let fixture = ctx.data_mut(|d| d.remove_temp::<Uuid>(egui::Id::new("next-test-shell")));
@@ -149,7 +150,7 @@ impl Desktop {
                         sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;
                     Terminal::attach_with_scrollback(session, rows)
                 } else {
-                    Terminal::open(&sessions, &cwd, &argv, rows)
+                    Terminal::open(&sessions, &owner, &cwd, &argv, rows)
                 }
             }),
         );

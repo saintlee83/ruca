@@ -148,6 +148,7 @@ pub struct Session {
 enum Purpose<'a> {
     Turn(&'a str),
     Continue(TerminalChat),
+    Desktop(&'a Path),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -272,6 +273,42 @@ impl Store {
         Session::from_db(id, directory, db)
     }
     pub fn list(&self) -> io::Result<Vec<Info>> {
+        Ok(self
+            .list_with(|_| Ok(()))?
+            .into_iter()
+            .map(|(info, ())| info)
+            .collect())
+    }
+
+    /// The desktop can launch a pane outside its owning workspace. This
+    /// association is for placement only. Session control, approvals and
+    /// the public session catalog always use the actual starting directory.
+    pub fn list_for_desktop(&self) -> io::Result<Vec<(Info, Option<PathBuf>)>> {
+        self.list_with(|session| {
+            let db = &session.db;
+            if !db
+                .column_exists(None, "session", "desktop_workspace")
+                .map_err(db_err)?
+            {
+                return Ok(None);
+            }
+            let bytes: Option<Vec<u8>> = db
+                .query_row(
+                    "SELECT desktop_workspace FROM session WHERE id=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            bytes
+                .map(|b| Ok(PathBuf::from(serde_json::from_slice::<OsString>(&b)?)))
+                .transpose()
+        })
+    }
+
+    fn list_with<T>(
+        &self,
+        extra: impl Fn(&Session) -> io::Result<T>,
+    ) -> io::Result<Vec<(Info, T)>> {
         let mut result = vec![];
         for entry in self.root.read_dir()? {
             let entry = entry?;
@@ -283,14 +320,38 @@ impl Store {
                 continue;
             };
             // Published directories always have a complete schema.
-            result.push(self.open(id)?.info()?);
+            let session = self.open(id)?;
+            result.push((session.info()?, extra(&session)?));
         }
-        result.sort_by_key(|i| std::cmp::Reverse((i.created_ms, i.id)));
+        result.sort_by_key(|(i, _)| std::cmp::Reverse((i.created_ms, i.id)));
         Ok(result)
     }
 
     pub fn start(&self, cwd: &Path, argv: &[OsString], worker_exe: &Path) -> io::Result<Session> {
         self.start_as(Uuid::new_v4(), cwd, argv, worker_exe, None, None)
+    }
+
+    /// Publish the owning desktop workspace with the record, before the
+    /// worker can become visible to a different workspace's session scan.
+    pub fn start_for_desktop(
+        &self,
+        workspace: &Path,
+        cwd: &Path,
+        argv: &[OsString],
+        worker_exe: &Path,
+    ) -> io::Result<Session> {
+        let root = ruca_workspace::canonical_path(workspace)?;
+        if !root.is_dir() {
+            return Err(invalid("workspace must be a directory"));
+        }
+        self.start_as(
+            Uuid::new_v4(),
+            cwd,
+            argv,
+            worker_exe,
+            Some(Purpose::Desktop(&root)),
+            None,
+        )
     }
 
     /// Launch or recover the same operator-approved PTY, including after host restart.
@@ -341,7 +402,7 @@ impl Store {
                 source.verify(&self.chats()?, &cwd)?;
                 None
             }
-            None => None,
+            Some(Purpose::Desktop(_)) | None => None,
         };
         let worker_exe = worker_exe.canonicalize()?;
         // Serialize reservation and publication so independent CLI processes see a starting worker.
@@ -393,7 +454,7 @@ impl Store {
             db.execute_batch("PRAGMA journal_mode=WAL;
                 CREATE TABLE session(id INTEGER PRIMARY KEY CHECK(id=1), cwd BLOB NOT NULL, title TEXT NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL, code INTEGER, error TEXT, stop INTEGER NOT NULL DEFAULT 0,
                      rows INTEGER NOT NULL DEFAULT 24, cols INTEGER NOT NULL DEFAULT 80, revision INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, screen BLOB NOT NULL DEFAULT X'',
-                     reset_pending INTEGER, reset_at INTEGER, keyboard_flags INTEGER);
+                     reset_pending INTEGER, reset_at INTEGER, keyboard_flags INTEGER, desktop_workspace BLOB);
                 CREATE TABLE output(end INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE input_resets(position INTEGER PRIMARY KEY);
                 CREATE TRIGGER remember_reset AFTER UPDATE OF reset_at ON session
@@ -407,9 +468,13 @@ impl Store {
                 END;
                 CREATE TABLE input(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);").map_err(db_err)?;
+            let workspace = match purpose {
+                Some(Purpose::Desktop(root)) => Some(serde_json::to_vec(root.as_os_str())?),
+                _ => None,
+            };
             db.execute(
-                "INSERT INTO session(id,cwd,title,created,state) VALUES(1,?,?,?,'starting')",
-                params![serde_json::to_vec(cwd.as_os_str())?, title, now()],
+                "INSERT INTO session(id,cwd,title,created,state,desktop_workspace) VALUES(1,?,?,?,'starting',?)",
+                params![serde_json::to_vec(cwd.as_os_str())?, title, now(), workspace],
             )
             .map_err(db_err)?;
             if let Some(Purpose::Continue(source)) = purpose {

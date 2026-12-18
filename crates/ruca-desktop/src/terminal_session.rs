@@ -354,6 +354,7 @@ impl History {
         ui: &mut egui::Ui,
         sessions: &Store,
         path: &Path,
+        owners: &crate::terminal_owners::Owners,
     ) -> io::Result<Option<Uuid>> {
         if self.path.as_deref() != Some(path) {
             self.path = Some(path.into());
@@ -364,12 +365,7 @@ impl History {
             .last
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
-            let canonical = path.canonicalize()?;
-            self.entries = sessions
-                .list()?
-                .into_iter()
-                .filter(|i| i.cwd == canonical)
-                .collect();
+            self.entries = owners.in_workspace(sessions, path)?;
             self.last = Some(Instant::now());
         }
         if self.entries.is_empty() {

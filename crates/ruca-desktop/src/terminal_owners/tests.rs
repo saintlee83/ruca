@@ -1,0 +1,220 @@
+use crate::{
+    Desktop, Store,
+    split::Split,
+    state::{SavedTab, SavedTabs},
+};
+use ruca_sessions::Uuid;
+use rusqlite::Connection;
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+};
+
+struct Running {
+    id: Uuid,
+    db: Connection,
+    _worker: File,
+}
+
+impl Running {
+    // Publish a real record without executing a worker, then hold its lock.
+    fn start(app: &Desktop, cwd: &Path) -> io::Result<Self> {
+        Self::record(app, cwd, None)
+    }
+
+    fn record(app: &Desktop, cwd: &Path, workspace: Option<&Path>) -> io::Result<Self> {
+        let before = app.sessions.list()?;
+        let start = match workspace {
+            Some(root) => app.sessions.start_for_desktop(root, cwd, &[], cwd),
+            None => app.sessions.start(cwd, &[], cwd),
+        };
+        assert!(start.is_err());
+        let id = app
+            .sessions
+            .list()?
+            .into_iter()
+            .find(|s| !before.iter().any(|old| old.id == s.id))
+            .unwrap()
+            .id;
+        let dir = app
+            .store
+            .profile_dir()
+            .join("sessions")
+            .join(id.to_string());
+        let worker = File::options()
+            .read(true)
+            .write(true)
+            .open(dir.join("owner.lock"))?;
+        worker.lock()?;
+        let db = Connection::open(dir.join("session.sqlite3")).unwrap();
+        db.execute("UPDATE session SET state='running', stop=0, error=NULL", [])
+            .unwrap();
+        Ok(Self {
+            id,
+            db,
+            _worker: worker,
+        })
+    }
+
+    fn stopped(&self) -> bool {
+        self.db
+            .query_row("SELECT stop FROM session", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+fn ids(app: &Desktop, path: &Path) -> Vec<Uuid> {
+    app.benches[path]
+        .terminals()
+        .flat_map(|s| s.leaves())
+        .map(|t| t.id())
+        .collect()
+}
+
+#[test]
+fn a_split_started_in_another_workspace_is_not_attached_or_stopped_there() -> io::Result<()> {
+    for other_first in [true, false] {
+        for duplicate in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let root = ruca_workspace::canonical_path(temp.path())?;
+            let home = root.join("desktop");
+            // Put the incidental cwd first in the saved map.
+            let a = root.join("z-source");
+            let b = root.join("a-other");
+            fs::create_dir(&a)?;
+            fs::create_dir(&b)?;
+            let mut app = Desktop::new(Store::new(home.clone()))?;
+            let parent = Running::start(&app, &a)?;
+            let child = Running::start(&app, &b)?;
+            child
+                .db
+                .execute_batch("ALTER TABLE session DROP COLUMN desktop_workspace")
+                .unwrap();
+            let own = Running::start(&app, &b)?;
+            let (shape, _) = Split::Leaf(parent.id).insert(&|_| true, false, child.id);
+            app.saved.workspaces.insert(
+                a.to_str().unwrap().into(),
+                SavedTabs {
+                    tabs: vec![SavedTab::Terminal(shape)],
+                    ..Default::default()
+                },
+            );
+            if duplicate {
+                app.saved.workspaces.insert(
+                    b.to_str().unwrap().into(),
+                    SavedTabs {
+                        tabs: vec![SavedTab::Terminal(Split::Leaf(child.id))],
+                        ..Default::default()
+                    },
+                );
+            }
+            for path in if other_first { [&b, &a] } else { [&a, &b] } {
+                app.restore_sessions(path)?;
+            }
+            assert_eq!(ids(&app, &a), [parent.id, child.id]);
+            assert_eq!(
+                ids(&app, &b),
+                [own.id],
+                "other first={other_first}, old duplicate={duplicate}"
+            );
+            app.save_state(&eframe::egui::Context::default());
+            drop(app);
+            let mut app = Desktop::new(Store::new(home))?;
+            app.restore_sessions(&b)?;
+            app.restore_sessions(&a)?;
+            assert_eq!(ids(&app, &a), [parent.id, child.id]);
+            assert_eq!(ids(&app, &b), [own.id]);
+            app.sleep_workspace(&b);
+            assert!(own.stopped());
+            assert!(!child.stopped() && !parent.stopped());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_desktop_pane_has_an_owner_even_before_the_first_layout_save() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = ruca_workspace::canonical_path(temp.path())?;
+    let a = root.join("프로젝트 A");
+    let b = root.join("project B");
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    let home = root.join("desktop");
+    let mut app = Desktop::new(Store::new(home.clone()))?;
+    let pane = Running::record(&app, &b, Some(&a))?;
+    let cli = Running::start(&app, &b)?;
+    // History and restore use the same ownership decision. The CLI and
+    // worker APIs must still see the actual process directory.
+    let known = app.sessions.list()?;
+    assert_eq!(known.len(), 2);
+    for info in &known {
+        assert_eq!(info.cwd, b.canonicalize()?);
+        assert!(
+            !serde_json::to_value(info)?
+                .to_string()
+                .contains("프로젝트 A")
+        );
+    }
+    let history = |app: &Desktop, workspace: &Path| -> io::Result<Vec<Uuid>> {
+        Ok(app
+            .terminal_owners()
+            .in_workspace(&app.sessions, workspace)?
+            .into_iter()
+            .map(|i| i.id)
+            .collect())
+    };
+    assert_eq!(history(&app, &a)?, [pane.id]);
+    assert_eq!(history(&app, &b)?, [cli.id]);
+    app.restore_sessions(&b)?;
+    assert_eq!(ids(&app, &b), [cli.id]);
+    drop(app);
+    let mut app = Desktop::new(Store::new(home))?;
+    // Even an old accidental copy in the wrong strip cannot override the
+    // recorded owner or attach the same session twice.
+    app.saved.workspaces.insert(
+        b.to_str().unwrap().into(),
+        SavedTabs {
+            tabs: vec![SavedTab::Terminal(Split::Leaf(pane.id))],
+            ..Default::default()
+        },
+    );
+    app.restore_sessions(&b)?;
+    app.restore_sessions(&a)?;
+    assert_eq!(ids(&app, &b), [cli.id]);
+    assert_eq!(ids(&app, &a), [pane.id]);
+    let visible = app.benches[&a].terminals().next().unwrap().focused();
+    assert_eq!(visible.startup_cwd(), b.canonicalize()?);
+    app.sleep_workspace(&b);
+    assert!(!pane.stopped());
+    assert!(cli.stopped());
+    Ok(())
+}
+
+#[test]
+fn an_open_legacy_pane_wins_before_another_workspace_restores() -> io::Result<()> {
+    use crate::{
+        tabs::{Tab, Tabs},
+        terminal::Terminal,
+    };
+    let tmp = tempfile::tempdir()?;
+    let root = ruca_workspace::canonical_path(tmp.path())?;
+    let a = root.join("one");
+    let b = root.join("two");
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    let mut app = Desktop::new(Store::new(root.join("desktop")))?;
+    let original = Running::start(&app, &b)?;
+    let pane = Terminal::attach(app.sessions.open(original.id)?)?;
+    app.benches.insert(
+        a.clone(),
+        Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0),
+    );
+    app.restore_sessions(&b)?;
+    assert!(ids(&app, &b).is_empty());
+    assert_eq!(ids(&app, &a), [original.id]);
+    app.sleep_workspace(&b);
+    assert!(!original.stopped());
+    Ok(())
+}
