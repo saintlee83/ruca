@@ -1,0 +1,563 @@
+use super::*;
+use crate::{
+    Desktop, Store, configure_style,
+    split::Split,
+    tabs::{Tab, Tabs},
+};
+use egui::accesskit::Role;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use ruca_sessions::{Uuid, chat::Provider};
+use rusqlite::{Connection, params};
+use std::{fs, path::PathBuf, time::Duration};
+
+type Window = Harness<'static, Desktop>;
+
+fn window(root: &Path) -> io::Result<(Desktop, PathBuf)> {
+    let project = root.join("project");
+    fs::create_dir(&project)?;
+    let store = Store::new(root.join("state"));
+    store.add(&project)?;
+    let mut app = Desktop::new(store)?;
+    app.sidebar_open = false;
+    app.right_sidebar_open = false;
+    app.settings.tab_order_recent = false;
+    let path = app.workspace.clone().unwrap();
+    Ok((app, path))
+}
+
+fn paint(app: Desktop) -> Window {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1560., 820.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    configure_style(&h.ctx);
+    h.run_steps(4);
+    h
+}
+
+// Use the real launch/attachment schema but hold the worker lock ourselves.
+// Passing a directory as the worker guarantees no client can start, even on
+// developer machines with an agent installed. Inspect the exact queued bytes.
+struct Fixture {
+    id: Uuid,
+    source: TerminalChat,
+    db: Connection,
+    chats: Connection,
+    _owner: fs::File,
+}
+
+impl Fixture {
+    fn new(app: &Desktop, path: &Path) -> io::Result<Self> {
+        let sessions = &app.sessions;
+        let profile = app.store.profile_dir().join("sessions");
+        let chat = sessions.chats()?.create(path, Provider::Codex)?;
+        let thread = Uuid::new_v4().to_string();
+        let source = TerminalChat::new(chat, Provider::Codex, &thread).unwrap();
+        let chats = Connection::open(profile.join("chats.sqlite3")).unwrap();
+        chats
+            .execute(
+                "UPDATE chats SET thread=? WHERE id=?",
+                params![thread, chat.to_string()],
+            )
+            .unwrap();
+        chats.execute("INSERT INTO turns(chat,session,prompt,answer,state,created) VALUES(?,?,?,?,'completed',1)",
+            params![chat.to_string(),Uuid::new_v4().to_string(),"original question","saved answer"]).unwrap();
+        let old = sessions.list()?;
+        assert!(sessions.start_chat_terminal(path, source, path).is_err());
+        let id = sessions
+            .list()?
+            .into_iter()
+            .find(|entry| !old.iter().any(|old| old.id == entry.id))
+            .unwrap()
+            .id;
+        let root = profile.join(id.to_string());
+        let owner = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(root.join("owner.lock"))?;
+        owner.lock()?;
+        let db = Connection::open(root.join("session.sqlite3")).unwrap();
+        db.execute("UPDATE terminal_chat SET ready=2", []).unwrap();
+        db.execute("UPDATE session SET state='running',error=NULL,stop=0", [])
+            .unwrap();
+        assert_eq!(
+            sessions.open(id)?.info()?.state,
+            ruca_sessions::State::Running
+        );
+        Ok(Self {
+            id,
+            source,
+            db,
+            chats,
+            _owner: owner,
+        })
+    }
+
+    fn terminal(&self, app: &Desktop, name: &str) -> io::Result<Terminal> {
+        let mut pane = Terminal::attach(app.sessions.open(self.id)?)?;
+        pane.name = Some(name.to_owned());
+        Ok(pane)
+    }
+
+    fn input(&self) -> Vec<u8> {
+        self.db
+            .prepare("SELECT data FROM input ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get::<_, Vec<u8>>(0))
+            .unwrap()
+            .flat_map(Result::unwrap)
+            .collect()
+    }
+
+    fn pane<'a>(&self, h: &'a Window) -> &'a Terminal {
+        let app = h.state();
+        app.benches[app.workspace.as_ref().unwrap()]
+            .terminals()
+            .flat_map(|split| split.leaves())
+            .find(|t| t.id() == self.id)
+            .unwrap()
+    }
+}
+
+fn click(h: &mut Window, label: &str) {
+    h.get_all_by_role_and_label(Role::Button, label)
+        .find(|node| !node.accesskit_node().is_disabled())
+        .expect("an enabled action")
+        .click();
+    h.run_steps(4);
+}
+
+fn text(h: &mut Window, input: &str) {
+    h.input_mut().events.push(egui::Event::Text(input.into()));
+    h.run_steps(2);
+}
+
+#[test]
+fn continue_in_cli_reuses_the_same_group_pane_and_never_submits_on_switch() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let fixture = Fixture::new(&app, &path)?;
+    let mut tabs = Tabs::new(
+        vec![
+            Tab::Browser,
+            Tab::Conversation(fixture.source.chat(), "Original".into()),
+        ],
+        0,
+    );
+    tabs.move_to_group(1, true, false, false);
+    tabs.focus(1);
+    app.benches.insert(path.clone(), tabs);
+    let mut h = paint(app);
+    h.ctx
+        .data_mut(|d| d.insert_temp(egui::Id::new("next-test-shell"), fixture.id));
+    click(&mut h, "Continue in CLI");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !h.state().session_starts.is_empty() {
+        h.step();
+        assert!(Instant::now() < deadline);
+    }
+    h.run_steps(3);
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    assert_eq!(tabs.list.len(), 3);
+    assert!(tabs.in_group(tabs.front));
+    let Tab::Terminal(split) = &mut tabs.list[tabs.front] else {
+        panic!("lost CLI tab")
+    };
+    let terminal = split.focused_mut();
+    assert_eq!(terminal.id(), fixture.id);
+    terminal.name = Some("Resumed".into());
+    terminal
+        .session
+        .feed_find_fixture(&"live output\r\n".repeat(120));
+    terminal.session.scroll(8);
+    h.run_steps(3);
+    click(&mut h, "Continue in chat");
+    let pane = fixture.pane(&h);
+    assert!(pane.chat_visible());
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(pane.input_id()));
+    assert!(!h.state().terminal_has_keyboard());
+    let view = pane.linked_chat.as_ref().unwrap();
+    assert_eq!(view.turns[0].answer, "saved answer");
+    assert!(view.live.contains("live output"));
+    let pos = h.ctx.read_response(pane.input_id()).unwrap().rect.center() - egui::vec2(0., 120.);
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(pos),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., 250.),
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    h.run_steps(14);
+    let offset = fixture
+        .pane(&h)
+        .linked_chat
+        .as_ref()
+        .unwrap()
+        .scroll
+        .expect("transcript can scroll independently");
+    text(&mut h, "saved draft");
+    click(&mut h, "Continue in terminal");
+    let pane = fixture.pane(&h);
+    assert!(!pane.chat_visible());
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(pane.input_id()));
+    assert_eq!(pane.session.with_screen(|s| s.scrollback()), 8);
+    assert!(fixture.input().is_empty());
+    click(&mut h, "Continue in chat");
+    let reopened = fixture.pane(&h).linked_chat.as_ref().unwrap();
+    assert_eq!(reopened.draft, "saved draft");
+    assert!((reopened.scroll.unwrap() - offset).abs() < 5.0);
+    h.state_mut().benches.get_mut(&path).unwrap().focus(1);
+    h.run_steps(3);
+    click(&mut h, "Continue in CLI");
+    let tabs = &h.state().benches[&path];
+    assert_eq!(tabs.list.len(), 3);
+    assert!(tabs.in_group(tabs.front));
+    assert_eq!(tabs.front().unwrap().key(), fixture.id.to_string());
+    assert!(!fixture.pane(&h).chat_visible());
+    assert!(fixture.input().is_empty());
+    assert_eq!(h.state().sessions.list()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_hidden_split_tab_switches_only_its_active_leaf_and_sends_to_its_live_input() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let left = Fixture::new(&app, &path)?;
+    let right = Fixture::new(&app, &path)?;
+    let mut first = left.terminal(&app, "Left")?;
+    first.defer_focus();
+    let mut second = right.terminal(&app, "Right")?;
+    second.last_active = true;
+    second.session.feed_find_fixture("\x1b[?2004h");
+    let split = Split::Branch {
+        down: false,
+        first: Box::new(Split::Leaf(first)),
+        second: Box::new(Split::Leaf(second)),
+    };
+    let mut tabs = Tabs::new(vec![Tab::Terminal(split), Tab::Browser], 1);
+    tabs.titles
+        .insert(left.id.to_string(), "Agent workspace".to_owned());
+    app.benches.insert(path.clone(), tabs);
+    let mut h = paint(app);
+    h.get_by_role_and_label(Role::Button, "Agent workspace")
+        .click_secondary();
+    h.run_steps(3);
+    click(&mut h, "Continue in chat");
+    assert_eq!(h.state().benches[&path].front, 0);
+    assert!(!left.pane(&h).chat_visible());
+    assert!(right.pane(&h).chat_visible());
+    let id = right.pane(&h).input_id();
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(id));
+    text(&mut h, "only here");
+    h.input_mut().events.extend([
+        egui::Event::Ime(egui::ImeEvent::Enabled),
+        egui::Event::Ime(egui::ImeEvent::Commit("한글".into())),
+        egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        },
+        egui::Event::Ime(egui::ImeEvent::Disabled),
+    ]);
+    h.run_steps(3);
+    assert!(right.input().is_empty());
+    assert!(left.input().is_empty());
+    let draft = right.pane(&h).linked_chat.as_ref().unwrap().draft.clone();
+    assert_eq!(draft, "only here한글");
+    click(&mut h, "Send");
+    assert_eq!(right.input(), format!("{draft}\r").as_bytes());
+    assert!(
+        right
+            .pane(&h)
+            .linked_chat
+            .as_ref()
+            .unwrap()
+            .draft
+            .is_empty()
+    );
+    assert!(left.input().is_empty());
+    click(&mut h, "Continue in terminal");
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::T,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    text(&mut h, "terminal input");
+    assert_eq!(right.input(), format!("{draft}\rterminal input").as_bytes());
+    assert_eq!(right.db.query_row("SELECT group_concat(chat_enter, '') FROM (SELECT chat_enter FROM input ORDER BY id)",[], |r|r.get::<_,String>(0)).unwrap(),"010");
+    assert!(left.input().is_empty());
+    click(&mut h, "Continue in chat");
+    text(&mut h, "separate draft");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(right.pane(&h).linked_chat.as_ref().unwrap().terminal_input);
+    assert_eq!(right.input(), format!("{draft}\rterminal input").as_bytes());
+    assert_eq!(
+        right.pane(&h).linked_chat.as_ref().unwrap().draft,
+        "separate draft"
+    );
+    let tabs = &h.state().benches[&path];
+    let Some(Tab::Terminal(split)) = tabs.front() else {
+        panic!()
+    };
+    assert_eq!(split.focused().id(), right.id);
+    assert_eq!(split.leaves().len(), 2);
+    assert_eq!(tabs.list[0].key(), left.id.to_string());
+    Ok(())
+}
+
+#[test]
+fn reopening_restores_the_hidden_view_without_the_draft_or_a_second_worker() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let agent = Fixture::new(&app, &path)?;
+    let pane = agent.terminal(&app, "Original")?;
+    app.benches.insert(
+        path.clone(),
+        Tabs::new(vec![Tab::Terminal(Split::Leaf(pane)), Tab::Browser], 0),
+    );
+    let mut h = paint(app);
+    text(&mut h, "unsent CLI text");
+    click(&mut h, "Continue in chat");
+    text(&mut h, "private text in composer");
+    click(&mut h, "Browser");
+    let state = h.state().snapshot(&h.ctx);
+    assert_eq!(
+        state.workspaces[path.to_str().unwrap()].terminal_chats,
+        vec![agent.id]
+    );
+    let json = serde_json::to_string(&state)?;
+    assert!(!json.contains("private text in composer"));
+    assert!(!json.contains("unsent CLI text"));
+    assert!(!json.contains(&agent.source.thread().to_string()));
+    state.store(h.state().store.profile_dir())?;
+    drop(h);
+    let mut h = paint(Desktop::new(Store::new(root.path().join("state")))?);
+    assert!(matches!(
+        h.state().benches[&path].front(),
+        Some(Tab::Browser)
+    ));
+    assert!(agent.pane(&h).chat_visible());
+    assert_ne!(
+        h.ctx.memory(|m| m.focused()),
+        Some(agent.pane(&h).input_id())
+    );
+    click(&mut h, "Original");
+    let pane = agent.pane(&h);
+    assert!(pane.chat_visible());
+    assert_eq!(pane.chat_source(), Some(agent.source));
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(pane.input_id()));
+    assert!(pane.linked_chat.as_ref().unwrap().draft.is_empty());
+    assert!(pane.linked_chat.as_ref().unwrap().terminal_input);
+    assert_eq!(h.state().sessions.list()?.len(), 1);
+    assert_eq!(agent.input(), b"unsent CLI text");
+    click(&mut h, "Close Pane");
+    assert!(
+        !h.state().benches[&path]
+            .list
+            .iter()
+            .any(|tab| tab.has_session(agent.id))
+    );
+    assert_eq!(
+        agent
+            .db
+            .query_row("SELECT stop FROM session", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(
+        h.state().snapshot(&h.ctx).workspaces[path.to_str().unwrap()]
+            .terminal_chats
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_or_exited_sources_never_dispatch_the_composer_or_restore_the_cover() -> io::Result<()> {
+    for exited in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let agent = Fixture::new(&app, &path)?;
+        let mut pane = agent.terminal(&app, "Original")?;
+        assert!(pane.show_chat(root.path()).is_err());
+        assert!(!pane.chat_visible());
+        app.benches.insert(
+            path.clone(),
+            Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0),
+        );
+        let mut h = paint(app);
+        click(&mut h, "Continue in chat");
+        text(&mut h, "do not send");
+        let snapshot = h.state().snapshot(&h.ctx);
+        if exited {
+            agent
+                .db
+                .execute("UPDATE session SET state='exited'", [])
+                .unwrap();
+        } else {
+            agent
+                .chats
+                .execute("UPDATE chats SET thread=?", [Uuid::new_v4().to_string()])
+                .unwrap();
+        }
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(agent.input().is_empty());
+        assert_eq!(
+            agent.pane(&h).linked_chat.as_ref().unwrap().draft,
+            "do not send"
+        );
+        if !exited {
+            assert!(agent.pane(&h).linked_chat.as_ref().unwrap().error.is_some());
+        }
+        snapshot.store(h.state().store.profile_dir())?;
+        drop(h);
+        let h = paint(Desktop::new(Store::new(root.path().join("state")))?);
+        let terminal = agent.pane(&h);
+        assert!(!terminal.chat_visible());
+        assert!(terminal.switch_action().is_none());
+        assert!(agent.input().is_empty());
+        assert_eq!(h.state().sessions.list()?.len(), 1);
+        assert!(h.state().session_starts.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_full_queue_keeps_both_writes_out_and_retains_the_draft_for_retry() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let agent = Fixture::new(&app, &path)?;
+    let mut pane = agent.terminal(&app, "Original")?;
+    pane.session.feed_find_fixture("\x1b[?2004h");
+    app.benches.insert(
+        path.clone(),
+        Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0),
+    );
+    for _ in 0..31 {
+        agent
+            .db
+            .execute("INSERT INTO input(data) VALUES(X'')", [])
+            .unwrap();
+    }
+    let mut h = paint(app);
+    click(&mut h, "Continue in chat");
+    h.input_mut()
+        .events
+        .push(egui::Event::Paste("first\u{200b}\nsecond".into()));
+    h.run_steps(3);
+    let view = agent.pane(&h).linked_chat.as_ref().unwrap();
+    assert!(view.error.as_deref().unwrap().contains("hidden character"));
+    assert_eq!(view.draft, "first\nsecond");
+    click(&mut h, "Send");
+    assert!(agent.input().is_empty());
+    assert_eq!(
+        agent
+            .db
+            .query_row("SELECT COUNT(*) FROM input", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        31
+    );
+    assert_eq!(
+        agent.pane(&h).linked_chat.as_ref().unwrap().draft,
+        "first\nsecond"
+    );
+    agent.db.execute("DELETE FROM input", []).unwrap();
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(agent.input(), b"\x1b[200~first\rsecond\x1b[201~\r");
+    Ok(())
+}
+
+#[test]
+fn another_attachment_can_start_and_finish_a_line_while_chat_is_visible() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let agent = Fixture::new(&app, &path)?;
+    let pane = agent.terminal(&app, "Original")?;
+    let mut client = app.sessions.open(agent.id)?;
+    app.benches.insert(
+        path.clone(),
+        Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0),
+    );
+    let mut h = paint(app);
+    click(&mut h, "Continue in chat");
+    text(&mut h, "my draft");
+    client.send(b"another client")?;
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(agent.input(), b"another client");
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Send")
+            .accesskit_node()
+            .is_disabled()
+    );
+    // Model the detached worker acknowledgement without running a CLI.
+    agent
+        .db
+        .execute_batch(
+            "BEGIN IMMEDIATE; UPDATE terminal_chat SET line_pending=1; DELETE FROM input; COMMIT;",
+        )
+        .unwrap();
+    click(&mut h, "Continue in terminal");
+    click(&mut h, "Continue in chat");
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Send")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(
+        agent.pane(&h).linked_chat.as_ref().unwrap().draft,
+        "my draft"
+    );
+    agent
+        .db
+        .execute("UPDATE terminal_chat SET line_pending=0", [])
+        .unwrap();
+    h.run_steps(2);
+    click(&mut h, "Send");
+    assert_eq!(agent.input(), b"my draft\r");
+    Ok(())
+}
+
+#[test]
+fn raw_and_chat_clients_cannot_insert_between_the_input_check_and_submission() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (app, path) = window(root.path())?;
+    let agent = Fixture::new(&app, &path)?;
+    let source = agent.source;
+    for _ in 0..8 {
+        let mut raw = app.sessions.open(agent.id)?;
+        let mut chat = app.sessions.open(agent.id)?;
+        let start = std::sync::Barrier::new(2);
+        let result = std::thread::scope(|scope| {
+            let typing = scope.spawn(|| {
+                start.wait();
+                raw.send(b"other")
+            });
+            start.wait();
+            let result = chat.submit_terminal_chat(source, b"message");
+            typing.join().unwrap().unwrap();
+            result
+        });
+        match result {
+            Ok(()) => assert_eq!(agent.input(), b"message\rother"),
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                assert_eq!(agent.input(), b"other");
+            }
+        }
+        agent.db.execute("DELETE FROM input", []).unwrap();
+    }
+    Ok(())
+}

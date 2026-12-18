@@ -52,6 +52,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         approval.check(Path::new("."), program)?;
         approval.check_catalog(Path::new(&boot.profile))?;
     }
+    let linked = boot.interactive_workspace && session.enable_terminal_chat(&boot.argv)?;
     let mut pty = PtySession::open_recording_with_keyboard(
         Path::new("."),
         &boot.argv,
@@ -131,6 +132,19 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     }
     let mut exit = None;
     let mut size = (24, 80);
+    // Only a verified chat worker owns the extra column. Plain sessions
+    // and older databases keep their existing input format.
+    let input_sql = if linked {
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,i.chat_enter,i.chat_body FROM input i
+         LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
+    } else if boot.interactive_workspace {
+        "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols,0,0 FROM input i
+         LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
+    } else {
+        "SELECT id,data,0,NULL,NULL,0,0 FROM input ORDER BY id LIMIT 1"
+    };
+    let mut enter_due = None;
+    let mut line = terminal_chat::InputLine::default();
     let (state, code) = loop {
         let (stop, reset): (bool, bool) = db
             .query_row(control, [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -162,26 +176,32 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         }
         for _ in 0..16 {
             // Both remote input and resize use the same FIFO as local keystrokes.
-            let sql = if boot.interactive_workspace {
-                "SELECT i.id,i.data,c.request IS NOT NULL,c.rows,c.cols FROM input i
-                 LEFT JOIN control_pending c ON c.input_id=i.id ORDER BY i.id LIMIT 1"
-            } else {
-                "SELECT id,data,0,NULL,NULL FROM input ORDER BY id LIMIT 1"
-            };
             let input = db
-                .query_row(sql, [], |r| {
+                .query_row(input_sql, [], |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
                         r.get::<_, Vec<u8>>(1)?,
                         r.get::<_, bool>(2)?,
                         r.get::<_, Option<u16>>(3)?.zip(r.get::<_, Option<u16>>(4)?),
+                        r.get::<_, bool>(5)?,
+                        r.get::<_, bool>(6)?,
                     ))
                 })
                 .optional()
                 .map_err(db_err)?;
-            let Some((id, bytes, remote, new_size)) = input else {
+            let Some((id, bytes, remote, new_size, chat_enter, chat_body)) = input else {
                 break;
             };
+            if chat_enter {
+                // Orca's native chat submit gap. Some agent TUIs swallow
+                // Enter if the PTY delivers it with the pasted body. Leave
+                // it at the head of the queue without blocking stop/output.
+                let due =
+                    enter_due.get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
+                if Instant::now() < *due || exit.is_some() {
+                    break;
+                }
+            }
             if let Some((rows, cols)) = new_size {
                 pty.resize(rows, cols)?;
                 size = (rows, cols);
@@ -193,7 +213,13 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                     Err(e) => return Err(e),
                 }
             }
-            if remote {
+            enter_due = None;
+            let pending = if linked && !chat_enter && !chat_body && new_size.is_none() {
+                line.feed(&bytes)
+            } else {
+                None
+            };
+            if remote || pending.is_some() {
                 let tx = db
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(db_err)?;
@@ -203,6 +229,10 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
                         params![rows, cols],
                     )
                     .map_err(db_err)?;
+                }
+                if let Some(pending) = pending {
+                    tx.execute("UPDATE terminal_chat SET line_pending=?", [pending])
+                        .map_err(db_err)?;
                 }
                 tx.execute("DELETE FROM input WHERE id=?", [id])
                     .map_err(db_err)?;

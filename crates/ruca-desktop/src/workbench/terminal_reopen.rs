@@ -77,7 +77,7 @@ impl Desktop {
             terminal.name = snapshot.name;
             Ok(terminal)
         });
-        self.track_terminal_start(workspace.to_owned(), LaunchTarget::Tab(id), job);
+        self.track_terminal_start(workspace.to_owned(), LaunchTarget::Tab(id), None, job);
         ctx.request_repaint();
     }
 }

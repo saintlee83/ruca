@@ -515,6 +515,9 @@ pub struct SavedTabs {
     /// One session per split terminal tab, mapped to whether its pane was expanded.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub active_panes: BTreeMap<Uuid, bool>,
+    /// Pane identities only. Resume credentials and unsent text never enter window state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminal_chats: Vec<Uuid>,
     /// The tab shown beside the front one.
     #[serde(default)]
     pub side: Option<usize>,
@@ -715,6 +718,7 @@ mod tests {
                     ],
                     front: 1,
                     active_panes: BTreeMap::from([(pane, true)]),
+                    terminal_chats: vec![pane],
                     side: Some(0),
                     pinned: 1,
                     colors: BTreeMap::from([(pane.to_string(), "#3b82f6".to_owned())]),

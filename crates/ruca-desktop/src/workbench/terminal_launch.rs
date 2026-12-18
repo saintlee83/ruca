@@ -3,6 +3,7 @@
 
 use super::{Desktop, OsString, Path, PathBuf, Tab, Terminal, Uuid, egui, shell_argv};
 use crate::{Launch, job::Job, split::Split};
+use ruca_sessions::TerminalChat;
 use std::io;
 
 #[derive(Clone, Copy)]
@@ -100,12 +101,12 @@ impl Desktop {
         argv: Vec<OsString>,
         beside: Option<(Uuid, bool)>,
         second: bool,
-        provider_session: Option<Uuid>,
+        source: Option<TerminalChat>,
     ) {
         if let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.initial_shell = false;
         }
-        let argv = if argv.is_empty() {
+        let argv = if source.is_none() && argv.is_empty() {
             match self.configured_shell() {
                 Ok(argv) => argv,
                 Err(e) => {
@@ -118,7 +119,7 @@ impl Desktop {
         };
         let sessions = self.sessions.clone();
         // Splits inherit the last reported working directory of the source pane.
-        let reported = beside.and_then(|(pane, _)| {
+        let reported = beside.filter(|_| source.is_none()).and_then(|(pane, _)| {
             self.benches
                 .get(&workspace)?
                 .terminals()
@@ -135,6 +136,7 @@ impl Desktop {
             workspace,
             beside,
             second,
+            source,
             Job::start(ctx, move || {
                 // A UI test can supply a real, already ended session instead
                 // of executing the test runner as a PTY worker.
@@ -142,9 +144,13 @@ impl Desktop {
                 if let Some(id) = fixture {
                     return Terminal::attach(sessions.open(id)?);
                 }
-                let mut terminal = Terminal::open(&sessions, &cwd, &argv, rows)?;
-                terminal.provider_session = provider_session;
-                Ok(terminal)
+                if let Some(source) = source {
+                    let session =
+                        sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;
+                    Terminal::attach_with_scrollback(session, rows)
+                } else {
+                    Terminal::open(&sessions, &cwd, &argv, rows)
+                }
             }),
         );
         ctx.request_repaint();
@@ -155,6 +161,7 @@ impl Desktop {
         workspace: PathBuf,
         beside: Option<(Uuid, bool)>,
         second: bool,
+        source: Option<TerminalChat>,
         result: Job<Terminal>,
     ) {
         let target = match beside {
@@ -168,13 +175,14 @@ impl Desktop {
                 LaunchTarget::Tab(id)
             }
         };
-        self.track_terminal_start(workspace, target, result);
+        self.track_terminal_start(workspace, target, source, result);
     }
 
     pub(super) fn track_terminal_start(
         &mut self,
         workspace: PathBuf,
         target: LaunchTarget,
+        source: Option<TerminalChat>,
         result: Job<Terminal>,
     ) {
         self.error = None;
@@ -182,6 +190,7 @@ impl Desktop {
             workspace,
             target,
             replaces: false,
+            source,
             title: None,
             result,
         });
@@ -322,7 +331,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(10))
                 .map_err(io::Error::other)?
         });
-        app.queue_terminal(path.to_owned(), None, second, job);
+        app.queue_terminal(path.to_owned(), None, second, None, job);
         send
     }
 

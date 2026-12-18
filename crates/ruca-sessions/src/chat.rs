@@ -761,10 +761,14 @@ impl Chats {
             TURN_WORKER.into(),
             sid.to_string().into(),
         ];
-        match self
-            .store
-            .start_as(sid, cwd, &args, worker, Some(provider.name()), None)
-        {
+        match self.store.start_as(
+            sid,
+            cwd,
+            &args,
+            worker,
+            Some(super::Purpose::Turn(provider.name())),
+            None,
+        ) {
             Ok(session) => Ok(session.worker),
             Err(err) => {
                 self.db.execute("UPDATE turns SET state='failed', error=? WHERE session=? AND state='queued'",params![err.to_string(),sid.to_string()]).map_err(db_err)?;

@@ -64,7 +64,7 @@ fn tail(text: &str, mut units: usize) -> &str {
     text
 }
 
-fn transcript(screen: &Screen) -> Option<String> {
+pub(super) fn transcript(screen: &Screen) -> Option<String> {
     let mut raw = VecDeque::new();
     buffer(&mut raw, screen.retained_rows(false, HISTORY_ROWS));
     if screen.alternate_screen() {
