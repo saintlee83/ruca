@@ -8,11 +8,13 @@ pub(super) enum Syntax {
     Plain,
     Rust,
     C,
+    Cpp,
     JavaScript,
     Go,
     Json,
     Python,
     Hash,
+    Shell,
     Yaml,
     Toml,
     Sql,
@@ -35,14 +37,15 @@ impl Syntax {
             "json" | "jsonl" => Self::Json,
             "py" | "pyw" | "pyi" => Self::Python,
             "toml" => Self::Toml,
-            "sh" | "bash" | "zsh" | "fish" | "ps1" | "rb" | "r" => Self::Hash,
+            "sh" | "bash" | "zsh" | "fish" | "ksh" => Self::Shell,
+            "ps1" | "rb" | "r" => Self::Hash,
             "yaml" | "yml" => Self::Yaml,
             "sql" => Self::Sql,
             "html" | "htm" | "xml" | "md" | "markdown" => Self::Markup,
             "css" => Self::Css,
-            "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" | "m" | "mm" | "cs" | "java" | "kt"
-            | "kts" | "swift" | "scala" | "dart" | "php" | "zig" | "jsonc" | "json5" | "scss"
-            | "less" => Self::C,
+            "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" | "m" | "mm" => Self::Cpp,
+            "cs" | "java" | "kt" | "kts" | "swift" | "scala" | "dart" | "php" | "zig" | "jsonc"
+            | "json5" | "scss" | "less" => Self::C,
             _ => Self::Plain,
         }
     }
@@ -51,13 +54,24 @@ impl Syntax {
         let rest = &source[at..];
         let bytes = rest.as_bytes();
         let c = bytes[0];
-        let slash = matches!(self, Self::C | Self::Rust | Self::Go | Self::JavaScript);
+        let slash = matches!(
+            self,
+            Self::C | Self::Cpp | Self::Rust | Self::Go | Self::JavaScript
+        );
         match c {
             b'/' if (slash || matches!(self, Self::Css | Self::Sql)) && rest.starts_with("/*") => {
                 block_comment(bytes, matches!(self, Self::Rust | Self::Sql))
             }
             b'/' if slash && rest.starts_with("//") => line(rest),
             b'#' if matches!(self, Self::Hash | Self::Python | Self::Toml) => line(rest),
+            // In a shell # begins a comment only at a new word. It is also
+            // a parameter, a prefix operator, or just part of an argument.
+            b'#' if self == Self::Shell && shell_word_start(&source[..at]) => line(rest),
+            b'\\' if self == Self::Shell => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            b'\'' if self == Self::Shell => {
+                quoted(bytes, &bytes[..1], true, source[..at].ends_with('$'))
+            }
+            b'R' if self == Self::Cpp => cpp_raw_string(rest),
             b'#' if self == Self::Yaml
                 && (at == 0 || source[..at].ends_with(char::is_whitespace)) =>
             {
@@ -83,7 +97,8 @@ impl Syntax {
                 let triple =
                     matches!(self, Self::Python | Self::Toml) && bytes.starts_with(&[c; 3]);
                 let length = if triple { 3 } else { 1 };
-                let multiline = triple || matches!(self, Self::Rust | Self::Hash | Self::Sql);
+                let multiline =
+                    triple || matches!(self, Self::Rust | Self::Hash | Self::Shell | Self::Sql);
                 quoted(
                     bytes,
                     &bytes[..length],
@@ -106,6 +121,25 @@ impl Syntax {
         let mut resume = false;
         while at < bytes.len() {
             let c = bytes[at];
+            // Consume C/C++ numeric literals in one run, including hexadecimal
+            // digits and apostrophe separators. A byte character such as
+            // u8'a' starts with an identifier and keeps its normal quotes.
+            if self == Self::Cpp
+                && c.is_ascii_digit()
+                && (at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_'))
+            {
+                let start = at;
+                while at < bytes.len()
+                    && (bytes[at].is_ascii_alphanumeric()
+                        || matches!(bytes[at], b'_' | b'.')
+                        || (bytes[at] == b'\''
+                            && bytes.get(at + 1).is_some_and(u8::is_ascii_hexdigit)))
+                {
+                    at += 1;
+                }
+                character += (at - start) as u32;
+                continue;
+            }
             if self == Self::JavaScript && (resume || c == b'`') {
                 let start = at + usize::from(!resume);
                 let (end, interpolation) = template(bytes, start);
@@ -130,7 +164,9 @@ impl Syntax {
                         }
                     }
                 }
-                b'/' | b'#' | b'-' | b'<' | b'r' | b'\'' | b'"' | b'`' if self != Self::Plain => {
+                b'/' | b'#' | b'-' | b'<' | b'r' | b'R' | b'\\' | b'\'' | b'"' | b'`'
+                    if self != Self::Plain =>
+                {
                     let skipped = self.skip(source, at);
                     if skipped > 0 {
                         character += source[at..at + skipped].chars().count() as u32;
@@ -174,6 +210,34 @@ fn lifetime(rest: &str) -> bool {
     chars.next().is_some_and(|c| c == '_' || c.is_alphabetic()) && chars.next() != Some('\'')
 }
 
+fn shell_word_start(before: &str) -> bool {
+    before.is_empty()
+        || (before.ends_with([' ', '\t', '\n', '\r', ';', '|', '&', '(', ')', '<', '>'])
+            && before.as_bytes()[..before.len() - 1]
+                .iter()
+                .rev()
+                .take_while(|&&b| b == b'\\')
+                .count()
+                .is_multiple_of(2))
+}
+
+fn cpp_raw_string(rest: &str) -> usize {
+    let Some(after) = rest.strip_prefix("R\"") else {
+        return 0;
+    };
+    let delimiter = after.bytes().take(17).position(|c| c == b'(');
+    let Some(size) = delimiter else { return 0 };
+    let tag = &after[..size];
+    if tag.contains([' ', '\t', '\r', '\n', ')', '\\']) {
+        return 0;
+    }
+    let start = 3 + size;
+    let end = format!("){tag}\"");
+    rest[start..]
+        .find(&end)
+        .map_or(rest.len(), |at| start + at + end.len())
+}
+
 fn raw_string(rest: &str) -> usize {
     let hashes = rest[1..].bytes().take_while(|&c| c == b'#').count();
     if rest.as_bytes().get(1 + hashes) != Some(&b'"') {
@@ -195,6 +259,9 @@ fn code_span(bytes: &[u8]) -> usize {
     let n = ticks(bytes);
     let mut at = n;
     while at < bytes.len() {
+        if n < 3 && matches!(bytes[at], b'\n' | b'\r') {
+            return n;
+        }
         if bytes[at] == b'`' {
             let count = ticks(&bytes[at..]);
             at += count;
@@ -205,7 +272,7 @@ fn code_span(bytes: &[u8]) -> usize {
             at += 1;
         }
     }
-    bytes.len()
+    if n < 3 { n } else { bytes.len() }
 }
 
 fn quoted(bytes: &[u8], delimiter: &[u8], multiline: bool, escapes: bool) -> usize {

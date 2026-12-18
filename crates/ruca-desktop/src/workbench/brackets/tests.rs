@@ -159,6 +159,8 @@ fn incomplete_constructs_and_deep_mixed_nesting_need_no_recursion() {
         Some([open.len() - 1, open.len() + 1])
     );
 
+    let raw = "R\"tag(unfinished text ".repeat(repeats);
+    assert_eq!(Index::build(&raw, Syntax::Cpp).jump(0), None);
     let code = format!("const partial = {}\n(fn)", "/[".repeat(repeats));
     let index = Index::build(&code, Syntax::JavaScript);
     assert_eq!(index.jump(0), Some(code.len() - 4));
@@ -248,5 +250,73 @@ fn yaml_plain_scalar_quotes_do_not_swallow_later_flow_collections() {
         let yaml = "items: ['a ]', {x: \"}\"}, 'c''d }'] # [";
         let index = Index::build(yaml, syntax);
         assert_eq!(index.pair(7), Some([7, yaml.rfind(']').unwrap()]));
+    }
+}
+
+#[test]
+fn shell_hash_expansions_and_embedded_words_are_not_comments() {
+    for file in ["main.sh", "build.bash", "login.zsh", "Makefile.sh"] {
+        let syntax = Syntax::for_file(Path::new(file));
+        for prefix in ["echo ", "printf %s "] {
+            for arg in [
+                "${value#prefix}",
+                "foo#tag",
+                r"word\ #tag",
+                "$#",
+                "${#items[@]}",
+                "${value##prefix}",
+            ] {
+                let code = format!("{prefix}{arg}; echo $(date) # $(ignored)");
+                let at = code.find("(date)").unwrap();
+                let index = Index::build(&code, syntax);
+                assert_eq!(index.pair(at), Some([at, at + 5]), "{file} {code}");
+                assert_eq!(index.pair(code.rfind('(').unwrap()), None, "{code}");
+                if let Some(brace) = code.find('{') {
+                    assert_eq!(index.jump(brace), code.find('}'), "{code}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cpp_digit_separators_leave_following_calls_and_character_literals_distinct() {
+    for file in ["main.cpp", "lib.hpp", "test.cxx", "a.cc", "main.c"] {
+        let syntax = Syntax::for_file(Path::new(file));
+        for number in [
+            "1'000",
+            "3.14'159",
+            "0xFF'AA",
+            "0b1010'0011",
+            "1'000'000'000",
+        ] {
+            let code = format!("auto n = {number}; consume(n); char close = ')'; done();");
+            let at = code.find('(').unwrap();
+            let index = Index::build(&code, syntax);
+            assert_eq!(index.pair(at), Some([at, at + 2]), "{file}: {code}");
+            assert_eq!(index.jump(at + 4), code.rfind('('), "{code}");
+        }
+    }
+}
+
+#[test]
+fn ambiguous_punctuation_does_not_hide_the_remaining_source() {
+    for (name, input) in [
+        ("file.sh", r"echo 'path\' \#literal \)"),
+        ("file.sh", "echo ${foo#bar} ${#items} $#"),
+        ("file.md", "A literal ` in the text"),
+        ("file.md", "Two consecutive `` in the text"),
+        (
+            "main.cpp",
+            r#"auto text = R"tag(unterminated " ] )tag"; auto ch = u8')';"#,
+        ),
+        ("main.rs", "fn with_lifetime<'a>(x: &'a str) {}"),
+        ("main.py", "# ' unmatched"),
+        ("main.ts", "let x = obj?.throw / (i + 1);"),
+    ] {
+        let code = format!("{input}\nnext(한글)");
+        let at = code[..code.rfind('(').unwrap()].chars().count();
+        let index = Index::build(&code, Syntax::for_file(Path::new(name)));
+        assert_eq!(index.pair(at), Some([at, at + 3]), "{name}: {code}");
     }
 }
