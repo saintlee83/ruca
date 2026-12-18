@@ -21,6 +21,7 @@ mod find;
 mod format;
 mod history;
 mod icons;
+mod image_decode;
 mod issues;
 mod job;
 mod launch;
@@ -688,6 +689,8 @@ struct Launch {
 }
 
 struct Desktop {
+    #[cfg(target_os = "macos")]
+    terminal_clipboard: Option<terminal::PasteMonitor>,
     store: Store,
     /// Sessions and chats of the same profile as `store`.
     sessions: ruca_sessions::Store,
@@ -976,6 +979,8 @@ impl Desktop {
         let agent_preferences = store.agent_preferences().unwrap_or_default();
         let installed_agents = installed();
         let mut app = Self {
+            #[cfg(target_os = "macos")]
+            terminal_clipboard: None,
             sessions: ruca_sessions::Store::at(store.profile_dir())?,
             store,
             appearance: None,
@@ -3301,7 +3306,13 @@ impl eframe::App for Desktop {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        terminal::PasteMonitor::begin(&mut self.terminal_clipboard, ctx, frame);
         self.show(ctx);
+        #[cfg(target_os = "macos")]
+        if let Some(clipboard) = &self.terminal_clipboard {
+            clipboard.end(ctx);
+        }
         self.present_picker(ctx, frame);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);
         #[cfg(target_os = "macos")]
