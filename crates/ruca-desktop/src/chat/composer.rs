@@ -1,11 +1,13 @@
 //! Chat drafts stay plain text. Markdown affects only their layout and the
 //! editing keys that run before a message is sent.
 
+mod composition;
 mod lines;
 mod style;
 
+use composition::{Phase, Styling};
 use eframe::egui::{
-    self, Id, Key, Modifiers, Ui,
+    self, Event, Id, ImeEvent, Key, Modifiers, Ui,
     text::{CCursor, CCursorRange},
 };
 
@@ -35,29 +37,46 @@ impl Field {
 }
 
 pub(super) fn has_preedit(ui: &Ui, id: Id) -> bool {
-    ui.data(|d| {
-        d.get_temp::<bool>(id.with("markdown-preedit"))
-            .unwrap_or(false)
-    })
+    Phase::get(ui, id) == Phase::Preedit
 }
 
 /// An IME can send its Enter in a frame between Preedit and Commit.
 pub(super) fn composing(ui: &Ui, id: Id) -> bool {
-    let key = id.with("markdown-preedit");
     let focused = ui.memory(|m| m.has_focus(id));
-    let mut preedit = focused && has_preedit(ui, id);
-    let mut busy = preedit;
+    let mut phase = if focused {
+        Phase::get(ui, id)
+    } else {
+        Phase::Idle
+    };
+    let mut busy = phase == Phase::Preedit;
     if focused {
         ui.input(|i| {
             for event in &i.events {
-                if let egui::Event::Ime(ime) = event {
-                    busy = true;
-                    preedit = matches!(ime,egui::ImeEvent::Preedit(s) if !s.is_empty());
+                match event {
+                    Event::Ime(ime) => {
+                        busy = true;
+                        phase = match ime {
+                            ImeEvent::Preedit(s) if !s.is_empty() => Phase::Preedit,
+                            ImeEvent::Enabled | ImeEvent::Preedit(_) => Phase::Waiting,
+                            ImeEvent::Commit(_) | ImeEvent::Disabled => Phase::Idle,
+                        };
+                    }
+                    // Some hosts signal Enabled when changing languages,
+                    // then deliver plain input without a matching Disabled.
+                    Event::Text(_)
+                    | Event::Paste(_)
+                    | Event::Cut
+                    | Event::Key {
+                        pressed: true,
+                        key: Key::Backspace | Key::Delete | Key::Tab | Key::Enter,
+                        ..
+                    } if phase == Phase::Waiting => phase = Phase::Idle,
+                    _ => (),
                 }
             }
         });
     }
-    ui.data_mut(|d| d.insert_temp(key, preedit));
+    phase.save(ui, id);
     busy
 }
 
@@ -183,8 +202,9 @@ pub(super) fn show(
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
     let height = field.height(ui.fonts(|f| f.row_height(&font)));
+    let held = (ime || Phase::get(ui, id) == Phase::Waiting).then(|| Styling::hold(ui, id));
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
-        let job = style::layout(ui, text.as_str(), width);
+        let job = Styling::layout(held.as_ref(), ui, text.as_str(), width);
         ui.fonts(|f| f.layout_job(job))
     };
     let cursor = egui::ScrollArea::vertical()
@@ -216,6 +236,7 @@ pub(super) fn show(
                         .show(ui)
                 })
                 .inner;
+            Styling::remember(ui, id, held.as_ref(), &output.galley.job);
             if ui
                 .data_mut(|d| d.remove_temp::<bool>(id.with("markdown-reveal")))
                 .is_some()
@@ -254,10 +275,12 @@ pub(super) fn hint(ctx: &egui::Context, queue: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod ime;
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
 
     struct Draft {
+        hidden: bool,
         text: String,
         sent: Vec<String>,
         field: Field,
@@ -281,6 +304,9 @@ mod tests {
             .with_size(egui::vec2(680.0, 710.0))
             .build_ui_state(
                 |ui, d: &mut Draft| {
+                    if d.hidden {
+                        return;
+                    }
                     let top = ui.cursor().top();
                     let id = field_id();
                     let ime = composing(ui, id);
@@ -290,6 +316,7 @@ mod tests {
                     d.height = ui.cursor().top() - top - ui.spacing().item_spacing.y;
                 },
                 Draft {
+                    hidden: false,
                     text: initial.to_owned(),
                     sent: vec![],
                     field: message(660.0, false),
