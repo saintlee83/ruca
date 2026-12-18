@@ -1,5 +1,6 @@
 //! Only code delimiters reach the bracket index. Keep lexical state across
 //! lines without a second syntax-highlighting pass over the whole document.
+mod javascript;
 mod templates;
 use std::path::Path;
 use templates::{HereDoc, Literal};
@@ -117,7 +118,6 @@ impl Syntax {
             }
             b'`' if self == Self::Go => quoted(bytes, &bytes[..1], true, false)?,
             b'`' if self == Self::Markup => code_span(bytes),
-            b'/' if self == Self::JavaScript && can_start_regex(&source[..at]) => regex(bytes)?,
             _ => 0,
         })
     }
@@ -142,6 +142,7 @@ impl Syntax {
         let mut heredocs = Vec::new();
         let mut arithmetic = 0usize;
         let mut plain_until = 0;
+        let mut js = javascript::Context::default();
         while at < bytes.len() {
             let c = bytes[at];
             // Consume C/C++ numeric literals in one run, including hexadecimal
@@ -203,6 +204,9 @@ impl Syntax {
                 if let Some((delimiter, start)) = literal {
                     match delimiter.next(bytes, start) {
                         Ok((end, opening)) => {
+                            if self == Self::JavaScript {
+                                js.string();
+                            }
                             if let Some(opening) = opening {
                                 expansions.push((opening, 0usize, delimiter));
                             }
@@ -212,6 +216,17 @@ impl Syntax {
                         }
                         Err(Plain(end)) => plain_until = end,
                     }
+                }
+            }
+            if self == Self::JavaScript && at >= plain_until && source.is_char_boundary(at) {
+                match js.token(&source[at..]) {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        character += source[at..at + n].chars().count() as u32;
+                        at += n;
+                        continue;
+                    }
+                    Err(Plain(scanned)) => plain_until = at + scanned,
                 }
             }
             match c {
@@ -393,39 +408,6 @@ fn doubled_quoted(bytes: &[u8]) -> Result<usize, Plain> {
         at += 1;
     }
     Err(Plain(bytes.len()))
-}
-
-fn can_start_regex(before: &str) -> bool {
-    // Unary ! preserves an expression-start context. TypeScript's postfix
-    // non-null assertion preserves the preceding operand instead.
-    let prefix = before.trim_end_matches(|c: char| c.is_whitespace() || c == '!');
-    if prefix.is_empty()
-        || prefix.ends_with("=>")
-        || prefix.ends_with(['=', '(', '[', '{', ':', ',', ';', '?', '&', '|'])
-    {
-        return true;
-    }
-    // A keyword opens an expression; an identifier suffix or a member named
-    // return/throw is an operand. Ignore spaces and comments after a dot.
-    let Some(head) = prefix
-        .strip_suffix("return")
-        .or_else(|| prefix.strip_suffix("throw"))
-    else {
-        return false;
-    };
-    if !head.is_empty()
-        && !head.ends_with(char::is_whitespace)
-        && !head.ends_with(['{', '}', ';', ':', ')', '/'])
-    {
-        return false;
-    }
-    let mut head = head.trim_end();
-    while let Some(comment) = head.strip_suffix("*/")
-        && let Some((before, _)) = comment.rsplit_once("/*")
-    {
-        head = before.trim_end();
-    }
-    !head.ends_with('.')
 }
 
 fn regex(bytes: &[u8]) -> Result<usize, Plain> {

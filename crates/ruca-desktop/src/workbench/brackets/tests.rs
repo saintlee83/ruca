@@ -582,3 +582,59 @@ fn swift_interpolation_keeps_a_nested_call_in_the_index() {
         None
     );
 }
+
+#[test]
+fn javascript_regex_after_operators_does_not_end_the_surrounding_block() {
+    for context in [
+        "1 +",
+        "2 -",
+        "3 *",
+        "value **",
+        "value /",
+        "x %",
+        "x &",
+        "x |",
+        "x ^",
+        "n > ",
+        "n <",
+        "n !==",
+        "!",
+        "x &&",
+        "x ??",
+        "x =>",
+        "return /* a note */",
+        "typeof",
+        "void",
+        "if (ok)",
+        "while (run())",
+    ] {
+        let code = format!("function f() {{ {context} /[}}]/.test('}}'); done(); }}");
+        let index = Index::build(&code, Syntax::JavaScript);
+        let at = code.find('{').unwrap();
+        assert_eq!(index.pair(at), Some([at, code.len() - 1]), "{code}");
+        let start = code.find("/[}]/").unwrap();
+        let mut within = false;
+        Syntax::JavaScript.scan(&code, |pos, _| {
+            within |= (start..start + 5).contains(&(pos as usize))
+        });
+        assert!(!within, "{code}");
+    }
+    for operand in [
+        "i++",
+        "j--",
+        "(a || b)",
+        "o.case",
+        "o?.return",
+        "obj . /* note */ throw",
+        "user_await",
+        "call<T>",
+        "value!",
+        "n /*+*/",
+        r#""+" "#,
+    ] {
+        let code = format!("{operand} / (a + b) / divisor");
+        let index = Index::build(&code, Syntax::JavaScript);
+        let pos = code.find("(a +").unwrap();
+        assert_eq!(index.pair(pos), Some([pos, pos + 6]), "{code}");
+    }
+}
