@@ -148,6 +148,7 @@ fn a_delayed_delivery_only_marks_the_targeted_unchanged_range() {
     let note = Note {
         path: "test".into(),
         source: None,
+        selected_text: None,
         start_line: Some(2),
         line: 5,
         text: "review".into(),
@@ -261,5 +262,61 @@ fn graph_file_ranges_keep_the_historical_revision_in_copies_and_the_agent_prompt
     assert!(!h.state().review.notes[&path][0].sent);
     assert_eq!(git(&path, &["rev-parse", "HEAD"]), id);
     assert_eq!(fs::read_to_string(path.join("file"))?, "new working copy\n");
+    Ok(())
+}
+
+#[test]
+fn markdown_excerpts_are_saved_copied_and_prefilled_as_one_review_item() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = fixture(root.path())?;
+    let quote = format!("한글\n- unrelated: \"quoted\"\\{}", "abc ".repeat(24));
+    let note = Note {
+        path: "notes.md".into(),
+        source: None,
+        start_line: Some(2),
+        line: 4,
+        text: "check this".into(),
+        selected_text: Some(quote.clone()),
+        sent: false,
+    };
+    let expected = note.formatted();
+    assert_eq!(expected.lines().count(), 1);
+    assert!(expected.contains("notes.md:2-4 \"한글\\n- unrelated"));
+    assert!(note.quote().unwrap().chars().count() <= 60);
+    h.state_mut().review.notes.insert(path.clone(), vec![note]);
+    h.state_mut()
+        .benches
+        .get_mut(&path)
+        .unwrap()
+        .reveal(Tab::Changes);
+    finish_reads(&mut h);
+    copy(&mut h, "Copy note on notes.md:2-4", &expected);
+    let prompt = format!("Review notes:\n- {expected}\n");
+    copy(&mut h, "Copy notes", &prompt);
+    let ctx = h.ctx.clone();
+    h.state_mut().save_state(&ctx);
+    drop(h);
+    let mut h = window(Store::new(root.path().join("state")))?;
+    assert_eq!(
+        h.state().review.notes[&path][0].selected_text.as_ref(),
+        Some(&quote)
+    );
+    click(&mut h, "Send to new agent");
+    assert_eq!(
+        h.state().agent_launch_prompt().unwrap().trim(),
+        prompt.trim()
+    );
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().review.notes[&path][0].sent);
+    assert!(h.state().session_starts.is_empty());
+    click(&mut h, "Send to Chat");
+    assert!(
+        h.state().chat_panes[&path]
+            .composer()
+            .contains(prompt.trim())
+    );
+    assert!(h.state().review.notes[&path][0].sent);
+    finish_reads(&mut h);
     Ok(())
 }

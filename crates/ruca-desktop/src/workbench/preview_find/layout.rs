@@ -17,6 +17,52 @@ pub(super) struct Hits {
     fragments: Vec<(usize, Rect)>,
 }
 
+pub(super) fn measure(
+    ui: &Ui,
+    id: Id,
+    cache: &mut CommonMarkCache,
+    content: &Content<'_>,
+    bounds: Rect,
+) -> (markdown::Geometry, egui::layers::PaintList) {
+    let layer = egui::LayerId::new(egui::Order::Background, id.with("preview-measure"));
+    let mut measure = Ui::new(
+        ui.ctx().clone(),
+        layer.id,
+        egui::UiBuilder::new()
+            .layer_id(layer)
+            .layout(*ui.layout())
+            .style(ui.style().clone())
+            .max_rect(bounds)
+            .disabled(),
+    );
+    measure.set_clip_rect(Rect::EVERYTHING);
+    let layout = markdown::show(
+        &mut measure,
+        cache,
+        content.text,
+        content.first_line,
+        content.front,
+        None,
+    );
+    let list = ui.ctx().graphics_mut(|g| std::mem::take(g.entry(layer)));
+    (layout, list)
+}
+
+pub(super) fn decoration(galley: &egui::Galley, button_font: &egui::FontId) -> bool {
+    let job = &galley.job;
+    // The code block's overlay is a button, whereas its code and a
+    // literal glyph in a heading or paragraph use document fonts.
+    let copy = matches!(galley.text(), "🗐" | "✔")
+        && job.first_row_min_height == 0.0
+        && job
+            .sections
+            .first()
+            .is_some_and(|s| s.format.font_id == *button_font);
+    // egui paints a centered warning glyph while an image is unavailable.
+    let missing_image = job.halign == Align::Center && galley.text() == "⚠";
+    copy || missing_image || job.halign == Align::RIGHT
+}
+
 impl Hits {
     fn measure(
         &mut self,
@@ -27,27 +73,7 @@ impl Hits {
         bounds: Rect,
         pattern: &Regex,
     ) {
-        let layer = egui::LayerId::new(egui::Order::Background, id.with("preview-measure"));
-        let mut measure = Ui::new(
-            ui.ctx().clone(),
-            layer.id,
-            egui::UiBuilder::new()
-                .layer_id(layer)
-                .layout(*ui.layout())
-                .style(ui.style().clone())
-                .max_rect(bounds)
-                .disabled(),
-        );
-        measure.set_clip_rect(Rect::EVERYTHING);
-        let layout = markdown::show(
-            &mut measure,
-            cache,
-            content.text,
-            content.first_line,
-            content.front,
-            None,
-        );
-        let list = ui.ctx().graphics_mut(|g| std::mem::take(g.entry(layer)));
+        let (layout, list) = measure(ui, id, cache, content, bounds);
         let origin = vec2(bounds.left(), layout.body_top);
         // The first pass of a new table/grid is an invisible sizing pass.
         // Its content becomes paintable when egui repeats the layout.
@@ -69,18 +95,9 @@ impl Hits {
                 continue;
             };
             let run = text.galley.text();
-            let job = &text.galley.job;
-            // The code block's overlay is a button, whereas its code and a
-            // literal glyph in a heading or paragraph use document fonts.
-            let copy = matches!(run, "🗐" | "✔")
-                && job.first_row_min_height == 0.0
-                && job
-                    .sections
-                    .first()
-                    .is_some_and(|s| s.format.font_id == button_font);
             // CommonMark emits an explicit newline label between blocks.
             // Wrapped rows within a label never introduce a logical break.
-            if run == "\n" || copy || job.halign == Align::RIGHT {
+            if run == "\n" || decoration(&text.galley, &button_font) {
                 inline = false;
                 continue;
             }
