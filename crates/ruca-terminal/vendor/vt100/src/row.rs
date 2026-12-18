@@ -127,7 +127,11 @@ impl Row {
 
     fn set_truncated(&mut self) {
         self.wrap(false);
-        if let Some(last_cell) = self.cells.last_mut() {
+        if self.cells.len() == 1 {
+            // A one-column pane has no room for a continuation. Keep the
+            // base text, as when printing directly into that narrow grid.
+            self.cells[0].set_wide(false);
+        } else if let Some(last_cell) = self.cells.last_mut() {
             if last_cell.is_wide() {
                 last_cell.clear(*last_cell.attrs());
             }

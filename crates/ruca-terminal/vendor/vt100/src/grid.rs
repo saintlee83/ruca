@@ -894,18 +894,25 @@ impl Grid {
         let mut prev_pos = self.pos;
         self.pos.col = 0;
         let scrolled = self.row_inc_scroll(1, on_row);
+        let cols = self.size.cols();
+        let padded = width == 2 && prev_pos.col == cols - 1;
         if prev_pos.row == 0 && scrolled > 0 {
-            // we're trying to scroll but we're already at the top of the
-            // grid - this can happen when the grid height is set to 1. in
-            // this case, we want to do the scrolling (via row_inc_scroll)
-            // but don't want to set the wrap state (since it never makes
-            // sense on a 1-height grid).
+            // A one-row grid has already moved the previous row into
+            // history. Only the text capture needs its wrap boundary.
+            if let Some(previous) =
+                self.scrollback.as_mut().and_then(|s| s.rows.back_mut())
+            {
+                previous.capture_wrap = if wrap {
+                    Some((cols, false))
+                } else {
+                    padded.then_some((prev_pos.col, true))
+                };
+            }
             return;
         }
 
         prev_pos.row -= scrolled;
         let new_pos = self.pos;
-        let padded = width == 2 && prev_pos.col == self.size.cols() - 1;
         let previous = self
             .drawing_row_mut(prev_pos.row)
             // we assume self.pos.row is always valid, and so prev_pos.row

@@ -918,11 +918,8 @@ impl Screen {
         // massive pain just for this one character
         let width = width.min(2);
 
-        // if the character is wider than the screen, we can't draw it, so
-        // just ignore it
-        if width > size.cols() {
-            return None;
-        }
+        // A very narrow pane can temporarily be a single column.
+        let width = width.min(size.cols());
 
         // a continuation character without a base character before it is
         // meaningless
@@ -970,34 +967,32 @@ impl Screen {
         wrap
     }
 
-    // if we already have a character in a cell, but adding a continuation
-    // character widened the cell off the end of the row, we need to move the
-    // base character to the beginning of the next row
+    // A variation selector can widen a glyph after its first code point
+    // was printed. Move it before scrolling changes the old row's index.
     fn wrap_widened_cell(
         &mut self,
         old_pos: crate::grid::Pos,
-        new_pos: crate::grid::Pos,
-    ) {
-        if new_pos.col == 0 {
-            let attrs = self.attrs;
-            let contents = self
-                .grid()
-                .drawing_cell(old_pos)
-                .unwrap()
-                .contents()
-                .to_string();
-            self.grid_mut()
-                .drawing_cell_mut(new_pos)
-                .unwrap()
-                .set_contents(&contents, attrs);
-            self.grid_mut()
-                .drawing_cell_mut(old_pos)
-                .unwrap()
-                .clear(attrs);
-            self.grid_mut().col_inc(2);
-        } else {
+        on_row: impl FnMut(&crate::row::Row),
+    ) -> crate::grid::Pos {
+        if self.grid().pos().col < self.grid().size().cols() {
             self.grid_mut().col_inc(1);
+            return old_pos;
         }
+
+        let attrs = self.attrs;
+        let old = self.grid_mut().drawing_cell_mut(old_pos).unwrap();
+        let contents = old.contents().to_string();
+        old.clear(attrs);
+        // Reuse the same padded wrap as a glyph that started out wide.
+        self.grid_mut().col_dec(1);
+        self.grid_mut().col_wrap(2, false, on_row);
+        let next = self.grid().pos();
+        self.grid_mut()
+            .drawing_cell_mut(next)
+            .unwrap()
+            .set_contents(&contents, attrs);
+        self.grid_mut().col_inc(2);
+        next
     }
 
     // once we have drawn a character, clean up the wide character state of
@@ -1127,6 +1122,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         let Some(width) = screen.calculate_width(c) else {
             return;
         };
+        let single_column = screen.grid().size().cols() == 1;
 
         // base_pos will always be set to a valid cell, so
         // .drawing_cell(base_pos).unwrap() will always be valid
@@ -1142,11 +1138,11 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             cell_was_wide =
                 screen.grid().drawing_cell(base_pos).unwrap().is_wide();
 
-            screen
-                .grid_mut()
-                .drawing_cell_mut(base_pos)
-                .unwrap()
-                .set(c, attrs);
+            let cell = screen.grid_mut().drawing_cell_mut(base_pos).unwrap();
+            cell.set(c, attrs);
+            if single_column {
+                cell.set_wide(false);
+            }
             screen.last_char = Some(c);
             screen.grid_mut().col_inc(width);
         } else {
@@ -1178,23 +1174,13 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             cell_was_wide =
                 screen.grid().drawing_cell(base_pos).unwrap().is_wide();
 
-            screen
-                .grid_mut()
-                .drawing_cell_mut(base_pos)
-                .unwrap()
-                .append(c);
-            let cell_is_wide =
-                screen.grid().drawing_cell(base_pos).unwrap().is_wide();
-            if !cell_was_wide && cell_is_wide {
+            let cell = screen.grid_mut().drawing_cell_mut(base_pos).unwrap();
+            cell.append(c);
+            if single_column {
+                cell.set_wide(false);
+            } else if !cell_was_wide && cell.is_wide() {
                 let on_row = Self::on_row(screen, &mut self.callbacks);
-                screen.grid_mut().col_wrap(1, false, on_row);
-                // col_wrap always leaves self.grid().pos() on a valid cell,
-                // so .drawing_cell(new_pos).unwrap() will always be valid.
-                let new_pos = screen.grid().pos();
-                screen.wrap_widened_cell(base_pos, new_pos);
-                if new_pos.col == 0 {
-                    base_pos = new_pos;
-                }
+                base_pos = screen.wrap_widened_cell(base_pos, on_row);
             }
         }
 

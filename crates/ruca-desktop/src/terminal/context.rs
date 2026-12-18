@@ -265,6 +265,97 @@ mod tests {
     }
 
     #[test]
+    fn copy_context_preserves_emoji_presentation_wraps_and_real_line_breaks() {
+        for (raw, expected) in [
+            ("abcd❤\u{fe0f}x", "abcd❤\u{fe0f}x"),
+            ("abcd❤\u{fe0f}", "abcd❤\u{fe0f}"),
+            ("abc\x1b[1C❤\u{fe0f}x", "abc ❤\u{fe0f}x"),
+            ("abcd\r\n❤\u{fe0f}x", "abcd\n❤\u{fe0f}x"),
+        ] {
+            assert_eq!(copied(raw, 5), expected);
+            let mut p = retained(raw, 5);
+            resize(&mut p, 12);
+            p.screen_mut().set_scrollback(usize::MAX);
+            assert_eq!(
+                transcript(p.screen()).unwrap(),
+                format!("{expected}\none\ntwo\nthree\nfour")
+            );
+        }
+    }
+
+    #[test]
+    fn copy_context_emoji_presentation_wraps_across_a_bottom_row_scroll() {
+        for height in [1, 4] {
+            let mut p = Parser::new(
+                NonZeroU16::new(height).unwrap(),
+                NonZeroU16::new(5).unwrap(),
+                20,
+            );
+            p.process(b"\r\n\r\n\r\nabcd");
+            // The selector may arrive after a separate PTY read.
+            p.process("❤".as_bytes());
+            p.process("\u{fe0f}x".as_bytes());
+            assert_eq!(transcript(p.screen()).as_deref(), Some("abcd❤\u{fe0f}x"));
+            assert_eq!(
+                p.screen().cell(height - 1, 0).unwrap().contents(),
+                "❤\u{fe0f}"
+            );
+            assert!(
+                p.screen()
+                    .cell(height - 1, 1)
+                    .unwrap()
+                    .is_wide_continuation()
+            );
+        }
+    }
+
+    #[test]
+    fn copy_context_respects_a_one_column_pane_during_emoji_presentation() {
+        assert_eq!(copied("❤\u{fe0f}", 1), "❤\u{fe0f}");
+    }
+
+    #[test]
+    fn copy_context_keeps_wide_text_through_one_column_resize() {
+        for glyph in ["한", "😀", "❤\u{fe0f}"] {
+            let mut p = parser(6);
+            p.process(glyph.as_bytes());
+            assert!(p.screen().cell(0, 0).unwrap().is_wide());
+            resize(&mut p, 1);
+            assert_eq!(transcript(p.screen()).as_deref(), Some(glyph));
+            assert!(!p.screen().cell(0, 0).unwrap().is_wide());
+            p.process(b"\r\n");
+            p.process(glyph.as_bytes());
+            p.process(b"x");
+            assert_eq!(
+                transcript(p.screen()).unwrap(),
+                format!("{glyph}\n{glyph}x")
+            );
+            resize(&mut p, 6);
+            p.process(b"\r\n");
+            p.process(glyph.as_bytes());
+            assert!(p.screen().cell(3, 0).unwrap().is_wide());
+            assert!(p.screen().cell(3, 1).unwrap().is_wide_continuation());
+        }
+    }
+
+    #[test]
+    fn copy_context_keeps_utf8_in_flight_during_a_one_column_resize() {
+        for glyph in ["한", "😀", "❤\u{fe0f}"] {
+            let mut p = parser(6);
+            let (first, rest) = glyph.as_bytes().split_at(1);
+            p.process(first);
+            resize(&mut p, 1);
+            p.process(rest);
+            assert_eq!(transcript(p.screen()).as_deref(), Some(glyph));
+            let mut p = Parser::new(NonZeroU16::MIN, NonZeroU16::new(5).unwrap(), 12);
+            let text = format!("abcd{glyph}x");
+            p.process(text.as_bytes());
+            assert_eq!(transcript(p.screen()).as_deref(), Some(text.as_str()));
+            assert!(p.screen().cell(0, 1).unwrap().is_wide_continuation());
+        }
+    }
+
+    #[test]
     fn copy_context_uses_utf16_bounds_without_cutting_astral_characters() {
         assert_eq!(tail("a😀bc", 3), "bc");
         assert_eq!(tail("a😀bc", 4), "😀bc");
