@@ -1,6 +1,7 @@
 mod agent_chat;
 mod braille;
 mod cells;
+pub(crate) mod claude_panel;
 mod context;
 mod fonts;
 mod image_paste;
@@ -53,6 +54,7 @@ pub struct Terminal {
     /// Only a known Continue in CLI handoff can supply this provider ID.
     pub(crate) provider_session: Option<ruca_sessions::Uuid>,
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
+    claude_panel: Option<Box<claude_panel::Notice>>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -250,6 +252,7 @@ impl Terminal {
             session,
             provider_session: source.map(|s| s.thread()),
             linked_chat: source.map(agent_chat::LinkedChat::new),
+            claude_panel: None,
             argv: None,
             ended: false,
             working: false,
@@ -577,6 +580,14 @@ impl Terminal {
         let line_height = theme::terminal_prefs(ui.ctx()).line_height.max(0.8);
         let cell =
             ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font) * line_height));
+        if running && !claude_panel::seen(ui.ctx()) && self.agent() == Some("claude") {
+            let cols = ((ui.available_width() - 8.0) / cell.x) as u16;
+            let panel = self.claude_panel.get_or_insert_with(Default::default);
+            let revision = self.session.screen_revision();
+            self.session.with_screen(|screen| {
+                panel.show(ui, screen, revision, cols, self.argv.as_deref());
+            });
+        }
         let (_, rect) = ui.allocate_space(ui.available_size());
         let response = ui.interact(rect, self.input_id(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);

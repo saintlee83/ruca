@@ -17,6 +17,8 @@ pub enum Source {
     Unstaged,
     Untracked,
     Committed(Revision),
+    /// One historical commit against its first parent, or the empty tree.
+    Commit(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,9 +48,13 @@ impl Target {
             && self.old_path.as_ref().is_none_or(|old| {
                 valid_path(old)
                     && old != &self.path
-                    && matches!(self.source, Source::Staged | Source::Committed(_))
+                    && matches!(
+                        self.source,
+                        Source::Staged | Source::Committed(_) | Source::Commit(_)
+                    )
             })
             && match &self.source {
+                Source::Commit(id) => oid(id),
                 Source::Committed(rev) => {
                     name(&rev.reference).is_some()
                         && oid(&rev.merge_base)
@@ -67,33 +73,39 @@ impl Target {
         if self.source == Source::Untracked {
             return untracked(&path, &self.path);
         }
-        let mut git = command(&path);
-        git.args([
-            "--literal-pathspecs",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            // The viewer expects a gitlink patch with a diff --git header,
-            // even when the user's usual format is a submodule log or diff.
-            "--submodule=short",
-            "--raw",
-            "--patch",
-            "-z",
-            "--find-renames",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-        ]);
-        match &self.source {
-            Source::Staged => {
-                git.arg("--cached");
+        let mut git = if let Source::Commit(id) = &self.source {
+            super::history::file_patch(&path, id)?
+        } else {
+            let mut git = command(&path);
+            git.args([
+                "--literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                // The viewer expects a gitlink patch with a diff --git header,
+                // even when the user's usual format is a submodule log or diff.
+                "--submodule=short",
+                "--raw",
+                "--patch",
+                "-z",
+                "--find-renames",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+            ]);
+            match &self.source {
+                Source::Staged => {
+                    git.arg("--cached");
+                }
+                Source::Committed(rev) => {
+                    git.arg(&rev.merge_base).arg(&rev.head);
+                }
+                Source::Unstaged | Source::Untracked | Source::Commit(_) => {}
             }
-            Source::Committed(rev) => {
-                git.arg(&rev.merge_base).arg(&rev.head);
-            }
-            Source::Unstaged | Source::Untracked => {}
-        }
-        git.arg("--").arg(&self.path);
+            git.arg("--");
+            git
+        };
+        git.arg(&self.path);
         if let Some(old) = &self.old_path {
             git.arg(old);
         }

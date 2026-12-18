@@ -169,6 +169,8 @@ pub struct Settings {
     /// Commands whose first terminal capture already explained the shortcut policy.
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub terminal_shortcut_notices: std::collections::BTreeSet<String>,
+    /// Acknowledged once for this profile, across all Claude panes.
+    pub claude_diff_panel_notice_seen: bool,
     /// Orca's file explorer: Git-ignored files listed, and symlinked folders opened.
     pub show_git_ignored: bool,
     /// Orca's Show Dotfiles.
@@ -430,6 +432,7 @@ impl Default for Settings {
             hidden_bots: Vec::new(),
             terminal_first: false,
             terminal_shortcut_notices: Default::default(),
+            claude_diff_panel_notice_seen: false,
             activity_order: vec![],
             activity_hidden: vec![],
             activity_threads: Default::default(),
@@ -557,6 +560,7 @@ pub enum SavedTab {
     BrowserPage(Uuid, Option<String>),
     Changes,
     Diff(ruca_workspace::comparison::file::Target),
+    CommitDiff(String),
     Graph,
     Conflicts,
     Issues,
