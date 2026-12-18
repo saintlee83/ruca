@@ -959,7 +959,6 @@ struct Desktop {
     /// Orca's Activity in the sidebar's place for the projects, how it groups the threads,
     /// and whether it shows only the unread ones.
     activity_view: bool,
-    activity_group: activity::Group,
     inbox: activity::Inbox,
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
@@ -1165,7 +1164,6 @@ impl Desktop {
             artifacts: Default::default(),
             new_bot: None,
             renaming_bot: None,
-            activity_group: Default::default(),
             inbox: Default::default(),
             agent_search: String::new(),
             clearing_search: false,

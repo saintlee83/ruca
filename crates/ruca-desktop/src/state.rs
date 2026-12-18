@@ -161,6 +161,8 @@ pub struct Settings {
     /// Orca's right sidebar tabs: the order the user gave them and those hidden, by key.
     pub activity_order: Vec<String>,
     pub activity_hidden: Vec<String>,
+    /// Display preferences for the sidebar inbox. Search terms stay in memory.
+    pub activity_threads: crate::activity::View,
     /// Orca's Shortcuts in terminal: Terminal first leaves a focused terminal the keys of the
     /// commands that do not run there.
     pub terminal_first: bool,
@@ -430,6 +432,7 @@ impl Default for Settings {
             terminal_shortcut_notices: Default::default(),
             activity_order: vec![],
             activity_hidden: vec![],
+            activity_threads: Default::default(),
             compare_upstream: false,
             action_recipes: BTreeMap::new(),
             source_control_agent: String::new(),
