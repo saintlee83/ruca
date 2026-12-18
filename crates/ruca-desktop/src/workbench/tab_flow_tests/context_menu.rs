@@ -19,6 +19,22 @@ fn tab_context_menu_copies_the_occluded_strip_target_without_taking_focus() -> i
     let (mut h, path) = split(root.path(), false, false)?;
     let original = shown(&h);
     assert_eq!(original.2, "four.txt");
+    let input = editor_view::id(&path, Path::new("four.txt")).with("source");
+    let pos = h.ctx.read_response(input).unwrap().interact_rect.center();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        h.step();
+    }
+    h.run_steps(2);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
     context(&mut h, "one.txt");
     let copy = h.get_by_label("Copy Tab ID");
     // The menu actually covers the other strip's editor.
@@ -42,6 +58,17 @@ fn tab_context_menu_copies_the_occluded_strip_target_without_taking_focus() -> i
     h.run_steps(3);
     assert_eq!(shown(&h), original);
     assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+    context(&mut h, "one.txt");
+    send(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("target".into()));
+    h.run_steps(2);
+    let docs = &h.state().explorer.as_ref().unwrap().documents;
+    assert!(docs[3].text.contains("target"));
+    assert!(docs[0].text == "one.txt" && docs[1].text == "two.txt");
     Ok(())
 }
 

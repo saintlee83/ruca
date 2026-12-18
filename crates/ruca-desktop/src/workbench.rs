@@ -929,6 +929,7 @@ impl Desktop {
             self.finish_tab_rename(ctx);
             return;
         }
+        self.remember_tab_menu_focus(ctx);
         // Orca's E′: the strip and the work area sit on the shell frame; the tabs are cards on it.
         let split = self
             .workspace
@@ -949,6 +950,7 @@ impl Desktop {
             });
         self.finish_tab_rename(ctx);
         self.advance_tab_closes(ctx);
+        self.restore_tab_menu_focus(ctx);
     }
 
     /// The selected task source for the open workspace.

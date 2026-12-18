@@ -1,7 +1,7 @@
 //! Context menus belong to a tab in one workspace. Resolving the action
 //! against that strip keeps a menu above a neighboring pane from targeting it.
 use super::{
-    Command, Desktop, Icon, Path, TAB_COLORS, Tab, Ui, controls, egui, parse_hex,
+    Command, Desktop, Icon, Path, TAB_COLORS, Tab, Ui, Uuid, controls, egui, parse_hex,
     shortcuts::{self, Chords},
     tab_closing::Scope,
     theme,
@@ -14,6 +14,7 @@ pub(super) enum Action {
     Split(Command),
     Pin(bool),
     Duplicate,
+    CopyId,
     Close,
     CloseScope(Scope),
     Rename,
@@ -26,7 +27,7 @@ pub(super) enum Action {
 /// Follow Orca's tab reference format so recipients can identify a tab
 /// without relying on a display title. Never turn a line break in a filename
 /// into another reference field.
-fn reference(tab: &Tab, workspace: &Path) -> String {
+fn reference(tab: &Tab, workspace: &Path, workspace_chat: Option<Uuid>) -> String {
     let escaped = |s: &str| s.replace('\r', "\\r").replace('\n', "\\n");
     let kind = match tab {
         Tab::Terminal(_) | Tab::Starting(_) => "terminal",
@@ -42,6 +43,11 @@ fn reference(tab: &Tab, workspace: &Path) -> String {
         }
         Tab::BrowserPage(id) => text.push_str(&format!("\nbrowserPageId: {id}")),
         Tab::Conversation(id, _) => text.push_str(&format!("\norcaSessionId: {id}")),
+        Tab::Chat => {
+            if let Some(id) = workspace_chat {
+                text.push_str(&format!("\norcaSessionId: {id}"));
+            }
+        }
         // A terminal's tab key is already its session ID. Drafts do not
         // have sessions and virtual editors have no filesystem path.
         _ => {}
@@ -309,96 +315,139 @@ pub(super) fn show(
     // An async launch, close or reorder can replace a widget in this slot
     // while the menu is open. Follow the original tab or dismiss the menu.
     let id = Id::new(("tab-context", workspace, &key));
-    egui::Popup::context_menu(response)
-        .id(id)
-        .show(|ui| {
-            // The Markdown file menu is taller than the minimum window.
-            // Limit the scroll region to the display, preserving the menu's
-            // natural size when all actions fit.
-            let limit = (ui.ctx().screen_rect().height() - 24.0).max(1.0);
-            let mut entries = egui::ScrollArea::vertical()
-                .id_salt("tab-menu-actions")
-                .max_height(limit);
-            if response.secondary_clicked() {
-                entries = entries.vertical_scroll_offset(0.0);
+    let reply = egui::Popup::context_menu(response).id(id).show(|ui| {
+        // The Markdown file menu is taller than the minimum window.
+        // Limit the scroll region to the display, preserving the menu's
+        // natural size when all actions fit.
+        let limit = (ui.ctx().screen_rect().height() - 24.0).max(1.0);
+        let mut entries = egui::ScrollArea::vertical()
+            .id_salt("tab-menu-actions")
+            .max_height(limit);
+        if response.secondary_clicked() {
+            entries = entries.vertical_scroll_offset(0.0);
+        }
+        entries
+            .show(ui, |ui| {
+                ui.set_min_width(214.0);
+                ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
+                let file = match tab {
+                    Tab::File(path) | Tab::Image(path) => Some(path),
+                    _ => None,
+                };
+                let mut action = layout(ui, tabs, index, chords);
+                if tabs.list.len() > 1 || matches!(tab, Tab::Terminal(_)) {
+                    ui.separator();
+                }
+                if file.is_some() {
+                    if command(
+                        ui,
+                        chords,
+                        Icon::Pencil,
+                        "Rename",
+                        Command::RenameTab,
+                        editable_file || matches!(tab, Tab::Image(_)),
+                    ) {
+                        action = Some(Action::Rename);
+                    }
+                    ui.separator();
+                }
+                let pinned = index < tabs.pinned;
+                let (icon, label) = if pinned {
+                    (Icon::named("PinOff"), "Unpin Tab")
+                } else {
+                    (Icon::Pin, "Pin Tab")
+                };
+                if controls::menu_item(ui, icon, label).clicked() {
+                    action = Some(Action::Pin(!pinned));
+                }
+                if matches!(tab, Tab::Browser | Tab::BrowserPage(_))
+                    && controls::menu_item(ui, Icon::Files, "Duplicate").clicked()
+                {
+                    action = Some(Action::Duplicate);
+                }
+                if controls::menu_item(ui, Icon::Copy, "Copy Tab ID").clicked() {
+                    action = Some(Action::CopyId);
+                }
+                ui.separator();
+                action = close_items(ui, tabs, strip, index, chords, file.is_some()).or(action);
+                if let Some(path) = file {
+                    action = file_actions(ui, workspace, path).or(action);
+                }
+                if tab.accepts_title() {
+                    ui.separator();
+                    if command(
+                        ui,
+                        chords,
+                        Icon::Pencil,
+                        "Change Title",
+                        Command::RenameTab,
+                        true,
+                    ) {
+                        action = Some(Action::Rename);
+                    }
+                }
+                ui.separator();
+                action = moves(ui, tabs, strip, place).or(action);
+                ui.separator();
+                action = colors(ui, tabs.colors.get(&key).map(String::as_str)).or(action);
+                if action.is_some() {
+                    ui.close();
+                }
+                action
+            })
+            .inner
+    })?;
+    let ctx = &response.ctx;
+    let passive = matches!(
+        reply.inner,
+        Some(Action::Pin(_) | Action::CopyId | Action::Color(_) | Action::Move(_))
+    ) || (reply.inner.is_none()
+        && reply.response.should_close()
+        && ctx.input(|i| {
+            i.key_pressed(egui::Key::Escape)
+                || i.pointer
+                    .interact_pos()
+                    .is_some_and(|pos| reply.response.rect.contains(pos))
+        }));
+    if passive {
+        ctx.data_mut(|d| {
+            if let Some(input) = d.remove_temp::<Option<Id>>(Id::new("tab-menu-input")) {
+                d.insert_temp(Id::new("return-from-tab-menu"), input);
             }
-            entries
-                .show(ui, |ui| {
-                    ui.set_min_width(214.0);
-                    ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
-                    let file = match tab {
-                        Tab::File(path) | Tab::Image(path) => Some(path),
-                        _ => None,
-                    };
-                    let mut action = layout(ui, tabs, index, chords);
-                    if tabs.list.len() > 1 || matches!(tab, Tab::Terminal(_)) {
-                        ui.separator();
-                    }
-                    if file.is_some() {
-                        if command(
-                            ui,
-                            chords,
-                            Icon::Pencil,
-                            "Rename",
-                            Command::RenameTab,
-                            editable_file || matches!(tab, Tab::Image(_)),
-                        ) {
-                            action = Some(Action::Rename);
-                        }
-                        ui.separator();
-                    }
-                    let pinned = index < tabs.pinned;
-                    let (icon, label) = if pinned {
-                        (Icon::named("PinOff"), "Unpin Tab")
-                    } else {
-                        (Icon::Pin, "Pin Tab")
-                    };
-                    if controls::menu_item(ui, icon, label).clicked() {
-                        action = Some(Action::Pin(!pinned));
-                    }
-                    if matches!(tab, Tab::Browser | Tab::BrowserPage(_))
-                        && controls::menu_item(ui, Icon::Files, "Duplicate").clicked()
-                    {
-                        action = Some(Action::Duplicate);
-                    }
-                    if controls::menu_item(ui, Icon::Copy, "Copy Tab ID").clicked() {
-                        ui.ctx().copy_text(reference(tab, workspace));
-                        crate::toast::info(ui.ctx(), "Tab ID copied");
-                        ui.close();
-                    }
-                    ui.separator();
-                    action = close_items(ui, tabs, strip, index, chords, file.is_some()).or(action);
-                    if let Some(path) = file {
-                        action = file_actions(ui, workspace, path).or(action);
-                    }
-                    if tab.accepts_title() {
-                        ui.separator();
-                        if command(
-                            ui,
-                            chords,
-                            Icon::Pencil,
-                            "Change Title",
-                            Command::RenameTab,
-                            true,
-                        ) {
-                            action = Some(Action::Rename);
-                        }
-                    }
-                    ui.separator();
-                    action = moves(ui, tabs, strip, place).or(action);
-                    ui.separator();
-                    action = colors(ui, tabs.colors.get(&key).map(String::as_str)).or(action);
-                    if action.is_some() {
-                        ui.close();
-                    }
-                    action
-                })
-                .inner
-        })
-        .and_then(|reply| reply.inner)
+        });
+    }
+    reply.inner
 }
 
 impl Desktop {
+    /// A secondary press can surrender an editor before its context menu
+    /// opens. Remember only an input that actually held the keyboard.
+    pub(super) fn remember_tab_menu_focus(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.secondary_pressed()) {
+            let input = self.tab_content_input().filter(|id| {
+                ctx.memory(|m| {
+                    m.has_focus(*id) || (m.focused().is_none() && m.had_focus_last_frame(*id))
+                })
+            });
+            ctx.data_mut(|d| d.insert_temp(Id::new("tab-menu-input"), input));
+        }
+    }
+
+    /// A non-navigating command, such as Copy Tab ID, keeps typing in the
+    /// original content. A different tab, popup or focused control wins.
+    pub(super) fn restore_tab_menu_focus(&self, ctx: &egui::Context) {
+        if let Some(input) = ctx
+            .data_mut(|d| d.remove_temp::<Option<Id>>(Id::new("return-from-tab-menu")))
+            .flatten()
+            && self.tab_content_input() == Some(input)
+            && ctx.read_response(input).is_some()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+        {
+            ctx.memory_mut(|m| m.request_focus(input));
+        }
+    }
+
     /// An editor rename activates the file. A terminal or chat label
     /// can change without leaving the current tab.
     pub(super) fn rename_menu_tab(&mut self, workspace: &Path, index: usize) {
@@ -450,6 +499,14 @@ impl Desktop {
             Action::Pin(true) => tabs.pin(index),
             Action::Pin(false) => tabs.unpin(index),
             Action::Duplicate => tabs.duplicate_browser(&tabs.list[index].key(), &self.browser),
+            Action::CopyId => {
+                let chat = self
+                    .chat_panes
+                    .get(workspace)
+                    .and_then(|chat| chat.conversation());
+                ctx.copy_text(reference(&tabs.list[index], workspace, chat));
+                crate::toast::info(ctx, "Tab ID copied");
+            }
             Action::Close => self.close_or_ask(workspace, index),
             Action::CloseScope(scope) => self.close_scope(workspace, scope, strip),
             Action::Rename => self.rename_menu_tab(workspace, index),
@@ -476,29 +533,41 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workbench::Uuid;
 
     #[test]
     fn tab_references_use_stable_keys_and_only_applicable_details() {
         let id = Uuid::new_v4();
         let root = Path::new("project");
+        let selected = Uuid::new_v4();
         assert_eq!(
-            reference(&Tab::Draft(id), root),
+            reference(&Tab::Chat, root, Some(selected)),
+            format!("orcaTabId: Chat\ntabKind: chat\norcaSessionId: {selected}")
+        );
+        assert_eq!(
+            reference(&Tab::Chat, root, None),
+            "orcaTabId: Chat\ntabKind: chat"
+        );
+        assert_eq!(
+            reference(&Tab::Draft(id), root, Some(selected)),
             format!("orcaTabId: draft:{id}\ntabKind: chat")
         );
         assert_eq!(
-            reference(&Tab::Conversation(id, "private title".into()), root),
+            reference(
+                &Tab::Conversation(id, "private title".into()),
+                root,
+                Some(selected)
+            ),
             format!("orcaTabId: chat:{id}\ntabKind: chat\norcaSessionId: {id}")
         );
         assert_eq!(
-            reference(&Tab::BrowserPage(id), root),
+            reference(&Tab::BrowserPage(id), root, Some(selected)),
             format!("orcaTabId: browser:{id}\ntabKind: browser\nbrowserPageId: {id}")
         );
         assert_eq!(
-            reference(&Tab::Graph, root),
+            reference(&Tab::Graph, root, Some(selected)),
             "orcaTabId: Git Graph\ntabKind: editor"
         );
-        let text = reference(&Tab::File("이름\npart".into()), root);
+        let text = reference(&Tab::File("이름\npart".into()), root, Some(selected));
         assert_eq!(text.lines().count(), 3);
         assert!(text.starts_with("orcaTabId: file:이름\\npart\ntabKind: editor\nfilePath: "));
         assert!(text.ends_with("이름\\npart"));
