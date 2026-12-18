@@ -298,3 +298,76 @@ fn navigation_rechecks_the_clicked_file_before_opening_it() -> io::Result<()> {
     assert!(h.state().link_asking.is_none());
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn command_click_uses_the_live_shells_osc7_folder_after_wide_text() -> io::Result<()> {
+    use crate::terminal::Terminal;
+    use eframe::egui::{self, Event, Modifiers, PointerButton};
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir()?;
+    let workspace = temp.path().canonicalize()?;
+    fs::create_dir(workspace.join("sub"))?;
+    fs::write(workspace.join("sub/thing.rs"), "line one\nhello")?;
+    let root = Dir::open_ambient_dir(&workspace, cap_std::ambient_authority())?;
+    let store = ruca_sessions::Store::at(&workspace)?;
+    let argv = [
+        "/bin/sh", "-f", "-c",
+        r#"printf '\033]7;file://localhost%s/sub\007한글 (thing.rs:2:3)' "$PWD"; IFS= read -r stop"#,
+    ].map(std::ffi::OsString::from);
+    let session = store.start(&workspace, &argv, &std::env::current_exe()?)?;
+    struct Stop(ruca_sessions::Session);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.stop();
+        }
+    }
+    let _stop = Stop(store.open(session.id())?);
+    let pane = Terminal::attach(session)?;
+    let input = pane.input_id();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(860., 400.))
+        .build_ui_state(
+            |ui, (terminal, opened)| {
+                let links = Workspace {
+                    path: &workspace,
+                    root: &root,
+                };
+                let (hit, _) = Terminal::show_in(terminal, ui, Some(links));
+                if hit.is_some() {
+                    *opened = hit;
+                }
+            },
+            (pane, None),
+        );
+    crate::configure_style(&h.ctx);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.state().0.reported_dir().is_none() {
+        h.step();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(3);
+    let font = crate::theme::terminal_font(&h.ctx);
+    let width = h.ctx.fonts(|f| f.glyph_width(&font, 'M'));
+    let pos = h.ctx.read_response(input).unwrap().rect.min + egui::vec2(4. + 8.5 * width, 10.);
+    let modifiers = Modifiers::COMMAND | Modifiers::MAC_CMD;
+    for pressed in [true, false] {
+        h.input_mut().modifiers = modifiers;
+        h.input_mut().events.extend([
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            },
+        ]);
+        h.step();
+    }
+    let (link, click) = h.state().1.as_ref().unwrap();
+    assert_eq!(*link, file("sub/thing.rs", 2, 3));
+    assert!(matches!(click, LinkClick::Open));
+    Ok(())
+}
