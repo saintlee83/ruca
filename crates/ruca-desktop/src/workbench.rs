@@ -1541,13 +1541,17 @@ impl Desktop {
         };
         // The front tab keeps the left; the tab shown beside it takes the right, past a gutter
         // with the handle Orca's groups have.
+        let previous = ratio;
         Divider::beside(id).show(ui, Frame::NONE, &mut ratio, |ui| {
             self.tab_contents(ui, path.clone(), beside, true, false)
         });
-        if !ratio.is_auto()
+        if ratio != previous
             && let Some(tabs) = self.benches.get_mut(&path)
+            && tabs
+                .beside_layout(&path)
+                .is_some_and(|(_, current, _)| current == id)
         {
-            tabs.beside_size = Some((id, ratio));
+            tabs.remember_beside_ratio(ratio);
         }
         let front = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)

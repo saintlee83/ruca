@@ -1,7 +1,7 @@
 //! Divider geometry belongs to the split, independent of which pane
 //! currently has focus and how many points fit in this window.
 use crate::{controls, egui};
-use egui::{Frame, Id, Stroke, Ui, containers::panel::PanelState};
+use egui::{Frame, Id, Stroke, Ui, containers::panel::PanelState, emath::GuiRounding as _};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -17,14 +17,11 @@ impl Ratio {
 
 impl<'de> Deserialize<'de> for Ratio {
     fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        // A corrupt optional measurement must not invalidate the rest of the
-        // workspace, even if a valid JSON number overflows a UI coordinate.
-        let value = serde_json::Value::deserialize(input)?;
+        // Capture the token before conversion. A valid JSON exponent can
+        // overflow even f64 and must not prevent loading the other tabs.
+        let raw = Box::<serde_json::value::RawValue>::deserialize(input)?;
         Ok(Self(
-            value
-                .as_f64()
-                .map(|v| v as f32)
-                .filter(|&v| v > 0. && v < 1.),
+            raw.get().parse::<f32>().ok().filter(|&v| v > 0. && v < 1.),
         ))
     }
 }
@@ -86,10 +83,12 @@ impl Divider {
                 .max(available * 0.15_f32.min(portion))
                 .min(available / 2.)
         };
-        let min = floor(share);
-        let max = available - floor(1. - share);
+        // Base each exception on the equalized layout. Using the latest
+        // pointer position here would move the limit during a drag.
+        let min = floor(self.default);
+        let max = available - floor(1. - self.default);
         let range = min..=max;
-        let extent = share * available;
+        let extent = (share * available).clamp(min, max);
         // Panels prefer a cached absolute size to their default. Recompute
         // from the current parent before the children issue their PTY resize.
         ui.ctx().data_mut(|data| data.remove::<PanelState>(self.id));
@@ -136,10 +135,18 @@ impl Divider {
             && handle.dragged()
             && axis(handle.drag_delta()) != 0.
         {
-            let at = axis(handle.rect.center() - area.min);
-            let length = if self.before { at } else { available - at };
-            if length.is_finite() {
-                ratio.0 = Some(length.clamp(min, max) / available);
+            // Match egui's panel rounding. A pointer can keep moving after
+            // the handle has already reached a temporary minimum size.
+            let anchor = axis(if self.before { area.min } else { area.max }.to_vec2());
+            let expected = if self.before {
+                anchor + extent
+            } else {
+                anchor - extent
+            }
+            .round_ui();
+            let actual = axis(handle.rect.center().to_vec2()).round_ui();
+            if actual.is_finite() && actual != expected {
+                ratio.0 = Some((actual - anchor).abs().clamp(min, max) / available);
             }
         }
         result
@@ -225,5 +232,117 @@ mod tests {
         assert_eq!(share(second), Some(0.25));
         inserted.equalize();
         assert!(!serde_json::to_string(&inserted).unwrap().contains("ratio"));
+    }
+
+    fn drag(divider: Divider, width: f32, ratio: &mut Ratio, targets: &[f32]) -> Vec<f32> {
+        let ctx = egui::Context::default();
+        let mut draw = |event: Option<egui::Event>| {
+            let mut seam = 0.;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 360.),
+                )),
+                events: event.into_iter().collect(),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ctx, |ui| {
+                        divider.show(ui, Frame::NONE, ratio, |ui| {
+                            ui.set_min_size(ui.available_size())
+                        });
+                        seam = controls::panel_handle(ctx, divider.id)
+                            .unwrap()
+                            .rect
+                            .center()
+                            .x;
+                    });
+            });
+            seam
+        };
+        let start = draw(None);
+        let point = |x| egui::pos2(x, 180.);
+        draw(Some(egui::Event::PointerMoved(point(start))));
+        draw(Some(egui::Event::PointerButton {
+            pos: point(start),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }));
+        let mut result = vec![start];
+        for &target in targets {
+            result.push(draw(Some(egui::Event::PointerMoved(point(target)))));
+        }
+        result
+    }
+
+    #[test]
+    fn pushing_past_a_temporary_minimum_does_not_replace_the_saved_share() {
+        for (before, saved, seam, target) in [
+            (true, 0.2, 200., 150.),
+            (false, 0.2, 400., 450.),
+            (true, 0.8, 400., 450.),
+            (false, 0.8, 200., 150.),
+        ] {
+            let group = Divider::group(Path::new("workspace"), false, before);
+            let mut ratio = Ratio(Some(saved));
+            assert_eq!(drag(group, 600., &mut ratio, &[target]), [seam, seam]);
+            assert_eq!(ratio.0, Some(saved));
+        }
+    }
+
+    #[test]
+    fn a_long_equalized_row_has_a_stable_drag_floor() {
+        let pane = Divider::pane(Id::new("eight panes"), false, 1. / 8.);
+        let mut ratio = Ratio::default();
+        assert_eq!(
+            drag(pane, 1600., &mut ratio, &[220., 210.]),
+            [200., 220., 210.]
+        );
+        assert_eq!(ratio.0, Some(210. / 1600.));
+
+        // A saved manual fraction cannot lower an ordinary 50/50 node's limit.
+        let pair = Divider::pane(Id::new("two panes"), false, 0.5);
+        assert_eq!(drag(pair, 1600., &mut ratio, &[150.]), [240., 240.]);
+    }
+
+    #[test]
+    fn an_overflowing_json_number_only_discards_its_measurement() {
+        use crate::state::{Saved, WindowWrites};
+        let root = tempfile::tempdir().unwrap();
+        let mut saved = Saved {
+            sidebar_hidden: true,
+            ..Default::default()
+        };
+        let ratio = Ratio(Some(0.25));
+        saved.workspaces.insert(
+            "workspace".into(),
+            SavedTabs {
+                group_ratio: ratio,
+                side_ratio: ratio,
+                tabs: vec![SavedTab::Terminal(Split::Branch {
+                    down: true,
+                    ratio,
+                    first: Box::new(Split::Leaf(Uuid::new_v4())),
+                    second: Box::new(Split::Leaf(Uuid::new_v4())),
+                })],
+                ..Default::default()
+            },
+        );
+        let raw = serde_json::to_string(&saved)
+            .unwrap()
+            .replace(":0.25", ":1e400");
+        assert_eq!(raw.matches(":1e400").count(), 3);
+        std::fs::write(root.path().join("desktop.json"), raw).unwrap();
+        let (restored, locked, _) = WindowWrites::load(root.path());
+        assert!(!locked && restored.sidebar_hidden);
+        let strip = &restored.workspaces["workspace"];
+        assert!(strip.side_ratio.is_auto() && strip.group_ratio.is_auto());
+        let SavedTab::Terminal(Split::Branch { ratio, .. }) = &strip.tabs[0] else {
+            panic!()
+        };
+        assert!(ratio.is_auto());
     }
 }

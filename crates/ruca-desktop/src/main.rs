@@ -1534,11 +1534,8 @@ impl Desktop {
             && !self.opening_terminal(workspace);
         // A tab that did not come back leaves the side empty; `beside` checks the rest.
         strip.side = side;
-        if front_restored
-            && !saved.side_ratio.is_auto()
-            && let Some((_, id, _)) = strip.beside_layout(workspace)
-        {
-            strip.beside_size = Some((id, saved.side_ratio));
+        if front_restored && !saved.side_ratio.is_auto() {
+            strip.remember_beside_ratio(saved.side_ratio);
         }
         strip.pinned = pinned;
         strip.colors = colors;

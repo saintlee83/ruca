@@ -322,3 +322,122 @@ fn omitted_tabs_cannot_pass_their_beside_size_to_a_replacement() -> io::Result<(
     assert!(strip.side.is_none() && strip.side_ratio.is_auto());
     Ok(())
 }
+
+#[test]
+fn same_axis_first_subtree_reserves_its_whole_grid_before_and_after_restore() -> io::Result<()> {
+    for down in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        app.sidebar_open = false;
+        app.right_sidebar_open = false;
+        let a = terminal(&app, &path)?;
+        let b = terminal(&app, &path)?;
+        let c = terminal(&app, &path)?;
+        let ids = [a.input_id(), b.input_id(), c.input_id()];
+        let first = a.id();
+        let inner = Id::new(("split", b.id()));
+        let outer = Id::new(("split", c.id()));
+        let (pair, _) = Split::Leaf(a).insert(&|_| true, down, c);
+        let (nested, _) = pair.insert(&|pane| pane.id() == first, down, b);
+        app.benches
+            .insert(path, Tabs::new(vec![Tab::Terminal(nested)], 0));
+        let ctx = render(&mut app);
+        let check = |ctx: &Context| {
+            let [a, b, c] = ids.map(|id| ctx.read_response(id).unwrap().rect);
+            let pos = |p: Pos2| if down { p.y } else { p.x };
+            let seam = |id| pos(controls::panel_handle(ctx, id).unwrap().rect.center());
+            assert!(
+                pos(a.max) <= seam(inner) && seam(inner) <= pos(b.min),
+                "A {a:?}, B {b:?}"
+            );
+            assert!(
+                pos(b.max) <= seam(outer) && seam(outer) <= pos(c.min),
+                "B {b:?}, C {c:?}, outer seam {}",
+                seam(outer)
+            );
+        };
+        check(&ctx);
+        drag(&mut app, &ctx, outer, down, -95.);
+        drag(&mut app, &ctx, inner, down, 68.);
+        check(&ctx);
+        let after = grids(&ctx, ids);
+        app.save_state(&ctx);
+        drop(app);
+        let (_, ctx, first_frame) = reopen(root.path(), ids)?;
+        same_size(after, first_frame);
+        check(&ctx);
+    }
+    Ok(())
+}
+
+#[test]
+fn show_beside_keeps_the_divider_when_a_split_loses_its_first_pane() -> io::Result<()> {
+    for side in [0, 1] {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        app.sidebar_open = false;
+        app.right_sidebar_open = false;
+        let a = terminal(&app, &path)?;
+        let b = terminal(&app, &path)?;
+        let c = terminal(&app, &path)?;
+        let first = a.id();
+        let second = b.id();
+        let ids = [b.input_id(), c.input_id()];
+        let (split, _) = Split::Leaf(a).insert(&|_| true, true, b);
+        let mut tabs = Tabs::new(
+            vec![Tab::Terminal(split), Tab::Terminal(Split::Leaf(c))],
+            1 - side,
+        );
+        tabs.show_beside(side);
+        let (_, id, _) = tabs.beside_layout(&path).unwrap();
+        app.benches.insert(path.clone(), tabs);
+        let ctx = render(&mut app);
+        drag(&mut app, &ctx, id, false, -270.);
+        let before = grids(&ctx, ids);
+        let tabs = app.benches.get_mut(&path).unwrap();
+        let saved = tabs.beside_layout(&path).unwrap().2;
+        assert!(!saved.is_auto());
+        for _ in 0..2 {
+            let old = tabs.list[0].key();
+            let Tab::Terminal(split) = &mut tabs.list[0] else {
+                unreachable!()
+            };
+            split.swap(&|t| t.id() == first, &|t| t.id() == second);
+            tabs.remap_key(&old, &tabs.list[0].key());
+            assert_eq!(tabs.beside_layout(&path).unwrap().2, saved);
+        }
+        let removed = tabs.remove_pane(0, first);
+        assert!(removed.is_some());
+        let after = frame(&mut app, &ctx, SIZE, vec![], ids);
+        assert!(
+            (before[1].x - after[1].x).abs() < 2.,
+            "{before:?} -> {after:?}"
+        );
+        app.save_state(&ctx);
+        drop(app);
+        let (_, _, restored) = reopen(root.path(), ids)?;
+        same_size(after, restored);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_promoted_chat_keeps_its_pair_but_a_separate_tab_does_not() {
+    use ruca_sessions::Uuid;
+    let path = Path::new("workspace");
+    let mut tabs = Tabs::new(vec![Tab::new_chat(), Tab::new_browser(), Tab::Graph], 0);
+    tabs.show_beside(1);
+    let saved = serde_json::from_str("0.3").unwrap();
+    tabs.remember_beside_ratio(saved);
+    let conversation = Uuid::new_v4();
+    tabs.replace_tab(0, Tab::Conversation(conversation, "title".into()))
+        .unwrap();
+    assert_eq!(tabs.beside_layout(path).unwrap().2, saved);
+    tabs.show_beside(2);
+    assert!(tabs.beside_layout(path).unwrap().2.is_auto());
+    tabs.show_beside(1);
+    let browser = tabs.close(1);
+    tabs.list.push(browser);
+    tabs.show_beside(2);
+    assert!(tabs.beside_layout(path).unwrap().2.is_auto());
+}
