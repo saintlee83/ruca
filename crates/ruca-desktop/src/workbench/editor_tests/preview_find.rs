@@ -493,3 +493,32 @@ fn preview_find_includes_literal_copy_glyphs_but_not_code_copy_controls() -> io:
     h.get_by_label("1/4");
     Ok(())
 }
+
+#[test]
+fn preview_find_table_cells_join_their_own_inline_runs_only() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let body = "| **prefix**suffix | [prefix](https://example.invalid)suffix |\n\
+                |---|---|\n\
+                | `prefix`suffix | prefix |\n\
+                | suffix | **pre**[fix](https://example.invalid)`suffix` |\n\
+                | prefix | suffix |\n";
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "other"), ("guide.md", body)],
+        false,
+    )?;
+    click_source(&mut h, "guide.md");
+    toggle(&mut h);
+    text_query(&mut h, "prefixsuffix");
+    h.get_by_label("1/4");
+    for current in 2..=4 {
+        enter(&mut h, false);
+        h.get_by_label(&format!("{current}/4"));
+        assert!(selected(&h).len() >= 2);
+    }
+    text_query(&mut h, "suffixprefix");
+    h.get_by_label("No results");
+    text_query(&mut h, "example.invalid");
+    h.get_by_label("No results");
+    Ok(())
+}

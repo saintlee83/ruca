@@ -58,6 +58,11 @@ impl Hits {
         let mut rendered = String::new();
         let mut runs = Vec::new();
         let button_font = egui::TextStyle::Button.resolve(ui.style());
+        // A grid lays out each cell in its own horizontal UI. Use the
+        // CommonMark block boundaries for continuity, never a widget's
+        // wrapping policy or the distance between two labels.
+        let logical = markdown::search_text(content.text);
+        let mut remaining = logical.as_str();
         let mut inline = false;
         for shape in list.all_entries() {
             let egui::Shape::Text(text) = &shape.shape else {
@@ -82,13 +87,24 @@ impl Hits {
             if run.is_empty() {
                 continue;
             }
-            // egui labels in CommonMark's wrapping inline layout inherit the
-            // row height. Grid cells, code blocks and metadata are independent.
-            let continues = job.first_row_min_height > 0.0 && text.pos.y >= layout.body_top;
-            if !inline || !continues {
+            // Match successive labels against the inline text of the
+            // document. A block break in this projection also separates
+            // adjacent cells, even when the cells share the same baseline.
+            let offset = if text.pos.y < layout.body_top {
+                None
+            } else {
+                // Some callouts replace a short marker with a badge. Bound
+                // resynchronization so unmatched labels cannot rescan the file.
+                let end = remaining.floor_char_boundary(run.len() + 128);
+                remaining[..end].find(run)
+            };
+            if !inline || offset != Some(0) {
                 rendered.push('\n');
             }
-            inline = continues;
+            if let Some(at) = offset {
+                remaining = &remaining[at + run.len()..];
+            }
+            inline = offset.is_some();
             runs.push((rendered.len(), text));
             rendered.push_str(run);
         }

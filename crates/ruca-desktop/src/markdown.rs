@@ -46,6 +46,39 @@ fn parser(text: &str) -> Parser<'_> {
     )
 }
 
+/// Text shown by CommonMark. Emphasis, links and inline code can split one
+/// phrase across widgets. Soft breaks draw a space. Block boundaries and
+/// images break continuity without contributing markup or metadata.
+pub(crate) fn search_text(body: &str) -> String {
+    let inline = |tag| {
+        matches!(
+            tag,
+            TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link
+        )
+    };
+    let mut images = 0usize;
+    let mut text = String::with_capacity(body.len());
+    for event in parser(body) {
+        match event {
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => {
+                images = images.saturating_sub(1);
+                text.push('\n');
+            }
+            _ if images > 0 => {}
+            Event::Text(run) | Event::Code(run) | Event::Html(run) | Event::InlineHtml(run) => {
+                text.push_str(&run)
+            }
+            Event::SoftBreak => text.push(' '),
+            Event::Start(tag) if inline(tag.to_end()) => {}
+            Event::End(tag) if inline(tag) => {}
+            _ if !text.is_empty() && !text.ends_with('\n') => text.push('\n'),
+            _ => {}
+        }
+    }
+    text
+}
+
 /// Split on top-level headings only. Let CommonMark distinguish headings
 /// from literal lines inside indented code, nested lists and longer fences.
 pub fn sections(text: &str, first_line: usize) -> Vec<Section<'_>> {
