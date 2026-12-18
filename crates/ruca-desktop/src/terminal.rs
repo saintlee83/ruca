@@ -214,6 +214,7 @@ impl Terminal {
         rows: usize,
     ) -> io::Result<Self> {
         let info = session.info()?;
+        let session = Attachment::new(session, rows, &info.cwd)?;
         Ok(Self {
             cwd: info.cwd,
             created_ms: info.created_ms,
@@ -222,7 +223,7 @@ impl Terminal {
             name: None,
             naming: None,
             expanded: false,
-            session: Attachment::new(session, rows)?,
+            session,
             argv: None,
             ended: false,
             working: false,
