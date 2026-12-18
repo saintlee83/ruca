@@ -200,6 +200,9 @@ pub struct Settings {
     /// out of 100.
     pub notify_sound: String,
     pub notify_volume: u8,
+    /// The in-app storage warning is independent of native notifications.
+    pub disk_space_notices: bool,
+    pub disk_notice_at: u64,
     /// Orca's workspace directory: where new worktrees go when none is given; empty leaves
     /// it to the store.
     pub workspace_directory: String,
@@ -234,6 +237,9 @@ pub struct Settings {
     pub workspace_board: bool,
     /// The projects, by path, Orca's Projects filter shows; empty shows all of them.
     pub project_filter: Vec<String>,
+    /// Orca's sleeping sweep hides inactive Git workspaces. It never stops sessions.
+    pub hide_sleeping_workspaces: bool,
+    pub keep_primary_workspaces: bool,
     /// Found editors left out of Orca's Open in menu, by name.
     pub open_in_hidden: Vec<String>,
     /// Orca's custom Open in apps: the menu label and the Terminal command that opens one.
@@ -462,6 +468,8 @@ impl Default for Settings {
             notify_hidden: false,
             notify_sound: "system".to_owned(),
             notify_volume: 100,
+            disk_space_notices: true,
+            disk_notice_at: 0,
             workspace_directory: String::new(),
             folder_per_project: true,
             preview_tabs: true,
@@ -477,6 +485,8 @@ impl Default for Settings {
             hidden_projects: vec![],
             workspace_board: false,
             project_filter: vec![],
+            hide_sleeping_workspaces: false,
+            keep_primary_workspaces: true,
             open_in_hidden: vec![],
             open_in_apps: vec![],
             tab_order_recent: true,

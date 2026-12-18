@@ -246,7 +246,9 @@ fn the_inventory_keeps_split_panes_distinct_and_end_only_targets_the_confirmed_i
     app.benches.insert(path.clone(), Tabs::new(vec![split], 0));
     let rows = app.resource_inventory();
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1].target.cwd, path.join("sub"));
+    // The worker records the canonical launch path, including Windows'
+    // extended-length prefix. The UI's workspace key is deliberately separate.
+    assert_eq!(rows[1].target.cwd, path.join("sub").canonicalize()?);
     assert_eq!(rows[1].target.workspace, path);
     app.usage.ending = Some(Ending {
         targets: vec![rows[1].target.clone()],

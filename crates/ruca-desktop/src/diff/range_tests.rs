@@ -185,6 +185,7 @@ fn legacy_notes_stay_single_or_whole_file_and_ranges_round_trip() {
             .is_none()
     );
     let mut note = Note {
+        selected_text: None,
         start_line: Some(4),
         ..note
     };

@@ -260,7 +260,8 @@ impl Editor {
     }
 }
 
-struct Draft {
+#[derive(Clone)]
+pub(crate) struct Draft {
     id: egui::Id,
     at: Pos2,
     note: Note,
@@ -268,7 +269,21 @@ struct Draft {
 }
 
 impl Draft {
-    fn show(&mut self, ui: &Ui) -> (bool, bool) {
+    pub fn new(at: Pos2, note: Note) -> Self {
+        Self {
+            id: egui::Id::new(ruca_sessions::Uuid::new_v4()),
+            at,
+            note,
+            editor: Editor::new(String::new()),
+        }
+    }
+
+    pub fn finish(mut self) -> Note {
+        self.note.text = self.editor.text.trim().to_owned();
+        self.note
+    }
+
+    pub fn show(&mut self, ui: &Ui) -> (bool, bool) {
         let mut open = true;
         let mut save = false;
         egui::Popup::new(self.id, ui.ctx().clone(), self.at, ui.layer_id())
@@ -277,6 +292,10 @@ impl Draft {
             .show(|ui| {
                 ui.set_width(300.0);
                 ui.label(egui::RichText::new(self.note.location()).font(theme::mono(12.0)));
+                if let Some(quote) = self.note.quote() {
+                    ui.weak("Selected text");
+                    ui.add(egui::Label::new(quote).wrap());
+                }
                 let edit = self.editor.show(ui, self.id.with("body"), f32::INFINITY);
                 let submit = edit == Edit::Submit;
                 ui.horizontal(|ui| {
@@ -339,6 +358,7 @@ impl State {
         Some(Note {
             path,
             start_line,
+            selected_text: None,
             line,
             source: None,
             text: String::new(),
@@ -543,12 +563,7 @@ impl State {
                 && let Some(note) = self.target(span, text, kinds, files)
             {
                 self.selected = Some(span);
-                self.draft = Some(Draft {
-                    id: egui::Id::new(ruca_sessions::Uuid::new_v4()),
-                    at: pos,
-                    note,
-                    editor: Editor::new(String::new()),
-                });
+                self.draft = Some(Draft::new(pos, note));
             }
         }
         self.highlight(ui, &surface);
@@ -557,11 +572,10 @@ impl State {
         }
         let (open, save) = self.draft.as_mut()?.show(ui);
         if save || !open {
-            let mut draft = self.draft.take()?;
+            let draft = self.draft.take()?;
             self.reset();
             if save {
-                draft.note.text = draft.editor.text.trim().to_owned();
-                return Some(draft.note);
+                return Some(draft.finish());
             }
         }
         None

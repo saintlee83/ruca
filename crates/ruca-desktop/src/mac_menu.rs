@@ -141,6 +141,7 @@ struct State {
     automations: bool,
     editing: bool,
     terminal: bool,
+    tree_paste: bool,
 }
 
 impl State {
@@ -163,7 +164,8 @@ impl State {
             tasks: app.settings.rail_tasks,
             automations: app.settings.rail_automations,
             editing,
-            terminal: app.terminal_has_keyboard() && !editing,
+            terminal: app.terminal_has_keyboard() && !editing && !app.search.tree_focused(ctx),
+            tree_paste: !editing && app.tree_paste_enabled(ctx),
         }
     }
 
@@ -185,7 +187,8 @@ impl State {
         match action {
             Action::Tasks | Action::Automations => self.rail,
             Action::Cut => self.editing,
-            Action::SelectAll | Action::Paste => self.editing || self.terminal,
+            Action::SelectAll => self.editing || self.terminal,
+            Action::Paste => self.editing || self.terminal || self.tree_paste,
             Action::Workspace | Action::Board | Action::Right => self.workspace,
             _ => true,
         }
@@ -410,6 +413,7 @@ impl Desktop {
                     }
                 }
             }
+            Action::Paste if state.tree_paste => self.paste_from_tree_menu(ctx),
             Action::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
             Action::SelectAll => {
                 // TextEdit clamps the endpoints to its current galley. A
@@ -449,6 +453,88 @@ impl Desktop {
 mod tests {
     use super::*;
     use std::io;
+
+    #[test]
+    fn explorer_menu_paste_tracks_the_focused_tree_and_its_file_selection() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        use std::{
+            fs,
+            path::PathBuf,
+            time::{Duration, Instant},
+        };
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        let ctx = h.ctx.clone();
+        h.get_by_label("Explorer background").click();
+        h.run_steps(2);
+        assert!(h.state().search.tree_focused(&ctx));
+        assert!(!State::read(h.state(), &ctx).allowed(Action::Paste));
+        h.state_mut().tree_anchor = Some(PathBuf::from("notes"));
+        h.state_mut().tree_selection = vec![PathBuf::from("notes")];
+        h.input_mut().events.push(egui::Event::Copy);
+        h.run_steps(2);
+        assert!(h.state().file_copy.can_paste());
+        assert!(State::read(h.state(), &ctx).allowed(Action::Paste));
+        assert!(!State::read(h.state(), &ctx).allowed(Action::SelectAll));
+        h.state_mut().right_sidebar_open = false;
+        h.state_mut().apply_menu_action(&ctx, Action::Paste);
+        assert!(!h.state().file_copy.pasting());
+        h.state_mut().right_sidebar_open = true;
+        h.state_mut().next = Some(Navigation::Refresh);
+        assert!(!State::read(h.state(), &ctx).allowed(Action::Paste));
+        h.state_mut().next = None;
+        h.state_mut().apply_menu_action(&ctx, Action::Paste);
+        assert!(h.state().file_copy.pasting());
+        assert!(!State::read(h.state(), &ctx).allowed(Action::Paste));
+        let until = Instant::now() + Duration::from_secs(10);
+        while h.state().file_copy.pasting() {
+            h.step();
+            assert!(Instant::now() < until);
+        }
+        assert_eq!(
+            fs::read_to_string(temp.path().join("project/notes copy"))?,
+            "local-only"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn explorer_menu_paste_leaves_native_and_egui_field_routing_intact() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        let ctx = h.ctx.clone();
+        h.get_by_label("Explorer background").click();
+        h.run_steps(2);
+        h.state_mut().tree_selection = vec!["notes".into()];
+        h.input_mut().events.push(egui::Event::Copy);
+        h.run_steps(2);
+        assert!(State::read(h.state(), &ctx).tree_paste);
+        // AppKit's native first responder (including WebKit) still gets its selector.
+        assert_eq!(Action::Paste.edit_selector(), Some(sel!(paste:)));
+        h.state_mut().search.focus_query();
+        h.run_steps(3);
+        let field = State::read(h.state(), &ctx);
+        assert!(field.editing && !field.tree_paste && field.allowed(Action::Paste));
+        h.state_mut().apply_menu_action(&ctx, Action::Paste);
+        assert!(!h.state().file_copy.pasting());
+        assert!(h.state().file_copy.can_paste());
+
+        let ctx = Context::default();
+        let mut text = String::new();
+        for _ in 0..3 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::Modal::new(egui::Id::new("test-entry")).show(ctx, |ui| {
+                    ui.text_edit_singleline(&mut text).request_focus();
+                });
+            });
+        }
+        let dialog = State::read(h.state(), &ctx);
+        assert!(dialog.blocked && dialog.editing && !dialog.tree_paste);
+        h.state_mut().apply_menu_action(&ctx, Action::Paste);
+        assert!(!h.state().file_copy.pasting());
+        Ok(())
+    }
 
     #[test]
     fn modal_text_fields_keep_edit_commands_and_block_navigation() -> io::Result<()> {

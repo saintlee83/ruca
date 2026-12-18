@@ -84,7 +84,9 @@ pub(super) fn explicit(_ctx: &Context) -> io::Result<Option<Reader>> {
 }
 
 pub(crate) fn install_image_paste(ctx: &Context) {
-    egui_winit::clipboard::on_non_text_paste(ctx, |ctx| capture(ctx, || probe(ctx)));
+    egui_winit::clipboard::on_non_text_paste(ctx, |ctx| {
+        crate::right_sidebar::file_copy::accepts_non_text(ctx) || capture(ctx, || probe(ctx))
+    });
 }
 
 fn focused(ctx: &Context) -> Option<Id> {

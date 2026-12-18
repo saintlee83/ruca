@@ -823,13 +823,14 @@ fn to_send(notes: &[Note]) -> Vec<Note> {
 
 /// The notes as one message for an agent's prompt.
 fn message(notes: &[Note]) -> String {
-    let historical = notes.iter().any(|note| {
-        matches!(
-            note.source,
-            Some(file::Source::Commit(_) | file::Source::Committed(_))
-        )
+    let general = notes.iter().any(|note| {
+        note.selected_text.is_some()
+            || matches!(
+                note.source,
+                Some(file::Source::Commit(_) | file::Source::Committed(_))
+            )
     });
-    let mut text = String::from(if historical {
+    let mut text = String::from(if general {
         "Review notes:\n"
     } else {
         "Review notes on the current changes:\n"
@@ -2625,6 +2626,9 @@ impl Review {
                         }
                     });
                 });
+                if let Some(quote) = note.quote() {
+                    ui.add(egui::Label::new(egui::RichText::new(quote).weak()).wrap());
+                }
                 ui.add(egui::Label::new(egui::RichText::new(&note.text).size(12.5)).wrap());
             }
         }
@@ -2680,6 +2684,7 @@ impl Review {
                             worktree,
                             index,
                             &note.path,
+                            &note.selected_text,
                             note.start_line,
                             note.line,
                             &note.text,
@@ -2778,6 +2783,7 @@ mod notes_tests {
     #[test]
     fn notes_name_their_line_or_the_whole_file_and_unsent_ones_go_first() {
         let note = |line, sent| Note {
+            selected_text: None,
             start_line: None,
             source: None,
             path: "a.rs".into(),
