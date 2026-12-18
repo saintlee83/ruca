@@ -27,6 +27,8 @@ struct Notice {
 /// click [`acted`] reads back under its key.
 #[derive(Clone, Default)]
 pub struct Card {
+    /// Allow manual dismissal before a longer timer expires.
+    pub dismissible: bool,
     pub tip: String,
     pub running: bool,
     pub details: Vec<String>,
@@ -208,12 +210,17 @@ pub fn show(ctx: &egui::Context, error: &mut Option<String>, quiet: bool) {
                             }
                         }
                     };
-                    if notice.stays.is_infinite() {
+                    if notice.stays.is_infinite() || more.dismissible {
                         egui::Sides::new()
                             .shrink_left()
                             .truncate()
                             .show(ui, title, |ui| {
-                                if crate::controls::small_icon_button(ui, Icon::Close, "Close")
+                                let label = if more.dismissible {
+                                    "Dismiss notice"
+                                } else {
+                                    "Close"
+                                };
+                                if crate::controls::small_icon_button(ui, Icon::Close, label)
                                     .clicked()
                                 {
                                     if let Some(key) = more.closed {

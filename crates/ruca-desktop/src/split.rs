@@ -862,7 +862,8 @@ fn pane_buttons(
     commands: &[QuickCommand],
     action: &mut Option<Action>,
 ) {
-    if controls::small_icon_button(ui, Icon::Close, "Close Pane").clicked() {
+    let close_tip = shortcuts::shared_tip(ui.ctx(), "Close Pane", Command::CloseTab);
+    if controls::small_icon_button_tip(ui, Icon::Close, "Close Pane", &close_tip).clicked() {
         *action = Some(Action::Stop);
     }
     if terminal.ended && controls::small_icon_button(ui, Icon::Refresh, "Restart").clicked() {

@@ -293,6 +293,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     mod close_focus;
+    mod shortcut_notices;
     use super::*;
     use crate::{Page, Store, shortcuts::Command, tabs::Tabs};
     use std::{

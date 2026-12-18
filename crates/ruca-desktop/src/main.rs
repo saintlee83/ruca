@@ -3157,6 +3157,12 @@ impl Desktop {
 
     fn show(&mut self, ctx: &egui::Context) {
         self.poll_picker(ctx);
+        // A toast action is read one frame after the click. Enter before the
+        // focus snapshot can be replaced by the now-dismissed action button.
+        if toast::acted(ctx, shortcuts::OPEN_POLICY) {
+            self.open_settings(ctx, Some(settings::Pane::Shortcuts));
+            self.settings_target = Some(("Shortcuts in terminal".into(), None));
+        }
         self.settings_frame(ctx);
         // Before anything takes a key from this frame: a key in it ends a double-tap.
         ctx.input(|i| self.taps.step(i));

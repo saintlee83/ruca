@@ -3157,6 +3157,40 @@ impl Desktop {
         else {
             return;
         };
+        // Explain only key presses that the terminal could have received.
+        // Pane navigation, modifier double taps and menu actions never compete
+        // with the shell. Check the current widget as well as the last frame.
+        if terminal
+            && !terminal_first
+            && !command.in_terminal()
+            && self.taps.tapped.is_none()
+            && let Some(id) = ctx.memory(|m| m.focused())
+            && matches!(self.front_tab(), Some(Tab::Terminal(panes))
+                if panes.leaves().iter().any(|pane| pane.input_id() == id))
+            && self
+                .settings
+                .terminal_shortcut_notices
+                .insert(shortcuts::name(command))
+        {
+            let bindings = shortcuts::current(chords, command)
+                .iter()
+                .map(|chord| shortcuts::said(ctx, chord))
+                .filter(|keys| !keys.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            crate::toast::card(
+                ctx,
+                shortcuts::OPEN_POLICY,
+                "Terminal shortcut handled",
+                format!("{} ({bindings})", command.title()),
+                Some(("Open Shortcuts".into(), shortcuts::OPEN_POLICY)),
+                crate::toast::Card {
+                    dismissible: true,
+                    ..Default::default()
+                },
+                20.0,
+            );
+        }
         self.run_command(ctx, command);
     }
 

@@ -356,6 +356,7 @@ pub fn said(ctx: &egui::Context, chord: &Chord) -> String {
 
 /// Where the bindings are handed to code drawn without the settings, such as a pane's menu.
 const SHARED: &str = "shortcut-chords";
+pub const OPEN_POLICY: &str = "show-terminal-shortcut-policy";
 
 /// Hands this frame's bindings to [`shared_keys`].
 pub fn share(ctx: &egui::Context, chords: &Chords) {
@@ -368,6 +369,15 @@ pub fn shared_keys(ctx: &egui::Context, command: Command) -> String {
         .data(|d| d.get_temp(egui::Id::new(SHARED)))
         .unwrap_or_default();
     keys(ctx, &chords, command).unwrap_or_default()
+}
+
+pub fn shared_tip(ctx: &egui::Context, label: &str, command: Command) -> String {
+    let keys = shared_keys(ctx, command);
+    if keys.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label}  {keys}")
+    }
 }
 
 /// `label` with the keys of `command` after it, as Orca's tooltips show them.
