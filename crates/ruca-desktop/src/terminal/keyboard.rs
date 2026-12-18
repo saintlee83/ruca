@@ -37,6 +37,8 @@ impl Mode {
 /// paste, selection copy or IME might have consumed the corresponding press.
 #[derive(Default)]
 pub(super) struct Keyboard {
+    /// The last frame in which this grid processed its own input in order.
+    pub(super) input_frame: u64,
     held: Vec<Held>,
     flags: u8,
 }
@@ -52,6 +54,63 @@ impl Held {
         match (self.physical_key, physical) {
             (Some(a), Some(b)) => a == b,
             _ => self.key == key,
+        }
+    }
+}
+
+impl crate::Desktop {
+    /// Tabs and whole workspaces can leave the screen while a key is held.
+    /// Forget releases they missed, without sending input to a hidden PTY.
+    pub(crate) fn finish_terminal_keys(&mut self, ctx: &eframe::egui::Context) {
+        let frame = ctx.cumulative_frame_nr();
+        ctx.input(|input| {
+            let events = &input.raw.events;
+            if !events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Key { pressed: false, .. } | Event::WindowFocused(false)
+                )
+            }) {
+                return;
+            }
+            for split in self
+                .benches
+                .values_mut()
+                .flat_map(|tabs| tabs.terminals_mut())
+            {
+                split.release_hidden_keys(frame, events);
+            }
+        });
+    }
+}
+
+impl crate::split::Split<super::Terminal> {
+    // Visit in place so releasing a key never allocates a list of terminal panes.
+    fn release_hidden_keys(&mut self, frame: u64, events: &[Event]) {
+        match self {
+            Self::Branch { first, second, .. } => {
+                first.release_hidden_keys(frame, events);
+                second.release_hidden_keys(frame, events);
+            }
+            Self::Leaf(pane) => {
+                let keyboard = &mut pane.keyboard;
+                // A focused pane may already have pressed the key again after
+                // its release in this same frame. Its final state is authoritative.
+                if keyboard.input_frame != frame {
+                    keyboard.held.retain(|held| {
+                        !events.iter().any(|event| match event {
+                            Event::WindowFocused(false) => true,
+                            Event::Key {
+                                key,
+                                physical_key,
+                                pressed: false,
+                                ..
+                            } => held.matches(*key, *physical_key),
+                            _ => false,
+                        })
+                    });
+                }
+            }
         }
     }
 }
