@@ -522,6 +522,12 @@ fn pane_body(
             });
         }
     }
+    if !terminal.ended
+        && !terminal.chat_visible()
+        && let Some(links) = workspace.links
+    {
+        crate::workbench::file_drop::terminal(ui, surface.interact_rect, links.path, terminal.id());
+    }
     // A pane dragged by its handle onto this one trades places with it.
     if let Some(dragged) = surface.dnd_hover_payload::<Uuid>()
         && *dragged != terminal.id()

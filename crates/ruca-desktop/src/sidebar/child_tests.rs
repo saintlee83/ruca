@@ -410,7 +410,7 @@ fn child_depth_does_not_limit_the_number_of_hidden_descendants_or_clip_the_contr
             (path, card)
         })
         .collect();
-    let cards = nest(cards, |p| p.to_path_buf(), &parents);
+    let cards = nest(cards, |p| (*p).as_path(), &parents);
     let rows = lineage::rows(
         cards
             .iter()

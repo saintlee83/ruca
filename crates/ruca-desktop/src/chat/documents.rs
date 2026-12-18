@@ -150,6 +150,32 @@ pub(super) struct Documents {
     restore: Option<Uuid>,
 }
 
+impl super::Chat {
+    /// Recheck this frame's destination and add only unapproved workspace
+    /// chips, including for images. No upload or send action is involved.
+    pub(crate) fn accept_file_drop(
+        &mut self,
+        workspace: &std::path::Path,
+        input: Id,
+        owner: Id,
+        paths: &[PathBuf],
+    ) -> bool {
+        if self.composer_input != Some(input)
+            || self.documents.active.owner != Some(owner)
+            || self.loaded_workspace.as_deref() != Some(workspace)
+            || self.pending.is_some()
+            || self.editing.is_some()
+            || self.documents.review.is_some()
+            || self.bot.is_some()
+        {
+            return false;
+        }
+        self.documents.pick_paths(workspace, paths.iter().cloned());
+        self.focus_after_resume();
+        true
+    }
+}
+
 impl Documents {
     pub fn switch(&mut self, old: Option<Uuid>, new: Option<Uuid>) {
         self.review = None;
@@ -209,10 +235,17 @@ impl Documents {
         if paths.is_empty() || self.active.owner != Some(where_to.id) {
             return;
         }
+        self.pick_paths(where_to.workspace.cwd, paths);
+    }
+
+    fn pick_paths(
+        &mut self,
+        workspace: &std::path::Path,
+        paths: impl IntoIterator<Item = PathBuf>,
+    ) {
         self.notice = None;
         for path in paths {
-            let add = Source::chosen(where_to.workspace.cwd, path)
-                .and_then(|source| self.insert(source, None));
+            let add = Source::chosen(workspace, path).and_then(|source| self.insert(source, None));
             if let Err(err) = add {
                 self.notice = Some(err.to_string());
             }

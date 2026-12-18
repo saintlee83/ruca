@@ -1,6 +1,8 @@
 //! Keyboard commands, named and bound as upstream does in `src/shared/keybindings`.
 
+mod mission;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers};
+pub(crate) use mission::Probe;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -452,8 +454,8 @@ pub fn conflicts(chords: &Chords, command: Command) -> bool {
 pub const MISSION_CONTROL: &str =
     "Blocked by Mission Control. Remap here or change it in System Settings.";
 
-/// Whether Mission Control has any of the keys of `command`'s row, as [`mission_control`]
-/// reads them: the nine tab or workspace numbers count for their one row.
+/// Whether Mission Control has any of the keys of `command`'s row, as resolved for the live layout.
+/// The nine tab or workspace numbers count for their one row.
 pub fn blocked(chords: &Chords, command: Command, system: &[(Modifiers, Key)]) -> bool {
     bindings(chords).into_iter().any(|(c, modifiers, key)| {
         std::mem::discriminant(&c) == std::mem::discriminant(&command)
@@ -461,58 +463,6 @@ pub fn blocked(chords: &Chords, command: Command, system: &[(Modifiers, Key)]) -
                 .iter()
                 .any(|(m, k)| Some(*k) == key && held(*m) == held(modifiers))
     })
-}
-
-/// Orca's Mission Control check: the chords macOS keeps for Switch to Desktop 1–9 (symbolic
-/// hotkeys 118 to 126) in `com.apple.symbolichotkeys` as JSON. Only an enabled, standard
-/// entry with Shift, Control, Option or Command counts.
-// shortcut: the digit row is taken to type digits, where Orca asks the keyboard layout; read
-// the layout once a layout without digits there needs it.
-pub fn mission_control(json: &serde_json::Value) -> Vec<(Modifiers, Key)> {
-    // The digit row's key codes for 1 to 9: places on the keyboard, not characters.
-    const ROW: [u64; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
-    let (shift, ctrl, alt, cmd) = (0x2_0000, 0x4_0000, 0x8_0000, 0x10_0000);
-    let small = |value: &serde_json::Value| value.as_u64().filter(|n| *n <= 0xffff_ffff);
-    (118..=126)
-        .filter_map(|id: u32| {
-            let entry = &json["AppleSymbolicHotKeys"][id.to_string().as_str()];
-            let value = &entry["value"];
-            let [character, code, mask] = value["parameters"].as_array()?.as_slice() else {
-                return None;
-            };
-            let [_, code, mask] = [small(character)?, small(code)?, small(mask)?];
-            let standard = entry["enabled"] == true && value["type"] == "standard";
-            if !standard || mask & !(shift | ctrl | alt | cmd) != 0 {
-                return None;
-            }
-            let digit = ROW.iter().position(|c| *c == code)? + 1;
-            let modifiers = Modifiers {
-                alt: mask & alt != 0,
-                ctrl: mask & ctrl != 0,
-                shift: mask & shift != 0,
-                mac_cmd: false,
-                command: mask & cmd != 0,
-            };
-            Some((modifiers, Key::from_name(&digit.to_string())?))
-        })
-        .collect()
-}
-
-/// Reads [`mission_control`] from the system's live preferences, to run off the UI thread.
-/// Nothing elsewhere than macOS, and never in a test.
-pub fn read_mission_control() -> std::io::Result<Vec<(Modifiers, Key)>> {
-    if cfg!(test) || !cfg!(target_os = "macos") {
-        return Ok(vec![]);
-    }
-    // Exported live, as Orca reads it: the file on disk may be behind.
-    let out = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            "/usr/bin/defaults export com.apple.symbolichotkeys - \
-             | /usr/bin/plutil -convert json -o - -",
-        ])
-        .output()?;
-    Ok(mission_control(&serde_json::from_slice(&out.stdout)?))
 }
 
 /// The binding of each command on this platform, with the user's keys in place of the usual
@@ -1278,6 +1228,12 @@ mod tests {
             "60": entry(true, [32, 49, 0x4_0000], "standard"),
         }});
         let ctrl = Modifiers::CTRL;
+        let mission_control = |input: &serde_json::Value| {
+            mission::resolve(
+                &mission::captured(input),
+                b"123456789".map(|b| Some(b as char)),
+            )
+        };
         let system = mission_control(&json);
         let three = (Modifiers::ALT | Modifiers::COMMAND, Key::Num3);
         assert_eq!(system, [(ctrl, Key::Num1), three, (ctrl, Key::Num9)]);

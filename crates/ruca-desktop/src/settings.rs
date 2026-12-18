@@ -1718,17 +1718,8 @@ impl Desktop {
                     }
                 });
                 self.rebind(ui);
-                // Orca's Mission Control check, read off the UI thread when the page opens
-                // and when the window comes back from System Settings.
-                if let Some(read) = self.mission_control_read.as_ref().and_then(|j| j.poll()) {
-                    self.mission_control = Some(read.unwrap_or_default());
-                    self.mission_control_read = None;
-                }
-                let back = ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true)));
-                if self.mission_control_read.is_none() && (self.mission_control.is_none() || back) {
-                    let read = crate::job::Job::start(ui.ctx(), shortcuts::read_mission_control);
-                    self.mission_control_read = Some(read);
-                }
+                self.mission_control_read
+                    .update(ui.ctx(), &mut self.mission_control);
                 let system = self.mission_control.as_deref().unwrap_or_default();
                 let chords = &self.settings.shortcuts;
                 let wanted = self.shortcut_search.trim().to_lowercase();

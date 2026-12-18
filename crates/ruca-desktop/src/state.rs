@@ -62,6 +62,7 @@ pub struct Settings {
     pub quick_commands: Vec<QuickCommand>,
     /// The sidebar lists each project's workspaces by name instead of in Git's order.
     pub sort_by_name: bool,
+    pub group_by_workspace_status: bool,
     /// The sidebar lists first the workspaces whose agents want attention, then those at work,
     /// as Orca's Agent Activity order does.
     pub sort_by_activity: bool,
@@ -405,6 +406,7 @@ impl Default for Settings {
             terminal_font_size: 14.0,
             quick_commands: vec![],
             sort_by_name: false,
+            group_by_workspace_status: false,
             sort_by_activity: false,
             split_diff: false,
             source_control_tree: false,
