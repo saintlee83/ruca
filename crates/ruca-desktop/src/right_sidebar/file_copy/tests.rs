@@ -244,7 +244,10 @@ fn explorer_view_file_uses_preview_and_name_search_opens_a_permanent_tab() -> io
     h.run_steps(3);
     h.input_mut().events.push(Event::Text("beta".into()));
     let until = Instant::now() + Duration::from_secs(10);
-    while h.query_by_label("beta.rs").is_none() {
+    // The unfiltered tree can already contain beta.rs. Wait until the
+    // query is visible before opening a keyboard menu on the result.
+    while h.query_by_label("Explorer background").is_some() || h.query_by_label("beta.rs").is_none()
+    {
         h.step();
         assert!(Instant::now() < until, "Explorer name search");
     }
@@ -340,5 +343,176 @@ fn explorer_escape_releases_the_anchor_before_a_later_copy_or_paste() -> io::Res
     assert!(h.state().file_copy.native.files.is_empty());
     assert!(egui_winit::clipboard::paste_event(&h.ctx, None, false).is_none());
     assert!(!dir.join("alpha copy.rs").exists());
+    Ok(())
+}
+
+#[test]
+fn explorer_window_only_paste_rejects_text_and_expires_on_focus_loss() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, dir) = window(tmp.path())?;
+    let ctx = h.ctx.clone();
+    let display = Id::new(("wayland-clipboard", ctx.viewport_id()));
+    ctx.data_mut(|data| data.insert_temp(display, true));
+    h.state_mut().file_copy.native.unavailable = true;
+    select(&mut h, "alpha.rs");
+    for event in [
+        Event::Paste("ordinary text".into()),
+        Event::WindowFocused(false),
+        Event::Cut,
+    ] {
+        h.state_mut().copy_entries(&ctx, &["alpha.rs".into()])?;
+        assert!(h.state().file_copy.window_only);
+        h.input_mut().events.push(event);
+        finish(&mut h);
+        assert!(!dir.join("alpha copy.rs").exists());
+        assert!(!h.state().file_copy.can_paste());
+    }
+    Ok(())
+}
+
+#[test]
+fn explorer_folder_copy_cannot_be_pasted_before_the_manifest_is_ready() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, dir) = window(tmp.path())?;
+    fs::write(dir.join("target/inside"), "original")?;
+    let ctx = h.ctx.clone();
+    h.state_mut().copy_entries(&ctx, &["target".into()])?;
+    assert!(!h.state().file_copy.can_paste());
+    assert!(h.state().file_copy.native.files.is_empty());
+    h.state_mut().paste_entries(&ctx, Path::new(""))?;
+    assert!(h.state().file_copy.pending.is_none());
+    let until = Instant::now() + Duration::from_secs(10);
+    while !h.state().file_copy.can_paste() {
+        h.step();
+        assert!(Instant::now() < until, "folder preparation stalled");
+    }
+    assert_eq!(h.state().file_copy.native.files, [dir.join("target")]);
+    fs::write(dir.join("target/inside"), "changed after copy")?;
+    h.state_mut().paste_entries(&ctx, Path::new(""))?;
+    finish(&mut h);
+    assert!(!dir.join("target copy").exists());
+    Ok(())
+}
+
+#[test]
+fn explorer_close_and_restart_are_deferred_during_an_active_paste() -> io::Result<()> {
+    use crate::navigation::Navigation;
+    use egui::{ViewportCommand, ViewportEvent, ViewportId};
+    for restart in [false, true] {
+        let tmp = tempfile::tempdir()?;
+        let (mut h, dir) = window(tmp.path())?;
+        let (release, wait) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(Vec::new())
+        });
+        h.state_mut().file_copy.pending = Some(Pending {
+            workspace: dir,
+            selection: vec![],
+            anchor: None,
+            worker,
+        });
+        if restart {
+            h.state_mut().next = Some(Navigation::Restart);
+        } else {
+            h.input_mut()
+                .viewports
+                .entry(ViewportId::ROOT)
+                .or_default()
+                .events
+                .push(ViewportEvent::Close);
+        }
+        h.step();
+        let commands = &h.output().viewport_output[&ViewportId::ROOT].commands;
+        if !restart {
+            assert!(commands.contains(&ViewportCommand::CancelClose));
+        }
+        assert!(!commands.contains(&ViewportCommand::Close));
+        assert!(matches!(
+            h.state().next,
+            Some(Navigation::Close | Navigation::Restart)
+        ));
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while h.state().file_copy.pasting() {
+            h.step();
+            assert!(Instant::now() < until);
+        }
+        assert!(
+            h.output().viewport_output[&ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::Close)
+        );
+        assert!(h.state().next.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn explorer_a_superseded_folder_scan_cannot_replace_the_new_clipboard() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, dir) = window(tmp.path())?;
+    let ctx = h.ctx.clone();
+    h.state_mut().copy_entries(&ctx, &["target".into()])?;
+    assert!(h.state().file_copy.preparing.is_some());
+    h.state_mut().file_copy.native.files = vec![dir.join("beta.rs")];
+    let until = Instant::now() + Duration::from_secs(10);
+    while h.state().file_copy.preparing.is_some() {
+        h.step();
+        assert!(Instant::now() < until);
+    }
+    assert_eq!(h.state().file_copy.native.files, [dir.join("beta.rs")]);
+    assert!(!h.state().file_copy.can_paste());
+    h.state_mut().copy_entries(&ctx, &["target".into()])?;
+    h.state_mut().copy_entries(&ctx, &["alpha.rs".into()])?;
+    h.run_steps(3);
+    assert_eq!(h.state().file_copy.native.files, [dir.join("alpha.rs")]);
+    Ok(())
+}
+
+#[test]
+fn explorer_native_quit_and_drop_join_writes_including_rollback() -> io::Result<()> {
+    for via_exit in [false, true] {
+        for failure in [false, true] {
+            let tmp = tempfile::tempdir()?;
+            let (mut h, dir) = window(tmp.path())?;
+            let ctx = h.ctx.clone();
+            h.state_mut()
+                .copy_entries(&ctx, &["alpha.rs".into(), "beta.rs".into()])?;
+            if failure {
+                // The first file will have been created when the second fails.
+                fs::remove_file(dir.join("beta.rs"))?;
+            }
+            h.state_mut().paste_entries(&ctx, Path::new("target"))?;
+            assert!(h.state().file_copy.pasting());
+            if via_exit {
+                eframe::App::on_exit(h.state_mut(), None);
+                assert!(!h.state().file_copy.pasting());
+            }
+            drop(h);
+            if failure {
+                assert_eq!(fs::read_dir(dir.join("target"))?.count(), 0);
+            } else {
+                assert_eq!(fs::read_to_string(dir.join("target/alpha.rs"))?, "alpha");
+                assert_eq!(fs::read_to_string(dir.join("target/beta.rs"))?, "beta");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn explorer_application_text_copy_supersedes_the_window_only_fallback() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, _) = window(tmp.path())?;
+    let ctx = h.ctx.clone();
+    let display = Id::new(("wayland-clipboard", ctx.viewport_id()));
+    ctx.data_mut(|data| data.insert_temp(display, true));
+    h.state_mut().file_copy.native.unavailable = true;
+    h.state_mut().copy_entries(&ctx, &["alpha.rs".into()])?;
+    assert!(h.state().file_copy.window_only);
+    ctx.copy_text("a copied selection".to_owned());
+    h.state_mut().file_copy.finish_frame(&ctx);
+    assert!(!h.state().file_copy.can_paste());
     Ok(())
 }

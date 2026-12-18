@@ -3450,6 +3450,7 @@ impl Desktop {
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
         self.finish_terminal_keys(ctx);
+        self.file_copy.finish_frame(ctx);
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -3462,8 +3463,9 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
-    #[cfg(target_os = "macos")]
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.file_copy.finish_writes();
+        #[cfg(target_os = "macos")]
         lifecycle::record(c"shutdown callback");
     }
 

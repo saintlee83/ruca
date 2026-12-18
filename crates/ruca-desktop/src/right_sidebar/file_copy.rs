@@ -4,20 +4,25 @@ mod native;
 use super::{Desktop, Icon, Path, PathBuf, RowAsk, Ui, controls, egui};
 use crate::explorer::copy::{Destination, Selection};
 use egui::{Context, Event, Id, Key, Modifiers};
-use std::{
-    io,
-    sync::{Arc, mpsc},
-};
+use std::{io, sync::Arc, thread::JoinHandle, time::Duration};
+
+const POLL: Duration = Duration::from_millis(50);
+
+struct Preparing {
+    generation: Option<u64>,
+    worker: JoinHandle<io::Result<Selection>>,
+}
 
 struct Pending {
     workspace: PathBuf,
     selection: Vec<PathBuf>,
     anchor: Option<PathBuf>,
-    answer: mpsc::Receiver<io::Result<Vec<PathBuf>>>,
+    worker: JoinHandle<io::Result<Vec<PathBuf>>>,
 }
 
 #[derive(Default)]
 pub(crate) struct FileCopy {
+    preparing: Option<Preparing>,
     source: Option<Arc<Selection>>,
     native: native::Board,
     window_only: bool,
@@ -26,11 +31,47 @@ pub(crate) struct FileCopy {
 
 impl FileCopy {
     pub(super) fn clear(&mut self) {
+        // A superseded scan only reads metadata. Its result is never published.
+        self.preparing = None;
         self.source = None;
+        self.window_only = false;
+    }
+
+    pub(crate) fn pasting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Native Quit can bypass the close-request frame. The worker uses no UI
+    /// callbacks, so waiting for it here cannot depend on another event loop pass.
+    pub(crate) fn finish_writes(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            let _ = pending.worker.join();
+        }
+    }
+
+    pub(crate) fn finish_frame(&mut self, ctx: &Context) {
+        if (self.window_only || self.preparing.is_some())
+            && ctx.output(|o| {
+                o.commands.iter().any(|cmd| {
+                    matches!(
+                        cmd,
+                        egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_)
+                    )
+                })
+            })
+        {
+            self.clear();
+        }
     }
 
     pub(crate) fn can_paste(&self) -> bool {
         self.source.is_some() && self.pending.is_none()
+    }
+}
+
+impl Drop for FileCopy {
+    fn drop(&mut self) {
+        self.finish_writes();
     }
 }
 
@@ -39,8 +80,25 @@ impl Desktop {
         let Some(explorer) = &self.explorer else {
             return Ok(());
         };
-        self.file_copy.source = None;
-        let source = Arc::new(Selection::new(explorer, paths)?);
+        self.file_copy.clear();
+        let source = Selection::new(explorer, paths)?;
+        if source.needs_scan() {
+            let generation = self.file_copy.native.generation();
+            let worker = std::thread::Builder::new()
+                .name("explorer-copy".into())
+                .spawn(move || {
+                    source.prepare()?;
+                    Ok(source)
+                })?;
+            self.file_copy.preparing = Some(Preparing { generation, worker });
+            ctx.request_repaint_after(POLL);
+            return Ok(());
+        }
+        source.prepare()?;
+        self.publish_entries(ctx, source)
+    }
+
+    fn publish_entries(&mut self, ctx: &Context, source: Selection) -> io::Result<()> {
         let files = source.files();
         // arboard uses X11 on Linux. A pure Wayland desktop may not have
         // an XWayland clipboard at all. Keep copying within this window usable.
@@ -49,14 +107,7 @@ impl Desktop {
             Err(_) if egui_winit::clipboard::uses_wayland(ctx) => true,
             Err(e) => return Err(e),
         };
-        // A paste racing this scan joins it through Selection's OnceLock.
-        let scan = source.clone();
-        std::thread::Builder::new()
-            .name("explorer-copy".into())
-            .spawn(move || {
-                let _ = scan.prepare();
-            })?;
-        self.file_copy.source = Some(source);
+        self.file_copy.source = Some(Arc::new(source));
         crate::toast::info(
             ctx,
             if self.file_copy.window_only {
@@ -88,38 +139,65 @@ impl Desktop {
             ));
         }
         let dest = Destination::new(explorer, folder)?;
-        let (send, answer) = mpsc::sync_channel(1);
-        let repaint = ctx.clone();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("explorer-paste".into())
-            .spawn(move || {
-                let _ = send.send(source.paste(dest));
-                repaint.request_repaint();
-            })?;
+            .spawn(move || source.paste(dest))?;
         self.file_copy.pending = Some(Pending {
             workspace: workspace.clone(),
             selection: self.tree_selection.clone(),
             anchor: self.tree_anchor.clone(),
-            answer,
+            worker,
         });
+        ctx.request_repaint_after(POLL);
         Ok(())
     }
 
     pub(crate) fn poll_file_paste(&mut self, ctx: &Context) {
-        let Some(pending) = &self.file_copy.pending else {
+        if (self.file_copy.window_only || self.file_copy.preparing.is_some())
+            && ctx.input(|input| {
+                !input.focused
+                    || input.events.iter().any(|event| match event {
+                        Event::Copy | Event::Cut | Event::WindowFocused(false) => true,
+                        Event::Paste(text) => self.file_copy.window_only && !text.is_empty(),
+                        _ => false,
+                    })
+            })
+        {
+            self.file_copy.clear();
+        }
+        if let Some(scan) = &self.file_copy.preparing {
+            if !scan.worker.is_finished() {
+                ctx.request_repaint_after(POLL);
+            } else if let Some(scan) = self.file_copy.preparing.take()
+                && scan.generation == self.file_copy.native.generation()
+            {
+                let ready = scan.worker.join().unwrap_or_else(|_| {
+                    Err(io::Error::other("Could not prepare the selected files."))
+                });
+                if let Err(e) = ready.and_then(|source| self.publish_entries(ctx, source)) {
+                    self.error = Some(e.to_string());
+                }
+            }
+        }
+        if self
+            .file_copy
+            .pending
+            .as_ref()
+            .is_some_and(|p| !p.worker.is_finished())
+        {
+            ctx.request_repaint_after(POLL);
+            return;
+        }
+        let Some(pending) = self.file_copy.pending.take() else {
             return;
         };
-        let result = match pending.answer.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err(io::Error::other("Could not finish pasting the files."))
-            }
-        };
+        let result = pending
+            .worker
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("Could not finish pasting the files.")));
         let here = self.workspace.as_ref() == Some(&pending.workspace);
         let unchanged =
             self.tree_selection == pending.selection && self.tree_anchor == pending.anchor;
-        self.file_copy.pending = None;
         if here {
             self.review.invalidate();
             self.invalidate_explorer_search();
@@ -267,7 +345,7 @@ impl Desktop {
                     commands.push(None);
                     false
                 }
-                Event::Paste(_) => {
+                Event::Paste(text) if text.is_empty() || !self.file_copy.window_only => {
                     commands.push(Some(KeyAction::Paste));
                     false
                 }

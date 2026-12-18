@@ -25,6 +25,23 @@ fn version() -> Option<u64> {
 }
 
 impl Board {
+    // Check at the start and end of an explicit folder copy only. Never
+    // publish a delayed result over a newer system clipboard generation.
+    pub fn generation(&self) -> Option<u64> {
+        #[cfg(test)]
+        {
+            Some(crate::egui::Id::new(&self.files).value())
+        }
+        #[cfg(all(not(test), any(target_os = "macos", windows)))]
+        {
+            version()
+        }
+        #[cfg(all(not(test), not(any(target_os = "macos", windows))))]
+        {
+            None
+        }
+    }
+
     #[cfg(not(test))]
     pub fn publish(&mut self, files: &[PathBuf]) -> io::Result<()> {
         let fail = |e: arboard::Error| {

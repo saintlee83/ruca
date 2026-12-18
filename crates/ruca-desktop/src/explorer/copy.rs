@@ -212,6 +212,10 @@ impl Selection {
         })
     }
 
+    pub fn needs_scan(&self) -> bool {
+        self.paths.iter().any(|(_, revision)| revision.dir)
+    }
+
     pub fn files(&self) -> Vec<PathBuf> {
         self.paths
             .iter()
