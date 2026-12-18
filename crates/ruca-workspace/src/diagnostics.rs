@@ -21,29 +21,39 @@ pub fn locate(tool: &str, search: &OsStr) -> Option<PathBuf> {
     which::which_in_global(tool, Some(search)).ok()?.next()
 }
 
-fn free_bytes(dir: &Dir, path: &Path) -> Option<u64> {
+/// Volume capacity and space available to this account, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub available: u64,
+    pub total: u64,
+}
+
+pub fn disk_space(dir: &Dir, path: &Path) -> Option<DiskSpace> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         let _ = path;
         let stat = rustix::fs::fstatvfs(dir).ok()?;
-        stat.f_frsize.checked_mul(stat.f_bavail)
+        Some(DiskSpace {
+            available: stat.f_frsize.checked_mul(stat.f_bavail)?,
+            total: stat.f_frsize.checked_mul(stat.f_blocks)?,
+        })
     }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
         let _ = dir;
         let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut available = 0;
-        // The path is NUL-terminated and the single output points to an initialized u64.
+        let (mut available, mut total) = (0, 0);
+        // The path is NUL-terminated and both outputs are initialized u64s.
         let ok = unsafe {
             windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
                 path.as_ptr(),
                 &mut available,
-                std::ptr::null_mut(),
+                &mut total,
                 std::ptr::null_mut(),
             )
         };
-        (ok != 0).then_some(available)
+        (ok != 0).then_some(DiskSpace { available, total })
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
@@ -98,7 +108,7 @@ pub fn inspect(
         }
         checks.push(check);
     }
-    let available = free_bytes(dir, path);
+    let available = disk_space(dir, path).map(|disk| disk.available);
     checks.push(disk_check(available));
     Ok(Report {
         checks,

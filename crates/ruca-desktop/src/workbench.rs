@@ -11,6 +11,7 @@ pub(crate) use disk_change::DiskChange;
 mod editor_tests;
 mod editor_view;
 mod file_diff;
+mod markdown_notes;
 mod preview_find;
 mod quick;
 mod tab_closing;
@@ -53,12 +54,16 @@ pub(crate) use terminal_launch::LaunchTarget;
 /// The largest file the editor colors.
 const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
+mod picture;
+
 /// Whether the path names a picture the window can show instead of opening it as text.
 pub(crate) fn is_picture(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
-        ["png", "jpg", "jpeg", "bmp", "ico", "tif", "tiff", "svg"]
-            .iter()
-            .any(|known| e.eq_ignore_ascii_case(known))
+        [
+            "png", "jpg", "jpeg", "bmp", "ico", "tif", "tiff", "svg", "gif", "webp",
+        ]
+        .iter()
+        .any(|known| e.eq_ignore_ascii_case(known))
     })
 }
 
@@ -1942,6 +1947,10 @@ impl Desktop {
                 path: path.as_path(),
                 root: &explorer.root,
             });
+        let chat_workspace = crate::chat::Workspace {
+            cwd: &path,
+            files: links,
+        };
         match front {
             Some(Tab::Terminal(split)) => match split.show(
                 ui,
@@ -2014,11 +2023,12 @@ impl Desktop {
                 let tabs = self.benches.get_mut(&path).unwrap();
                 let chat = tabs.chat_draft(id, &self.installed_agents);
                 ui.push_id(("chat-draft", &path, id), |ui| {
-                    chat.show(
+                    chat.show_styled(
                         ui,
                         &self.sessions,
-                        &path,
+                        chat_workspace,
                         &mut self.settings.chat_width,
+                        &mut self.settings.chat_appearance,
                         details.as_ref(),
                     );
                 });
@@ -2028,7 +2038,14 @@ impl Desktop {
             Some(Tab::Chat) => {
                 let chat = self.chat_panes.entry(path.clone()).or_default();
                 let width = &mut self.settings.chat_width;
-                chat.show(ui, &self.sessions, &path, width, details.as_ref());
+                chat.show_styled(
+                    ui,
+                    &self.sessions,
+                    chat_workspace,
+                    width,
+                    &mut self.settings.chat_appearance,
+                    details.as_ref(),
+                );
                 // Orca's Open in new tab: the conversation in a tab of its own.
                 let opened = chat.take_open_tab();
                 file_action = chat.file_action.take();
@@ -2046,7 +2063,14 @@ impl Desktop {
                     .entry(*id)
                     .or_insert_with(|| crate::chat::Chat::of(*id));
                 let width = &mut self.settings.chat_width;
-                chat.show(ui, &self.sessions, &path, width, details.as_ref());
+                chat.show_styled(
+                    ui,
+                    &self.sessions,
+                    chat_workspace,
+                    width,
+                    &mut self.settings.chat_appearance,
+                    details.as_ref(),
+                );
                 resume = chat.continue_cli.take();
                 // The tab keeps the chat's name as it changes.
                 if let Some(now) = chat.title()
@@ -2120,7 +2144,7 @@ impl Desktop {
                 };
                 self.settings.split_diff = self.review.split;
                 match ask {
-                    Some(crate::review::Ask::Paste(id, text)) => {
+                    Some(crate::review::Ask::Paste(id, batch)) => {
                         // The agent reads the notes in its prompt; sending them stays with
                         // the user.
                         let tabs = self.benches.get_mut(&path).into_iter();
@@ -2130,8 +2154,9 @@ impl Desktop {
                                     Tab::Terminal(split) => Some(split.leaves_mut()),
                                     _ => None,
                                 });
-                        if let Some(terminal) = panes.flatten().find(|t| t.id() == id) {
-                            terminal.paste(&text);
+                        if let Some(terminal) = panes.flatten().find(|t| t.id() == id && !t.ended) {
+                            terminal.paste(&batch.message());
+                            self.review.delivered(&path, batch);
                         }
                     }
                     Some(crate::review::Ask::Browse(url)) => {
@@ -2142,11 +2167,15 @@ impl Desktop {
                     Some(crate::review::Ask::Agent(action, prompt)) => {
                         self.open_agent_action(path.clone(), action, &prompt);
                     }
-                    Some(crate::review::Ask::Chat(text)) => {
+                    Some(crate::review::Ask::ReviewAgent(batch)) => {
+                        self.open_review_notes(path.clone(), batch);
+                    }
+                    Some(crate::review::Ask::Chat(batch)) => {
                         self.chat_panes
                             .entry(path.clone())
                             .or_default()
-                            .add_to_composer(&text);
+                            .add_to_composer(&batch.message());
+                        self.review.delivered(&path, batch);
                         self.benches
                             .entry(path.clone())
                             .or_default()
@@ -2243,10 +2272,10 @@ impl Desktop {
         ui.style_mut()
             .text_styles
             .insert(egui::TextStyle::Monospace, font);
-        let Some(explorer) = &mut self.explorer else {
+        let Some(explorer) = &self.explorer else {
             return;
         };
-        let Some(doc) = explorer.documents.get_mut(index) else {
+        let Some(doc) = explorer.documents.get(index) else {
             return;
         };
         // A comparison owns the keyboard, including raw Save and Find
@@ -2511,11 +2540,10 @@ impl Desktop {
             let path = doc.path.clone();
             let (front, body) = crate::markdown::split_front_matter(&doc.text);
             let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
-            let front = front.filter(|_| front_visible).map(str::to_owned);
+            let front = front.filter(|_| front_visible);
             let dir = path.parent().map(Path::to_owned).unwrap_or_default();
-            let source_body = body.to_owned();
             if toc > 0.0 {
-                let found = crate::markdown::sections(&source_body, first_line);
+                let found = crate::markdown::sections(body, first_line);
                 let mut list = |ui: &mut Ui| {
                     // The panel keeps its width, as Orca's does, for the fold to open to.
                     ui.set_min_width(ui.available_width());
@@ -2573,28 +2601,39 @@ impl Desktop {
                 }
             }
             if preview || side {
-                let explorer = self.explorer.as_ref();
                 let root = self.workspace.clone().unwrap_or_default();
                 let shown = crate::markdown::with_pictures(
                     ui.ctx(),
-                    &source_body,
+                    body,
                     &root,
                     &dir,
                     &mut self.md_images,
-                    |picture| explorer?.picture(picture).ok(),
+                    |picture| {
+                        let revision = crate::image_decode::Revision::read(&explorer.root, picture);
+                        Some((explorer.picture(picture).ok()?, revision))
+                    },
                 );
                 let scroll_to = view.md_scroll_to.take();
                 let cache = &mut self.markdown;
                 let content = preview_find::Content {
                     text: &shown,
+                    source: &doc.text,
+                    path: markdown_notes::path(&path, !untitled),
                     first_line,
-                    front: front.as_deref(),
+                    front,
                     scroll_to,
                 };
                 let mut draw = |ui: &mut Ui| {
-                    if content.show(ui, id, focused, cache)
-                        && let Some(tabs) = self.benches.get_mut(&root)
-                    {
+                    let (hide_front, note) = content.show(ui, id, focused, cache);
+                    if let Some(note) = note {
+                        self.review
+                            .notes
+                            .entry(root.clone())
+                            .or_default()
+                            .push(note);
+                        crate::toast::info(ui.ctx(), "Added review note");
+                    }
+                    if hide_front && let Some(tabs) = self.benches.get_mut(&root) {
                         tabs.hidden_front_matter.insert(path.clone());
                         ui.ctx().request_repaint();
                     }
@@ -2666,6 +2705,11 @@ impl Desktop {
         }
         // Closing the bar gives the editor the keyboard back.
         let mut focus = closed;
+        // Explorer can open this file before either Git surface is mounted.
+        if let Some(marker) = crate::conflicts::editor_navigation(ui, id, &doc.text) {
+            reveal = Some(marker);
+            focus = true;
+        }
         // A line asked for from a search result, once its file is the one shown.
         if focused
             && self
@@ -2762,6 +2806,14 @@ impl Desktop {
                     background = doc.text.as_str();
                     &mut background
                 };
+                let can_note = markdown
+                    && focused
+                    && !untitled
+                    && ui.memory(|m| m.top_modal_layer().is_none());
+                let note_key = can_note
+                    && ui.memory(|m| m.has_focus(id.with("source")))
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && markdown_notes::shortcut(ui);
                 let mut output = egui::TextEdit::multiline(text)
                     .id(id.with("source"))
                     .code_editor()
@@ -2967,62 +3019,24 @@ impl Desktop {
                 // A selection's menu: Orca's Add to chat, and on Markdown its review note,
                 // both from the selection's lines.
                 if let Some(range) = selected.filter(|r| !r.is_empty()) {
-                    let byte_of = |index: usize| {
-                        text.char_indices()
-                            .nth(index)
-                            .map_or(text.len(), |(b, _)| b)
-                    };
-                    let first = byte_of(range.primary.index.min(range.secondary.index));
-                    let last = byte_of(range.primary.index.max(range.secondary.index));
-                    let line = text[..first].matches('\n').count() as u32 + 1;
-                    let end_line = line
-                        + text[first..last]
-                            .trim_end_matches('\n')
-                            .matches('\n')
-                            .count() as u32;
-                    response.context_menu(|ui| {
-                        if ui.button("Add to chat").clicked() {
-                            let lines = if end_line > line {
-                                format!("{line}-{end_line}")
-                            } else {
-                                line.to_string()
-                            };
-                            added_to_chat = Some(format!(
-                                "{}:{lines}\n```\n{}\n```",
-                                doc.path.display(),
-                                text[first..last].trim_end_matches('\n')
-                            ));
-                            ui.close();
-                        }
-                        if !markdown {
-                            return;
-                        }
-                        ui.separator();
-                        let typed = &mut view.selection_note;
-                        ui.set_width(280.0);
-                        ui.label(
-                            RichText::new(format!("{}:{line}", doc.path.display()))
-                                .font(theme::mono(12.0)),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(typed)
-                                .hint_text("Note for the agent")
-                                .desired_width(f32::INFINITY),
-                        );
-                        if controls::ghost_button(ui, !typed.trim().is_empty(), "Add Review Note")
-                            .clicked()
-                        {
-                            selection_note = Some(crate::diff::Note {
-                                source: None,
-                                path: doc.path.display().to_string(),
-                                line,
-                                text: typed.trim().to_owned(),
-                                sent: false,
-                            });
-                            typed.clear();
-                            ui.close();
-                        }
-                    });
+                    // Put + beside the last selected character. A caret at
+                    // column one belongs to the following unselected row.
+                    let last = range.sorted_cursors()[1].index.saturating_sub(1);
+                    let end = output
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(last));
+                    (added_to_chat, selection_note) = markdown_notes::Source {
+                        path: &doc.path,
+                        text,
+                        range,
+                        at: pos2(
+                            output.galley_pos.x - gutter_width,
+                            output.galley_pos.y + end.top(),
+                        ),
+                        enabled: can_note,
+                        shortcut: note_key,
+                    }
+                    .show(ui, &response);
                 }
                 // The next step starts from where the cursor is, focused or not.
                 output.state.cursor.char_range().map(|range| {
@@ -3073,101 +3087,6 @@ impl Desktop {
         {
             self.review.notes.entry(workspace).or_default().push(note);
             crate::toast::info(ui.ctx(), "Added review note");
-        }
-    }
-
-    /// Shows a picture of the workspace, scaled down to fit when it is larger than the pane.
-    fn picture(&mut self, ui: &mut Ui, workspace: &Path, file: &Path) {
-        let p = theme::palette(ui.ctx());
-        let Some(explorer) = &self.explorer else {
-            return;
-        };
-        let uri = format!("bytes://{}", workspace.join(file).display());
-        // Orca's viewer: fit to the pane, or a scale of the picture's own size.
-        let zoom = &mut self.picture_zoom;
-        let mut copy = false;
-        controls::toolbar(ui, p.card, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if controls::ghost_button(ui, true, "Reload").clicked() {
-                    self.pictures.remove(&uri);
-                    ui.ctx().forget_image(&uri);
-                }
-                copy = controls::ghost_button(ui, true, "Copy as PNG").clicked();
-                if controls::small_icon_button(ui, Icon::Plus, "Zoom in").clicked() {
-                    *zoom = Some((zoom.unwrap_or(1.0) * 1.25).min(16.0));
-                }
-                let shown = zoom.map_or_else(|| "Fit".to_owned(), |z| format!("{:.0}%", z * 100.0));
-                ui.label(RichText::new(shown).size(12.0).weak());
-                if controls::small_icon_button(ui, Icon::Minus, "Zoom out").clicked() {
-                    *zoom = Some((zoom.unwrap_or(1.0) / 1.25).max(0.05));
-                }
-                if controls::ghost_button(ui, true, "Actual Size").clicked() {
-                    *zoom = Some(1.0);
-                }
-                if controls::ghost_button(ui, zoom.is_some(), "Fit").clicked() {
-                    *zoom = None;
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(file.display().to_string())
-                                .font(theme::mono(12.0))
-                                .color(p.muted_foreground),
-                        )
-                        .truncate(),
-                    );
-                });
-            });
-        });
-        let read = self.pictures.entry(uri.clone()).or_insert_with(|| {
-            let bytes = explorer.picture(file).map_err(|e| e.to_string())?;
-            Ok(bytes.into())
-        });
-        match read {
-            Ok(bytes) => {
-                if copy {
-                    match image::load_from_memory(bytes) {
-                        Ok(decoded) => {
-                            let rgba = decoded.to_rgba8();
-                            let size = [rgba.width() as usize, rgba.height() as usize];
-                            ui.ctx()
-                                .copy_image(egui::ColorImage::from_rgba_unmultiplied(size, &rgba));
-                            crate::toast::info(ui.ctx(), "Copied picture".to_owned());
-                        }
-                        Err(e) => self.error = Some(format!("Could not copy the picture: {e}")),
-                    }
-                }
-                // Command with the wheel zooms; dragging pans.
-                let wheel = ui.input(|i| (i.modifiers.command, i.smooth_scroll_delta.y));
-                if wheel.0 && wheel.1 != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
-                    let factor = if wheel.1 > 0.0 { 1.1 } else { 1.0 / 1.1 };
-                    *zoom = Some((zoom.unwrap_or(1.0) * factor).clamp(0.05, 16.0));
-                }
-                let zoom = *zoom;
-                egui::ScrollArea::both()
-                    .id_salt(&uri)
-                    .auto_shrink([false, false])
-                    .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                    .show(ui, |ui| {
-                        let image = egui::Image::from_bytes(uri.clone(), bytes.clone())
-                            .alt_text(file.display().to_string());
-                        match zoom {
-                            None => {
-                                ui.centered_and_justified(|ui| {
-                                    ui.add(
-                                        image
-                                            .fit_to_original_size(1.0)
-                                            .max_size(ui.available_size()),
-                                    );
-                                });
-                            }
-                            Some(scale) => {
-                                ui.add(image.fit_to_original_size(scale));
-                            }
-                        }
-                    });
-            }
-            Err(error) => controls::empty_state(ui, error),
         }
     }
 
@@ -3354,8 +3273,8 @@ impl Desktop {
             })
     }
 
-    /// Orca's zoom: Command with plus, minus or zero sizes the terminal font while a terminal
-    /// has the keyboard, and the whole window otherwise; an overlay says the size for a moment.
+    /// Command with plus, minus or zero sizes a focused picture, terminal
+    /// or chat. The whole window takes the shortcut otherwise.
     fn zoom_keys(&mut self, ctx: &egui::Context) {
         let command = egui::Modifiers::COMMAND;
         let step = ctx.input_mut(|i| {
@@ -3378,7 +3297,29 @@ impl Desktop {
             return;
         };
         let terminal = self.terminal_has_keyboard();
-        let note = if terminal {
+        if !terminal
+            && self.page == Page::Workbench
+            && let (Some(workspace), Some(Tab::Image(file))) = (&self.workspace, self.front_tab())
+            && picture::zoom_key(ctx, workspace, file, step)
+        {
+            return;
+        }
+        let input = match self.front_tab() {
+            Some(Tab::Draft(_) | Tab::Conversation(..)) => self.tab_content_input(),
+            Some(Tab::Chat) => self
+                .workspace
+                .as_ref()
+                .and_then(|w| self.chat_panes.get(w))
+                .and_then(|chat| chat.composer_input),
+            _ => None,
+        };
+        let chat = self.page == Page::Workbench
+            && !self.settings.chat_appearance.match_terminal
+            && input.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+        let note = if chat {
+            let size = self.settings.chat_appearance.step(step);
+            format!("Chat text {size}px")
+        } else if terminal {
             let size = &mut self.settings.terminal_font_size;
             *size = if step == 0.0 {
                 14.0

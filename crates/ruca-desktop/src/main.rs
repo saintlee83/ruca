@@ -56,6 +56,7 @@ mod split;
 mod startup;
 mod state;
 mod status_bar;
+mod storage_notice;
 mod tabs;
 mod terminal;
 mod terminal_session;
@@ -222,9 +223,9 @@ fn configure_style(ctx: &egui::Context) {
 }
 
 fn configure_shared_style(ctx: &egui::Context) {
-    #[cfg(target_os = "macos")]
     terminal::install_image_paste(ctx);
     egui_extras::install_image_loaders(ctx);
+    image_decode::install(ctx);
     theme::apply(ctx, None, None);
     // The zoom keys are the app's: a terminal in focus takes them for its font.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -696,6 +697,8 @@ struct Launch {
     title: Option<String>,
     /// Only a claimed, fresh tab may receive the saved command.
     quick: Option<state::QuickCommand>,
+    /// A failed or cancelled launch must leave its review notes unsent.
+    review_notes: Option<review::Delivery>,
     result: job::Job<Terminal>,
 }
 
@@ -754,6 +757,7 @@ struct Desktop {
     caret: Option<(PathBuf, u32)>,
     blame: blame::Blame,
     usage: status_bar::Usage,
+    storage_notice: storage_notice::Monitor,
     /// The activity totals the settings page shows, and when they were read.
     stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
     /// The command whose new keys the settings page is waiting for.
@@ -785,8 +789,8 @@ struct Desktop {
     watched_at: std::time::Instant,
     /// The Markdown files shown rendered instead of as source.
     previews: std::collections::HashSet<PathBuf>,
-    /// The pictures read so far, by the address the image cache knows them under.
-    pictures: HashMap<String, Result<egui::load::Bytes, String>>,
+    /// Only visible image tabs keep a decoder and GPU texture.
+    pictures: HashMap<PathBuf, image_decode::Playback>,
     markdown: egui_commonmark::CommonMarkCache,
     browser: browser::Browser,
     updates: updates::Updates,
@@ -825,6 +829,7 @@ struct Desktop {
     palette: Option<String>,
     /// The jump palette shows every workspace match, after its See more.
     palette_more: bool,
+    recent_tabs: sidebar::RecentTabs,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
     switcher: Option<workbench::TabSwitcher>,
     /// Orca's workspace board drawer, what its search holds, and the cards selected on it.
@@ -875,11 +880,8 @@ struct Desktop {
     md_toc: bool,
     md_scroll_to: Option<usize>,
     side_previews: std::collections::HashSet<PathBuf>,
-    md_images: std::collections::HashSet<String>,
-    /// The picture viewer's scale of the picture's own size; none fits it to the pane.
-    picture_zoom: Option<f32>,
+    md_images: HashMap<String, image_decode::Link>,
     /// Orca's review note being written on a Markdown selection.
-    selection_note: String,
     /// The editor header's name being edited in place.
     header_rename: Option<String>,
     /// The Explorer row whose name is being edited in place, and what is typed.
@@ -1049,6 +1051,7 @@ impl Desktop {
             caret: None,
             blame: Default::default(),
             usage: Default::default(),
+            storage_notice: Default::default(),
             stats: None,
             rebinding: None,
             shortcut_search: String::new(),
@@ -1101,6 +1104,7 @@ impl Desktop {
             card_notices: BTreeMap::new(),
             manual_switch: None,
             palette_more: false,
+            recent_tabs: Default::default(),
             switcher: None,
             board_open: false,
             board_search: String::new(),
@@ -1124,8 +1128,6 @@ impl Desktop {
             agent_fork: None,
             renaming_entry: None,
             header_rename: None,
-            selection_note: String::new(),
-            picture_zoom: None,
             md_toc: false,
             md_scroll_to: None,
             side_previews: Default::default(),
@@ -1367,6 +1369,7 @@ impl Desktop {
         let mut pinned = 0;
         let colors = saved.colors.clone();
         let mut titles = saved.titles;
+        let mut surviving_keys = Vec::new();
         let mut browser_pages = browser::Pages::default();
         let mut drafts = std::collections::HashSet::new();
         let (saved_group, saved_group_down, saved_group_before) =
@@ -1409,11 +1412,15 @@ impl Desktop {
                     if let Some(split) = split {
                         // A retired first session can change a surviving split's tab key.
                         let tab = Tab::Terminal(split);
-                        if let Some(title) = titles.remove(&key) {
-                            titles.insert(tab.key(), title);
+                        let survivor = tab.key();
+                        if key != survivor {
+                            surviving_keys.push((key, survivor));
                         }
                         list.push(tab);
                     }
+                }
+                SavedTab::File(path) if workbench::is_picture(Path::new(&path)) => {
+                    list.push(Tab::Image(path.into()));
                 }
                 SavedTab::File(path) => {
                     // A file that is gone or no longer opens simply has no tab.
@@ -1508,6 +1515,22 @@ impl Desktop {
         strip.side = side;
         strip.pinned = pinned;
         strip.colors = colors;
+        if !saved_group.is_empty() {
+            strip.group = Some(tabs::Group {
+                members: saved_group,
+                shown: saved.group_shown,
+                down: saved_group_down,
+                before: saved_group_before,
+            });
+        }
+        // Restore the same key handoff used by closing a live pane.
+        // Settling first would discard the last member of a saved group.
+        for (old, new) in surviving_keys {
+            if let Some(title) = titles.remove(&old) {
+                strip.titles.insert(old.clone(), title);
+            }
+            strip.remap_key(&old, &new);
+        }
         for tab in &strip.list {
             if let Tab::File(path) = tab
                 && path
@@ -1523,15 +1546,7 @@ impl Desktop {
             }
         }
         strip.browser_pages = browser_pages;
-        if !saved_group.is_empty() {
-            strip.group = Some(tabs::Group {
-                members: saved_group,
-                shown: saved.group_shown,
-                down: saved_group_down,
-                before: saved_group_before,
-            });
-            strip.settle_groups();
-        }
+        strip.settle_groups();
         strip.focus_terminal();
         self.benches.insert(workspace.to_owned(), strip);
         Ok(())
@@ -2477,7 +2492,9 @@ impl Desktop {
                         if !query.is_empty()
                             && let Some(project) = &project
                         {
-                            let id = egui::Id::new("create-from-refs");
+                            // Two repositories can match the same search text
+                            // with completely different base branches.
+                            let id = egui::Id::new(("create-from-refs", &project.path));
                             let cached: Option<(String, Vec<String>)> = ui.data(|d| d.get_temp(id));
                             let refs = match cached {
                                 Some((asked, refs)) if asked == query => refs,
@@ -3122,10 +3139,7 @@ impl Desktop {
         } else if watch.take() {
             self.watched_at = std::time::Instant::now();
             self.review.invalidate();
-            // A picture may be one of the files that changed: each is read again when shown.
-            for (uri, _) in self.pictures.drain() {
-                ctx.forget_image(&uri);
-            }
+            self.refresh_pictures(ctx);
             if let Some(explorer) = &mut self.explorer {
                 // A failed read shows when the tree is refreshed by hand.
                 let _ = explorer.refresh();
@@ -3393,6 +3407,14 @@ impl Desktop {
         terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.workbench(ctx);
         self.settings.claude_diff_panel_notice_seen |= terminal::claude_panel::seen(ctx);
+        let pass = ctx.cumulative_pass_nr();
+        self.pictures.retain(|_, image| image.seen == pass);
+        self.md_images.retain(|uri, image| {
+            if image.seen != pass {
+                ctx.forget_image(uri);
+            }
+            image.seen == pass
+        });
         self.disk_change_dialog(ctx);
         self.history_dialog(ctx);
         self.review.base_dialog(
@@ -3425,6 +3447,7 @@ impl Desktop {
         }
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
+        self.storage_notice(ctx, quiet);
         toast::show(ctx, &mut self.error, quiet);
         self.remote.show(ctx);
         self.updates.show(ctx);
@@ -3458,7 +3481,6 @@ impl eframe::App for Desktop {
         #[cfg(target_os = "macos")]
         self.mac_menu_action(ctx);
         self.show(ctx);
-        #[cfg(target_os = "macos")]
         terminal::finish_paste_frame(ctx);
         self.present_picker(ctx, frame);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);
@@ -5697,6 +5719,7 @@ mod tests {
                 project: project.clone(),
                 name: project.name.clone(),
                 base: String::new(),
+                base_picker: Default::default(),
                 formatter: sidebar::FormatterFields {
                     program: program.display().to_string(),
                     include: include.into(),
@@ -7343,6 +7366,8 @@ mod tests {
         bind(&mut harness, Command::SendReviewNotes, Key::U);
         let workspace = harness.state().workspace.clone().unwrap();
         let note = |sent| diff::Note {
+            selected_text: None,
+            start_line: None,
             source: None,
             path: "file".into(),
             line: 1,
@@ -7988,6 +8013,7 @@ mod tests {
                 project: project.clone(),
                 name: "Renamed".into(),
                 base: base.into(),
+                base_picker: Default::default(),
                 formatter: Default::default(),
                 presets: vec![],
                 shared: vec![],
@@ -8089,7 +8115,7 @@ mod tests {
         assert!(matches!(app.front_tab(), Some(Tab::Image(path)) if path.ends_with("dot.PNG")));
         // It is no document: nothing to save, and the editor holds only text.
         assert!(app.explorer.as_ref().unwrap().documents.is_empty());
-        assert!(app.pictures.values().all(|read| read.is_ok()));
+        assert!(app.pictures.values().all(|view| view.error.is_none()));
         assert_eq!(app.pictures.len(), 1);
         assert_eq!(app.error, None);
 

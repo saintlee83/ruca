@@ -105,6 +105,8 @@ fn staged_unstaged_and_committed_have_independent_identity_content_and_notes() -
     h.state_mut().review.notes.insert(
         path.clone(),
         vec![Note {
+            selected_text: None,
+            start_line: None,
             path: "file".into(),
             source: Some(Source::Staged),
             line: 1,

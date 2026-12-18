@@ -331,7 +331,21 @@ pub const EDITOR_FAMILY: &str = "editor";
 
 /// Whether the settings' editor font was found and registered.
 pub fn set_editor_family(ctx: &egui::Context, found: bool) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new(EDITOR_FAMILY), found));
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new(EDITOR_FAMILY), found);
+        data.insert_temp(egui::Id::new("workspace-fonts-frame"), frame);
+    });
+}
+
+/// Workspace fonts take effect next pass. Keep a font extension from
+/// replacing the pending definitions with a copy of the old set.
+pub(crate) fn workspace_fonts_frame(ctx: &egui::Context) -> Option<u64> {
+    ctx.data(|data| data.get_temp(egui::Id::new("workspace-fonts-frame")))
+}
+
+pub(crate) fn workspace_fonts_pending(ctx: &egui::Context) -> bool {
+    workspace_fonts_frame(ctx) == Some(ctx.cumulative_frame_nr())
 }
 
 /// Orca's editor font for editors and diffs: the one the settings name, else the terminal's,

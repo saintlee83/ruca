@@ -4,9 +4,7 @@ mod cells;
 pub(crate) mod claude_panel;
 mod context;
 mod fonts;
-#[cfg(target_os = "macos")]
 mod image_paste;
-#[cfg(target_os = "macos")]
 pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod keyboard;
 mod ligatures;
@@ -103,7 +101,6 @@ pub struct Terminal {
     pub note: Option<(&'static str, Instant)>,
     /// Recent pasted and dropped images, newest last.
     images: Vec<Chip>,
-    #[cfg(target_os = "macos")]
     pasted: Option<Box<image_paste::Images>>,
     /// Orca's search choices: Case sensitive and Regex.
     pub find_case: bool,
@@ -275,7 +272,6 @@ impl Terminal {
             retry: None,
             note: None,
             images: vec![],
-            #[cfg(target_os = "macos")]
             pasted: None,
             find_case: false,
             find_regex: false,
@@ -395,7 +391,6 @@ impl Terminal {
     }
 
     fn send_input(&mut self, bytes: &[u8]) -> io::Result<()> {
-        #[cfg(target_os = "macos")]
         if let Some(images) = &mut self.pasted
             && let Some(result) = images.defer(bytes)
         {
@@ -406,14 +401,13 @@ impl Terminal {
 
     /// The pane that requested a paste owns its image, including in a split.
     pub(crate) fn request_paste(&mut self, ctx: &egui::Context) {
-        if self.ended {
+        if self.ended || self.chat_visible() {
             return;
         }
         // A platform text paste arrives on a later frame. Transfer focus now
         // so a sibling drawn first cannot also receive the text.
         ctx.memory_mut(|memory| memory.request_focus(self.input_id()));
         self.grab_focus();
-        #[cfg(target_os = "macos")]
         if self.explicit_image(ctx) {
             return;
         }
@@ -459,7 +453,6 @@ impl Terminal {
     /// Reads what the session printed since the last look, shown or not, and tells whether a
     /// program is at work in it. Reports a session that just went quiet out of sight.
     pub fn poll(&mut self) -> bool {
-        #[cfg(target_os = "macos")]
         self.finish_image();
         match self.session.status() {
             Ok(exit) => self.ended = exit.is_some(),
@@ -530,7 +523,6 @@ impl Terminal {
         ui: &mut Ui,
         workspace: Option<LinkWorkspace<'_>>,
     ) -> (Option<(Link, LinkClick)>, egui::Response) {
-        #[cfg(target_os = "macos")]
         self.finish_image();
         self.shown_at = Some(Instant::now());
         self.unseen = false;
@@ -840,7 +832,6 @@ impl Terminal {
                     Event::Text(s) if self.preedit.is_empty() => mode.text(&s),
                     // egui-winit marks the exact position of an image-only
                     // request, even between two keystrokes in this frame.
-                    #[cfg(target_os = "macos")]
                     Event::Paste(s) if s.is_empty() => {
                         if running {
                             self.keyboard_image(ui.ctx());
@@ -906,7 +897,6 @@ impl Terminal {
             if running && self.preedit.is_empty() {
                 #[cfg(any(not(target_os = "macos"), test))]
                 egui_winit::clipboard::retain_copy_cut_keys(ui.ctx(), response.id);
-                #[cfg(target_os = "macos")]
                 image_paste::arm(ui.ctx(), self.input_id());
             }
         }

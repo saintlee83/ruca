@@ -2,6 +2,8 @@
 //! GitHub's callouts and code copies as egui_commonmark draws them, and sections laid out one
 //! at a time so a table of contents can scroll to each.
 
+pub(crate) mod review;
+
 use eframe::egui::{self, Align, RichText, Ui};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};
@@ -209,8 +211,8 @@ pub fn with_pictures(
     text: &str,
     workspace: &Path,
     dir: &Path,
-    given: &mut std::collections::HashSet<String>,
-    read: impl Fn(&Path) -> Option<Vec<u8>>,
+    given: &mut std::collections::HashMap<String, crate::image_decode::Link>,
+    read: impl Fn(&Path) -> Option<(Vec<u8>, Option<crate::image_decode::Revision>)>,
 ) -> String {
     if !text.contains("![") {
         return text.to_owned();
@@ -240,12 +242,22 @@ pub fn with_pictures(
             workspace.trim_end_matches('/'),
             crate::slash_path(&path)
         );
-        if !given.contains(&uri) {
-            let Some(bytes) = read(&path) else {
+        let seen = ctx.cumulative_pass_nr();
+        if let Some(link) = given.get_mut(&uri) {
+            link.seen = seen;
+        } else {
+            let Some((bytes, revision)) = read(&path) else {
                 return whole;
             };
             ctx.include_bytes(uri.clone(), bytes);
-            given.insert(uri.clone());
+            given.insert(
+                uri.clone(),
+                crate::image_decode::Link {
+                    path,
+                    revision,
+                    seen,
+                },
+            );
         }
         format!("![{}]({uri})", &found[1])
     })
@@ -368,7 +380,7 @@ mod tests {
             Path::new("/w"),
             Path::new("docs"),
             &mut given,
-            |_| Some(vec![1]),
+            |_| Some((vec![1], None)),
         );
         assert_eq!(
             shown,
@@ -384,7 +396,7 @@ mod tests {
             &mut given,
             |_| {
                 read.set(read.get() + 1);
-                Some(vec![2])
+                Some((vec![2], None))
             },
         );
         assert_eq!(other, "![a](bytes://workspace/v/docs/img/a.png)");

@@ -6,10 +6,21 @@ use super::{
 use crate::icons::Icon;
 use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, TextureHandle, Ui, Vec2, vec2};
 
+pub(super) enum Origin {
+    Queue,
+    Message(Uuid),
+    Inventory,
+}
+
 pub(super) enum Gallery {
     Draft,
+    Transcript {
+        slides: Vec<super::media::Slide>,
+        across: bool,
+    },
     Saved {
         chat: Uuid,
+        origin: Origin,
         ids: Vec<Uuid>,
         existing: usize,
     },
@@ -24,6 +35,7 @@ struct Editor {
 pub(super) struct Viewer {
     pub gallery: Gallery,
     pub index: usize,
+    pub pending_index: Option<usize>,
     pub copy: bool,
     full: Option<Load<TextureHandle>>,
     zoom: f32,
@@ -38,6 +50,7 @@ impl Viewer {
         Self {
             gallery,
             index,
+            pending_index: None,
             copy: false,
             full: None,
             zoom: 1.0,
@@ -51,22 +64,46 @@ impl Viewer {
     pub fn count(&self, draft: usize) -> usize {
         match &self.gallery {
             Gallery::Draft => draft,
+            Gallery::Transcript { slides, .. } => slides.len(),
             Gallery::Saved { ids, .. } => ids.len(),
         }
     }
 
-    fn select(&mut self, count: usize, forward: bool) {
-        self.index = if forward {
-            (self.index + 1) % count
-        } else {
-            (self.index + count - 1) % count
-        };
+    fn can_step(&self, count: usize, forward: bool) -> bool {
+        let from = self.pending_index.unwrap_or(self.index);
+        !matches!(self.gallery, Gallery::Transcript { across: true, .. })
+            || if forward { from + 1 < count } else { from > 0 }
+    }
+
+    /// Do not abandon a decoder and spawn another on every key repeat.
+    /// Keep only the final requested position until the current job settles.
+    fn select(&mut self, count: usize, direction: Option<bool>, loading: bool) -> bool {
+        let mut target = self.pending_index.unwrap_or(self.index);
+        if let Some(forward) = direction
+            && self.can_step(count, forward)
+        {
+            target = if forward {
+                (target + 1) % count
+            } else {
+                (target + count - 1) % count
+            };
+        }
+        self.pending_index = None;
+        if target == self.index {
+            return false;
+        }
+        if loading && matches!(self.gallery, Gallery::Transcript { .. }) {
+            self.pending_index = Some(target);
+            return false;
+        }
+        self.index = target;
         self.full = None;
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
         self.annotate = false;
         self.drag = None;
         self.edit = None;
+        true
     }
 
     pub fn show(
@@ -127,19 +164,17 @@ impl Viewer {
                             )
                             .clicked();
                             if count > 1 {
-                                if controls::small_icon_button(ui, Icon::ArrowRight, "Next image")
-                                    .clicked()
-                                {
-                                    navigate = Some(true);
-                                }
-                                if controls::small_icon_button(
-                                    ui,
-                                    Icon::ArrowLeft,
-                                    "Previous image",
-                                )
-                                .clicked()
-                                {
-                                    navigate = Some(false);
+                                for (forward, icon, label) in [
+                                    (true, Icon::ArrowRight, "Next image"),
+                                    (false, Icon::ArrowLeft, "Previous image"),
+                                ] {
+                                    let step = ui
+                                        .add_enabled_ui(self.can_step(count, forward), |ui| {
+                                            controls::small_icon_button(ui, icon, label)
+                                        });
+                                    if step.inner.clicked() {
+                                        navigate = Some(forward);
+                                    }
                                 }
                             }
                         });
@@ -170,8 +205,9 @@ impl Viewer {
                     });
                     if notes.is_none() && can_copy {
                         ui.separator();
+                        let settled = ready && self.pending_index.is_none() && navigate.is_none();
                         self.copy =
-                            controls::ghost_button(ui, ready, "Add copy to draft").clicked();
+                            controls::ghost_button(ui, settled, "Add copy to draft").clicked();
                     }
                     if notes.is_some() {
                         ui.separator();
@@ -225,14 +261,18 @@ impl Viewer {
                     Load::Reading(_) => egui::Spinner::new()
                         .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(32.0))),
                     Load::Ready(p) => {
-                        let full = self.full.get_or_insert_with(|| {
+                        if self.full.is_none() && self.pending_index.is_none() && navigate.is_none()
+                        {
                             let file = p.file.clone();
                             let draw = ctx.clone();
-                            Load::Reading(Job::start(ctx, move || file.full(&draw)))
-                        });
-                        full.poll();
-                        let texture = match full {
-                            Load::Ready(texture) => texture.clone(),
+                            self.full =
+                                Some(Load::Reading(Job::start(ctx, move || file.full(&draw))));
+                        }
+                        if let Some(full) = &mut self.full {
+                            full.poll();
+                        }
+                        let texture = match &self.full {
+                            Some(Load::Ready(texture)) => texture.clone(),
                             _ => p.thumb.clone(),
                         };
                         let all = notes.as_deref().map_or(&[][..], Vec::as_slice);
@@ -252,8 +292,9 @@ impl Viewer {
             }
             return false;
         }
-        if let Some(forward) = navigate {
-            self.select(count, forward);
+        let loading =
+            matches!(photo, Load::Reading(_)) || matches!(self.full, Some(Load::Reading(_)));
+        if self.select(count, navigate, loading) {
             ctx.request_repaint();
         }
         close || escape || (self.edit.is_none() && dialog.should_close())
@@ -416,4 +457,42 @@ impl Viewer {
                 });
         }
     }
+}
+
+#[test]
+fn repeated_steps_wait_for_the_current_decode_and_keep_only_the_requested_destination() {
+    let mut viewer = Viewer::new(
+        Gallery::Transcript {
+            slides: vec![],
+            across: true,
+        },
+        0,
+    );
+    for _ in 0..100 {
+        assert!(!viewer.select(4, Some(true), true));
+    }
+    assert_eq!(viewer.index, 0);
+    assert_eq!(viewer.pending_index, Some(3));
+    assert!(!viewer.select(4, Some(false), true));
+    assert!(viewer.select(4, None, false));
+    assert_eq!(viewer.index, 2);
+    assert_eq!(viewer.pending_index, None);
+    assert!(!viewer.select(4, None, false));
+    // A queued image already has a verified thumbnail. Its existing
+    // message-local controls switch immediately, even during full decode.
+    let mut queued = Viewer::new(
+        Gallery::Saved {
+            chat: Uuid::new_v4(),
+            origin: Origin::Queue,
+            ids: vec![Uuid::new_v4(), Uuid::new_v4()],
+            existing: 0,
+        },
+        1,
+    );
+    assert!(queued.select(2, Some(false), true));
+    assert_eq!(queued.index, 0);
+    assert_eq!(queued.pending_index, None);
+    let mut draft = Viewer::new(Gallery::Draft, 1);
+    assert!(draft.select(2, Some(true), true));
+    assert_eq!(draft.index, 0);
 }

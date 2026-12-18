@@ -304,7 +304,13 @@ fn icon_button_sized(
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     if ui.is_rect_visible(rect) {
-        let p = theme::palette(ui.ctx());
+        let mut p = theme::palette(ui.ctx());
+        // A pane (such as a chat matching the terminal) may be painted
+        // with a different foreground than the surrounding window.
+        if let Some(ink) = ui.visuals().override_text_color {
+            p.foreground = ink;
+            p.muted_foreground = ui.visuals().weak_text_color();
+        }
         let hot = enabled && (response.hovered() || response.has_focus());
         if hot {
             ui.painter().rect_filled(rect, 4, p.wash(0.1));
@@ -762,14 +768,36 @@ pub fn palette(
         .frame(dialog_frame(ctx).inner_margin(12))
         .show(ctx, |ui| {
             ui.set_width(520.0);
+            let field_id = id.with("query");
+            let pass = ctx.cumulative_pass_nr();
+            let last = ui.data(|data| data.get_temp::<(u64, bool)>(field_id));
+            let opening = last.is_none_or(|(at, _)| pass.saturating_sub(at) > 1);
+            let mut composing = !opening && last.is_some_and(|(_, composing)| composing);
+            let owns = ui.memory(|m| {
+                m.has_focus(field_id) || (m.had_focus_last_frame(field_id) && m.focused().is_none())
+            });
+            // A candidate-selection keystroke can arrive together with the
+            // committed text. Never activate the new top match on that Enter.
+            let ime = ime_navigation(ui, &mut composing, owns);
+            if ime && owns {
+                ui.input_mut(|i| {
+                    for key in [egui::Key::ArrowUp, egui::Key::ArrowDown] {
+                        i.consume_key(egui::Modifiers::NONE, key);
+                    }
+                });
+            }
             let field = ui.add(
                 egui::TextEdit::singleline(query)
+                    .id(field_id)
                     .hint_text(hint)
                     .desired_width(f32::INFINITY),
             );
-            if ui.memory(|m| m.focused().is_none()) {
+            if opening || ui.memory(|m| m.focused().is_none()) {
                 field.request_focus();
             }
+            keep_ime_focus(&field, composing);
+            let focused = field.has_focus();
+            ui.data_mut(|d| d.insert_temp(field_id, (pass, composing && focused)));
             let rows = rows(query);
             // The marked row is kept between frames and starts over when the text changes.
             let step = ui.input_mut(|i| {
@@ -779,14 +807,14 @@ pub fn palette(
             });
             let marked = ui.data_mut(|data| {
                 let marked = data.get_temp_mut_or_default::<usize>(id);
-                *marked = if field.changed() || rows.is_empty() {
+                *marked = if opening || field.changed() || rows.is_empty() {
                     0
                 } else {
                     (*marked + step) % rows.len()
                 };
                 *marked
             });
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter = !ime && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let fill = RowFill {
                 hover: p.hover(p.popover),
                 current: p.accent,
@@ -1045,6 +1073,77 @@ pub fn column<R>(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)
 mod tests {
     use super::{Glide, handle_band, shortcodes};
     use eframe::egui::{Rect, pos2};
+
+    #[test]
+    fn composition_keys_cannot_open_a_workspace_or_file_and_new_visits_reset_selection() {
+        use super::{PaletteRow, palette};
+        use eframe::egui::{self, Event, ImeEvent, Key};
+        #[derive(Default)]
+        struct Test {
+            query: String,
+            closed: bool,
+            picked: Option<usize>,
+        }
+        for (id, loading) in [("jump-palette", Some(false)), ("quick-open", None)] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900., 580.))
+                .build_state(
+                    move |ctx, s: &mut Test| {
+                        if s.closed || s.picked.is_some() {
+                            return;
+                        }
+                        (s.picked, s.closed) = palette(
+                            ctx,
+                            id,
+                            "Search",
+                            "No matches",
+                            loading,
+                            &mut s.query,
+                            |_| {
+                                vec![
+                                    PaletteRow::new("한글", "first"),
+                                    PaletteRow::new("한국", "second"),
+                                ]
+                            },
+                        );
+                    },
+                    Test::default(),
+                );
+            h.run_steps(3);
+            let field = egui::Id::new(id).with("query");
+            let selected = || egui::Id::new(id);
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+            h.input_mut().events.extend([
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("ㅎ".into())),
+            ]);
+            h.run_steps(2);
+            for key in [Key::ArrowDown, Key::ArrowUp, Key::Escape] {
+                h.key_press(key);
+                h.run_steps(2);
+                assert_eq!(h.ctx.data(|d| d.get_temp::<usize>(selected())), Some(0));
+                assert!(!h.state().closed && h.state().picked.is_none());
+                assert_eq!(h.ctx.memory(|m| m.focused()), Some(field));
+            }
+            h.input_mut()
+                .events
+                .push(Event::Ime(ImeEvent::Commit("한".into())));
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+            assert_eq!(h.state().query, "한");
+            assert!(!h.state().closed && h.state().picked.is_none());
+            h.key_press(Key::ArrowDown);
+            h.run_steps(2);
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+            assert_eq!(h.state().picked, Some(1));
+            *h.state_mut() = Test::default();
+            h.run_steps(3);
+            h.key_press(Key::Enter);
+            h.run_steps(2);
+            assert_eq!(h.state().picked, Some(0));
+        }
+    }
 
     #[test]
     fn the_search_dialog_s_list_glides_over_150ms_easing_out() {

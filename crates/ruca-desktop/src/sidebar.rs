@@ -1,7 +1,9 @@
 //! The left sidebar: app header, navigation, projects with their worktree cards, and the toolbar.
 
 pub(crate) mod project_badges;
+mod recent_tabs;
 use project_badges::{mark, monogram};
+pub(crate) use recent_tabs::{RecentTabs, TabTarget};
 
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -35,6 +37,7 @@ pub(crate) struct ProjectPage {
     pub project: Project,
     pub name: String,
     pub base: String,
+    pub base_picker: crate::settings::worktree_base::Picker,
     pub formatter: FormatterFields,
     pub presets: Vec<(String, String)>,
     /// Orca's worktree shared paths, saved as each is added or removed, and the one typed.
@@ -490,8 +493,9 @@ pub(crate) const BACK_TO_SORT: &str = "sidebar-manual-sort-switch";
 /// What a row of the jump palette goes to.
 enum Jump {
     Workspace(Project, PathBuf),
-    /// A tab of the open workspace, by its place.
-    Tab(usize),
+    /// A tab can move or close before a dirty editor has been saved.
+    Tab(TabTarget),
+    MoreTabs,
     Command(Command),
     Settings(crate::settings::Pane),
     Project(Project),
@@ -3519,6 +3523,13 @@ impl Desktop {
 
     /// `worktree.palette`: type part of a name, pick a workspace of any project.
     pub(crate) fn jump_palette(&mut self, ctx: &egui::Context) {
+        if self.page == crate::Page::Workbench
+            && self.palette.is_none()
+            && let Some(workspace) = &self.workspace
+            && let Some(tab) = self.benches.get(workspace).and_then(|tabs| tabs.front())
+        {
+            self.recent_tabs.visit(workspace, tab);
+        }
         let Some(query) = &mut self.palette else {
             return;
         };
@@ -3553,28 +3564,6 @@ impl Desktop {
                         tag,
                     });
                 };
-                // The open workspace's tabs: the one in front, then the others.
-                if let Some(tabs) = self.workspace.as_ref().and_then(|w| self.benches.get(w)) {
-                    for index in 0..tabs.list.len() {
-                        let title = tabs.title(index);
-                        if rank(&wanted, &title, &[]).is_none() {
-                            continue;
-                        }
-                        let section = if index == tabs.front {
-                            "Current Tab"
-                        } else {
-                            "Open Tabs"
-                        };
-                        add(
-                            &mut rows,
-                            Jump::Tab(index),
-                            section,
-                            title,
-                            String::new(),
-                            None,
-                        );
-                    }
-                }
                 // Every project's worktrees: the open project's are live, the rest as last read.
                 let entries: Vec<(&Project, &Workspace, Card)> = self
                     .projects
@@ -3593,6 +3582,45 @@ impl Desktop {
                         })
                     })
                     .collect();
+                let section = if wanted.is_empty() {
+                    "Recent Chats & Terminals"
+                } else {
+                    "Open Tabs"
+                };
+                let tabs = self.recent_tabs.matches(
+                    &self.benches,
+                    &entries,
+                    self.workspace.as_deref(),
+                    &wanted,
+                );
+                let cap = if self.recent_tabs.expanded.as_deref() == Some(&wanted) {
+                    usize::MAX
+                } else if wanted.is_empty() {
+                    6
+                } else {
+                    8
+                };
+                let rest = tabs.len().saturating_sub(cap);
+                for tab in tabs.into_iter().take(cap) {
+                    add(
+                        &mut rows,
+                        Jump::Tab(tab.target),
+                        section,
+                        tab.title,
+                        tab.detail,
+                        tab.current.then_some("Current Tab"),
+                    );
+                }
+                if rest > 0 {
+                    add(
+                        &mut rows,
+                        Jump::MoreTabs,
+                        section,
+                        "See more tabs".to_owned(),
+                        format!("{rest} more"),
+                        None,
+                    );
+                }
                 let tag = |w: &Workspace, project: &Project| {
                     if self.workspace.as_ref() == Some(&w.path) {
                         Some("Current")
@@ -3732,6 +3760,11 @@ impl Desktop {
             },
         );
         let chosen = chosen.and_then(|index| found.into_iter().nth(index));
+        if let Some(Jump::MoreTabs) = chosen {
+            self.recent_tabs.expanded = Some(query.trim().to_lowercase());
+            ctx.request_repaint();
+            return;
+        }
         if let Some(Jump::More) = chosen {
             // Stays open, with every match.
             self.palette_more = true;
@@ -3740,23 +3773,17 @@ impl Desktop {
         if chosen.is_some() || closed {
             self.palette = None;
             self.palette_more = false;
+            self.recent_tabs.expanded = None;
+            ctx.data_mut(|d| d.remove::<usize>(egui::Id::new("jump-palette")));
         }
         match chosen {
-            Some(Jump::More) | None => {}
+            Some(Jump::More | Jump::MoreTabs) | None => {}
             Some(Jump::Workspace(project, path)) => {
                 if self.workspace.as_ref() != Some(&path) {
                     self.next = Some(Navigation::Open(project, path));
                 }
             }
-            Some(Jump::Tab(index)) => {
-                if let Some(tabs) = self
-                    .workspace
-                    .as_ref()
-                    .and_then(|w| self.benches.get_mut(w))
-                {
-                    tabs.focus(index);
-                }
-            }
+            Some(Jump::Tab(target)) => self.request_open_tab(target),
             Some(Jump::Command(command)) => self.run_command(ctx, command),
             Some(Jump::Settings(pane)) => {
                 self.open_settings(ctx, Some(pane));
@@ -4159,6 +4186,7 @@ impl Desktop {
             adding: String::new(),
             name: project.name.clone(),
             base: base.and_then(|s| s.base_ref).unwrap_or_default(),
+            base_picker: Default::default(),
             formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
             presets,
             project,

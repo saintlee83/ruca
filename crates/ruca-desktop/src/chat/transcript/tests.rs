@@ -11,6 +11,7 @@ use std::{
 
 struct View {
     chat: Chat,
+    appearance: crate::chat::appearance::Preferences,
     visible: bool,
 }
 
@@ -53,13 +54,24 @@ impl Fixture {
             .build_ui_state(
                 move |ui, view: &mut View| {
                     if view.visible {
-                        view.chat.show(ui, &store, &cwd, &mut width, None);
+                        view.chat.show_styled(
+                            ui,
+                            &store,
+                            crate::chat::Workspace {
+                                cwd: &cwd,
+                                files: None,
+                            },
+                            &mut width,
+                            &mut view.appearance,
+                            None,
+                        );
                     } else {
                         ui.label("Other tab");
                     }
                 },
                 View {
                     chat,
+                    appearance: Default::default(),
                     visible: true,
                 },
             );
@@ -364,5 +376,26 @@ fn a_large_gap_never_joins_unrelated_pages_and_jump_shows_the_first_available_un
     assert_eq!(page(&h), (33, 57));
     assert_eq!(h.state().chat.transcript.marker(Some(fixture.id)), Some(33));
     assert!(!h.state().chat.transcript.off_tail());
+    Ok(())
+}
+
+#[test]
+fn changing_chat_size_keeps_the_visible_history_turn_at_its_previous_position() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::new(root.path(), 20)?;
+    let mut h = fixture.window(root.path());
+    detach(&mut h);
+    move_to(&mut h, 830.);
+    let number = h.state().chat.transcript.view.anchor.unwrap().number;
+    let label = format!("question {number}");
+    let top = h.get_by_label(&label).rect().top();
+    h.state_mut().appearance.step(8.);
+    h.run_steps(4);
+    assert_eq!(
+        h.state().chat.transcript.view.anchor.unwrap().number,
+        number
+    );
+    assert!((h.get_by_label(&label).rect().top() - top).abs() <= 2.);
+    h.get_by_label("Jump to latest");
     Ok(())
 }

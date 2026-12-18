@@ -13,7 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod appearance;
 mod composer;
+mod continuation;
 mod find;
 pub(crate) mod hidden;
 mod message;
@@ -54,6 +56,12 @@ pub(crate) fn provider_of(agent: &str) -> Option<Provider> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Workspace<'a> {
+    pub cwd: &'a Path,
+    pub files: Option<crate::terminal::LinkWorkspace<'a>>,
+}
+
 struct Pending {
     conversation: Option<Uuid>,
     typed: bool,
@@ -76,14 +84,18 @@ pub(super) struct Chat {
     stalled: bool,
     prompt: String,
     pending: Option<Pending>,
+    continuation: continuation::Continuation,
     replies: reply::Replies,
     /// Only a live reply selection enables the composer on an older page.
     /// Check the latest turn separately before deciding to queue or send.
     older_active: Option<bool>,
     updated: Option<Instant>,
     loaded: bool,
+    /// The workspace whose canonical directory matched the current chat list.
+    loaded_workspace: Option<PathBuf>,
     before: Option<u64>,
     transcript: transcript::Transcript,
+    appearance: Option<appearance::Resolved>,
     error: Option<String>,
     markdown: egui_commonmark::CommonMarkCache,
     pub(crate) file_action: Option<FileAction>,
@@ -314,12 +326,15 @@ impl Default for Chat {
             stalled: false,
             prompt: String::new(),
             pending: None,
+            continuation: Default::default(),
             replies: Default::default(),
             older_active: None,
             updated: None,
             loaded: false,
+            loaded_workspace: None,
             before: None,
             transcript: Default::default(),
+            appearance: None,
             error: None,
             markdown: Default::default(),
             file_action: None,
@@ -416,6 +431,7 @@ impl Chat {
 
     fn load(&mut self, sessions: &Store, cwd: &Path) -> io::Result<()> {
         self.older_active = None;
+        self.loaded_workspace = None;
         let chats = sessions.chats()?;
         let path = cwd.canonicalize()?;
         if !self.pinned || self.current.is_some() {
@@ -448,6 +464,7 @@ impl Chat {
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
             self.queued = chats.queue_list(id)?;
+            self.pictures.check_open_attachment(&chats, id);
         } else {
             self.turns.clear();
             self.queued.clear();
@@ -479,6 +496,7 @@ impl Chat {
                 self.reasoning.effort = seed.effort;
             }
         }
+        self.loaded_workspace = Some(cwd.to_owned());
         Ok(())
     }
 
@@ -578,8 +596,7 @@ impl Chat {
         }
     }
 
-    /// `width` is Orca's chat Width setting: comfortable, wide or full; `details` the row
-    /// under the composer, none while its setting hides it.
+    #[cfg(test)]
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -588,14 +605,49 @@ impl Chat {
         width: &mut String,
         details: Option<&Details>,
     ) {
+        self.show_styled(
+            ui,
+            sessions,
+            Workspace { cwd, files: None },
+            width,
+            &mut appearance::Preferences::default(),
+            details,
+        );
+    }
+
+    pub(super) fn show_styled(
+        &mut self,
+        ui: &mut egui::Ui,
+        sessions: &Store,
+        workspace: Workspace<'_>,
+        width: &mut String,
+        preferences: &mut appearance::Preferences,
+        details: Option<&Details>,
+    ) {
+        let cwd = workspace.cwd;
         let pane_height = ui.available_height();
-        let content_width = match width.as_str() {
-            "wide" => 960.0,
-            "full" => f32::INFINITY,
-            _ => CONTENT_WIDTH,
-        };
+        let style = preferences.resolve(ui.ctx(), width);
+        let content_width = style.width;
+        if self.appearance.as_ref() != Some(&style) {
+            self.find.restyle();
+            self.transcript.reflow();
+            self.appearance = Some(style.clone());
+        }
         self.poll_send();
-        if self.transcript.begin(ui, self.current) {
+        if let Some(accepted) = self.continuation.poll(self.current) {
+            self.updated = None;
+            if accepted {
+                self.restarts = false;
+            }
+        }
+        let continuing = self.continuation.waiting();
+        let submitting = continuing || self.pending.is_some();
+        if self.transcript.begin(ui, self.current)
+            || self
+                .loaded_workspace
+                .as_ref()
+                .is_some_and(|path| path != cwd)
+        {
             self.updated = None;
         }
         if self
@@ -616,10 +668,20 @@ impl Chat {
         let selected = self.list.iter().find(|c| Some(c.id) == self.current);
         let replyable = selected
             .is_some_and(|c| c.imported.is_none() && c.account.as_ref().is_none_or(|a| a.active));
+        let assets = selected
+            .filter(|chat| chat.imported.is_none() && self.loaded_workspace.as_deref() == Some(cwd))
+            .map(|chat| pictures::Scope {
+                sessions,
+                owner: chat.id,
+                // load() already scoped this conversation by canonical cwd.
+                // The explorer's Windows path may omit the verbatim prefix.
+                files: workspace.files.filter(|files| files.path == cwd),
+            });
         let viewing = self.pictures.begin(
             ui,
-            sessions,
-            replyable && self.pending.is_none() && self.editing.is_none() && self.before.is_none(),
+            assets,
+            &self.turns,
+            replyable && !submitting && self.editing.is_none() && self.before.is_none(),
         );
         let label = |c: &Conversation| {
             let short = &c.id.to_string()[..8];
@@ -652,7 +714,7 @@ impl Chat {
         let p = theme::palette(ui.ctx());
         let mut open_tab = None;
         controls::toolbar(ui, p.card, |ui| {
-            ui.add_enabled_ui(self.pending.is_none(), |ui| {
+            ui.add_enabled_ui(!submitting, |ui| {
                 // An independent draft can choose a provider, but never adopt an older session.
                 if !self.pinned || self.current.is_some() {
                     ui.add_enabled_ui(!self.pinned, |ui| {
@@ -714,22 +776,8 @@ impl Chat {
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Orca's Chat settings: the transcript's width.
-                let gear = controls::small_icon_button(ui, Icon::Settings, "Chat settings");
-                egui::Popup::menu(&gear)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        ui.label(RichText::new("Width").size(11.0).weak());
-                        for (value, label) in [
-                            ("comfortable", "Comfortable"),
-                            ("wide", "Wide"),
-                            ("full", "Full"),
-                        ] {
-                            if ui.radio(width.as_str() == value, label).clicked() {
-                                *width = value.to_owned();
-                            }
-                        }
-                    });
+                preferences.gear(ui, width);
+                self.pictures.attachment_button(ui, assets);
                 if controls::small_icon_button(ui, Icon::List, "Your messages").clicked() {
                     self.rail = !self.rail;
                 }
@@ -741,7 +789,7 @@ impl Chat {
                     }
                 }
                 // Orca's Continue in CLI: the agent's own CLI, resumed on this conversation.
-                if self.pending.is_none()
+                if !submitting
                     && let Some(owner) = selected
                     && self.current == Some(owner.id)
                     && owner.account.is_none()
@@ -754,16 +802,14 @@ impl Chat {
                 {
                     self.continue_cli = Some(resume);
                 }
-                if let Some(id) = self
-                    .current
-                    .filter(|_| !self.pinned && self.pending.is_none())
+                if let Some(id) = self.current.filter(|_| !self.pinned && !submitting)
                     && controls::small_icon_button(ui, Icon::ExternalLink, "Open in new tab")
                         .clicked()
                 {
                     open_tab = Some(id);
                 }
                 if self.current.is_some()
-                    && self.pending.is_none()
+                    && !submitting
                     && !self.pinned
                     && controls::ghost_button(ui, true, "New conversation").clicked()
                 {
@@ -802,6 +848,15 @@ impl Chat {
             && self.pending.is_none()
             && (!active || queues)
             && (self.before.is_none() || (replying_on_older_page && self.older_active.is_some()));
+        // An older page cannot replace the identity of a failed attempt.
+        let live = self.before.is_none() && !self.transcript.off_tail() && self.updated.is_some();
+        let offer = if live {
+            self.continuation
+                .offer(selected, self.turns.last(), self.thread.as_deref())
+                .filter(|_| editable && !active && self.queued.is_empty() && self.editing.is_none())
+        } else {
+            None
+        };
         let mut send = false;
         let mut continue_turn = false;
         let mut open_find = false;
@@ -845,9 +900,10 @@ impl Chat {
         let mut chosen_model: Option<Option<String>> = None;
         let mut chosen_effort = None;
         let mut chosen_permission: Option<Option<String>> = None;
+        let p = style.palette;
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
-            .frame(Frame::new().inner_margin(Margin {
+            .frame(Frame::new().fill(p.background).inner_margin(Margin {
                 left: 16,
                 right: 16,
                 top: 8,
@@ -855,7 +911,12 @@ impl Chat {
             }))
             .show_separator_line(false)
             .show_inside(ui, |ui| {
-                controls::column(ui, CONTENT_WIDTH, |ui| {
+                style.apply(ui);
+                ui.visuals_mut().override_text_color = Some(style.prompt_ink);
+                controls::column(ui, content_width, |ui| {
+                    if let Some(cut) = offer.as_ref() {
+                        continue_turn = self.continuation.notice(ui, cut);
+                    }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.
                     if let Some(e) = self.error.clone() {
@@ -937,7 +998,14 @@ impl Chat {
                         });
                     }
                     for (index, queued) in self.queued.iter().enumerate() {
-                        self.pictures.saved_row(ui,sessions,self.current,&queued.image_attachments,&queued.prompt,40.0);
+                        self.pictures.saved_row(
+                            ui,
+                            sessions,
+                            assets.map(|s| s.owner),
+                            &queued.image_attachments,
+                            &queued.prompt,
+                            None,
+                        );
                         if let Some(editing) = &mut self.editing && editing.id == queued.id {
                             (save_edit, cancel_edit) = editing.show(ui);
                             continue;
@@ -1186,7 +1254,7 @@ impl Chat {
                             let has_text = !self.prompt.trim().is_empty();
                             let notes_only = self.pictures.has_notes()
                                 && !self.replies.selected(self.current) && !self.goal_mode;
-                            let ready = editable && self.pictures.ready()
+                            let ready = editable && !continuing && self.pictures.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || notes_only);
                             send = ready && submit;
@@ -1228,7 +1296,8 @@ impl Chat {
                                         icons::paint(ui.painter(), rect, Icon::Shield, ink);
                                         let shown = permission_label(self.permission.as_deref());
                                         let chip = ui
-                                            .add(
+                                            .add_enabled(
+                                                !continuing,
                                                 egui::Button::new(
                                                     RichText::new(shown).size(12.5).color(ink),
                                                 )
@@ -1310,7 +1379,7 @@ impl Chat {
                                         ui.add_space(6.0);
                                         let codex = agent == Provider::Codex && self.bot.is_none();
                                         let compact = codex && ui.available_width() < 250.0;
-                                        if self.pending.is_some() || active || self.bot.is_some()
+                                        if submitting || active || self.bot.is_some()
                                             || (self.current.is_some() && !replyable) {
                                             ui.disable();
                                         }
@@ -1461,8 +1530,9 @@ impl Chat {
                 });
         }
         egui::CentralPanel::default()
-            .frame(Frame::NONE)
+            .frame(Frame::new().fill(p.background))
             .show_inside(ui, |ui| {
+                style.apply(ui);
                 let jump = std::mem::take(&mut self.jump_latest);
                 // An explicit Find jump must win over following new output.
                 let finding = self.find.destination().is_some() || self.replies.jumping();
@@ -1557,7 +1627,7 @@ impl Chat {
                                 let mut toggle_prompt = false;
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                     Frame::new()
-                                        .fill(p.wash(0.07))
+                                        .fill(p.wash(if p.dark { 0.07 } else { 0.04 }))
                                         .corner_radius(12)
                                         .inner_margin(Margin::symmetric(12, 8))
                                         .show(ui, |ui| {
@@ -1566,10 +1636,10 @@ impl Chat {
                                                 self.pictures.saved_row(
                                                     ui,
                                                     sessions,
-                                                    self.current,
+                                                    assets.map(|s| s.owner),
                                                     &t.image_attachments,
                                                     &t.prompt,
-                                                    88.0,
+                                                    Some(t.session),
                                                 );
                                                 if let Some(quote) = &quote {
                                                     reply::summary(ui, quote);
@@ -1578,13 +1648,26 @@ impl Chat {
                                                     ui,
                                                     t.number,
                                                     find::Body::Prompt(&shown_prompt),
-                                                    |ui| ui.label(&shown_prompt),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(&shown_prompt)
+                                                                .color(style.prompt_ink)
+                                                                .line_height(Some(style.leading)),
+                                                        )
+                                                    },
                                                 );
                                                 self.replies.reveal(
                                                     ui,
                                                     t.number,
                                                     false,
                                                     message.rect,
+                                                );
+                                                self.pictures.references(
+                                                    ui,
+                                                    assets,
+                                                    t.session,
+                                                    false,
+                                                    &shown_prompt,
                                                 );
                                                 let can_reply = replyable
                                                     && t.state != "queued"
@@ -1682,7 +1765,8 @@ impl Chat {
                                     }
                                 }
                                 if !t.answer.is_empty() {
-                                    let message = message::Message::new(t.session);
+                                    let message =
+                                        message::Message::new(t.session, style.leading, p);
                                     let answer = self.find.message(
                                         ui,
                                         t.number,
@@ -1690,6 +1774,10 @@ impl Chat {
                                         |ui| message.show(ui, &mut self.markdown, &t.answer),
                                     );
                                     self.replies.reveal(ui, t.number, true, answer.rect);
+                                    if !running {
+                                        self.pictures
+                                            .references(ui, assets, t.session, true, &t.answer);
+                                    }
                                     let can_reply =
                                         replyable && !running && !t.answer.trim().is_empty();
                                     let (reply, find) = reply::menu(
@@ -1749,7 +1837,9 @@ impl Chat {
                                         });
                                     }
                                 }
-                                if let Some(e) = &t.error {
+                                if let Some(e) = &t.error
+                                    && !t.was_interrupted()
+                                {
                                     ui.colored_label(p.destructive, format!("Failed: {e}"));
                                 }
                                 match t.state.as_str() {
@@ -1783,26 +1873,9 @@ impl Chat {
                                     "failed" if t.error.is_none() => {
                                         ui.colored_label(p.destructive, "Failed");
                                     }
-                                    "interrupted" | "canceled" | "cancelled" | "stopped" => {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new("Interrupted").size(12.0).weak(),
-                                            );
-                                            // Orca's Continue, for the last turn.
-                                            // shortcut: offered only with an empty composer, keep the draft aside if that annoys.
-                                            let free = self.prompt.trim().is_empty()
-                                                && self.pictures.is_empty();
-                                            if last == Some(t.number)
-                                                && ui
-                                                    .add_enabled(
-                                                        free,
-                                                        egui::Button::new("Continue"),
-                                                    )
-                                                    .clicked()
-                                            {
-                                                continue_turn = true;
-                                            }
-                                        });
+                                    _ if t.was_interrupted() => {
+                                        continue_turn |=
+                                            self.continuation.row(ui, t, last, offer.as_ref());
                                     }
                                     _ => {}
                                 }
@@ -1830,6 +1903,22 @@ impl Chat {
                 // A turn is scrolled to once.
                 self.scroll_target = scroll_to_turn;
             });
+
+        self.pictures.finish(ui);
+
+        // Handle both Continue and its own Retry before draft submission
+        // and automatic queue dispatch. Never borrow the text or attachments.
+        if continue_turn && let Some(cut) = offer {
+            if self.before.is_none() && !self.transcript.off_tail() && self.updated.is_some() {
+                self.stalled = false;
+                self.error = None;
+                self.error_details = false;
+                self.transcript.dismiss(self.current);
+                self.continuation.start(ui.ctx(), sessions, cut);
+                ui.memory_mut(|m| m.request_focus(field_id));
+            }
+            return;
+        }
 
         if exit_goal && let Some(id) = self.current {
             match sessions
@@ -1859,8 +1948,7 @@ impl Chat {
             self.stalled = false;
             self.error = None;
             // A message sent by hand is still in the composer: it goes again.
-            send =
-                self.queued.is_empty() && !self.prompt.trim().is_empty() && self.pending.is_none();
+            send = self.queued.is_empty() && !self.prompt.trim().is_empty() && !submitting;
         }
         if edit.is_some() {
             self.editing = edit;
@@ -1894,10 +1982,6 @@ impl Chat {
         if open_find {
             self.open_find();
         }
-        if continue_turn && self.prompt.trim().is_empty() && !active {
-            self.prompt = CONTINUE_MESSAGE.to_owned();
-            send = true;
-        }
         if let Some(permission) = chosen_permission {
             let stored = match self.current {
                 Some(id) => sessions
@@ -1926,6 +2010,7 @@ impl Chat {
             self.error = Some(e.to_string());
         }
         if send {
+            self.continuation.dismiss();
             self.transcript.dismiss(self.current);
         }
         if send && queues && self.pictures.is_empty() {
@@ -1934,7 +2019,7 @@ impl Chat {
             && !send
             && !self.stalled
             && self.editing.is_none()
-            && self.pending.is_none()
+            && !submitting
             && self.before.is_none()
             // Find or Jump to latest can change the cursor after this frame's
             // load. Wait for the live turn and queue before sending.
@@ -1955,11 +2040,7 @@ impl Chat {
                 }),
             });
         } else if send {
-            let (prompt, reply) = if continue_turn {
-                (self.prompt.clone(), None)
-            } else {
-                self.outgoing()
-            };
+            let (prompt, reply) = self.outgoing();
             let provider = self.provider;
             let model = self.model.clone();
             let codex = self.reasoning.pick(&model);
@@ -2046,7 +2127,7 @@ fn is_active(turn: &Turn) -> bool {
 
 /// Orca's round composer button: filled while it can act.
 fn round_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> egui::Response {
-    let p = theme::palette(ui.ctx());
+    let p = appearance::palette(ui);
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -2071,7 +2152,7 @@ fn round_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> eg
 
 /// Orca's "Worked for 1m 12s" line over a turn's steps, with the chevron that folds them.
 fn worked(ui: &mut egui::Ui, turn: &Turn, open: bool) -> egui::Response {
-    let p = theme::palette(ui.ctx());
+    let p = appearance::palette(ui);
     let text = match turn.finished_ms {
         Some(end) => format!("Worked for {}", span(end.saturating_sub(turn.created_ms))),
         None => "Working".to_owned(),
@@ -2079,7 +2160,7 @@ fn worked(ui: &mut egui::Ui, turn: &Turn, open: bool) -> egui::Response {
     let galley = controls::truncated(
         ui,
         &text,
-        theme::sans(14.0),
+        appearance::activity_font(ui),
         p.muted_foreground,
         f32::INFINITY,
     );
@@ -2130,7 +2211,7 @@ fn listed(step: &steps::Step, turn: &Turn) -> bool {
 /// its icon sit between two short rules that fade in toward it; one that failed is red, wraps
 /// and gives the provider's words on hover, and the one running pulses.
 fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, why: Option<&str>) {
-    let p = theme::palette(ui.ctx());
+    let p = appearance::palette(ui);
     let ink = if failed {
         p.destructive
     } else if running {
@@ -2148,11 +2229,12 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
     };
     // Two 28pt rules, 10pt apart from what they hold, and a 12pt icon 6pt before the label.
     let room = (ui.available_width() - 94.0).max(40.0);
+    let mut font = appearance::activity_font(ui);
+    font.size *= 12. / 14.;
     let galley = if failed {
-        ui.painter()
-            .layout(label.to_owned(), theme::sans(12.0), ink, room)
+        ui.painter().layout(label.to_owned(), font, ink, room)
     } else {
-        controls::truncated(ui, label, theme::sans(12.0), ink, room)
+        controls::truncated(ui, label, font, ink, room)
     };
     let width = galley.size().x + 94.0;
     let size = egui::vec2(ui.available_width(), galley.size().y + 8.0);
@@ -2193,7 +2275,7 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
 
 /// One tool call: what was done, then to what, in code type.
 fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
-    let p = theme::palette(ui.ctx());
+    let p = appearance::palette(ui);
     // Orca's compaction row, with the sizes Claude gave, or the compaction that failed and why.
     match step.action.as_str() {
         steps::COMPACTED if step.target.is_empty() => {
@@ -2274,12 +2356,16 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
         } else {
             p.muted_foreground
         };
-        ui.label(RichText::new(&step.action).size(14.0).color(ink));
+        ui.label(
+            RichText::new(&step.action)
+                .font(appearance::activity_font(ui))
+                .color(ink),
+        );
         if !step.target.is_empty() {
             ui.add(
                 egui::Label::new(
                     RichText::new(&step.target)
-                        .font(theme::mono(13.0))
+                        .font(egui::TextStyle::Monospace.resolve(ui.style()))
                         .color(p.foreground),
                 )
                 .truncate(),
@@ -2302,7 +2388,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(output)
-                        .font(theme::mono(12.0))
+                        .font(egui::TextStyle::Monospace.resolve(ui.style()))
                         .color(p.muted_foreground),
                 );
             });
@@ -2346,7 +2432,7 @@ pub(crate) struct Details {
 /// Draws Orca's details row: each part, its icon and text, is named for what it copies when
 /// clicked, with more on hover.
 fn details_row(ui: &mut egui::Ui, details: &Details, cwd: &Path) {
-    let ink = theme::palette(ui.ctx()).muted_foreground;
+    let ink = ui.visuals().weak_text_color();
     let name = &details.name;
     let kind = details.kind.map(|k| format!(" · {k}")).unwrap_or_default();
     let folder = (
@@ -2360,7 +2446,7 @@ fn details_row(ui: &mut egui::Ui, details: &Details, cwd: &Path) {
     let identity = match (&details.branch, &details.head) {
         (Some(branch), _) => Some((
             Icon::GitBranch,
-            RichText::new(branch).font(theme::mono(11.0)),
+            RichText::new(branch).monospace().size(11.),
             branch.clone(),
             branch.clone(),
             branch.clone(),
@@ -2370,7 +2456,7 @@ fn details_row(ui: &mut egui::Ui, details: &Details, cwd: &Path) {
             let label = format!("Commit {short} (not a branch)");
             Some((
                 Icon::GitCommit,
-                RichText::new(&label).font(theme::mono(11.0)),
+                RichText::new(&label).monospace().size(11.),
                 label,
                 head.clone(),
                 format!("Detached HEAD at {short}. You are viewing a commit, not a branch."),
@@ -2407,9 +2493,6 @@ pub(crate) fn quote(text: &str) -> String {
         .replace(['\r', '\u{2028}', '\u{2029}'], "\n");
     text.lines().map(|line| format!("> {line}\n")).collect()
 }
-
-/// What Orca's Continue sends after an interrupted turn.
-const CONTINUE_MESSAGE: &str = "Continue where you left off.";
 
 /// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
 fn span(ms: u64) -> String {

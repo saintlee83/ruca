@@ -125,6 +125,7 @@ pub struct Settings {
     pub card_project_name: bool,
     /// Orca's chat Width: comfortable, wide or full.
     pub chat_width: String,
+    pub chat_appearance: crate::chat::appearance::Preferences,
     /// Orca's experimental Terminal attention: a pane stays highlighted after a bell or a
     /// finished agent until it is used.
     pub terminal_attention: bool,
@@ -199,6 +200,9 @@ pub struct Settings {
     /// out of 100.
     pub notify_sound: String,
     pub notify_volume: u8,
+    /// The in-app storage warning is independent of native notifications.
+    pub disk_space_notices: bool,
+    pub disk_notice_at: u64,
     /// Orca's workspace directory: where new worktrees go when none is given; empty leaves
     /// it to the store.
     pub workspace_directory: String,
@@ -422,6 +426,7 @@ impl Default for Settings {
             card_project_icon: true,
             card_project_name: true,
             chat_width: "comfortable".to_owned(),
+            chat_appearance: Default::default(),
             terminal_attention: false,
             cache_timer: false,
             cache_ttl_ms: 300_000,
@@ -460,6 +465,8 @@ impl Default for Settings {
             notify_hidden: false,
             notify_sound: "system".to_owned(),
             notify_volume: 100,
+            disk_space_notices: true,
+            disk_notice_at: 0,
             workspace_directory: String::new(),
             folder_per_project: true,
             preview_tabs: true,

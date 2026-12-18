@@ -1,7 +1,12 @@
 //! A unified diff in one galley: colored ink per line and a full-width tint behind changes.
 
+mod header;
+mod ranges;
+pub(crate) use ranges::{Draft as NoteDraft, Edit, Editor as NoteEditor};
+mod sections;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, Galley, Rect, Shape, Stroke, TextFormat, Ui, text::LayoutJob};
+use sections::{File, files_of};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,7 +31,7 @@ fn hunk_counts(header: &str) -> Option<(u32, u32)> {
     Some((count('-')?, count('+')?))
 }
 
-/// A remark on one line of a diff, for whoever made the change.
+/// A whole-file note, one line or an inclusive range in a diff.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Note {
     pub path: String,
@@ -34,12 +39,77 @@ pub struct Note {
     /// notes continue to appear in the workspace-wide Changes tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ruca_workspace::comparison::file::Source>,
-    /// The line in the file as it is now.
+    /// The inclusive last line. Zero identifies a whole-file note.
     pub line: u32,
+    /// Omitted in older profiles and for single-line and whole-file notes.
+    #[serde(default, alias = "startLine", skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    /// Rendered Markdown excerpt at the time of review. Never re-read it
+    /// from disk: the file can have unsaved edits or have moved since.
+    #[serde(
+        default,
+        alias = "selectedText",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub selected_text: Option<String>,
     pub text: String,
     /// Orca's mark of a note already sent to an agent.
     #[serde(default)]
     pub sent: bool,
+}
+
+impl Note {
+    pub(crate) fn location(&self) -> String {
+        if self.line == 0 {
+            format!("{} (whole file)", self.path)
+        } else if let Some(start) = self
+            .start_line
+            .filter(|start| *start > 0 && *start < self.line)
+        {
+            format!("{}:{start}-{}", self.path, self.line)
+        } else {
+            format!("{}:{}", self.path, self.line)
+        }
+    }
+
+    /// Bound the card only. The saved and copied quotation stays complete.
+    pub(crate) fn quote(&self) -> Option<String> {
+        let mut chars = self
+            .selected_text
+            .as_ref()?
+            .split_whitespace()
+            .flat_map(|word| word.chars().chain([' ']));
+        let preview = chars.by_ref().take(61).collect::<String>();
+        if chars.next().is_some() {
+            Some(format!(
+                "{}...",
+                preview.chars().take(57).collect::<String>().trim_end()
+            ))
+        } else {
+            Some(preview.trim_end().to_owned())
+        }
+    }
+
+    /// Keep each note on one line in copies and agent prompts.
+    pub(crate) fn formatted(&self) -> String {
+        let body = self
+            .text
+            .replace('\\', "\\\\")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r");
+        use ruca_workspace::comparison::{file::Source, history::valid_id};
+        let place = self.location().replace('\n', "\\n").replace('\r', "\\r");
+        if let Some(quote) = &self.selected_text {
+            return format!("[Markdown] {place} {quote:?}: {body}");
+        }
+        match &self.source {
+            Some(Source::Commit(id)) if valid_id(id) => format!("[commit {id}] {place}: {body}"),
+            Some(Source::Committed(rev)) if valid_id(&rev.merge_base) && valid_id(&rev.head) => {
+                format!("[{}..{}] {place}: {body}", rev.merge_base, rev.head)
+            }
+            _ => format!("{place}: {body}"),
+        }
+    }
 }
 
 /// The file a diff line belongs to and its line there, on the new side: a removed line is
@@ -172,6 +242,9 @@ struct Sides {
     right_kinds: Vec<Line>,
     /// The row each line of the patch landed on.
     rows: Vec<usize>,
+    /// The reverse mapping for the modified column. Old-only changes
+    /// introduce blank padding that cannot be a review note target.
+    modified: Vec<Option<usize>>,
 }
 
 /// Sets removed lines beside the added lines that follow them; the shorter run is padded
@@ -195,6 +268,7 @@ fn sides(text: &str, lines: &[Line]) -> Sides {
                 }
                 let old = removed.get(row).map(|(_, line)| *line);
                 push(&mut out.left, &mut out.left_kinds, old, Line::Removed);
+                out.modified.push(added.get(row).map(|(at, _)| *at));
                 let new = added.get(row).map(|(_, line)| *line);
                 push(&mut out.right, &mut out.right_kinds, new, Line::Added);
             }
@@ -208,6 +282,7 @@ fn sides(text: &str, lines: &[Line]) -> Sides {
             _ => {
                 flush(&mut out, &mut removed, &mut added);
                 out.rows[at] = out.left_kinds.len();
+                out.modified.push(Some(at));
                 push(&mut out.left, &mut out.left_kinds, Some(line), *kind);
                 push(&mut out.right, &mut out.right_kinds, Some(line), *kind);
             }
@@ -311,6 +386,8 @@ pub struct DiffView {
     galley: Option<Laid>,
     /// Old and new side by side instead of one column.
     pub split: bool,
+    /// A dedicated file tab has a persistent toolbar of its own.
+    file_tab: bool,
     /// The two columns, built the first time they are shown.
     sides: Option<(Sides, Option<Laid>, Option<Laid>)>,
     /// The line to bring to the top the next time the diff is drawn.
@@ -319,14 +396,13 @@ pub struct DiffView {
     at: Option<usize>,
     /// Whether a line's menu offers to note something about it.
     pub notes: bool,
-    /// The line whose menu is open and the note being written for it.
-    noting: Option<(usize, String)>,
+    comments: ranges::State,
     /// Each file of the patch: the line its header is on, its path, and its lines added and
     /// deleted.
-    files: Vec<(usize, String, u32, u32)>,
-    /// Orca's folded files, by header line, and those marked Viewed, by path.
+    files: Vec<File>,
+    /// Both flags belong to one logical section in this patch.
     folded: std::collections::BTreeSet<usize>,
-    viewed: std::collections::BTreeSet<String>,
+    viewed: std::collections::BTreeSet<usize>,
     /// What is shown with the folded files left out: the patch line of each line shown, the
     /// text and its kinds.
     shown: Option<(Vec<usize>, String, Vec<Line>)>,
@@ -337,42 +413,32 @@ pub struct DiffView {
     pub previewed: Option<String>,
 }
 
-/// The files of a patch: each header's line, its path, and its lines added and deleted.
-fn files_of(text: &str, lines: &[Line]) -> Vec<(usize, String, u32, u32)> {
-    let mut files: Vec<(usize, String, u32, u32)> = vec![];
-    for (at, (line, kind)) in text.lines().zip(lines).enumerate() {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            let path = rest.rsplit_once(" b/").map_or(rest, |(_, b)| b);
-            files.push((at, path.to_owned(), 0, 0));
-        } else if let Some(file) = files.last_mut() {
-            match kind {
-                Line::Added => file.2 += 1,
-                Line::Removed => file.3 += 1,
-                _ => {}
-            }
-        }
-    }
-    files
-}
-
 /// The patch with the folded files' bodies left out, their headers kept: the patch line of
 /// each line kept, the text, and the kinds.
 fn without_folded(
     text: &str,
     lines: &[Line],
-    files: &[(usize, String, u32, u32)],
+    files: &[File],
     folded: &std::collections::BTreeSet<usize>,
 ) -> (Vec<usize>, String, Vec<Line>) {
     let (mut kept, mut shown, mut kinds) = (vec![], String::new(), vec![]);
     let mut skipping = false;
+    let mut headers = files.iter().peekable();
     for (at, (line, kind)) in text.split_inclusive('\n').zip(lines).enumerate() {
-        if files.iter().any(|(start, ..)| *start == at) {
+        if headers.peek().is_some_and(|file| file.0 == at) {
+            headers.next();
             skipping = folded.contains(&at);
         } else if skipping {
             continue;
         }
         kept.push(at);
-        shown.push_str(line);
+        if *kind == Line::Meta
+            && let Some(label) = sections::index_label(line)
+        {
+            shown.push_str(&label);
+        } else {
+            shown.push_str(line);
+        }
         kinds.push(*kind);
     }
     (kept, shown, kinds)
@@ -385,11 +451,12 @@ impl DiffView {
             text,
             galley: None,
             split: false,
+            file_tab: false,
             sides: None,
             reveal: None,
             at: None,
             notes: false,
-            noting: None,
+            comments: ranges::State::default(),
             files: vec![],
             folded: Default::default(),
             viewed: Default::default(),
@@ -413,8 +480,10 @@ impl DiffView {
             self.folded.remove(&header)
         };
         if changed {
+            self.comments.reset();
             self.shown = None;
             self.galley = None;
+            self.sides = None;
         }
     }
 
@@ -462,6 +531,7 @@ impl DiffView {
     /// quote it in the patch header.
     pub(crate) fn for_file(text: String, path: &str) -> Self {
         let mut view = Self::new(text);
+        view.file_tab = true;
         // Git can emit a deletion and an addition for a single type
         // change. The raw record already identified one path. Index only
         // the first header so folding covers every section and stepping
@@ -475,6 +545,10 @@ impl DiffView {
         view
     }
 
+    pub(crate) fn waiting_for_patch(&mut self, ui: &Ui, active: bool) {
+        self.comments.waiting(ui, active);
+    }
+
     pub(crate) fn matches_patch(&self, text: &str) -> bool {
         self.text == text
     }
@@ -482,23 +556,27 @@ impl DiffView {
     pub(crate) fn file_viewed(&self) -> bool {
         self.files
             .first()
-            .is_some_and(|(_, path, ..)| self.viewed.contains(path))
+            .is_some_and(|(header, ..)| self.viewed.contains(header))
+    }
+
+    fn set_viewed(&mut self, header: usize, viewed: bool) {
+        if viewed {
+            self.viewed.insert(header);
+        } else {
+            self.viewed.remove(&header);
+        }
+        self.fold(header, viewed);
     }
 
     /// The same file controls remain available in two-column mode.
     pub(crate) fn file_controls(&mut self, ui: &mut Ui) {
-        let Some((header, path, added, removed)) = self.files.first().cloned() else {
+        let Some(&(header, _, added, removed)) = self.files.first() else {
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            let mut viewed = self.viewed.contains(&path);
+            let mut viewed = self.viewed.contains(&header);
             if ui.checkbox(&mut viewed, "Viewed").changed() {
-                if viewed {
-                    self.viewed.insert(path);
-                } else {
-                    self.viewed.remove(&path);
-                }
-                self.fold(header, viewed);
+                self.set_viewed(header, viewed);
             }
             let folded = self.folded.contains(&header);
             let (icon, tip) = if folded {
@@ -510,6 +588,11 @@ impl DiffView {
                 self.fold(header, !folded);
             }
             ui.weak(format!("+{added} −{removed}"));
+            if let Some((icon, label)) = header::preview(self.previews.as_deref(), &self.files[0].1)
+                && crate::controls::small_icon_button(ui, icon, label).clicked()
+            {
+                self.previewed = Some(self.files[0].1.clone());
+            }
             for (forward, icon, title) in [
                 (false, crate::icons::Icon::ArrowUp, "Previous change"),
                 (true, crate::icons::Icon::ArrowDown, "Next change"),
@@ -537,18 +620,6 @@ impl DiffView {
         if step {
             self.step(!ui.input(|i| i.modifiers.shift));
         }
-        if self.split {
-            if !matches!(self.files.as_slice(), [(header, ..)] if self.folded.contains(header)) {
-                self.show_sides(ui, p);
-            }
-            return None;
-        }
-        // Measured here: inside an area that scrolls sideways there is no edge to wrap at.
-        let width = if wraps(ui.ctx()) {
-            (ui.available_width() - 24.0).max(80.0)
-        } else {
-            f32::INFINITY
-        };
         // Orca's list of the patch's files, each going to its diff, Viewed ones checked.
         if self.files.len() > 1 {
             let mut go = None;
@@ -571,16 +642,32 @@ impl DiffView {
                         own(ui);
                         egui::ScrollArea::vertical()
                             .id_salt("diff-file-list")
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
+                                let mut names = std::collections::HashMap::new();
+                                for (_, path, ..) in &self.files {
+                                    let name = path.rsplit('/').next().unwrap_or(path);
+                                    *names.entry(name).or_insert(0usize) += 1;
+                                }
+                                let current = self.at.and_then(|line| {
+                                    self.files
+                                        .iter()
+                                        .rev()
+                                        .find(|file| file.0 <= line)
+                                        .map(|file| file.0)
+                                });
                                 for (header, path, added, deleted) in &self.files {
                                     let name = path.rsplit('/').next().unwrap_or(path);
-                                    let viewed = self.viewed.contains(path);
+                                    let name = if names[name] > 1 { path } else { name };
+                                    let viewed = self.viewed.contains(header);
                                     let mark = if viewed { "✔ " } else { "" };
+                                    let item = egui::Button::selectable(
+                                        current == Some(*header),
+                                        format!("{mark}{name}  +{added} −{deleted}"),
+                                    )
+                                    .truncate();
                                     let row = ui
-                                        .selectable_label(
-                                            false,
-                                            format!("{mark}{name}  +{added} −{deleted}"),
-                                        )
+                                        .add_sized([ui.available_width(), 24.0], item)
                                         .on_hover_text(path);
                                     if row.clicked() {
                                         go = Some(*header);
@@ -603,27 +690,38 @@ impl DiffView {
                 &self.folded,
             ));
         }
+        if self.split {
+            return if !self.file_tab || self.folded.is_empty() {
+                self.show_sides(ui, p, active)
+            } else {
+                None
+            };
+        }
+        // Measured here: inside an area that scrolls sideways there is no edge to wrap at.
+        let gutter = if self.notes { ranges::GUTTER } else { 12.0 };
+        let width = if wraps(ui.ctx()) {
+            (ui.available_width() - gutter - 12.0).max(80.0)
+        } else {
+            f32::INFINITY
+        };
         let (kept, shown, kinds) = self.shown.clone().expect("built above");
         let galley = laid(&mut self.galley, ui, p, &shown, &kinds, width);
         let mut note = None;
-        let mut toggles: Vec<(usize, Option<bool>, Option<bool>)> = vec![];
+        let mut action = None;
+        let content = ui.available_rect_before_wrap();
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(content));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(12.0);
+                    ui.add_space(gutter);
                     // Reserved before the text so the tints paint behind it.
                     let tints = ui.painter().add(Shape::Noop);
                     let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
                     let origin = response.rect.min;
                     let clip = ui.clip_rect();
-                    // The line a secondary click lands on is the one its menu is about.
-                    let asked = response
-                        .secondary_clicked()
-                        .then(|| response.interact_pointer_pos())
-                        .flatten()
-                        .filter(|_| self.notes);
+                    let mut surface = self.notes.then(|| ranges::Surface::new(clip, origin.x));
                     let mut shapes = Vec::new();
                     let mut index = 0;
                     let mut reveal = self.reveal.take();
@@ -633,134 +731,28 @@ impl DiffView {
                         let bottom = top + placed.row.size.y;
                         // The patch's own line, past the folded files.
                         let line = kept.get(index).copied().unwrap_or(index);
-                        if asked.is_some_and(|pos| (top..bottom).contains(&pos.y)) {
-                            self.noting = Some((line, String::new()));
+                        if let Some(surface) = &mut surface {
+                            surface.row(kept.get(index).copied(), first_row, top, bottom);
                         }
                         // Orca's file header: fold and Viewed at its end.
                         if first_row
-                            && let Some((header, path, ..)) =
-                                self.files.iter().find(|(h, ..)| *h == line)
+                            && !self.file_tab
+                            && let Some(file) = self.files.iter().find(|(h, ..)| *h == line)
                             && bottom >= clip.top()
                             && top <= clip.bottom()
                         {
                             let band = Rect::from_x_y_ranges(clip.x_range(), top..=bottom);
                             shapes.push(Shape::rect_filled(band, 0, p.hover(p.background)));
-                            let folded = self.folded.contains(header);
-                            let fold = Rect::from_min_size(
-                                egui::pos2(clip.right() - 28.0, top),
-                                egui::vec2(24.0, bottom - top),
-                            );
-                            let fold_hit = ui.interact(
-                                fold,
-                                ui.id().with(("fold", header)),
-                                egui::Sense::click(),
-                            );
-                            crate::icons::paint(
-                                ui.painter(),
-                                Rect::from_center_size(fold.center(), egui::vec2(12.0, 12.0)),
-                                if folded {
-                                    crate::icons::Icon::ChevronRight
-                                } else {
-                                    crate::icons::Icon::ChevronDown
-                                },
-                                p.muted_foreground,
-                            );
-                            let viewed = self.viewed.contains(path);
-                            let check = Rect::from_min_size(
-                                egui::pos2(clip.right() - 100.0, top),
-                                egui::vec2(70.0, bottom - top),
-                            );
-                            let check_hit = ui.interact(
-                                check,
-                                ui.id().with(("viewed", header)),
-                                egui::Sense::click(),
-                            );
-                            // A box, checked once viewed, then the word.
-                            let ink = if viewed {
-                                p.foreground
-                            } else {
-                                p.muted_foreground
-                            };
-                            let tick = Rect::from_center_size(
-                                egui::pos2(check.left() + 8.0, check.center().y),
-                                egui::vec2(11.0, 11.0),
-                            );
-                            ui.painter().rect_stroke(
-                                tick,
-                                2.0,
-                                (1.0, ink),
-                                egui::StrokeKind::Inside,
-                            );
-                            if viewed {
-                                crate::icons::paint(
-                                    ui.painter(),
-                                    tick.shrink(1.0),
-                                    crate::icons::Icon::Check,
-                                    ink,
-                                );
-                            }
-                            ui.painter().text(
-                                egui::pos2(tick.right() + 5.0, check.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "Viewed",
-                                theme::sans(12.0),
-                                ink,
-                            );
-                            let fold_now = fold_hit
-                                .on_hover_text(if folded {
-                                    "Expand file"
-                                } else {
-                                    "Collapse file"
-                                })
-                                .clicked();
-                            // Orca's preview of a changed page or Markdown file, to the side.
-                            let file = self.previews.as_ref().map(|root| root.join(path));
-                            let preview = file
-                                .filter(|file| file.is_file())
-                                .and_then(|file| preview_of(&file));
-                            if let Some(preview) = preview {
-                                let (icon, label) = match preview {
-                                    Preview::Page => (
-                                        crate::icons::Icon::Globe,
-                                        "Open in Ruca Browser to the Side",
-                                    ),
-                                    Preview::Markdown => (
-                                        crate::icons::Icon::named("Eye"),
-                                        "Open Markdown Preview to the Side",
-                                    ),
-                                };
-                                let spot = Rect::from_min_size(
-                                    egui::pos2(clip.right() - 126.0, top),
-                                    egui::vec2(22.0, bottom - top),
-                                );
-                                let hit = ui.interact(
-                                    spot,
-                                    ui.id().with(("preview", header)),
-                                    egui::Sense::click(),
-                                );
-                                hit.widget_info(|| {
-                                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                                });
-                                let ink = if hit.hovered() {
-                                    p.foreground
-                                } else {
-                                    p.muted_foreground
-                                };
-                                let mark =
-                                    Rect::from_center_size(spot.center(), egui::vec2(13.0, 13.0));
-                                crate::icons::paint(ui.painter(), mark, icon, ink);
-                                if hit.on_hover_text(label).clicked() {
-                                    self.previewed = Some(path.clone());
-                                }
-                            }
-                            let view_now = check_hit.on_hover_text("Viewed").clicked();
-                            if fold_now || view_now {
-                                toggles.push((
-                                    *header,
-                                    fold_now.then_some(!folded),
-                                    view_now.then_some(!viewed),
-                                ));
-                            }
+                            action = header::draw(
+                                ui,
+                                band,
+                                file,
+                                self.folded.contains(&file.0),
+                                self.viewed.contains(&file.0),
+                                self.previews.as_deref(),
+                                false,
+                            )
+                            .or(action.take());
                         }
                         first_row = placed.row.ends_with_newline;
                         if reveal.is_some_and(|r| kept.get(index) == Some(&r)) {
@@ -785,44 +777,31 @@ impl DiffView {
                         }
                     }
                     ui.painter().set(tints, Shape::Vec(shapes));
-                    if self.notes {
-                        // The menu holds a text field, so a click inside must not close it.
-                        egui::Popup::context_menu(&response)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                            .show(|ui| note = self.note_menu(ui));
+                    if let Some(surface) = surface {
+                        note = self.comments.interact(
+                            ui,
+                            surface,
+                            active,
+                            &self.text,
+                            &self.lines,
+                            &self.files,
+                        );
                     }
                     ui.add_space(12.0);
                 });
                 ui.add_space(8.0);
             });
-        // Orca's Viewed folds the file; taking it back unfolds it.
-        for (header, fold, viewed) in toggles {
-            let path = self
-                .files
-                .iter()
-                .find(|(h, ..)| *h == header)
-                .map(|f| f.1.clone());
-            if let (Some(viewed), Some(path)) = (viewed, path) {
-                if viewed {
-                    self.viewed.insert(path);
-                } else {
-                    self.viewed.remove(&path);
-                }
-                self.fold(header, viewed);
-            }
-            if let Some(folded) = fold {
-                self.fold(header, folded);
-            }
-        }
+        self.apply(action);
         note
     }
 
     /// Draws the old side and the new side in two columns that scroll down together. A
     /// line longer than its column is reached by scrolling that column sideways.
-    fn show_sides(&mut self, ui: &mut Ui, p: Palette) {
+    fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
+        let (kept, shown, kinds) = self.shown.as_ref().expect("computed before either layout");
         let (sides, left, right) = self
             .sides
-            .get_or_insert_with(|| (sides(&self.text, &self.lines), None, None));
+            .get_or_insert_with(|| (sides(shown, kinds), None, None));
         let columns = [
             (
                 laid(left, ui, p, &sides.left, &sides.left_kinds, f32::INFINITY),
@@ -840,113 +819,138 @@ impl DiffView {
                 &sides.right_kinds,
             ),
         ];
-        let reveal = self.reveal.take().map(|line| sides.rows[line]);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(8.0);
-                let width = (ui.available_width() / 2.0).floor();
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    for (side, (galley, kinds)) in columns.into_iter().enumerate() {
-                        let size = egui::vec2(width, galley.size().y);
-                        ui.allocate_ui_with_layout(
-                            size,
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                ui.set_min_size(size);
-                                egui::ScrollArea::horizontal()
-                                    .id_salt(("side", side))
-                                    .auto_shrink([false, true])
-                                    .scroll_bar_visibility(
-                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                                    )
-                                    .show(ui, |ui| {
-                                        let clip = ui.clip_rect();
-                                        let tints = ui.painter().add(Shape::Noop);
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(12.0);
-                                            let label = egui::Label::new(galley.clone());
-                                            let origin = ui.add(label.selectable(true)).rect.min;
-                                            let mut shapes = Vec::new();
-                                            for (row, placed) in galley.rows.iter().enumerate() {
-                                                let top = origin.y + placed.pos.y;
-                                                let span = top..=top + placed.row.size.y;
-                                                let band =
-                                                    Rect::from_x_y_ranges(clip.x_range(), span);
-                                                if reveal == Some(row) && side == 0 {
-                                                    ui.scroll_to_rect(band, Some(egui::Align::TOP));
-                                                }
-                                                if let Some(tint) = tint(kinds.get(row), &p)
-                                                    && band.intersects(clip)
-                                                {
-                                                    shapes.push(Shape::rect_filled(band, 0, tint));
-                                                }
+        // Reveal targets are patch line numbers. Translate through the folds
+        // and then through the alignment of old and new lines.
+        let row = |line| {
+            let index = kept.partition_point(|at| *at < line);
+            sides.rows.get(index).copied()
+        };
+        let reveal = self.reveal.take().and_then(row);
+        let headers = self
+            .files
+            .iter()
+            .filter(|_| !self.file_tab)
+            .filter_map(|file| Some((file, row(file.0)?)));
+        let first = columns[0].0.clone();
+        let mut origin_y = 0.0;
+        let mut surface = None;
+        let mut note = None;
+        let mut action = None;
+        // The parent clip still includes the tree panel. A file header
+        // must never intercept a click on a tree row at the same height.
+        let content = ui.available_rect_before_wrap();
+        let mut vertical = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        // Move the shared viewport directly. Neither horizontal scroll area
+        // should consume a tree or F7 request before the other column is drawn.
+        if let Some(target) = reveal.and_then(|row| first.rows.get(row)) {
+            vertical = vertical.vertical_scroll_offset(target.pos.y);
+        }
+        vertical.show(ui, |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(content));
+            ui.add_space(8.0);
+            let width = (ui.available_width() / 2.0).floor();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (side, (galley, kinds)) in columns.into_iter().enumerate() {
+                    let size = egui::vec2(width, galley.size().y);
+                    ui.allocate_ui_with_layout(
+                        size,
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_min_size(size);
+                            let column = Rect::from_min_size(ui.max_rect().min, size);
+                            egui::ScrollArea::horizontal()
+                                .id_salt(("side", side))
+                                .auto_shrink([false, true])
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
+                                .show(ui, |ui| {
+                                    let clip = ui.clip_rect();
+                                    let tints = ui.painter().add(Shape::Noop);
+                                    ui.horizontal(|ui| {
+                                        let modified = side == 1 && self.notes;
+                                        ui.add_space(if modified { ranges::GUTTER } else { 12.0 });
+                                        let label = egui::Label::new(galley.clone());
+                                        let origin = ui.add(label.selectable(true)).rect.min;
+                                        if side == 0 {
+                                            origin_y = origin.y;
+                                        } else if modified {
+                                            surface = Some(ranges::Surface::new(
+                                                clip.intersect(column),
+                                                origin.x,
+                                            ));
+                                        }
+                                        let mut shapes = Vec::new();
+                                        for (row, placed) in galley.rows.iter().enumerate() {
+                                            let top = origin.y + placed.pos.y;
+                                            let span = top..=top + placed.row.size.y;
+                                            if let Some(surface) = &mut surface {
+                                                let raw = sides
+                                                    .modified
+                                                    .get(row)
+                                                    .copied()
+                                                    .flatten()
+                                                    .and_then(|at| kept.get(at).copied());
+                                                surface.row(raw, true, top, *span.end());
                                             }
-                                            ui.painter().set(tints, Shape::Vec(shapes));
-                                            ui.add_space(12.0);
-                                        });
+                                            let band = Rect::from_x_y_ranges(clip.x_range(), span);
+                                            if let Some(tint) = tint(kinds.get(row), &p)
+                                                && band.intersects(clip)
+                                            {
+                                                shapes.push(Shape::rect_filled(band, 0, tint));
+                                            }
+                                        }
+                                        ui.painter().set(tints, Shape::Vec(shapes));
+                                        ui.add_space(12.0);
                                     });
-                            },
-                        );
-                    }
-                    // Drawn last, over the tints that reach it from both sides.
-                    let drawn = ui.min_rect();
-                    ui.painter()
-                        .vline(drawn.left() + width, drawn.y_range(), (1.0, p.border));
-                });
-                ui.add_space(8.0);
+                                });
+                        },
+                    );
+                }
+                // Drawn last, over the tints that reach it from both sides.
+                let drawn = ui.min_rect();
+                ui.painter()
+                    .vline(drawn.left() + width, drawn.y_range(), (1.0, p.border));
             });
-    }
-
-    fn note_menu(&mut self, ui: &mut Ui) -> Option<Note> {
-        let (index, text) = self.noting.as_mut()?;
-        let literal = match self.files.as_slice() {
-            [(_, name, ..)] => Some(name.as_str()),
-            _ => None,
-        };
-        // Both sections of a type change have a header, but they refer
-        // to the same whole-file note target.
-        let header = || {
-            let rest = self.text.lines().nth(*index)?.strip_prefix("diff --git ")?;
-            let name = literal.unwrap_or_else(|| rest.rsplit_once(" b/").map_or(rest, |(_, b)| b));
-            Some((name.to_owned(), 0))
-        };
-        let Some((path, line)) = locate(&self.text, &self.lines, *index, literal).or_else(header)
-        else {
-            ui.label("Notes go on a line of a file, or on its header for the whole file.");
-            return None;
-        };
-        ui.set_width(300.0);
-        let place = if line == 0 {
-            format!("{path} (whole file)")
-        } else {
-            format!("{path}:{line}")
-        };
-        ui.label(egui::RichText::new(place).font(theme::mono(12.0)));
-        let field = ui.add(
-            egui::TextEdit::singleline(text)
-                .hint_text("Note for the agent")
-                .desired_width(f32::INFINITY),
-        );
-        if ui.memory(|memory| memory.focused().is_none()) {
-            field.request_focus();
-        }
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let ready = !text.trim().is_empty();
-        if (crate::controls::ghost_button(ui, ready, "Add note").clicked() || entered) && ready {
-            let text = text.trim().to_owned();
-            self.noting = None;
-            ui.close();
-            return Some(Note {
-                path,
-                source: None,
-                line,
-                text,
-                sent: false,
-            });
-        }
-        None
+            let clip = ui.clip_rect();
+            let band_for = |row: usize| {
+                let placed = first.rows.get(row)?;
+                let top = origin_y + placed.pos.y;
+                Some(Rect::from_x_y_ranges(
+                    clip.x_range(),
+                    top..=top + placed.row.size.y,
+                ))
+            };
+            for (file, row) in headers {
+                let Some(band) = band_for(row) else { continue };
+                if band.intersects(clip) {
+                    action = header::draw(
+                        ui,
+                        band,
+                        file,
+                        self.folded.contains(&file.0),
+                        self.viewed.contains(&file.0),
+                        self.previews.as_deref(),
+                        true,
+                    )
+                    .or(action.take());
+                }
+            }
+            if let Some(surface) = surface {
+                note = self.comments.interact(
+                    ui,
+                    surface,
+                    active,
+                    &self.text,
+                    &self.lines,
+                    &self.files,
+                );
+            }
+            ui.add_space(8.0);
+        });
+        self.apply(action);
+        note
     }
 }
 
@@ -1147,3 +1151,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod fold_tests;
+
+#[cfg(test)]
+mod range_tests;

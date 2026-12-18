@@ -4,7 +4,6 @@
 mod lines;
 mod style;
 
-use crate::theme;
 use eframe::egui::{
     self, Id, Key, Modifiers, Ui,
     text::{CCursor, CCursorRange},
@@ -175,7 +174,7 @@ pub(super) fn show(
             ui.data_mut(|d| d.insert_temp(id.with("indent-focus"), true));
         }
     }
-    let font = theme::sans(14.0);
+    let font = egui::TextStyle::Body.resolve(ui.style());
     let height = field.height(ui.fonts(|f| f.row_height(&font)));
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
         let job = style::layout(ui, text.as_str(), width);
