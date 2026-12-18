@@ -1,0 +1,324 @@
+//! Encode the keyboard events supplied by egui for the negotiated kitty mode.
+//! https://sw.kovidgoyal.net/kitty/keyboard-protocol/
+use super::{key_char, key_input};
+use eframe::egui::{Event, Key, Modifiers};
+use ruca_terminal::KeyboardModes as Flags;
+use std::fmt::Write as _;
+
+#[derive(Clone, Copy)]
+pub(super) struct Mode {
+    pub flags: u8,
+    pub application_cursor: bool,
+    /// macOS can either compose a character with Option or forward Alt.
+    pub option_as_alt: bool,
+}
+
+impl Mode {
+    fn enabled(self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+
+    /// An IME commit can carry several code points and have no keyboard key.
+    pub(super) fn text(self, text: &str) -> Vec<u8> {
+        if self.enabled(Flags::ALL_KEYS) && self.enabled(Flags::ASSOCIATED_TEXT) {
+            let mut bytes = String::from("\x1b[0");
+            if !append_text(&mut bytes, text) {
+                return vec![];
+            }
+            bytes.push('u');
+            bytes.into_bytes()
+        } else {
+            text.as_bytes().to_vec()
+        }
+    }
+}
+
+/// Only send a release for a press this pane reported. An application command,
+/// paste, selection copy or IME might have consumed the corresponding press.
+#[derive(Default)]
+pub(super) struct Keyboard {
+    held: Vec<(Key, Code)>,
+    flags: u8,
+}
+
+#[derive(Clone, Copy)]
+struct Code {
+    number: u32,
+    suffix: char,
+    shifted: Option<char>,
+    physical: Option<char>,
+}
+
+impl Code {
+    fn function(key: Key) -> Option<Self> {
+        let (number, suffix) = match key {
+            Key::ArrowUp => (1, 'A'),
+            Key::ArrowDown => (1, 'B'),
+            Key::ArrowRight => (1, 'C'),
+            Key::ArrowLeft => (1, 'D'),
+            Key::Home => (1, 'H'),
+            Key::End => (1, 'F'),
+            Key::Escape => (27, 'u'),
+            Key::Enter => (13, 'u'),
+            Key::Tab => (9, 'u'),
+            Key::Backspace => (127, 'u'),
+            Key::Insert => (2, '~'),
+            Key::Delete => (3, '~'),
+            Key::PageUp => (5, '~'),
+            Key::PageDown => (6, '~'),
+            Key::F1 => (1, 'P'),
+            Key::F2 => (1, 'Q'),
+            // CSI R is a cursor position report.
+            Key::F3 => (13, '~'),
+            Key::F4 => (1, 'S'),
+            _ => match key.name().strip_prefix('F')?.parse::<u32>().ok()? {
+                f @ 5..=12 => ([15, 17, 18, 19, 20, 21, 23, 24][(f - 5) as usize], '~'),
+                f @ 13..=35 => (57376 + f - 13, 'u'),
+                _ => return None,
+            },
+        };
+        Some(Self {
+            number,
+            suffix,
+            shifted: None,
+            physical: None,
+        })
+    }
+
+    fn printable(key: Key, physical: Option<Key>, shift: bool, text: Option<&str>) -> Option<Self> {
+        let logical = character(key)?;
+        let physical = physical.and_then(character);
+        let typed = text.and_then(|s| {
+            let mut chars = s.chars();
+            let c = chars.next()?;
+            (chars.next().is_none() && !c.is_control()).then_some(c)
+        });
+        let shifted_symbol = shift
+            && matches!(
+                key,
+                Key::Plus
+                    | Key::OpenCurlyBracket
+                    | Key::CloseCurlyBracket
+                    | Key::Exclamationmark
+                    | Key::Colon
+                    | Key::Questionmark
+                    | Key::Pipe
+            );
+        // egui can fall back to a physical key for non-Latin input. Prefer
+        // the actual printable scalar when the OS supplied one.
+        let base = match typed {
+            Some(c) if !c.is_ascii() => c.to_lowercase().next()?,
+            _ if shifted_symbol => physical.unwrap_or(logical),
+            _ => logical,
+        };
+        let shifted = if shift {
+            typed
+                .or_else(|| {
+                    if shifted_symbol {
+                        Some(logical)
+                    } else {
+                        key_char(key, true)
+                    }
+                })
+                .filter(|&v| v != base)
+        } else {
+            None
+        };
+        Some(Self {
+            number: base as u32,
+            suffix: 'u',
+            shifted,
+            physical: physical.filter(|&v| v != base),
+        })
+    }
+
+    fn encode(self, mode: Mode, modifiers: Modifiers, kind: u8, text: Option<&str>) -> Vec<u8> {
+        let mods = 1
+            + u8::from(modifiers.shift)
+            + 2 * u8::from(modifiers.alt)
+            + 4 * u8::from(modifiers.ctrl);
+        let event = mode.enabled(Flags::EVENT_TYPES) && kind != 1;
+        let mut result = String::from("\x1b[");
+        if self.number != 1 || mods != 1 || event {
+            write!(result, "{}", self.number).unwrap();
+        }
+        if mode.enabled(Flags::ALTERNATE_KEYS) {
+            let shifted = self.shifted.filter(|_| modifiers.shift);
+            if shifted.is_some() || self.physical.is_some() {
+                result.push(':');
+                if let Some(c) = shifted {
+                    write!(result, "{}", c as u32).unwrap();
+                }
+                if let Some(c) = self.physical {
+                    write!(result, ":{}", c as u32).unwrap();
+                }
+            }
+        }
+        if mods != 1 || event {
+            write!(result, ";{mods}").unwrap();
+            if event {
+                write!(result, ":{kind}").unwrap();
+            }
+        }
+        if mode.enabled(Flags::ALL_KEYS)
+            && mode.enabled(Flags::ASSOCIATED_TEXT)
+            && let Some(text) = text
+        {
+            append_text(&mut result, text);
+        }
+        result.push(self.suffix);
+        result.into_bytes()
+    }
+}
+
+/// The modifier field may be empty. A text-only report still needs both separators.
+fn append_text(result: &mut String, text: &str) -> bool {
+    let mut codes = text.chars().filter(|c| !c.is_control());
+    let Some(first) = codes.next() else {
+        return false;
+    };
+    if !result.contains(';') {
+        result.push(';');
+    }
+    write!(result, ";{}", first as u32).unwrap();
+    for c in codes {
+        write!(result, ":{}", c as u32).unwrap();
+    }
+    true
+}
+
+fn character(key: Key) -> Option<char> {
+    match key {
+        Key::Space => Some(' '),
+        Key::Quote => Some('\''),
+        Key::Minus => Some('-'),
+        _ => key_char(key, false),
+    }
+}
+
+impl Keyboard {
+    pub(super) fn clear(&mut self) {
+        self.held.clear();
+    }
+
+    /// egui-winit emits the matching Text immediately after its printable
+    /// key. Take just that partner, leaving IME, Paste and later input alone.
+    pub(super) fn key(
+        &mut self,
+        event: Event,
+        following: &mut std::iter::Peekable<impl Iterator<Item = Event>>,
+        mode: Mode,
+    ) -> Vec<u8> {
+        let Event::Key {
+            key,
+            physical_key,
+            pressed,
+            repeat,
+            modifiers: m,
+        } = event
+        else {
+            return vec![];
+        };
+        if self.flags != mode.flags {
+            self.clear();
+            self.flags = mode.flags;
+        }
+        let slot = physical_key.unwrap_or(key);
+        let held = self
+            .held
+            .iter()
+            .position(|(k, _)| *k == slot)
+            .map(|i| self.held.swap_remove(i).1);
+        if !pressed {
+            return held
+                .map(|code| code.encode(mode, m, 3, None))
+                .unwrap_or_default();
+        }
+        if m.mac_cmd {
+            return vec![];
+        }
+        let all = mode.enabled(Flags::ALL_KEYS);
+        let enhanced = all || mode.enabled(Flags::DISAMBIGUATE);
+        let events = mode.enabled(Flags::EVENT_TYPES);
+        let kind = if repeat { 2 } else { 1 };
+        let mut text = None;
+        let code = if let Some(code) = Code::function(key) {
+            if !enhanced && !events && key == Key::Enter && m.shift && !m.alt && !m.ctrl {
+                return b"\x1b\r".to_vec();
+            }
+            let plain = !m.ctrl && !m.shift && !m.alt;
+            if (!enhanced && !events)
+                || (!all && plain && matches!(key, Key::Enter | Key::Tab | Key::Backspace))
+                || (!enhanced && plain && key == Key::Escape)
+            {
+                return key_input(key, m, mode.application_cursor);
+            }
+            code
+        } else {
+            let Some(base) = character(key) else {
+                return vec![];
+            };
+            if !m.ctrl
+                && matches!(following.peek(), Some(Event::Text(_)))
+                && let Some(Event::Text(partner)) = following.next()
+            {
+                text = Some(partner);
+            }
+            if !m.ctrl
+                && !m.alt
+                && text.is_none()
+                && matches!(following.peek(), Some(Event::Ime(_)))
+            {
+                return vec![];
+            }
+            if m.alt && !m.ctrl && cfg!(target_os = "macos") && !mode.option_as_alt {
+                return text.map(|s| mode.text(&s)).unwrap_or_default();
+            }
+            if m.alt && mode.option_as_alt && !m.ctrl {
+                text = None;
+                if !enhanced {
+                    return vec![
+                        0x1b,
+                        if m.shift {
+                            base.to_ascii_uppercase()
+                        } else {
+                            base
+                        } as u8,
+                    ];
+                }
+            }
+            if !all && !m.ctrl && (!m.alt || !enhanced) {
+                return text.map(|s| s.into_bytes()).unwrap_or_default();
+            }
+            if !enhanced {
+                return key_input(key, m, mode.application_cursor);
+            }
+            let Some(code) = Code::printable(key, physical_key, m.shift, text.as_deref()) else {
+                return vec![];
+            };
+            code
+        };
+        if events && (all || !matches!(key, Key::Enter | Key::Tab | Key::Backspace)) {
+            self.held.push((slot, code));
+        }
+        code.encode(mode, m, kind, text.as_deref())
+    }
+
+    /// egui turns Ctrl+C/X on non-macOS into Copy/Cut before the app sees the key.
+    pub(super) fn control(&mut self, key: Key, modifiers: Modifiers, mode: Mode) -> Vec<u8> {
+        self.key(
+            Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: modifiers | Modifiers::CTRL,
+            },
+            &mut std::iter::empty().peekable(),
+            mode,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

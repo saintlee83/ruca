@@ -1,7 +1,7 @@
 mod directory;
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid};
-use ruca_terminal::{Callbacks, Parser, Screen};
+use ruca_terminal::{Callbacks, KeyboardModes, Parser, Screen};
 use std::{
     io,
     num::NonZeroU16,
@@ -22,6 +22,7 @@ pub(super) struct Attachment {
     position: u64,
     revision: u64,
     reset_at: Option<u64>,
+    owner_keyboard: Option<u8>,
     requested_size: Option<(u16, u16)>,
     /// When the session last printed something that was not the echo of typing.
     pub output_at: Option<Instant>,
@@ -38,10 +39,9 @@ struct Titles(
     u32,
     directory::Directory,
     Option<String>,
-    /// The kitty keyboard flags the program pushed, the latest last, and whether it asked
-    /// for them and waits for the answer.
-    Vec<u16>,
-    bool,
+    /// Legacy workers rely on the desktop to track modes and answer live queries.
+    KeyboardModes,
+    Vec<u8>,
     /// OSC 9;4 progress: its state, 1 at work, 2 failing, 3 unknown, 4 paused, and percent.
     Option<(u8, u8)>,
 );
@@ -74,36 +74,21 @@ impl Callbacks for Titles {
         }
     }
 
-    /// The kitty keyboard protocol: `CSI > flags u` pushes, `CSI < n u` pops, `CSI = flags u`
-    /// sets, and `CSI ? u` asks for the flags in use.
     fn unhandled_csi(
         &mut self,
-        _: &mut Screen,
-        i1: Option<u8>,
-        _: Option<u8>,
+        screen: &mut Screen,
+        prefix: Option<u8>,
+        second: Option<u8>,
         params: &[&[u16]],
         c: char,
     ) {
-        if c != 'u' {
-            return;
-        }
-        let first = params.first().and_then(|p| p.first()).copied();
-        match i1 {
-            Some(b'>') => self.4.push(first.unwrap_or(1)),
-            Some(b'<') => {
-                let n = usize::from(first.unwrap_or(1).max(1));
-                let keep = self.4.len().saturating_sub(n);
-                self.4.truncate(keep);
-            }
-            Some(b'=') => {
-                let flags = first.unwrap_or(0);
-                match self.4.last_mut() {
-                    Some(top) => *top = flags,
-                    None => self.4.push(flags),
-                }
-            }
-            Some(b'?') => self.5 = true,
-            _ => {}
+        if c == 'u'
+            && second.is_none()
+            && let Some(flags) = self.4.command(screen.alternate_screen(), prefix, params)
+            && self.5.len() < 256
+        {
+            self.5
+                .extend_from_slice(format!("\x1b[?{flags}u").as_bytes());
         }
     }
 
@@ -121,8 +106,8 @@ fn reset_modes(parser: &mut Parser<Titles>) {
     ruca_terminal::reset_input_modes(parser);
     // Kitty state lives in our callbacks, outside the VT grid.
     let state = parser.callbacks_mut();
-    state.4.clear();
-    state.5 = false;
+    state.4 = KeyboardModes::default();
+    state.5.clear();
 }
 
 /// Only old workers and ended sessions need an immediate local reset.
@@ -158,18 +143,19 @@ impl Attachment {
         self.parser.callbacks().6
     }
 
-    /// The kitty keyboard flags in use; none is the legacy encoding.
-    pub fn kitty_flags(&self) -> u16 {
-        self.parser.callbacks().4.last().copied().unwrap_or(0)
+    /// Prefer the owner's current state over the limited replay horizon.
+    pub fn kitty_flags(&self) -> u8 {
+        self.owner_keyboard.unwrap_or_else(|| {
+            self.parser
+                .callbacks()
+                .4
+                .flags(self.parser.screen().alternate_screen())
+        })
     }
 
-    /// The answer a program's question for the kitty keyboard flags waits for, once.
     pub fn take_kitty_query(&mut self) -> Option<Vec<u8>> {
-        let titles = self.parser.callbacks_mut();
-        std::mem::take(&mut titles.5).then(|| {
-            let flags = titles.4.last().copied().unwrap_or(0);
-            format!("\x1b[?{flags}u").into_bytes()
-        })
+        let answers = &mut self.parser.callbacks_mut().5;
+        (!answers.is_empty()).then(|| std::mem::take(answers))
     }
 
     /// What a program last copied with OSC 52 and nobody has taken yet.
@@ -203,6 +189,7 @@ impl Attachment {
             position: 0,
             revision: u64::MAX,
             reset_at: None,
+            owner_keyboard: None,
             requested_size: None,
             output_at: None,
             input_at: None,
@@ -244,6 +231,12 @@ impl Attachment {
             self.parser.process(&s.bytes);
         }
         self.parser.screen_mut().set_scrollback(scroll);
+        self.owner_keyboard = s.keyboard_flags;
+        // Live owners answer in the PTY reader. Never type a historical query
+        // answer on attach, and never duplicate a worker's reply.
+        if self.owner_keyboard.is_some() || self.revision == u64::MAX || first != self.position {
+            self.parser.callbacks_mut().5.clear();
+        }
         // What is printed right after a key press is mostly its echo, not a program at work,
         // and what was printed before this window attached is not news.
         if self.revision != u64::MAX && s.position != self.position {
@@ -483,10 +476,16 @@ mod tests {
         );
         // The kitty keyboard flags are pushed, set, popped, and told when asked.
         parser.process(b"\x1b[>1u\x1b[=3u\x1b[?u");
-        assert_eq!(parser.callbacks().4, [3]);
-        assert!(parser.callbacks().5);
+        assert_eq!(
+            parser
+                .callbacks()
+                .4
+                .flags(parser.screen().alternate_screen()),
+            3
+        );
+        assert_eq!(parser.callbacks().5, b"\x1b[?3u");
         parser.process(b"\x1b[<u");
-        assert!(parser.callbacks().4.is_empty());
+        assert!(parser.callbacks().4.flags(false) == 0);
         // OSC 9;4 reports progress until a state of 0 ends it.
         parser.process(b"\x1b]9;4;1;42\x07");
         assert_eq!(parser.callbacks().6, Some((1, 42)));
@@ -542,7 +541,13 @@ mod tests {
         assert_eq!(parser.screen().scrollback_len(), 3);
         assert!(parser.screen().bracketed_paste());
         assert_eq!(parser.callbacks().0, "terminal-title");
-        assert_eq!(parser.callbacks().4, [2]);
+        assert_eq!(
+            parser
+                .callbacks()
+                .4
+                .flags(parser.screen().alternate_screen()),
+            2
+        );
         parser.process(b"\r\nline12\r\n");
         assert_eq!(parser.screen().scrollback_len(), 5);
     }
@@ -599,14 +604,20 @@ mod tests {
         parser.process(b"\x1b[?1049hTUI\x1b[?25l\x1b[?1003;1006h\x1b[?2004h\x1b[?1h\x1b=\x1b[>3u\x1b[?u\x1b[31m");
         assert!(parser.screen().alternate_screen() && parser.screen().hide_cursor());
         assert!(parser.screen().bracketed_paste() && parser.screen().application_cursor());
-        assert!(parser.screen().application_keypad() && parser.callbacks().5);
-        assert_eq!(parser.callbacks().4, [3]);
+        assert!(parser.screen().application_keypad() && !parser.callbacks().5.is_empty());
+        assert_eq!(
+            parser
+                .callbacks()
+                .4
+                .flags(parser.screen().alternate_screen()),
+            3
+        );
         // An interrupted OSC must not write to the clipboard on reset.
         parser.process(b"\x1b]52;c;aGVsbG8=");
         reset_modes(&mut parser);
         assert_eq!(parser.callbacks().0, "my shell");
         assert!(parser.callbacks().3.is_none());
-        assert!(parser.callbacks().4.is_empty() && !parser.callbacks().5);
+        assert!(parser.callbacks().4.flags(false) == 0 && parser.callbacks().5.is_empty());
         assert_eq!(parser.screen().cursor_position(), cursor);
         assert!(!parser.screen().alternate_screen() && !parser.screen().hide_cursor());
         assert!(parser.screen().bracketed_paste() && !parser.screen().application_cursor());
@@ -650,10 +661,22 @@ mod tests {
             ruca_terminal::MouseProtocolMode::None
         );
         assert!(parser.screen().bracketed_paste());
-        assert_eq!(parser.callbacks().4, [1]);
+        assert_eq!(
+            parser
+                .callbacks()
+                .4
+                .flags(parser.screen().alternate_screen()),
+            1
+        );
         // A marker older than the retained journal still precedes all retained bytes.
         replay(&mut parser, 300, b"\x1b[>2u", &[100]);
-        assert_eq!(parser.callbacks().4, [2]);
+        assert_eq!(
+            parser
+                .callbacks()
+                .4
+                .flags(parser.screen().alternate_screen()),
+            2
+        );
         assert!(parser.screen().bracketed_paste());
         parser.process(b"\x1b[?2004l");
         assert!(!parser.screen().bracketed_paste());

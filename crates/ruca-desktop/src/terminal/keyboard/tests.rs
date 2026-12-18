@@ -1,0 +1,343 @@
+use super::*;
+
+const NONE: Modifiers = Modifiers::NONE;
+const CTRL: Modifiers = Modifiers::CTRL;
+const ALT: Modifiers = Modifiers::ALT;
+const SHIFT: Modifiers = Modifiers::SHIFT;
+
+fn mode(flags: u8) -> Mode {
+    Mode {
+        flags,
+        application_cursor: false,
+        option_as_alt: true,
+    }
+}
+
+fn stroke(key: Key, modifiers: Modifiers, event_type: u8) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        modifiers,
+        pressed: event_type != 3,
+        repeat: event_type == 2,
+    }
+}
+
+fn press(key: Key, modifiers: Modifiers, flags: u8) -> Vec<u8> {
+    Keyboard::default().key(
+        stroke(key, modifiers, 1),
+        &mut std::iter::empty().peekable(),
+        mode(flags),
+    )
+}
+
+#[test]
+fn disambiguation_uses_canonical_codes_for_modifiers_and_shell_recovery_keys() {
+    for (key, mods, expected) in [
+        (Key::Escape, NONE, "\x1b[27u"),
+        (Key::Enter, NONE, "\r"),
+        (Key::Tab, NONE, "\t"),
+        (Key::Backspace, NONE, "\x7f"),
+        (Key::Enter, SHIFT, "\x1b[13;2u"),
+        (Key::Enter, ALT, "\x1b[13;3u"),
+        (Key::Tab, SHIFT, "\x1b[9;2u"),
+        (Key::Backspace, CTRL, "\x1b[127;5u"),
+        (Key::I, CTRL, "\x1b[105;5u"),
+        (Key::M, CTRL, "\x1b[109;5u"),
+        (Key::Num0, CTRL, "\x1b[48;5u"),
+        (Key::Space, CTRL, "\x1b[32;5u"),
+        (Key::Slash, CTRL, "\x1b[47;5u"),
+        (Key::Minus, ALT, "\x1b[45;3u"),
+        (Key::Quote, CTRL, "\x1b[39;5u"),
+        (Key::Period, CTRL | SHIFT, "\x1b[46;6u"),
+        (Key::B, ALT | SHIFT, "\x1b[98;4u"),
+        (Key::Backslash, CTRL | ALT, "\x1b[92;7u"),
+    ] {
+        assert_eq!(
+            press(key, mods, Flags::DISAMBIGUATE),
+            expected.as_bytes(),
+            "{key:?} {mods:?}"
+        );
+    }
+    assert_eq!(press(Key::Enter, NONE, Flags::ALL_KEYS), b"\x1b[13u");
+    assert_eq!(press(Key::Tab, NONE, Flags::ALL_KEYS), b"\x1b[9u");
+    assert_eq!(press(Key::Backspace, NONE, Flags::ALL_KEYS), b"\x1b[127u");
+}
+
+#[test]
+fn navigation_and_function_keys_use_letter_tilde_or_unicode_forms() {
+    for (key, mods, expected) in [
+        (Key::ArrowUp, NONE, "\x1b[A"),
+        (Key::ArrowDown, SHIFT, "\x1b[1;2B"),
+        (Key::ArrowRight, CTRL | ALT, "\x1b[1;7C"),
+        (Key::ArrowLeft, CTRL | SHIFT, "\x1b[1;6D"),
+        (Key::Home, NONE, "\x1b[H"),
+        (Key::End, ALT, "\x1b[1;3F"),
+        (Key::Insert, SHIFT, "\x1b[2;2~"),
+        (Key::Delete, CTRL, "\x1b[3;5~"),
+        (Key::PageUp, NONE, "\x1b[5~"),
+        (Key::PageDown, ALT, "\x1b[6;3~"),
+        (Key::F1, NONE, "\x1b[P"),
+        (Key::F2, ALT, "\x1b[1;3Q"),
+        (Key::F3, CTRL, "\x1b[13;5~"),
+        (Key::F4, NONE, "\x1b[S"),
+        (Key::F7, ALT | CTRL | SHIFT, "\x1b[18;8~"),
+        (Key::F12, CTRL, "\x1b[24;5~"),
+        (Key::F13, NONE, "\x1b[57376u"),
+        (Key::F35, SHIFT, "\x1b[57398;2u"),
+    ] {
+        assert_eq!(
+            press(key, mods, Flags::DISAMBIGUATE),
+            expected.as_bytes(),
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
+fn event_types_are_sent_only_for_presses_this_pane_reported() {
+    let mut keyboard = Keyboard::default();
+    let no_text = &mut std::iter::empty().peekable();
+    let mode = mode(Flags::DISAMBIGUATE | Flags::EVENT_TYPES);
+    assert!(
+        keyboard
+            .key(stroke(Key::W, CTRL, 3), no_text, mode)
+            .is_empty()
+    );
+    assert_eq!(
+        keyboard.key(stroke(Key::ArrowLeft, NONE, 1), no_text, mode),
+        b"\x1b[D"
+    );
+    assert_eq!(
+        keyboard.key(stroke(Key::ArrowLeft, NONE, 2), no_text, mode),
+        b"\x1b[1;1:2D"
+    );
+    assert_eq!(
+        keyboard.key(stroke(Key::ArrowLeft, NONE, 3), no_text, mode),
+        b"\x1b[1;1:3D"
+    );
+    assert_eq!(
+        keyboard.key(stroke(Key::A, CTRL, 1), no_text, mode),
+        b"\x1b[97;5u"
+    );
+    keyboard.clear();
+    assert!(
+        keyboard
+            .key(stroke(Key::A, CTRL, 3), no_text, mode)
+            .is_empty()
+    );
+    assert_eq!(
+        keyboard.key(stroke(Key::Enter, NONE, 1), no_text, mode),
+        b"\r"
+    );
+    assert!(
+        keyboard
+            .key(stroke(Key::Enter, NONE, 3), no_text, mode)
+            .is_empty()
+    );
+    assert!(
+        keyboard
+            .key(stroke(Key::C, Modifiers::MAC_CMD, 1), no_text, mode)
+            .is_empty()
+    );
+    assert!(
+        keyboard
+            .key(stroke(Key::C, NONE, 3), no_text, mode)
+            .is_empty()
+    );
+}
+
+#[test]
+fn paired_text_is_sent_exactly_once_and_both_alternate_fields_use_available_keys() {
+    let mut keyboard = Keyboard::default();
+    let mut following = vec![Event::Text("A".into()), Event::Text("한글".into())]
+        .into_iter()
+        .peekable();
+    assert_eq!(
+        keyboard.key(stroke(Key::A, SHIFT, 1), &mut following, mode(1)),
+        b"A"
+    );
+    assert_eq!(following.next(), Some(Event::Text("한글".into())));
+    let mut following = vec![Event::Text("Z".into())].into_iter().peekable();
+    let mut event = stroke(Key::Z, SHIFT, 1);
+    if let Event::Key { physical_key, .. } = &mut event {
+        *physical_key = Some(Key::Y);
+    }
+    assert_eq!(
+        keyboard.key(event, &mut following, mode(31)),
+        b"\x1b[122:90:121;2;90u"
+    );
+    assert!(following.next().is_none());
+    let mut following = vec![Event::Text("!".into())].into_iter().peekable();
+    let mut event = stroke(Key::Exclamationmark, SHIFT, 1);
+    if let Event::Key { physical_key, .. } = &mut event {
+        *physical_key = Some(Key::Num1);
+    }
+    assert_eq!(
+        keyboard.key(event, &mut following, mode(31)),
+        b"\x1b[49:33;2;33u"
+    );
+    assert_eq!(
+        keyboard.key(stroke(Key::Num1, NONE, 3), &mut following, mode(31)),
+        b"\x1b[49;1:3u"
+    );
+}
+
+#[test]
+fn ime_commits_and_option_text_are_preserved() {
+    let mut keyboard = Keyboard::default();
+    let mut following = vec![Event::Ime(eframe::egui::ImeEvent::Preedit("ㅎ".into()))]
+        .into_iter()
+        .peekable();
+    assert!(
+        keyboard
+            .key(stroke(Key::G, NONE, 1), &mut following, mode(31))
+            .is_empty()
+    );
+    assert!(matches!(following.next(), Some(Event::Ime(_))));
+    assert_eq!(mode(1).text("한글"), "한글".as_bytes());
+    assert_eq!(mode(31).text("한글"), b"\x1b[0;;54620:44544u");
+    assert_eq!(mode(31).text("a\u{301}\r\u{8f}"), b"\x1b[0;;97:769u");
+    let mut following = vec![Event::Text("∫".into()), Event::Text("next".into())]
+        .into_iter()
+        .peekable();
+    assert_eq!(
+        keyboard.key(stroke(Key::B, ALT, 1), &mut following, mode(1)),
+        b"\x1b[98;3u"
+    );
+    assert_eq!(following.next(), Some(Event::Text("next".into())));
+    #[cfg(target_os = "macos")]
+    {
+        let mut following = vec![Event::Text("∫".into())].into_iter().peekable();
+        let native = Mode {
+            option_as_alt: false,
+            ..mode(1)
+        };
+        assert_eq!(
+            keyboard.key(stroke(Key::B, ALT, 1), &mut following, native),
+            "∫".as_bytes()
+        );
+    }
+}
+
+#[test]
+fn legacy_and_non_text_clipboard_commands_keep_their_own_paths() {
+    assert_eq!(press(Key::Enter, SHIFT, 0), b"\x1b\r");
+    assert_eq!(press(Key::Tab, SHIFT, 0), b"\x1b[Z");
+    assert_eq!(press(Key::I, CTRL, 0), b"\t");
+    assert_eq!(press(Key::F1, NONE, 0), b"\x1bOP");
+    assert_eq!(press(Key::Escape, NONE, 0), b"\x1b");
+    assert_eq!(press(Key::B, ALT, 0), b"\x1bb");
+    let mut keyboard = Keyboard::default();
+    let mut following = vec![Event::Paste("paste".into())].into_iter().peekable();
+    let app = Mode {
+        application_cursor: true,
+        ..mode(0)
+    };
+    assert_eq!(
+        keyboard.key(stroke(Key::ArrowUp, NONE, 1), &mut following, app),
+        b"\x1bOA"
+    );
+    assert_eq!(
+        keyboard.key(
+            stroke(Key::ArrowUp, NONE, 1),
+            &mut following,
+            Mode { flags: 1, ..app }
+        ),
+        b"\x1b[A"
+    );
+    assert_eq!(following.next(), Some(Event::Paste("paste".into())));
+    assert_eq!(keyboard.control(Key::C, CTRL, mode(0)), [3]);
+    assert_eq!(keyboard.control(Key::X, CTRL, mode(1)), b"\x1b[120;5u");
+}
+
+// The image-paste fixture already provides the test worker on macOS.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn __orca_session_worker_v1() {
+    if std::env::var_os("RUCA_TERMINAL_HANDLE").is_some() {
+        ruca_sessions::run_pty_worker_if_requested();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_focused_grid_encodes_keys_and_reattach_never_replies_to_old_queries()
+-> std::io::Result<()> {
+    use crate::terminal::Terminal;
+    use eframe::egui;
+    use ruca_sessions::State;
+    use std::time::{Duration, Instant};
+    let root = tempfile::tempdir()?;
+    let store = ruca_sessions::Store::at(&root.path().join("profile"))?;
+    let expected = "\x1b[105;5u\x1b[105;5:3u\x1b[13;2uA한글\x1b[200~paste\x1b[201~!".as_bytes();
+    // The first read consumes the owner's keyboard and DA replies. The second
+    // detects stale probe answers, unfocused input and duplicated text.
+    let script = r#"stty raw -echo min 0 time 80
+printf '\033[>3u\033[?2004h\033[?u\033[c'
+dd bs=1 count=12 of=/dev/null 2>/dev/null
+printf ready
+dd bs=1 count="$1" of=captured 2>/dev/null"#;
+    let argv = [
+        "/bin/sh",
+        "-f",
+        "-c",
+        script,
+        "sh",
+        &expected.len().to_string(),
+    ]
+    .map(std::ffi::OsString::from);
+    let session = store.start(root.path(), &argv, &std::env::current_exe()?)?;
+    struct Stop(ruca_sessions::Session);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.stop();
+        }
+    }
+    let monitor = Stop(store.open(session.id())?);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !session.screen()?.bytes.windows(5).any(|s| s == b"ready") {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let terminal = Terminal::attach(session)?;
+    let id = terminal.input_id();
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(820., 420.))
+        .build_ui_state(
+            |ui, terminal: &mut Terminal| {
+                let _ = terminal.show(ui);
+            },
+            terminal,
+        );
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(id));
+    h.ctx.memory_mut(|m| m.surrender_focus(id));
+    h.input_mut().events.push(Event::Text("elsewhere".into()));
+    h.step();
+    assert!(!h.state().focused);
+    h.state_mut().grab_focus();
+    h.step();
+    h.input_mut().events.extend([
+        stroke(Key::I, CTRL, 1),
+        stroke(Key::I, CTRL, 3),
+        stroke(Key::Enter, SHIFT, 1),
+        stroke(Key::Enter, SHIFT, 3),
+        stroke(Key::A, SHIFT, 1),
+        Event::Text("A".into()),
+        stroke(Key::A, SHIFT, 3),
+        Event::Ime(egui::ImeEvent::Preedit("한".into())),
+        stroke(Key::Enter, NONE, 1),
+        Event::Ime(egui::ImeEvent::Commit("한글".into())),
+        Event::Ime(egui::ImeEvent::Disabled),
+        Event::Paste("paste".into()),
+        Event::Text("!".into()),
+    ]);
+    h.step();
+    while monitor.0.info()?.state == State::Running {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(std::fs::read(root.path().join("captured"))?, expected);
+    Ok(())
+}
