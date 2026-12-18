@@ -1500,6 +1500,8 @@ mod clipboard;
 mod drafts;
 #[path = "paired/fetch.rs"]
 mod fetch;
+#[path = "paired/observations.rs"]
+mod observations;
 #[path = "paired/preflight.rs"]
 mod preflight;
 #[path = "paired/schedules.rs"]

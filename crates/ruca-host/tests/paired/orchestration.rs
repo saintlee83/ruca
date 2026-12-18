@@ -216,6 +216,8 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
             "PATH",
             std::env::join_paths([bin.as_path(), Path::new("/bin"), Path::new("/usr/bin")])?,
         )
+        .arg("--plan-runs")
+        .arg(&root)
         .arg("--share-run-output")
         .arg(&root)
         .arg("--stop-runs")
@@ -246,6 +248,28 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let dock = "orchestration.workerDockRead";
+    let read_dock = json!({"worktree":root,"run":run});
+    let rows = result(&mut peer, dock, read_dock.clone()).await?;
+    assert_eq!(rows["rows"][0]["workerState"], "completed");
+    assert!(!rows.to_string().contains("private saved content"));
+    let mut observed = args.clone();
+    observed["settlement"] = json!("wrong");
+    let ack = "orchestration.workerDockAcknowledge";
+    assert_eq!(peer.call(ack, observed.clone()).await?["ok"], false);
+    observed["settlement"] = rows["rows"][0]["settlement"].clone();
+    assert_eq!(
+        result(&mut peer, ack, observed).await?["acknowledged"],
+        true
+    );
+    assert_eq!(
+        result(&mut peer, dock, read_dock).await?["rows"][0]["acknowledged"],
+        true
+    );
+    assert_eq!(
+        result(&mut peer, "orchestration.workerDockResult", args.clone()).await?["answer"],
+        "결과 verified"
+    );
     let read = "orchestration.workerRead";
     let output = result(&mut peer, read, args.clone()).await?;
     assert_eq!(output["answer"], "결과 verified");

@@ -142,6 +142,20 @@ impl Chats {
             image_attachments: images.to_vec(),
         })
     }
+    /// Cheap status sampling without materializing the prompt text or image list.
+    pub fn queue_revisions(&self, chat: Uuid) -> io::Result<Vec<(String, u32)>> {
+        let mut q = self
+            .db
+            .prepare_cached(
+                "SELECT id,revision FROM chat_prompts WHERE chat=? ORDER BY created,id LIMIT 128",
+            )
+            .map_err(db_err)?;
+        q.query_map([chat.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)
+    }
+
     pub fn queue_list(&self, chat: Uuid) -> io::Result<Vec<Queued>> {
         self.info(chat)?;
         let mut stmt = self

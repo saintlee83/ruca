@@ -141,6 +141,52 @@ impl Grants {
         caps
     }
 
+    pub(super) fn observe(&self, store: &Store, selected: Option<Uuid>) -> Result<Value, Fault> {
+        if let Some(id) = selected {
+            if !self.ids.contains(&id) {
+                return Err(DENIED);
+            }
+            let chats = self.db.lock(UNAVAILABLE)?;
+            let info = chats.info(id).map_err(|_| DENIED)?;
+            let scope = self
+                .scopes
+                .iter()
+                .find(|s| s.share.session_cwd == info.cwd)
+                .ok_or(DENIED)?;
+            let _guard = scope.hold_registration(store).map_err(|_| DENIED)?;
+            scope.active(store)?;
+            let latest = chats
+                .history(id, None, 1)
+                .map_err(|_| UNAVAILABLE)?
+                .pop()
+                .map(|t| summary(t, false));
+            let queue = chats.queue_revisions(id).map_err(|_| UNAVAILABLE)?;
+            let options = chats.options(id, None, None).map_err(|_| UNAVAILABLE)?;
+            return Ok(
+                json!({"sessionId":id,"provider":info.provider,"latest":latest,"queue":queue,"options":options,"reasoningEffort":options.reasoning_effort}),
+            );
+        }
+        let chats = self.db.lock(UNAVAILABLE)?;
+        let mut rows = Vec::new();
+        let mut active = std::collections::BTreeSet::new();
+        for grant in &self.scopes {
+            if grant.active(store).is_ok() {
+                active.insert(&grant.share.session_cwd);
+            }
+        }
+        for id in &self.ids {
+            let info = chats.info(*id).map_err(|_| DENIED)?;
+            if active.contains(&info.cwd)
+                && let Some(status) = chats
+                    .activity_snapshot(*id, &info.cwd)
+                    .map_err(|_| UNAVAILABLE)?
+            {
+                rows.push(json!({"sessionId":id,"turn":status.turn,"state":status.state,"provider":status.provider,"finishedMs":status.finished_ms}));
+            }
+        }
+        Ok(json!({"sessions":rows}))
+    }
+
     pub(super) fn query(
         &self,
         store: &Store,

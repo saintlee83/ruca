@@ -1,0 +1,166 @@
+//! Observe changes to explicitly granted data. Dropping the socket also cancels the subscription.
+use super::{Connection, Offer, Query, check_reply, send_rpc, terminal_follow::Route, text};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    time::timeout,
+};
+use uuid::Uuid;
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Stop after this many updates, counting the initial snapshot.
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+    pub count: Option<u32>,
+    #[command(subcommand)]
+    pub topic: Topic,
+}
+#[derive(clap::Subcommand)]
+pub enum Topic {
+    /// Watch the latest turn, queue revisions and options in one chat.
+    Chat { session: Uuid },
+    /// Watch state changes across shared native chats, without message content.
+    Status,
+    /// Watch the newest 25 dispatched workers of one run.
+    Workers {
+        #[arg(long)]
+        worktree: String,
+        run: Uuid,
+    },
+    /// Watch up to 100 pending saved-task questions for one bot.
+    Approvals {
+        #[arg(long)]
+        worktree: String,
+        bot: Uuid,
+    },
+}
+const WAIT: Duration = Duration::from_secs(15);
+pub async fn follow(
+    offer: Offer,
+    route: Route<'_>,
+    options: Options,
+    output: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    ensure!(options.count != Some(0), "Choose a positive snapshot count");
+    match route {
+        Route::Direct => {
+            stream(
+                timeout(WAIT, Connection::open(offer, true)).await??,
+                options,
+                output,
+            )
+            .await
+        }
+        Route::Ssh(alias) => {
+            stream(
+                timeout(WAIT, super::ssh::connect(alias, offer)).await??,
+                options,
+                output,
+            )
+            .await
+        }
+        Route::Wsl(name) => {
+            stream(
+                timeout(WAIT, super::wsl::connect(name, offer)).await??,
+                options,
+                output,
+            )
+            .await
+        }
+    }
+}
+
+async fn stream<S: AsyncRead + AsyncWrite + Unpin>(
+    mut conn: Connection<S>,
+    options: Options,
+    mut output: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    let (method, stop, params, cap) = match options.topic {
+        Topic::Chat { session } => (
+            "agentSession.subscribe",
+            "agentSession.unsubscribe",
+            json!({"sessionId":session}),
+            "ruca.watch.chat.v1",
+        ),
+        Topic::Status => (
+            "agentSession.subscribeStatus",
+            "agentSession.unsubscribe",
+            json!({}),
+            "ruca.watch.chat.v1",
+        ),
+        Topic::Workers { worktree, run } => (
+            "orchestration.workerDockSubscribe",
+            "ruca.orchestration.workerDockUnsubscribe",
+            json!({"worktree":worktree,"run":run}),
+            "ruca.watch.runs.v1",
+        ),
+        Topic::Approvals { worktree, bot } => (
+            "orchestration.workerApprovalsSubscribe",
+            "orchestration.workerApprovalsUnsubscribe",
+            json!({"worktree":worktree,"bot":bot}),
+            "ruca.watch.runs.v1",
+        ),
+    };
+    let status = timeout(WAIT, conn.call(Query::Status.method(), None)).await??;
+    ensure!(
+        status["result"]["capabilities"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|s| s == cap)),
+        "The host did not enable this observation"
+    );
+    let request = Uuid::new_v4().to_string();
+    send_rpc(&mut conn, &request, method, params).await?;
+    let signal = tokio::signal::ctrl_c();
+    tokio::pin!(signal);
+    let mut revision = 0u64;
+    let mut token = None;
+    loop {
+        let encrypted = tokio::select! {
+            reply=timeout(Duration::from_secs(55),text(&mut conn.socket))=>reply??,
+            result=&mut signal=>{result?;break}
+        };
+        let mut reply: Value = serde_json::from_str(&conn.channel.open_text(&encrypted)?)?;
+        if reply["_keepalive"] == true {
+            continue;
+        }
+        check_reply(&reply, &request).map_err(anyhow::Error::msg)?;
+        ensure!(reply["ok"] == true, "{}", reply["error"]);
+        let event = reply["result"].take();
+        let current = event["subscriptionId"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .context("Missing subscription ID")?;
+        ensure!(
+            token.get_or_insert(current) == &current && event["revision"] == revision,
+            "The observation cursor changed unexpectedly"
+        );
+        output(event)?;
+        revision += 1;
+        if options.count.is_some_and(|n| u64::from(n) == revision) {
+            break;
+        }
+    }
+    if let Some(subscription) = token {
+        let id = Uuid::new_v4().to_string();
+        send_rpc(&mut conn, &id, stop, json!({"subscriptionId":subscription})).await?;
+        timeout(WAIT, async {
+            loop {
+                let reply: Value =
+                    serde_json::from_str(&conn.channel.open_text(&text(&mut conn.socket).await?)?)?;
+                if reply["_keepalive"] == true || reply["id"] == request {
+                    continue;
+                }
+                check_reply(&reply, &id).map_err(anyhow::Error::msg)?;
+                ensure!(
+                    reply["result"]["unsubscribed"] == true,
+                    "Host did not close the subscription"
+                );
+                return Ok::<(), anyhow::Error>(());
+            }
+        })
+        .await??;
+    }
+    Ok(())
+}

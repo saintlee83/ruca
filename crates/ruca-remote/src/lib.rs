@@ -50,6 +50,8 @@ pub mod terminal_mux;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod upload;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod watch;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod wsl;
 use anyhow::{Context, Result, anyhow, ensure};
 use futures_util::{SinkExt, StreamExt};

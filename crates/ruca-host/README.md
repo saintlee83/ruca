@@ -2360,3 +2360,29 @@ delivery must not be resent. A viewport claim can replace the current owner.
 Passive size updates must match that owner. Detaching the current owner
 requests restoration of the original size. Inputs and viewport ownership do
 not transfer to another socket. Mobile invites do not grant terminal access.
+
+### Watch shared chats, workers and approvals
+
+```sh
+ruca-remote --pairing-file "$LINK" watch status
+ruca-remote --pairing-file "$LINK" watch chat "$CHAT"
+ruca-remote --pairing-file "$LINK" watch workers --worktree "$WORKTREE" "$RUN"
+ruca-remote --pairing-file "$LINK" watch --count 2 approvals --worktree "$WORKTREE" "$BOT"
+```
+
+A watch prints an initial JSON line and one line each time the sampled state
+changes. Use Ctrl+C or `--count` to end it. The count includes the initial
+snapshot. Each socket holds one watch. The host samples every 750 ms and
+rechecks the original grants. Intermediate states may be coalesced. This
+is a view of current state, not a durable event journal.
+
+`status` lists shared native chat states without text. A single chat watch
+includes the latest turn preview, model settings and queued item IDs and
+revisions. The same chat permissions apply to history reads. Worker and
+approval watches use the selected workspace's run grants. They show up to
+25 recent workers or 100 pending questions without prompts or answers.
+
+For older worker pages use `run --worktree PATH dock RUN --before SEQUENCE`.
+Use `acknowledge RUN TASK --settlement VALUE` with the exact returned settlement
+and a planning grant. Pass `--unread` to undo an acknowledgement. Reading
+`dock-result` requires the output grant. `dock-stop` needs the stop grant.

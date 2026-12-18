@@ -61,6 +61,27 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long)] parent:Option<Uuid>,
         #[arg(long="requires")] #[serde(default)] requires:Vec<Uuid>,
     }
+    /// List dispatched workers and the exact outcomes needing acknowledgement.
+    Dock => "orchestration.workerDockRead" {
+        run: Uuid,
+        #[arg(long)] before:Option<u64>,
+        #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
+    /// Acknowledge a specific settlement or restore it to unread.
+    Acknowledge => "orchestration.workerDockAcknowledge" {
+        run:Uuid,task:Uuid,
+        #[arg(long)] settlement:String,
+        #[arg(long)] #[serde(default)] unread:bool,
+    }
+    /// Read the completed output from a dock entry with output permission.
+    DockResult => "orchestration.workerDockResult" {
+        run:Uuid,task:Uuid,
+        #[arg(long,default_value_t=0)] #[serde(default)] offset:usize,
+    }
+    /// Stop this specific dock worker under the original run's stop grant.
+    DockStop => "orchestration.workerDockStop" {run:Uuid,task:Uuid}
+    /// List pending saved-task approvals without revealing prompt bodies.
+    Pending => "ruca.orchestration.pending" {bot:Uuid}
     /// List tasks with a dispatched worker.
     Workers => "orchestration.workerList" {
         run:Uuid,

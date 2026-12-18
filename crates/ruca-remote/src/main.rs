@@ -1615,6 +1615,9 @@ enum Action {
         #[arg(long)]
         preview: bool,
     },
+    /// Print JSON snapshots when a shared chat, worker dock or approval list changes.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Watch(ruca_remote::watch::Options),
     /// Follow up to four shared terminals over one encrypted binary connection.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     TerminalMultiplex {
@@ -2534,6 +2537,19 @@ async fn run(cli: Cli) -> Result<bool> {
         | Action::SshEnroll { .. } => unreachable!(),
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::Watch(options) => {
+            use std::io::Write;
+            anyhow::ensure!(!cli.relay_mobile, "Observations require a runtime pairing");
+            let mut output = io::stdout().lock();
+            ruca_remote::watch::follow(runtime_offer()?, route(), options, |event| {
+                writeln!(output, "{event}")?;
+                output.flush()?;
+                Ok(())
+            })
+            .await?;
+            return Ok(true);
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::TerminalMultiplex { terminals } => {
             use std::io::Write;

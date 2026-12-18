@@ -29,7 +29,7 @@ pub(super) struct RunOptions {
     /// Share run, task and gate metadata for this registered workspace.
     #[arg(long, value_name = "PATH")]
     share_runs: Vec<PathBuf>,
-    /// Also permit selecting and creating runs, planning saved tasks and requesting approvals.
+    /// Plan runs, request approvals and acknowledge worker outcomes in this workspace.
     #[arg(long, value_name = "PATH")]
     plan_runs: Vec<PathBuf>,
     /// Share run metadata and allow stopping runs and workers in this workspace.
@@ -86,6 +86,11 @@ pub(super) fn handles(method: &str) -> bool {
             | "orchestration.runStop"
             | "orchestration.taskList"
             | "orchestration.taskCreate"
+            | "orchestration.workerDockRead"
+            | "orchestration.workerDockAcknowledge"
+            | "orchestration.workerDockResult"
+            | "orchestration.workerDockStop"
+            | "ruca.orchestration.pending"
             | "orchestration.workerList"
             | "orchestration.workerShow"
             | "orchestration.workerRead"
@@ -245,13 +250,15 @@ impl Grants {
             | Current {}
             | Show { .. }
             | Tasks { .. }
+            | Dock { .. }
+            | Pending { .. }
             | Workers { .. }
             | Command::Worker { .. }
             | Gates { .. }
             | Gate { .. } => true,
-            Create { .. } | Use { .. } | Add { .. } | Ask { .. } => scope.plan,
-            Stop { .. } | StopWorker { .. } => scope.stop,
-            Output { .. } => scope.output,
+            Acknowledge { .. } | Create { .. } | Use { .. } | Add { .. } | Ask { .. } => scope.plan,
+            DockStop { .. } | Stop { .. } | StopWorker { .. } => scope.stop,
+            DockResult { .. } | Output { .. } => scope.output,
             Start { run, task } => self.starts.contains(&(*run, *task)),
             Decide { bot, gate, .. } => self.gates.contains(&(*bot, *gate)),
         };
@@ -263,7 +270,8 @@ impl Grants {
         scope.grant.active(store)?;
         let cwd = &scope.grant.share.session_cwd;
         match &cmd {
-            Gates { bot, .. }
+            Pending { bot }
+            | Gates { bot, .. }
             | Gate { bot, .. }
             | Ask { bot, .. }
             | Decide { bot, .. }
@@ -317,12 +325,28 @@ fn execute(chats: &Chats, runs: Runs<'_>, cmd: Command, worker: &Path) -> io::Re
             parent,
             requires,
         } => json!({"task":runs.add_task(run,Plan{id:task,bot,saved,parent,requires})?}),
+        Dock { run, before, limit } => runs.worker_dock(run, before, limit)?,
+        Acknowledge {
+            run,
+            task,
+            settlement,
+            unread,
+        } => {
+            runs.acknowledge_worker(run, task, &settlement, !unread)?;
+            json!({"task":task,"acknowledged":!unread})
+        }
+        Pending { bot } => json!({"gates":chats.gates(bot,Some(gates::Status::Pending),None,100)?}),
         Workers { run, before, limit } => json!({"workers":runs.tasks(run,before,limit,true)?}),
         Command::Worker { run, task } => json!({"worker":runs.worker(run,task)?.task}),
         Start { run, task } => json!({"worker":runs.start(run,task,worker)?.task}),
-        StopWorker { run, task } => json!({"worker":runs.stop_worker(run,task)?.task}),
-        Output { run, task, offset } => {
+        DockStop { run, task } | StopWorker { run, task } => {
+            json!({"worker":runs.stop_worker(run,task)?.task})
+        }
+        DockResult { run, task, offset } | Output { run, task, offset } => {
             let w = runs.worker(run, task)?;
+            if matches!(cmd, DockResult { .. }) && w.task.state == "dispatched" {
+                return Err(invalid());
+            }
             if !w.answer.is_char_boundary(offset) {
                 return Err(invalid());
             }

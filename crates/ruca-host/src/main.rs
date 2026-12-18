@@ -26,6 +26,7 @@ mod linear_context;
 mod linear_views;
 mod memory;
 mod nested_worktrees;
+mod observations;
 mod options;
 mod orchestration;
 mod peer_box;
@@ -962,6 +963,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut account_installation = None;
     let mut update_events: Option<(String, tokio::sync::broadcast::Receiver<&'static str>)> = None;
     let cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
+    let mut observation = observations::Connection::default();
     let mut draft = git_inspection::drafts::Connection::default();
     let mut history_reads = history::Connection::default();
     let file_reads = Arc::new(files::Reads::default());
@@ -989,7 +991,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() => {
+            _ = heartbeat.tick(), if observation.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
@@ -1001,6 +1003,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             result = async {update_events.as_mut().unwrap().1.recv().await}, if update_events.is_some()=>{
                 let agent=result.context("Agent update subscriber fell behind")?;
                 terminal_stream::emit(&mut ws,&mut channel,&host.id,&update_events.as_ref().unwrap().0,json!({"agent":agent})).await?;
+                continue;
+            }
+            (id,event)=observation.next(), if observation.active()=>{
+                match event{
+                    Ok(data)=>terminal_stream::emit(&mut ws,&mut channel,&host.id,&id,data).await?,
+                    Err(fault)=>timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,Err(fault)))).await??,
+                }
                 continue;
             }
             (id,event)=draft.next(), if draft.active()=>{
@@ -1494,6 +1503,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             } else {
                 match draft.start(&host, &method, id, params) {
                     Ok(()) => continue,
+                    Err(e) => Err(e),
+                }
+            }
+        } else if observations::handles(&method) {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                match observation.handle(&host, id, &method, params) {
+                    Ok(None) => continue,
+                    Ok(Some(v)) => Ok(v),
                     Err(e) => Err(e),
                 }
             }
@@ -3039,6 +3058,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.agent_chats.is_some() {
+                            caps.push(json!("ruca.watch.chat.v1"));
+                        }
+                        if worker.runs.is_some() {
+                            caps.push(json!("ruca.watch.runs.v1"));
+                        }
                         if worker.clipboard.is_some() {
                             caps.push(json!(ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD));
                         }
