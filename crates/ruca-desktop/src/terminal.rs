@@ -567,9 +567,12 @@ impl Terminal {
             }
         };
         self.ended = !running;
+        // A notice may wrap onto more lines, but cannot widen the PTY.
+        let pane_size = ui.available_size();
         if let Some(err) = self.error.clone() {
-            ui.horizontal(|ui| {
-                ui.colored_label(ui.visuals().error_fg_color, &err);
+            ui.horizontal_wrapped(|ui| {
+                let message = egui::RichText::new(&err).color(ui.visuals().error_fg_color);
+                ui.add(egui::Label::new(message).truncate());
                 // Orca's terminal error: run it again, close the pane, or take the details. Only
                 // an ended session runs again: a live one would be left behind.
                 if !running && ui.small_button("Retry").clicked() {
@@ -600,7 +603,8 @@ impl Terminal {
                 panel.show(ui, screen, revision, cols, self.argv.as_deref());
             });
         }
-        let (_, rect) = ui.allocate_space(ui.available_size());
+        let available = ui.available_size().min(pane_size);
+        let (_, rect) = ui.allocate_space(available);
         let response = ui.interact(rect, self.input_id(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, colors.background);

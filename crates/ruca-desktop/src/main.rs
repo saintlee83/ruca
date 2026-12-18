@@ -1383,6 +1383,7 @@ impl Desktop {
         let saved = saved.unwrap_or_default();
         let mut list = Vec::new();
         let mut front = 0;
+        let mut front_restored = false;
         let mut side = None;
         // The pinned tabs that came back, which stay at the strip's start.
         let mut pinned = 0;
@@ -1490,6 +1491,7 @@ impl Desktop {
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
             }
+            front_restored |= index == saved.front && list.len() > before;
             // Only a tab that came back can be the one beside the front.
             if Some(index) == saved.side && list.len() > before {
                 side = Some(before);
@@ -1532,6 +1534,9 @@ impl Desktop {
             && !self.opening_terminal(workspace);
         // A tab that did not come back leaves the side empty; `beside` checks the rest.
         strip.side = side;
+        if front_restored && !saved.side_ratio.is_auto() {
+            strip.remember_beside_ratio(saved.side_ratio);
+        }
         strip.pinned = pinned;
         strip.colors = colors;
         if !saved_group.is_empty() {
@@ -1540,6 +1545,7 @@ impl Desktop {
                 shown: saved.group_shown,
                 down: saved_group_down,
                 before: saved_group_before,
+                ratio: saved.group_ratio,
             });
         }
         // Restore the same key handoff used by closing a live pane.
@@ -1752,17 +1758,17 @@ impl Desktop {
                 group_shown: tabs.group.as_ref().and_then(|g| g.shown.clone()),
                 group_down: tabs.group.as_ref().is_some_and(|g| g.down),
                 group_before: tabs.group.as_ref().is_some_and(|g| g.before),
+                group_ratio: tabs.group.as_ref().map(|g| g.ratio).unwrap_or_default(),
                 ..Default::default()
             };
+            let mut front_saved = false;
             for (index, tab) in tabs.list.iter().enumerate() {
+                let slot = saved.tabs.len();
                 if index == tabs.front {
                     saved.front = saved.tabs.len();
                 }
                 if index == tabs.pinned {
                     saved.pinned = saved.tabs.len();
-                }
-                if tabs.beside() == Some(index) {
-                    saved.side = Some(saved.tabs.len());
                 }
                 saved.tabs.extend(match tab {
                     Tab::Terminal(split) => {
@@ -1801,6 +1807,20 @@ impl Desktop {
                     }),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
+                // Placeholder tabs have no saved slot. Neither their side nor
+                // their width may transfer to the following tab.
+                if saved.tabs.len() > slot {
+                    front_saved |= index == tabs.front;
+                    if tabs.beside() == Some(index) {
+                        saved.side = Some(slot);
+                    }
+                }
+            }
+            if front_saved
+                && saved.side.is_some()
+                && let Some(layout) = tabs.beside_layout(path)
+            {
+                saved.side_ratio = layout.ratio;
             }
             if tabs.pinned >= tabs.list.len() {
                 saved.pinned = saved.tabs.len();
@@ -4528,8 +4548,9 @@ mod tests {
             .unwrap();
         tabs.move_to_group(todo, true, false, false);
         harness.run_steps(3);
-        let panel = |harness: &egui_kittest::Harness<'_, Desktop>, id: &str| {
-            egui::containers::panel::PanelState::load(&harness.ctx, egui::Id::new(id))
+        let group_id = split::Divider::group(&workspace, false, false).id;
+        let panel = |harness: &egui_kittest::Harness<'_, Desktop>, id: egui::Id| {
+            egui::containers::panel::PanelState::load(&harness.ctx, id)
                 .unwrap()
                 .rect
         };
@@ -4566,7 +4587,7 @@ mod tests {
         };
         // The gutter is the 6pt left of the group on the right. A pointer crossing it does
         // not light it: the band waits for a 200ms rest.
-        let group = panel(&harness, "tab-group");
+        let group = panel(&harness, group_id);
         let gutter = egui::pos2(group.left() - 3.0, group.center().y);
         point(&mut harness, gutter);
         harness.run_steps(3);
@@ -4593,10 +4614,10 @@ mod tests {
         point(&mut harness, dragged);
         harness.run_steps(1);
         assert!(band(&harness));
-        assert!(!line_at(&harness, panel(&harness, "tab-group").left()));
+        assert!(!line_at(&harness, panel(&harness, group_id).left()));
         press(&mut harness, dragged, false);
         harness.run_steps(2);
-        assert!(panel(&harness, "tab-group").left() < group.left());
+        assert!(panel(&harness, group_id).left() < group.left());
 
         // The sidebars' edges resize with the cursor alone.
         let resizing = |harness: &egui_kittest::Harness<'_, Desktop>| {
@@ -4608,7 +4629,7 @@ mod tests {
             )
         };
         for (id, inside) in [("project-navigation", -2.0), ("right-sidebar", 2.0)] {
-            let rect = panel(&harness, id);
+            let rect = panel(&harness, egui::Id::new(id));
             let edge = if inside < 0.0 {
                 rect.right()
             } else {

@@ -64,6 +64,7 @@ fn a_live_unrestored_split_chat_or_browser_keeps_a_workspace_visible() -> io::Re
     app.settings.hide_sleeping_workspaces = true;
     app.sleeping.known = Some(Live::default());
     let existing = SavedTab::Terminal(Split::Branch {
+        ratio: Default::default(),
         first: Box::new(Split::Leaf(Uuid::new_v4())),
         second: Box::new(Split::Leaf(id)),
         down: false,

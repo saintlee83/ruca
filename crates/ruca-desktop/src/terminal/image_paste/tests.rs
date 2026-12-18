@@ -196,3 +196,92 @@ fn a_full_pane_does_not_read_another_image_or_submit_the_enter() -> io::Result<(
     assert!(!images.waiting());
     Ok(())
 }
+
+#[test]
+fn a_long_paste_error_stays_inside_the_resized_terminal() -> io::Result<()> {
+    use crate::split::{PaneContext, Split};
+    use egui::{Frame, Id, Pos2, Rect, vec2};
+    let root = tempfile::tempdir()?;
+    let sessions = ruca_sessions::Store::at(root.path())?;
+    for _ in 0..2 {
+        assert!(sessions.start(root.path(), &[], root.path()).is_err());
+    }
+    let records = sessions.list()?;
+    let left = Terminal::attach(sessions.open(records[0].id)?)?;
+    let right = Terminal::attach(sessions.open(records[1].id)?)?;
+    let panel = Id::new(("split", right.id()));
+    let inputs = [left.input_id(), right.input_id()];
+    let mut split = Split::Branch {
+        first: Box::new(Split::Leaf(left)),
+        second: Box::new(Split::Leaf(right)),
+        down: false,
+        ratio: serde_json::from_str("0.22")?,
+    };
+    let ctx = Context::default();
+    crate::configure_style(&ctx);
+    let draw = |tree: &mut Split<Terminal>| {
+        let mut geometry = None;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1080., 560.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ctx, |ui| {
+                        tree.show(
+                            ui,
+                            &[],
+                            false,
+                            PaneContext {
+                                links: None,
+                                fork_agents: None,
+                            },
+                        );
+                    });
+                let seam = crate::controls::panel_handle(ctx, panel)
+                    .unwrap()
+                    .rect
+                    .center()
+                    .x;
+                let [left, right] = inputs.map(|id| ctx.read_response(id).unwrap().rect);
+                geometry = Some((seam, left, right));
+            },
+        );
+        let geometry = geometry.unwrap();
+        if tree.leaves()[0].error.is_some() {
+            for caption in ["Retry", "Close Pane", "Copy error details", "Dismiss"] {
+                assert!(
+                    output.shapes.iter().any(|item| {
+                        let egui::Shape::Text(text) = &item.shape else {
+                            return false;
+                        };
+                        text.galley.text() == caption
+                            && item.clip_rect.contains_rect(text.visual_bounding_rect())
+                            && text.visual_bounding_rect().right() <= geometry.0
+                    }),
+                    "hidden terminal action {caption}"
+                );
+            }
+        }
+        geometry
+    };
+    let expected = draw(&mut split);
+    split.leaves_mut()[0].error = Some(format!(
+        "Image paste failed. {}",
+        "very long details ".repeat(12)
+    ));
+    for _ in 0..2 {
+        let (seam, left, right) = draw(&mut split);
+        assert!(
+            left.right() <= seam && right.left() >= seam,
+            "{left:?}, seam {seam}, {right:?}"
+        );
+        assert_eq!(
+            (seam, left.x_range(), right),
+            (expected.0, expected.1.x_range(), expected.2)
+        );
+    }
+    Ok(())
+}
