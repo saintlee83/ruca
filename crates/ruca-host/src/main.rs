@@ -534,6 +534,9 @@ struct Host {
     gitlab_retries: repo_settings::gitlab_items::Retries,
     gitlab_labels: repo_settings::gitlab_items::Projects,
     gitlab_assignable_users: repo_settings::gitlab_items::Projects,
+    github_items: repo_settings::github::CheckGrants,
+    github_pr_files: repo_settings::github::CheckGrants,
+    github_quota: repo_settings::github::CheckGrants,
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
     github_type_edits: repo_settings::github::CheckGrants,
@@ -1882,6 +1885,37 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         _ => worker.gitlab_retries.retry(&worker.store, &params),
                     };
                 }
+                if matches!(
+                    method.as_str(),
+                    "github.repoSlug"
+                        | "github.repoUpstream"
+                        | "github.listIssues"
+                        | "github.listWorkItems"
+                        | "github.countWorkItems"
+                        | "github.issue"
+                        | "github.workItem"
+                        | "github.workItemDetails"
+                        | "github.workItemByOwnerRepo"
+                        | "github.prForBranch"
+                        | "github.prComments"
+                        | "github.listLabels"
+                        | "github.listAssignableUsers"
+                        | "github.prFileContents"
+                        | "github.rateLimit"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let grants = match method.as_str() {
+                        "github.prFileContents" => &worker.github_pr_files,
+                        "github.rateLimit" => &worker.github_quota,
+                        "github.listLabels" | "github.listAssignableUsers" => {
+                            &worker.github_field_options
+                        }
+                        _ => &worker.github_items,
+                    };
+                    return grants.items(&worker.store, &method, params);
+                }
                 if method == "gitlab.rateLimit" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3078,6 +3112,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.runs.is_some() {
                             caps.push(json!("ruca.watch.runs.v1"));
                         }
+                        for (grants, name) in [
+                            (&worker.github_items, "ruca.github.items.v1"),
+                            (&worker.github_quota, "ruca.github.quota.v1"),
+                            (&worker.github_pr_files, "ruca.github.files.v1"),
+                            (&worker.github_field_options, "ruca.github.fields.v1"),
+                        ] {
+                            if grants.enabled() {
+                                caps.push(json!(name));
+                            }
+                        }
                         if worker.clipboard.is_some() {
                             caps.push(json!(ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD));
                         }
@@ -4079,6 +4123,21 @@ async fn serve_with_token(
         &args.share_github_merge_queue,
         credentials,
     )?;
+    let github_items = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.reviews.share_github_items,
+        credentials,
+    )?;
+    let github_pr_files = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.reviews.share_github_pr_files,
+        credentials,
+    )?;
+    let github_quota = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.reviews.share_github_quota,
+        credentials,
+    )?;
     let github_field_options = repo_settings::github::CheckGrants::open(
         &store,
         &args.share_github_field_options,
@@ -4582,6 +4641,9 @@ async fn serve_with_token(
         gitlab_retries,
         gitlab_labels,
         gitlab_assignable_users,
+        github_items,
+        github_pr_files,
+        github_quota,
         github_field_options,
         github_checks,
         github_accounts,

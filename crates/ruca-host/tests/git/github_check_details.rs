@@ -290,3 +290,99 @@ async fn github_check_list_and_details_have_independent_grants() -> Result<()> {
     assert!(!caps.contains(&json!("github.prCheckDetails.v1")));
     Ok(())
 }
+
+#[tokio::test]
+async fn work_items_require_the_selected_origin_and_do_not_authorize_files_or_quota() -> Result<()>
+{
+    use ruca_remote::github_items::{Command as Item, Kind, Request};
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let repo = tmp.path().join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-qb", "main"])?;
+    git(
+        &repo,
+        &["remote", "add", "origin", "git@github.com:owner/repo.git"],
+    )?;
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://github.com/top/project.git",
+        ],
+    )?;
+    let store = Store::new(home.clone());
+    let id = store.add(&repo)?.runtime_id();
+    let link = home.join("items.link");
+    let mobile = home.join("mobile");
+    let _host = start_with(&home, &repo, &link, &mobile, &["--share-github-items"])?;
+    let call = |command| {
+        inspect(
+            Offer::read_file(&link).unwrap(),
+            RuntimeRequest::Github(Box::new(Request {
+                repo: id.clone(),
+                command,
+            })),
+        )
+    };
+    assert_eq!(
+        call(Item::Slug {}).await?["result"],
+        json!({"owner":"owner","repo":"repo","host":"github.com"})
+    );
+    assert_eq!(call(Item::Upstream {}).await?["result"]["owner"], "top");
+    assert_eq!(
+        call(Item::BySlug {
+            number: 1,
+            kind: Kind::Issue,
+            owner: "other".into(),
+            owner_repo: "repo".into(),
+            host: None
+        })
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    for command in [
+        Item::Quota {},
+        Item::Labels {},
+        Item::File {
+            pr_number: 1,
+            path: "source".into(),
+            original: false,
+            head_sha: "a".repeat(40),
+            offset: 0,
+        },
+    ] {
+        assert!(call(command).await.is_err())
+    }
+    git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/other/changed",
+        ],
+    )?;
+    assert_eq!(
+        call(Item::Slug {}).await?["error"]["code"],
+        "permission_denied"
+    );
+    git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/owner/repo.git",
+        ],
+    )?;
+    store.remove(&repo)?;
+    store.add(&repo)?;
+    assert_eq!(
+        call(Item::Slug {}).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

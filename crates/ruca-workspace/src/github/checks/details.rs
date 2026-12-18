@@ -1,5 +1,7 @@
 //! Owner-selected GitHub check details. All authenticated requests stay at the selected API repository.
 mod excerpt;
+mod items;
+pub use items::ItemRead;
 #[cfg(test)]
 mod tests;
 

@@ -76,6 +76,15 @@ pub(super) struct WorktreeOptions {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct ReviewOptions {
+    /// Share issue and PR cards, bodies and comments from this registered GitHub origin.
+    #[arg(long, value_name = "PROJECT")]
+    pub(super) share_github_items: Vec<PathBuf>,
+    /// Share changed file contents from PRs on this origin, including PR fork revisions.
+    #[arg(long, value_name = "PROJECT")]
+    pub(super) share_github_pr_files: Vec<PathBuf>,
+    /// Share REST, search and GraphQL quota counters for this project's account.
+    #[arg(long, value_name = "PROJECT")]
+    pub(super) share_github_quota: Vec<PathBuf>,
     /// Permit desktop runtime credentials to read GitHub check details and job log excerpts for this project's selected origin and account.
     #[arg(long, value_name = "PROJECT")]
     pub(super) share_github_check_details: Vec<PathBuf>,

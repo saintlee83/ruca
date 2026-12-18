@@ -1387,6 +1387,8 @@ enum Action {
         #[arg(long)]
         pipeline_id: u64,
     },
+    /// Read selected GitHub issues, PRs, fields and changed files.
+    Github(ruca_remote::github_items::Request),
     /// Read the REST quota of the explicitly shared GitLab account.
     GitlabRateLimit {
         #[arg(long)]
@@ -3397,6 +3399,7 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::GithubProjectCell { cell, value: None }
         }
         Action::GithubProjectTable(p) => RuntimeRequest::GithubProjectTable(p),
+        Action::Github(request) => RuntimeRequest::Github(Box::new(request)),
         Action::GithubProjectViews(p) => RuntimeRequest::GithubProjectViews(p),
         Action::GithubProjectResolveRef(p) => RuntimeRequest::GithubProjectResolveRef(p),
         Action::GithubUpdateIssueType {

@@ -49,7 +49,10 @@ fn page(suffix: &str, base: &str, token: Option<&str>, page: u32, limit: u16) ->
     let (items, more) = page_rows(res, limit)?;
     Ok(json!({"items":items,"nextPage":if more{page.checked_add(1)}else{None}}))
 }
-fn page_rows(res: reqwest::blocking::Response, limit: u16) -> io::Result<(Vec<Value>, bool)> {
+pub(super) fn page_rows(
+    res: reqwest::blocking::Response,
+    limit: u16,
+) -> io::Result<(Vec<Value>, bool)> {
     if !res.status().is_success() {
         return Err(io::Error::other(format!(
             "GitHub returned HTTP {}",
@@ -67,7 +70,7 @@ fn page_rows(res: reqwest::blocking::Response, limit: u16) -> io::Result<(Vec<Va
     }
     Ok((items, more))
 }
-fn lookup(base: &str, token: Option<&str>, action: Lookup<'_>) -> io::Result<Value> {
+pub(super) fn lookup(base: &str, token: Option<&str>, action: Lookup<'_>) -> io::Result<Value> {
     let (origin, repo) = base
         .rsplit_once("/repos/")
         .ok_or_else(|| invalid("Invalid GitHub repository endpoint"))?;

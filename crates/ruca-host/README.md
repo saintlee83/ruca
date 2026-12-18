@@ -2401,3 +2401,29 @@ agent and does not infer which program was later started inside a shell.
 Foreground status stays unknown when there is no independent evidence.
 Child-process evidence distinguishes `children`, `no-children` and
 `unverifiable`. The last of these does not establish that a shell is idle.
+
+### GitHub work items over pairing and SSH
+
+`--share-github-items PROJECT` shares task metadata, issue and PR descriptions,
+discussion and review comments, and branch lookups for the selected origin.
+Use `--share-github-field-options PROJECT` for label and assignee pickers,
+`--share-github-quota PROJECT` for account quota counters, and
+`--share-github-pr-files PROJECT` for changed PR file contents, including
+PR fork revisions. These rights are independent. Each uses the primary
+registered checkout, the direct origin and the host-selected account.
+
+```sh
+ruca-remote --pairing-file "$LINK" github --repo "$ID" slug
+ruca-remote --pairing-file "$LINK" github --repo "$ID" list --query 'is:open label:bug'
+ruca-remote --pairing-file "$LINK" github --repo "$ID" count --kind pr
+ruca-remote --pairing-file "$LINK" github --repo "$ID" details 24
+ruca-remote --pairing-file "$LINK" github --repo "$ID" comments 24 --review
+ruca-remote --pairing-file "$LINK" github --repo "$ID" file 24 src/lib.rs --head-sha "$HEAD_SHA"
+```
+
+Search uses the single-repository GitHub.com task filters. Use `--kind issue`
+or `--kind pr` for type-specific filters. A mixed list keeps independent counts
+and page positions and reports unsuccessful sources in `incomplete`. Missing
+counts do not become zero. File reads return at most 128 KiB of UTF-8 per
+page. Supply `--original` for the base version and `--offset` with the previous
+`next` while `more` is true.

@@ -75,7 +75,7 @@ fn scoped(row: &Value, repo: &str, kind: &str, number: Option<u64>) -> io::Resul
     }
     Ok(())
 }
-fn search_rows(
+pub(super) fn search_rows(
     base: &str,
     repo: &str,
     kind: &str,

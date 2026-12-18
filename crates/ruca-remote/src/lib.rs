@@ -24,6 +24,7 @@ pub mod bots;
 mod caller_parent;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod clipboard;
+pub mod github_items;
 pub mod orchestration;
 mod rpc_commands;
 pub mod schedules;
@@ -855,6 +856,7 @@ pub enum RuntimeRequest {
         host: String,
         user: String,
     },
+    Github(Box<github_items::Request>),
     GithubProjectViews(GithubProjectViews),
     GithubProjectTable(GithubProjectTable),
     GithubProjectCell {
@@ -1627,6 +1629,7 @@ impl RuntimeRequest {
                 | Self::RepoGithubLogin { .. }
                 | Self::GitlabUpdateMr { .. }
                 | Self::GitlabCreateIssue { .. }
+                | Self::Github(_)
                 | Self::GithubProjectViews(_)
                 | Self::GithubProjectTable(_)
                 | Self::GithubProjectCell { .. }
@@ -2413,6 +2416,7 @@ impl RuntimeRequest {
                     Some(serde_json::to_value(p).expect("serializable project table")),
                 )
             }
+            Self::Github(request) => request.into_rpc(),
             Self::GithubProjectViews(p) => (
                 "github.project.listViews",
                 Some(serde_json::to_value(p).expect("serializable view list request")),
@@ -3286,6 +3290,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return self.skills(*request).await;
         }
         let approval = match &request {
+            RuntimeRequest::Github(request) => Some((
+                request.capability(),
+                "Host did not share this GitHub operation",
+            )),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             RuntimeRequest::ClipboardImage(_) => Some((
                 ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD,
