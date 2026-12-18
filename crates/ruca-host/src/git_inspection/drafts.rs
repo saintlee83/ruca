@@ -198,7 +198,7 @@ struct Generate {
     #[serde(default)]
     stream: bool,
 }
-fn client() -> Result<reqwest::Client, Fault> {
+pub(crate) fn client() -> Result<reqwest::Client, Fault> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .no_proxy()
@@ -288,6 +288,25 @@ impl Drop for Lease {
 #[derive(Default)]
 pub(crate) struct Connection(Option<Pending>);
 impl Connection {
+    pub(crate) fn start_single(
+        &mut self,
+        id: &str,
+        job: impl Future<Output = Answer> + Send + 'static,
+    ) -> Result<(), Fault> {
+        if self.active() {
+            return Err(BUSY);
+        }
+        let (tx, receiver) = mpsc::channel(1);
+        let task = tokio::spawn(async move {
+            let _ = tx.send(Event::Finished(job.await)).await;
+        });
+        self.0 = Some(Pending {
+            request: id.to_owned(),
+            receiver,
+            task,
+        });
+        Ok(())
+    }
     pub(crate) fn active(&self) -> bool {
         self.0.is_some()
     }

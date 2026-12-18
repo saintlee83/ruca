@@ -3353,12 +3353,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         }
         let approval = match &request {
             RuntimeRequest::JiraTasks(request) => Some((
-                if matches!(request.command, jira_tasks::Command::Image { .. }) {
-                    jira_tasks::IMAGE
-                } else {
-                    jira_tasks::CAPABILITY
+                match request.command {
+                    jira_tasks::Command::Image { .. } => jira_tasks::IMAGE,
+                    jira_tasks::Command::Summarize { .. } | jira_tasks::Command::Cancel { .. } => {
+                        jira_tasks::SUMMARY
+                    }
+                    _ => jira_tasks::CAPABILITY,
                 },
-                "The host did not share Jira issue keys",
+                "The host did not enable this Jira operation",
             )),
             RuntimeRequest::GithubChange(_) => Some((
                 github_change::CAPABILITY,

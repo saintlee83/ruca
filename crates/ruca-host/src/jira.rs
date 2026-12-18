@@ -21,6 +21,7 @@ mod field_write;
 mod images;
 mod issue_reads;
 mod project;
+pub(crate) mod summary;
 mod transition_write;
 pub(super) use directory::SiteReads;
 

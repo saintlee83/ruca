@@ -76,6 +76,9 @@ pub(super) struct WorktreeOptions {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct ReviewOptions {
+    /// Draft issue titles from supplied text with one host-selected loopback Ollama model.
+    #[arg(long,num_args=3,value_names=["SITE","PORT","MODEL"])]
+    pub(super) allow_jira_summary: Vec<String>,
     /// Permit creating issues with a named account selected on this project.
     #[arg(long, value_name = "PROJECT")]
     pub(super) create_github_issues: Vec<PathBuf>,

@@ -202,3 +202,105 @@ async fn paired_drafts_stream_only_the_selected_patch_and_cancel_exact_generatio
     assert_eq!(peer.recv().await?["error"]["code"], "draft_changed");
     Ok(())
 }
+
+#[tokio::test]
+async fn jira_title_drafts_are_cancelable_without_issue_permissions_or_token_forwarding()
+-> Result<()> {
+    use ruca_remote::jira_tasks::{Command as Task, Request};
+    let tmp = tempdir()?;
+    let root = tmp.path();
+    let runtime = root.join("runtime");
+    let mobile = root.join("mobile");
+    let local = TcpListener::bind("127.0.0.1:0").await?;
+    let site = "https://sample.invalid/jira";
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--allow-jira-summary")
+        .arg(site)
+        .arg(local.local_addr()?.port().to_string())
+        .arg("local:test");
+    let _host = start_command(cmd, root, "127.0.0.1:0", &runtime, Some(&mobile), &[])?;
+    let mut peer = Peer::open(&runtime).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let draft = Uuid::new_v4();
+    let request = Uuid::new_v4();
+    let generate = "jira.generateIssueSummary";
+    let input = json!({"siteId":site,"requestId":request,"draftId":draft,"description":"일".repeat(32000),"projectName":"Demo"});
+    // Mobile always keeps the small frame limit, independently of the
+    // explicitly approved runtime's text-generation limit.
+    let mut small = input.clone();
+    small["description"] = json!("fixture");
+    assert_eq!(
+        phone.call(generate, small).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(phone.call(generate, input.clone()).await.is_err());
+    assert_eq!(
+        peer.call("jira.listIssues", json!({"siteId":site})).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut bad = input.clone();
+    bad["model"] = "different".into();
+    assert_eq!(
+        peer.call(generate, bad).await?["error"]["code"],
+        "invalid_params"
+    );
+    bad = input.clone();
+    bad["siteId"] = "https://another.invalid".into();
+    assert_eq!(
+        peer.call(generate, bad).await?["error"]["code"],
+        "permission_denied"
+    );
+    peer.send("title", generate, input.clone()).await?;
+    let (socket, body) = incoming(&local).await?;
+    assert_eq!(body["model"], "local:test");
+    assert!(!body.to_string().contains("sample.invalid"));
+    assert!(!body.to_string().contains(&request.to_string()));
+    let shown: Value = serde_json::from_str(body["prompt"].as_str().unwrap())?;
+    assert_eq!(shown["description"], input["description"]);
+    let response = json!({"done":true,"thinking":"not forwarded","response":json!({"summary":"확인할 작업"}).to_string()});
+    respond(socket, &response.to_string()).await?;
+    let receipt = peer.recv().await?;
+    assert_eq!(receipt["result"]["summary"], "확인할 작업", "{receipt}");
+    assert!(!receipt.to_string().contains("not forwarded"));
+    peer.send("pending", generate, input.clone()).await?;
+    let (mut socket, _) = incoming(&local).await?;
+    let cancel = |draft_id, request_id| {
+        inspect(
+            Offer::read_file(&runtime).unwrap(),
+            RuntimeRequest::JiraTasks(Box::new(Request {
+                site: site.into(),
+                command: Task::Cancel {
+                    draft_id,
+                    request_id,
+                },
+            })),
+        )
+    };
+    assert_eq!(
+        cancel(Uuid::new_v4(), request).await?["result"]["canceled"],
+        false
+    );
+    assert_eq!(
+        cancel(draft, Uuid::new_v4()).await?["result"]["canceled"],
+        false
+    );
+    assert_eq!(cancel(draft, request).await?["result"]["canceled"], true);
+    assert_eq!(peer.recv().await?["error"]["code"], "draft_canceled");
+    let mut buf = [0u8; 1];
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(4), socket.read(&mut buf)).await??,
+        0
+    );
+    peer.send("dropped", generate, input).await?;
+    let (mut socket, _) = incoming(&local).await?;
+    drop(peer);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(4), socket.read(&mut buf)).await??,
+        0
+    );
+    Ok(())
+}

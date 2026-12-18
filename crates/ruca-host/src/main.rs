@@ -630,6 +630,7 @@ struct Host {
     directory_pages: Arc<files::pages::Cache>,
     fetches: git_inspection::fetch::Grants,
     drafts: git_inspection::drafts::Grants,
+    jira_summary: Option<Arc<jira::summary::Grant>>,
     git: git_inspection::Grants,
     git_links: git_inspection::Grants,
     git_index: git_inspection::Grants,
@@ -733,6 +734,9 @@ type Socket = ruca_relay_client::Socket;
 impl Host {
     // Use the same grants for the initial WebSocket limit and the authenticated method check.
     fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        if self.jira_summary.is_some() && method.is_none_or(|m| m == "jira.generateIssueSummary") {
+            return true;
+        }
         if self.quick.as_ref().is_some_and(|g| g.writable())
             && method.is_none_or(|m| m == "settings.updateTerminalQuickCommands")
         {
@@ -1510,6 +1514,20 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     grant.post_comment(params).await
                 }
                 Some(grant) if device.is_none() => grant.read_issue(&method, params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.generateIssueSummary" | "jira.cancelGenerateIssueSummary"
+        ) {
+            match &host.jira_summary {
+                Some(grant) if caller.is_none() => {
+                    match grant.handle(&mut draft, id, &method, params) {
+                        Ok(Some(reply)) => Ok(reply),
+                        Ok(None) => continue,
+                        Err(e) => Err(e),
+                    }
+                }
                 _ => Err(shares::DENIED),
             }
         } else if method == "jira.attachmentImage" {
@@ -3538,6 +3556,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("ruca.git.fetchHead.v1"));
                     }
+                    if worker.jira_summary.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::jira_tasks::SUMMARY));
+                    }
                     if worker.drafts.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -4129,6 +4153,7 @@ async fn serve_with_token(
         &args.repository.allow_fetch_review,
         credentials,
     )?;
+    let jira_summary = jira::summary::Grant::open(&args.reviews.allow_jira_summary)?;
     let drafts = git_inspection::drafts::Grants::open(
         &store,
         &args.repository.allow_git_draft,
@@ -4835,6 +4860,7 @@ async fn serve_with_token(
         directory_pages,
         fetches,
         drafts,
+        jira_summary,
         git,
         git_links,
         git_index,

@@ -2720,3 +2720,24 @@ The host verifies that the issue lists that numeric attachment and retrieves
 it from the selected API without following a response URL or a redirect.
 Only PNG, JPEG, GIF and WebP up to 2 MiB are supported here. The client checks
 the declared size, format signature and digest and creates a new local file.
+
+### Draft a Jira title from an unsaved description
+
+Use `--allow-jira-summary SITE PORT MODEL` to select the site label and a
+model served by Ollama on the host's IPv4 loopback interface. This grant
+does not require Jira credentials or permit site access. It sends only
+the supplied description and optional project and issue type names to
+the selected model. Review the returned title before creating an issue.
+
+```sh
+DRAFT=$(uuidgen)
+REQUEST=$(uuidgen)
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" summarize \
+  --draft-id "$DRAFT" --request-id "$REQUEST" --input description.txt
+```
+
+To cancel from a second connection, run `jira-tasks --site "$SITE" cancel
+--draft-id "$DRAFT" --request-id "$REQUEST"` with the same pairing. Use a
+fresh request UUID for each generation. One title request can run at a time.
+Disconnecting also drops the model request. Descriptions are limited to
+32,000 UTF-16 units and a title to 255.
