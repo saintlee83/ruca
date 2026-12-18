@@ -113,7 +113,7 @@ impl Comparison {
         ctx.request_repaint();
     }
 
-    fn show(&mut self, ctx: &Context, root: &Dir) -> Option<Action> {
+    fn show(&mut self, ctx: &Context, root: &Dir, draft: &Document) -> Option<Action> {
         if let Read::Loading(job) = &self.read
             && let Some(result) = job.poll()
         {
@@ -155,7 +155,9 @@ impl Comparison {
                         Read::Ready(disk, lines) => {
                             ui.columns(2, |columns| {
                                 columns[0].strong("Disk version");
+                                columns[0].weak(disk.format_label());
                                 columns[1].strong("Your unsaved edits");
+                                columns[1].weak(draft.format_label());
                             });
                             if disk.text == self.draft.as_ref() {
                                 ui.weak("The text is identical.");
@@ -345,7 +347,7 @@ impl Desktop {
         {
             return;
         }
-        match compare.show(ctx, &explorer.root) {
+        match compare.show(ctx, &explorer.root, doc) {
             None => self.focus_opened_file(ctx, &compare.workspace, &compare.path),
             Some(Action::Compare) => self.disk_change.comparison = Some(compare),
             Some(choice) => {

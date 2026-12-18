@@ -1,7 +1,8 @@
+mod encoding;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
+use encoding::Format;
 use same_file::Handle;
-use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,10 +48,10 @@ pub struct Document {
     pub path: PathBuf,
     pub text: String,
     saved: String,
-    /// The line endings the next save writes, CRLF or LF, and the ones the file has on disk:
-    /// what the edits started from is compared in those.
-    crlf: bool,
-    disk_crlf: bool,
+    /// Keep/Overwrite writes the draft's format, but checks the version
+    /// actually reviewed, which may have a different encoding or line ending.
+    format: Format,
+    disk_format: Format,
     pub(crate) identity: Arc<FileIdentity>,
     /// The file on disk is no longer the one the edits started from: Orca's banner asks.
     pub stale: bool,
@@ -79,7 +80,7 @@ fn regular_file(dir: &Dir, path: &Path, writable: bool) -> io::Result<File> {
     Ok(file)
 }
 
-fn read_text(file: impl Read) -> io::Result<String> {
+fn read_bytes(file: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_BYTES {
@@ -87,10 +88,7 @@ fn read_text(file: impl Read) -> io::Result<String> {
             "This file exceeds the 4 MiB editor limit.",
         ));
     }
-    if bytes.contains(&0) {
-        return Err(io::Error::other("This file contains binary data."));
-    }
-    String::from_utf8(bytes).map_err(|_| io::Error::other("This file is not UTF-8 text."))
+    Ok(bytes)
 }
 
 /// The bytes of a regular file no larger than `limit`, for a viewer.
@@ -108,16 +106,14 @@ pub fn read_file(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 impl Document {
     pub fn open(root: &Dir, path: PathBuf) -> io::Result<Self> {
         let file = regular_file(root, &path, false)?;
-        let raw = read_text(&file)?;
-        let crlf = raw.contains("\r\n") && !raw.replace("\r\n", "").contains('\n');
-        let text = if crlf { raw.replace("\r\n", "\n") } else { raw };
+        let (text, format) = Format::decode(&read_bytes(&file)?)?;
         let identity = FileIdentity::from_file(file.into_std())?;
         Ok(Self {
             path,
             saved: text.clone(),
             text,
-            crlf,
-            disk_crlf: crlf,
+            format,
+            disk_format: format,
             identity: Arc::new(identity),
             stale: false,
             read_only: false,
@@ -128,14 +124,19 @@ impl Document {
     /// as far as they go. It stays read-only: saving would change what could not be read.
     pub fn open_anyway(root: &Dir, path: PathBuf) -> io::Result<Self> {
         let bytes = read_file(root, &path, 16 * 1024 * 1024)?;
-        let text = String::from_utf8_lossy(&bytes).replace('\0', "\u{2400}");
+        let (text, format) = Format::decode(&bytes).unwrap_or_else(|_| {
+            (
+                String::from_utf8_lossy(&bytes).replace('\0', "\u{2400}"),
+                Format::default(),
+            )
+        });
         let file = regular_file(root, &path, false)?;
         Ok(Self {
             path,
             saved: text.clone(),
             text,
-            crlf: false,
-            disk_crlf: false,
+            format,
+            disk_format: format,
             identity: Arc::new(FileIdentity::from_file(file.into_std())?),
             stale: false,
             read_only: true,
@@ -148,25 +149,39 @@ impl Document {
         let Ok(file) = regular_file(root, &self.path, false) else {
             return true;
         };
-        let Ok(disk) = read_text(&file) else {
-            return true;
+        !self.matches_bytes(&file).unwrap_or(false)
+            || FileIdentity::from_file(file.into_std())
+                .map_or(true, |handle| handle != *self.identity)
+    }
+
+    /// Compare the serialized bytes, including the BOM, even if both files
+    /// decode to the same editor text. The locked save checks these again.
+    fn matches_bytes(&self, file: impl Read) -> io::Result<bool> {
+        Ok(read_bytes(file)? == self.disk_format.encode(&self.saved)?.as_ref())
+    }
+
+    pub(crate) fn format_label(&self) -> String {
+        let ending = if self.format.crlf {
+            "CRLF"
+        } else if self.text.contains('\r') {
+            "Mixed"
+        } else {
+            "LF"
         };
-        FileIdentity::from_file(file.into_std()).map_or(true, |handle| {
-            handle != *self.identity || disk != encode(&self.saved, self.disk_crlf)
-        })
+        format!("{} · {ending}", self.format.name())
     }
 
     /// Two disk reads must agree on the file, its bytes and its line endings.
     pub(crate) fn same_disk(&self, other: &Self) -> bool {
         self.identity == other.identity
             && self.saved == other.saved
-            && self.disk_crlf == other.disk_crlf
+            && self.disk_format == other.disk_format
     }
 
     /// Keep the draft, using exactly the version that was reviewed as its
     /// new save precondition. Do not re-open a possibly newer file here.
     pub(crate) fn adopt_disk(&mut self, disk: Self) {
-        self.disk_crlf = disk.disk_crlf;
+        self.disk_format = disk.disk_format;
         self.identity = disk.identity;
         self.saved = disk.saved;
         self.stale = false;
@@ -184,14 +199,11 @@ impl Document {
 
     pub fn discard(&mut self) {
         self.text.clone_from(&self.saved);
+        self.format = self.disk_format;
     }
 
     pub fn dirty(&self) -> bool {
-        self.text != self.saved
-    }
-
-    fn encoded<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        encode(text, self.crlf)
+        self.text != self.saved || self.format != self.disk_format
     }
 
     /// Orca's save options: a newline the text ends with, and the line endings it is written
@@ -201,7 +213,7 @@ impl Document {
             self.text.push('\n');
         }
         if let Some(crlf) = crlf {
-            self.crlf = crlf;
+            self.format.crlf = crlf;
         }
     }
 
@@ -218,13 +230,13 @@ impl Document {
             self.check_save(root)?;
         }
         let original = formatted.map(|text| std::mem::replace(&mut self.text, text));
-        let (before, ending) = (self.text.len(), self.crlf);
+        let (before, ending) = (self.text.len(), self.format.crlf);
         if self.dirty() {
             self.prepare(final_newline, crlf);
         }
         if let Err(error) = self.save(root) {
             self.text.truncate(before);
-            self.crlf = ending;
+            self.format.crlf = ending;
             if let Some(original) = original {
                 self.text = original;
             }
@@ -250,12 +262,7 @@ impl Document {
                 "This file was opened anyway: it is kept as it is on disk.",
             ));
         }
-        let bytes = self.encoded(&self.text);
-        if bytes.len() > MAX_BYTES || bytes.as_bytes().contains(&0) {
-            return Err(io::Error::other(
-                "Save requires UTF-8 text up to 4 MiB without NUL bytes.",
-            ));
-        }
+        let bytes = self.format.encode(&self.text)?;
 
         let parent = match self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             Some(path) => root.open_dir(path)?,
@@ -297,12 +304,12 @@ impl Document {
         }
         let mut replacement = cap_tempfile::TempFile::new(&parent)?;
         crate::file_metadata::preserve(current.as_file(), replacement.as_file())?;
-        replacement.write_all(bytes.as_bytes())?;
+        replacement.write_all(&bytes)?;
         replacement.as_file().sync_all()?;
         let staged = replacement.as_file().try_clone()?.into_std();
         #[cfg(unix)]
         let identity = FileIdentity::from_file(staged)?;
-        if read_text(current.as_file())? != encode(&self.saved, self.disk_crlf) {
+        if !self.matches_bytes(current.as_file())? {
             return Err(conflict());
         }
         let final_path = regular_file(&parent, Path::new(name), false)?;
@@ -320,24 +327,16 @@ impl Document {
             )
         })?;
         self.identity = Arc::new(identity);
-        self.disk_crlf = self.crlf;
+        self.disk_format = self.format;
         self.saved.clone_from(&self.text);
         self.stale = false;
         Ok(())
     }
 }
 
-/// Text in the line endings asked for: CRLF, or LF as it is kept.
-fn encode(text: &str, crlf: bool) -> Cow<'_, str> {
-    if crlf {
-        Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
-    } else {
-        Cow::Borrowed(text)
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    mod utf16;
     use super::*;
     use std::fs;
 
@@ -376,7 +375,7 @@ mod tests {
                     .is_err()
             );
             assert_eq!(doc.text, "draft");
-            assert!(!doc.crlf && doc.stale);
+            assert!(!doc.format.crlf && doc.stale);
             assert_eq!(root.read_to_string("file")?, "later");
         }
         Ok(())

@@ -366,3 +366,5 @@ fn a_watcher_reverting_the_disk_to_base_cannot_restart_writes_under_comparison()
     assert!(source(&h, "a.txt").has_focus());
     Ok(())
 }
+
+mod utf16;

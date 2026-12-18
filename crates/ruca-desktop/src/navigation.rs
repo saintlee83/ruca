@@ -182,7 +182,7 @@ impl Desktop {
         self.error = opened.err().map(|error| error.to_string());
         // Orca's choices for a file the editor refuses to show as text.
         if let Some(why) = self.error.as_ref().filter(|why| {
-            !read_only && (why.contains("binary") || why.contains("UTF-8") || why.contains("limit"))
+            !read_only && (why.contains("binary") || why.contains("UTF-") || why.contains("limit"))
         }) {
             // Orca's word for audio and video: played by the default app.
             let media = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
