@@ -7,14 +7,13 @@ pub(super) enum Syntax {
     #[default]
     Plain,
     Rust,
-    C,
+    Swift,
     Cpp,
     CSharp,
     JavaScript,
     Go,
     Json,
     Python,
-    Hash,
     Shell,
     Yaml,
     Toml,
@@ -35,23 +34,20 @@ impl Syntax {
             .unwrap_or_default();
         match ext.to_ascii_lowercase().as_str() {
             "rs" => Self::Rust,
-            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "vue" | "svelte" => {
-                Self::JavaScript
-            }
+            "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => Self::JavaScript,
             "go" => Self::Go,
             "json" | "jsonl" => Self::Json,
             "py" | "pyw" | "pyi" => Self::Python,
             "toml" => Self::Toml,
-            "sh" | "bash" | "zsh" | "fish" | "ksh" => Self::Shell,
-            "ps1" | "rb" | "r" => Self::Hash,
+            "sh" | "bash" | "zsh" | "ksh" => Self::Shell,
             "yaml" | "yml" => Self::Yaml,
             "sql" => Self::Sql,
-            "html" | "htm" | "xml" | "md" | "markdown" => Self::Markup,
+            "md" | "markdown" => Self::Markup,
             "css" => Self::Css,
-            "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" | "m" | "mm" => Self::Cpp,
+            "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" => Self::Cpp,
             "cs" => Self::CSharp,
-            "java" | "kt" | "kts" | "swift" | "scala" | "dart" | "php" | "zig" | "jsonc"
-            | "json5" | "scss" | "less" => Self::C,
+            "swift" => Self::Swift,
+            // Avoid guessing another language's quote or comment rules.
             _ => Self::Plain,
         }
     }
@@ -62,14 +58,14 @@ impl Syntax {
         let c = bytes[0];
         let slash = matches!(
             self,
-            Self::C | Self::Cpp | Self::CSharp | Self::Rust | Self::Go | Self::JavaScript
+            Self::Swift | Self::Cpp | Self::CSharp | Self::Rust | Self::Go | Self::JavaScript
         );
         Ok(match c {
             b'/' if (slash || matches!(self, Self::Css | Self::Sql)) && rest.starts_with("/*") => {
-                block_comment(bytes, matches!(self, Self::Rust | Self::Sql))
+                block_comment(bytes, matches!(self, Self::Rust | Self::Swift | Self::Sql))
             }
             b'/' if slash && rest.starts_with("//") => line(rest),
-            b'#' if matches!(self, Self::Hash | Self::Python | Self::Toml) => line(rest),
+            b'#' if matches!(self, Self::Python | Self::Toml) => line(rest),
             // In a shell # begins a comment only at a new word. It is also
             // a parameter, a prefix operator, or just part of an argument.
             b'#' if self == Self::Shell && shell_word_start(&source[..at]) => line(rest),
@@ -97,19 +93,19 @@ impl Syntax {
                     quoted(bytes, &bytes[..1], true, true)?
                 }
             }
+            b'\'' | b'"' if self == Self::Sql => doubled_quoted(bytes)?,
             b'-' if self == Self::Sql && rest.starts_with("--") => line(rest),
             b'<' if self == Self::Markup && rest.starts_with("<!--") => {
                 rest.find("-->").map_or(rest.len(), |n| n + 3)
             }
             b'r' if self == Self::Rust => raw_string(rest),
             b'\'' if self == Self::Rust && lifetime(rest) => 0,
-            b'\'' if self == Self::Json => 0,
+            b'\'' if matches!(self, Self::Json | Self::Swift) => 0,
             b'\'' | b'"' if !matches!(self, Self::Plain | Self::Markup) => {
-                let triple =
-                    matches!(self, Self::Python | Self::Toml) && bytes.starts_with(&[c; 3]);
+                let triple = matches!(self, Self::Python | Self::Toml | Self::Swift)
+                    && bytes.starts_with(&[c; 3]);
                 let length = if triple { 3 } else { 1 };
-                let multiline =
-                    triple || matches!(self, Self::Rust | Self::Hash | Self::Shell | Self::Sql);
+                let multiline = triple || self == Self::Rust;
                 quoted(
                     bytes,
                     &bytes[..length],
@@ -127,8 +123,12 @@ impl Syntax {
     pub fn scan(self, source: &str, mut emit: impl FnMut(u32, u8)) {
         let bytes = source.as_bytes();
         let (mut at, mut character) = (0, 0);
-        let mut braces = 0usize;
-        let mut templates = Vec::new();
+        let quote = match self {
+            Self::JavaScript => Some(b'`'),
+            Self::Shell => Some(b'"'),
+            _ => None,
+        };
+        let mut expansions = Vec::new();
         let mut resume = false;
         let mut plain_until = 0;
         while at < bytes.len() {
@@ -152,12 +152,15 @@ impl Syntax {
                 character += (at - start) as u32;
                 continue;
             }
-            if at >= plain_until && self == Self::JavaScript && (resume || c == b'`') {
+            if at >= plain_until
+                && let Some(quote) = quote
+                && (resume || c == quote)
+            {
                 let start = at + usize::from(!resume);
                 resume = false;
-                if let Some((end, interpolation)) = template(bytes, start) {
-                    if interpolation {
-                        templates.push(braces);
+                if let Some((end, opening)) = template(bytes, start, quote) {
+                    if let Some(opening) = opening {
+                        expansions.push((opening, 0usize));
                     }
                     character += source[at..end].chars().count() as u32;
                     at = end;
@@ -168,13 +171,15 @@ impl Syntax {
             match c {
                 b'(' | b')' | b'[' | b']' | b'{' | b'}' => {
                     emit(character, c);
-                    if c == b'{' {
-                        braces += 1;
-                    } else if c == b'}' && braces > 0 {
-                        braces -= 1;
-                        if templates.last() == Some(&braces) {
-                            templates.pop();
-                            resume = true;
+                    if let Some((opening, depth)) = expansions.last_mut() {
+                        if c == *opening {
+                            *depth += 1;
+                        } else if matches!((*opening, c), (b'{', b'}') | (b'(', b')')) {
+                            *depth -= 1;
+                            if *depth == 0 {
+                                expansions.pop();
+                                resume = true;
+                            }
                         }
                     }
                 }
@@ -306,13 +311,17 @@ fn quoted(bytes: &[u8], delimiter: &[u8], multiline: bool, escapes: bool) -> Res
     Err(Plain(bytes.len()))
 }
 
-// A template's literal parts are opaque. Its interpolations can themselves
-// contain objects and further templates, without recursive calls.
-fn template(bytes: &[u8], mut at: usize) -> Option<(usize, bool)> {
+// JS templates and shell double quotes both contain ${...}; the shell also
+// has $(...). Resume the literal when the nested expression closes.
+fn template(bytes: &[u8], mut at: usize, quote: u8) -> Option<(usize, Option<u8>)> {
     while at < bytes.len() {
         match bytes[at] {
-            b'`' => return Some((at + 1, false)),
-            b'$' if bytes.get(at + 1) == Some(&b'{') => return Some((at + 1, true)),
+            c if c == quote => return Some((at + 1, None)),
+            b'$' => match bytes.get(at + 1) {
+                Some(b'{') => return Some((at + 1, Some(b'{'))),
+                Some(b'(') if quote == b'"' => return Some((at + 1, Some(b'('))),
+                _ => at += 1,
+            },
             b'\\' => at += 2,
             _ => at += 1,
         }
@@ -331,8 +340,8 @@ fn yaml_scalar_start(before: &str) -> bool {
             .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
 }
 
-// Both YAML single quotes and C# verbatim strings escape a quote by
-// doubling it. A trailing backslash is an ordinary character.
+// SQL literals and identifiers, YAML single quotes, and C# verbatim strings
+// double a quote to escape it. A backslash is ordinary text.
 fn doubled_quoted(bytes: &[u8]) -> Result<usize, Plain> {
     let quote = bytes[0];
     let mut at = 1;

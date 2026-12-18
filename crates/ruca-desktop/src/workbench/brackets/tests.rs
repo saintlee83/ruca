@@ -385,3 +385,53 @@ fn speculative_literals_without_a_closer_retain_later_delimiters() {
         assert_eq!(index.jump(at + 6), Some(at), "{code}");
     }
 }
+
+#[test]
+fn shell_double_quotes_keep_substitutions_but_hide_literal_and_escaped_brackets() {
+    let source =
+        r#"echo "문자 ( ) \$(literal) $(date) ${x} $(echo "${arg}") $((1 + (2)))" '$(opaque)'"#;
+    let index = Index::build(source, Syntax::for_file(Path::new("demo.sh")));
+    let at = |s: &str| source[..source.find(s).unwrap()].chars().count();
+    for token in ["(date)", "{x}", "{arg}", "(2)"] {
+        let start = at(token);
+        assert_eq!(
+            index.pair(start),
+            Some([start, start + token.len() - 1]),
+            "{token}"
+        );
+    }
+    assert_eq!(index.jump(at("(echo")), Some(at(") $((")));
+    assert_eq!(index.jump(at("((1")), Some(at(")))") + 2));
+    for literal in ["( )", "(literal)", "(opaque)"] {
+        assert_eq!(index.pair(at(literal)), None, "{literal}");
+    }
+}
+
+#[test]
+fn sql_standard_literals_use_doubled_quotes_and_treat_backslashes_as_text() {
+    let source = r#"SELECT 'C:\', consume(n), 'don''t )', "id""(", "path\", more(x), 'later' "#;
+    let index = Index::build(source, Syntax::for_file(Path::new("table.sql")));
+    let first = source.find("(n)").unwrap();
+    let last = source.find("(x)").unwrap();
+    assert_eq!(index.jump(0), Some(first));
+    assert_eq!(index.pair(first), Some([first, first + 2]));
+    assert_eq!(index.jump(first + 4), Some(last));
+    assert_eq!(index.pair(last), Some([last, last + 2]));
+}
+
+#[test]
+fn swift_block_comments_keep_nested_pairs_out_of_the_surrounding_call() {
+    let source = "call(/* one /* nested */ ) [ ] */ value)";
+    let index = Index::build(source, Syntax::for_file(Path::new("main.swift")));
+    assert_eq!(index.pair(4), Some([4, source.len() - 1]));
+    assert_eq!(index.jump(source.len()), Some(4));
+}
+
+#[test]
+fn unsupported_grammars_leave_brackets_available() {
+    for file in ["demo.kt", "demo.rb", "demo.vue", "demo.ps1", "demo.php"] {
+        let syntax = Syntax::for_file(Path::new(file));
+        assert!(syntax == Syntax::Plain);
+        assert_eq!(Index::build("# // f(x)", syntax).pair(6), Some([6, 8]));
+    }
+}
