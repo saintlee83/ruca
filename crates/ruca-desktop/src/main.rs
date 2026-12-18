@@ -30,6 +30,8 @@ mod launch;
 mod lifecycle;
 mod local_base;
 mod lucide;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod markdown;
 use ruca_workspace::file_metadata;
 mod navigation;
@@ -129,6 +131,7 @@ fn run_desktop() -> eframe::Result {
             #[cfg(target_os = "macos")]
             {
                 desktop.window_close = lifecycle::WindowClose::native();
+                desktop.mac_menu = mac_menu::Bar::install(&cc.egui_ctx);
             }
             desktop.prepare_window(&cc.egui_ctx);
             Ok(Box::new(desktop))
@@ -726,6 +729,8 @@ struct Desktop {
     fullscreen_pending: bool,
     #[cfg(target_os = "macos")]
     window_close: lifecycle::WindowClose,
+    #[cfg(target_os = "macos")]
+    mac_menu: Option<mac_menu::Bar>,
     activity: right_sidebar::Activity,
     review: review::Review,
     /// The task lists for the workspace last shown in Tasks.
@@ -1018,6 +1023,8 @@ impl Desktop {
             fullscreen_pending: saved.window.fullscreen,
             #[cfg(target_os = "macos")]
             window_close: lifecycle::WindowClose::default(),
+            #[cfg(target_os = "macos")]
+            mac_menu: None,
             saved,
             save_locked,
             restore_notice: save_locked,
@@ -3401,6 +3408,8 @@ impl eframe::App for Desktop {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        self.mac_menu_action(ctx);
         self.show(ctx);
         #[cfg(target_os = "macos")]
         terminal::finish_paste_frame(ctx);
@@ -3415,6 +3424,7 @@ impl eframe::App for Desktop {
                 tabs.browser_pages.embed(ctx, frame);
             }
             self.window_close.finish_frame();
+            self.sync_mac_menu(ctx);
         }
     }
 }
