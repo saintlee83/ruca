@@ -251,3 +251,5 @@ fn reloading_a_stacked_file_does_not_prompt_for_the_other_files_edits() -> io::R
     assert_eq!(h.state().explorer.as_ref().unwrap().active, 1);
     Ok(())
 }
+
+mod disk_change;

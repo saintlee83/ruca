@@ -52,6 +52,13 @@ impl Desktop {
     }
 
     pub fn save_file(&mut self) -> bool {
+        if let Some(explorer) = &mut self.explorer
+            && let Some(doc) = explorer.documents.get_mut(explorer.active)
+            && let Err(error) = doc.check_save(&explorer.root)
+        {
+            self.error = Some(error.to_string());
+            return false;
+        }
         if self.request_markdown_name() {
             return false;
         }
@@ -59,22 +66,20 @@ impl Desktop {
     }
 
     pub(crate) fn save_file_now(&mut self) -> bool {
-        let unformatted = if self.settings.format_on_save {
-            self.format_file().err()
+        let formatted = if self.settings.format_on_save {
+            self.format_file()
         } else {
-            None
+            Ok(None)
+        };
+        let (text, unformatted) = match formatted {
+            Ok(text) => (text, None),
+            Err(err) => (None, Some(err)),
         };
         let crlf = self.save_line_endings();
-        if let Some(explorer) = &mut self.explorer
-            && let Some(document) = explorer.documents.get_mut(explorer.active)
-            && document.dirty()
-        {
-            document.prepare(self.settings.final_newline, crlf);
-        }
         self.error = self
             .explorer
             .as_mut()
-            .and_then(|e| e.save().err())
+            .and_then(|e| e.save(self.settings.final_newline, crlf, text).err())
             .map(|e| e.to_string());
         let saved = self.error.is_none();
         if saved {
@@ -85,7 +90,7 @@ impl Desktop {
         saved
     }
 
-    fn save_line_endings(&self) -> Option<bool> {
+    pub(crate) fn save_line_endings(&self) -> Option<bool> {
         match self.settings.line_endings.as_str() {
             "lf" => Some(false),
             "crlf" => Some(true),
@@ -93,34 +98,22 @@ impl Desktop {
         }
     }
 
-    /// Autosave writes all edited documents. An explicit save prepares only its target.
-    pub(crate) fn prepare_save(&mut self) {
-        let crlf = self.save_line_endings();
-        let final_newline = self.settings.final_newline;
-        if let Some(explorer) = &mut self.explorer {
-            explorer.prepare(final_newline, crlf);
-        }
-    }
-
     /// Runs the project's formatter, when it has one, over the file in front. Only a save
     /// by hand does this: text that changes under the cursor while typing is worse than
     /// text that waits for its formatting.
-    fn format_file(&mut self) -> std::io::Result<()> {
+    fn format_file(&self) -> std::io::Result<Option<String>> {
         let (Some(project), Some(workspace), Some(explorer)) =
-            (&self.project, &self.workspace, &mut self.explorer)
+            (&self.project, &self.workspace, &self.explorer)
         else {
-            return Ok(());
+            return Ok(None);
         };
-        let Some(doc) = explorer.documents.get_mut(explorer.active) else {
-            return Ok(());
+        let Some(doc) = explorer.documents.get(explorer.active) else {
+            return Ok(None);
         };
         let Some(config) = self.store.formatter(&project.path)? else {
-            return Ok(());
+            return Ok(None);
         };
-        if let Some(text) = crate::format::format(&config, workspace, &doc.path, &doc.text)? {
-            doc.text = text;
-        }
-        Ok(())
+        crate::format::format(&config, workspace, &doc.path, &doc.text)
     }
 
     /// A menu owns the keyboard until its frame ends. Return it to the
@@ -266,16 +259,12 @@ impl Desktop {
             Navigation::File(_)
             | Navigation::FileInGroup { .. }
             | Navigation::TerminalFile { .. }
-            | Navigation::Directory(_) => None,
+            | Navigation::Directory(_)
+            | Navigation::Reload => None,
             Navigation::CloseFile { path, .. } => e
                 .documents
                 .iter()
                 .position(|d| &d.path == path && d.dirty()),
-            Navigation::Reload => e
-                .documents
-                .get(e.active)
-                .filter(|d| d.dirty())
-                .map(|_| e.active),
             _ => e.documents.iter().position(|d| d.dirty()),
         });
         if let Some(i) = discard_index {
@@ -406,6 +395,11 @@ impl Desktop {
             Navigation::Reload => {
                 if let Some(e) = &mut self.explorer {
                     self.error = e.reload().err().map(|e| e.to_string());
+                }
+                if let (Some(workspace), Some(Tab::File(file))) =
+                    (&self.workspace, self.front_tab())
+                {
+                    self.focus_opened_file(ctx, workspace, file);
                 }
             }
             Navigation::CloseFile { workspace, path } => {
