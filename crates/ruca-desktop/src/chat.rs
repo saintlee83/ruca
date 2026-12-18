@@ -15,6 +15,7 @@ use std::{
 
 pub(crate) mod appearance;
 mod composer;
+mod continuation;
 mod find;
 pub(crate) mod hidden;
 mod message;
@@ -77,6 +78,7 @@ pub(super) struct Chat {
     stalled: bool,
     prompt: String,
     pending: Option<Pending>,
+    continuation: continuation::Continuation,
     replies: reply::Replies,
     /// Only a live reply selection enables the composer on an older page.
     /// Check the latest turn separately before deciding to queue or send.
@@ -316,6 +318,7 @@ impl Default for Chat {
             stalled: false,
             prompt: String::new(),
             pending: None,
+            continuation: Default::default(),
             replies: Default::default(),
             older_active: None,
             updated: None,
@@ -618,6 +621,14 @@ impl Chat {
             self.appearance = Some(style.clone());
         }
         self.poll_send();
+        if let Some(accepted) = self.continuation.poll(self.current) {
+            self.updated = None;
+            if accepted {
+                self.restarts = false;
+            }
+        }
+        let continuing = self.continuation.waiting();
+        let submitting = continuing || self.pending.is_some();
         if self.transcript.begin(ui, self.current) {
             self.updated = None;
         }
@@ -642,7 +653,7 @@ impl Chat {
         let viewing = self.pictures.begin(
             ui,
             sessions,
-            replyable && self.pending.is_none() && self.editing.is_none() && self.before.is_none(),
+            replyable && !submitting && self.editing.is_none() && self.before.is_none(),
         );
         let label = |c: &Conversation| {
             let short = &c.id.to_string()[..8];
@@ -675,7 +686,7 @@ impl Chat {
         let p = theme::palette(ui.ctx());
         let mut open_tab = None;
         controls::toolbar(ui, p.card, |ui| {
-            ui.add_enabled_ui(self.pending.is_none(), |ui| {
+            ui.add_enabled_ui(!submitting, |ui| {
                 // An independent draft can choose a provider, but never adopt an older session.
                 if !self.pinned || self.current.is_some() {
                     ui.add_enabled_ui(!self.pinned, |ui| {
@@ -749,7 +760,7 @@ impl Chat {
                     }
                 }
                 // Orca's Continue in CLI: the agent's own CLI, resumed on this conversation.
-                if self.pending.is_none()
+                if !submitting
                     && let Some(owner) = selected
                     && self.current == Some(owner.id)
                     && owner.account.is_none()
@@ -762,16 +773,14 @@ impl Chat {
                 {
                     self.continue_cli = Some(resume);
                 }
-                if let Some(id) = self
-                    .current
-                    .filter(|_| !self.pinned && self.pending.is_none())
+                if let Some(id) = self.current.filter(|_| !self.pinned && !submitting)
                     && controls::small_icon_button(ui, Icon::ExternalLink, "Open in new tab")
                         .clicked()
                 {
                     open_tab = Some(id);
                 }
                 if self.current.is_some()
-                    && self.pending.is_none()
+                    && !submitting
                     && !self.pinned
                     && controls::ghost_button(ui, true, "New conversation").clicked()
                 {
@@ -810,6 +819,15 @@ impl Chat {
             && self.pending.is_none()
             && (!active || queues)
             && (self.before.is_none() || (replying_on_older_page && self.older_active.is_some()));
+        // An older page cannot replace the identity of a failed attempt.
+        let live = self.before.is_none() && !self.transcript.off_tail() && self.updated.is_some();
+        let offer = if live {
+            self.continuation
+                .offer(selected, self.turns.last(), self.thread.as_deref())
+                .filter(|_| editable && !active && self.queued.is_empty() && self.editing.is_none())
+        } else {
+            None
+        };
         let mut send = false;
         let mut continue_turn = false;
         let mut open_find = false;
@@ -867,6 +885,9 @@ impl Chat {
                 style.apply(ui);
                 ui.visuals_mut().override_text_color = Some(style.prompt_ink);
                 controls::column(ui, content_width, |ui| {
+                    if let Some(cut) = offer.as_ref() {
+                        continue_turn = self.continuation.notice(ui, cut);
+                    }
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.
                     if let Some(e) = self.error.clone() {
@@ -1197,7 +1218,7 @@ impl Chat {
                             let has_text = !self.prompt.trim().is_empty();
                             let notes_only = self.pictures.has_notes()
                                 && !self.replies.selected(self.current) && !self.goal_mode;
-                            let ready = editable && self.pictures.ready()
+                            let ready = editable && !continuing && self.pictures.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || notes_only);
                             send = ready && submit;
@@ -1239,7 +1260,8 @@ impl Chat {
                                         icons::paint(ui.painter(), rect, Icon::Shield, ink);
                                         let shown = permission_label(self.permission.as_deref());
                                         let chip = ui
-                                            .add(
+                                            .add_enabled(
+                                                !continuing,
                                                 egui::Button::new(
                                                     RichText::new(shown).size(12.5).color(ink),
                                                 )
@@ -1321,7 +1343,7 @@ impl Chat {
                                         ui.add_space(6.0);
                                         let codex = agent == Provider::Codex && self.bot.is_none();
                                         let compact = codex && ui.available_width() < 250.0;
-                                        if self.pending.is_some() || active || self.bot.is_some()
+                                        if submitting || active || self.bot.is_some()
                                             || (self.current.is_some() && !replyable) {
                                             ui.disable();
                                         }
@@ -1768,7 +1790,9 @@ impl Chat {
                                         });
                                     }
                                 }
-                                if let Some(e) = &t.error {
+                                if let Some(e) = &t.error
+                                    && !t.was_interrupted()
+                                {
                                     ui.colored_label(p.destructive, format!("Failed: {e}"));
                                 }
                                 match t.state.as_str() {
@@ -1802,26 +1826,9 @@ impl Chat {
                                     "failed" if t.error.is_none() => {
                                         ui.colored_label(p.destructive, "Failed");
                                     }
-                                    "interrupted" | "canceled" | "cancelled" | "stopped" => {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new("Interrupted").size(12.0).weak(),
-                                            );
-                                            // Orca's Continue, for the last turn.
-                                            // shortcut: offered only with an empty composer, keep the draft aside if that annoys.
-                                            let free = self.prompt.trim().is_empty()
-                                                && self.pictures.is_empty();
-                                            if last == Some(t.number)
-                                                && ui
-                                                    .add_enabled(
-                                                        free,
-                                                        egui::Button::new("Continue"),
-                                                    )
-                                                    .clicked()
-                                            {
-                                                continue_turn = true;
-                                            }
-                                        });
+                                    _ if t.was_interrupted() => {
+                                        continue_turn |=
+                                            self.continuation.row(ui, t, last, offer.as_ref());
                                     }
                                     _ => {}
                                 }
@@ -1849,6 +1856,20 @@ impl Chat {
                 // A turn is scrolled to once.
                 self.scroll_target = scroll_to_turn;
             });
+
+        // Handle both Continue and its own Retry before draft submission
+        // and automatic queue dispatch. Never borrow the text or attachments.
+        if continue_turn && let Some(cut) = offer {
+            if self.before.is_none() && !self.transcript.off_tail() && self.updated.is_some() {
+                self.stalled = false;
+                self.error = None;
+                self.error_details = false;
+                self.transcript.dismiss(self.current);
+                self.continuation.start(ui.ctx(), sessions, cut);
+                ui.memory_mut(|m| m.request_focus(field_id));
+            }
+            return;
+        }
 
         if exit_goal && let Some(id) = self.current {
             match sessions
@@ -1878,8 +1899,7 @@ impl Chat {
             self.stalled = false;
             self.error = None;
             // A message sent by hand is still in the composer: it goes again.
-            send =
-                self.queued.is_empty() && !self.prompt.trim().is_empty() && self.pending.is_none();
+            send = self.queued.is_empty() && !self.prompt.trim().is_empty() && !submitting;
         }
         if edit.is_some() {
             self.editing = edit;
@@ -1913,10 +1933,6 @@ impl Chat {
         if open_find {
             self.open_find();
         }
-        if continue_turn && self.prompt.trim().is_empty() && !active {
-            self.prompt = CONTINUE_MESSAGE.to_owned();
-            send = true;
-        }
         if let Some(permission) = chosen_permission {
             let stored = match self.current {
                 Some(id) => sessions
@@ -1945,6 +1961,7 @@ impl Chat {
             self.error = Some(e.to_string());
         }
         if send {
+            self.continuation.dismiss();
             self.transcript.dismiss(self.current);
         }
         if send && queues && self.pictures.is_empty() {
@@ -1953,7 +1970,7 @@ impl Chat {
             && !send
             && !self.stalled
             && self.editing.is_none()
-            && self.pending.is_none()
+            && !submitting
             && self.before.is_none()
             // Find or Jump to latest can change the cursor after this frame's
             // load. Wait for the live turn and queue before sending.
@@ -1974,11 +1991,7 @@ impl Chat {
                 }),
             });
         } else if send {
-            let (prompt, reply) = if continue_turn {
-                (self.prompt.clone(), None)
-            } else {
-                self.outgoing()
-            };
+            let (prompt, reply) = self.outgoing();
             let provider = self.provider;
             let model = self.model.clone();
             let codex = self.reasoning.pick(&model);
@@ -2431,9 +2444,6 @@ pub(crate) fn quote(text: &str) -> String {
         .replace(['\r', '\u{2028}', '\u{2029}'], "\n");
     text.lines().map(|line| format!("> {line}\n")).collect()
 }
-
-/// What Orca's Continue sends after an interrupted turn.
-const CONTINUE_MESSAGE: &str = "Continue where you left off.";
 
 /// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
 fn span(ms: u64) -> String {
