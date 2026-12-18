@@ -225,6 +225,7 @@ fn configure_shared_style(ctx: &egui::Context) {
     #[cfg(target_os = "macos")]
     terminal::install_image_paste(ctx);
     egui_extras::install_image_loaders(ctx);
+    image_decode::install(ctx);
     theme::apply(ctx, None, None);
     // The zoom keys are the app's: a terminal in focus takes them for its font.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -785,8 +786,8 @@ struct Desktop {
     watched_at: std::time::Instant,
     /// The Markdown files shown rendered instead of as source.
     previews: std::collections::HashSet<PathBuf>,
-    /// The pictures read so far, by the address the image cache knows them under.
-    pictures: HashMap<String, Result<egui::load::Bytes, String>>,
+    /// Only visible image tabs keep a decoder and GPU texture.
+    pictures: HashMap<PathBuf, image_decode::Playback>,
     markdown: egui_commonmark::CommonMarkCache,
     browser: browser::Browser,
     updates: updates::Updates,
@@ -876,9 +877,7 @@ struct Desktop {
     md_toc: bool,
     md_scroll_to: Option<usize>,
     side_previews: std::collections::HashSet<PathBuf>,
-    md_images: std::collections::HashSet<String>,
-    /// The picture viewer's scale of the picture's own size; none fits it to the pane.
-    picture_zoom: Option<f32>,
+    md_images: HashMap<String, image_decode::Link>,
     /// Orca's review note being written on a Markdown selection.
     selection_note: String,
     /// The editor header's name being edited in place.
@@ -1127,7 +1126,6 @@ impl Desktop {
             renaming_entry: None,
             header_rename: None,
             selection_note: String::new(),
-            picture_zoom: None,
             md_toc: false,
             md_scroll_to: None,
             side_previews: Default::default(),
@@ -1416,6 +1414,9 @@ impl Desktop {
                         }
                         list.push(tab);
                     }
+                }
+                SavedTab::File(path) if workbench::is_picture(Path::new(&path)) => {
+                    list.push(Tab::Image(path.into()));
                 }
                 SavedTab::File(path) => {
                     // A file that is gone or no longer opens simply has no tab.
@@ -3124,10 +3125,7 @@ impl Desktop {
         } else if watch.take() {
             self.watched_at = std::time::Instant::now();
             self.review.invalidate();
-            // A picture may be one of the files that changed: each is read again when shown.
-            for (uri, _) in self.pictures.drain() {
-                ctx.forget_image(&uri);
-            }
+            self.refresh_pictures(ctx);
             if let Some(explorer) = &mut self.explorer {
                 // A failed read shows when the tree is refreshed by hand.
                 let _ = explorer.refresh();
@@ -3395,6 +3393,14 @@ impl Desktop {
         terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.workbench(ctx);
         self.settings.claude_diff_panel_notice_seen |= terminal::claude_panel::seen(ctx);
+        let pass = ctx.cumulative_pass_nr();
+        self.pictures.retain(|_, image| image.seen == pass);
+        self.md_images.retain(|uri, image| {
+            if image.seen != pass {
+                ctx.forget_image(uri);
+            }
+            image.seen == pass
+        });
         self.disk_change_dialog(ctx);
         self.history_dialog(ctx);
         self.review.base_dialog(
@@ -8091,7 +8097,7 @@ mod tests {
         assert!(matches!(app.front_tab(), Some(Tab::Image(path)) if path.ends_with("dot.PNG")));
         // It is no document: nothing to save, and the editor holds only text.
         assert!(app.explorer.as_ref().unwrap().documents.is_empty());
-        assert!(app.pictures.values().all(|read| read.is_ok()));
+        assert!(app.pictures.values().all(|view| view.error.is_none()));
         assert_eq!(app.pictures.len(), 1);
         assert_eq!(app.error, None);
 
