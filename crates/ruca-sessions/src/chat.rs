@@ -1,5 +1,6 @@
 //! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
 pub mod accounts;
+pub mod activity;
 pub mod attachments;
 pub mod bots;
 pub mod codex;

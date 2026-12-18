@@ -221,6 +221,12 @@ impl<T> Split<T> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PaneContext<'a> {
+    pub links: Option<LinkWorkspace<'a>>,
+    pub fork_agents: Option<&'a [ruca_terminal::agents::Agent]>,
+}
+
 pub enum Action {
     Split {
         down: bool,
@@ -230,6 +236,7 @@ pub enum Action {
     /// Starts the ended session's command again in the same pane.
     Restart,
     SwitchChat,
+    ForkAgent,
     /// Opens a link the pane's program printed, as it was clicked.
     Open(Link, LinkClick),
     /// Trades places with the pane dragged onto this one.
@@ -293,7 +300,7 @@ impl Split<Terminal> {
         ui: &mut Ui,
         commands: &[QuickCommand],
         groups: bool,
-        workspace: Option<LinkWorkspace<'_>>,
+        workspace: PaneContext<'_>,
     ) -> Option<(Uuid, Action)> {
         let split = matches!(self, Self::Branch { .. });
         if !split {
@@ -364,7 +371,7 @@ impl Split<Terminal> {
         commands: &[QuickCommand],
         split: bool,
         edged: bool,
-        workspace: Option<LinkWorkspace<'_>>,
+        workspace: PaneContext<'_>,
     ) -> Option<(Uuid, Action)> {
         match self {
             Self::Leaf(terminal) => pane(ui, terminal, commands, split, edged, workspace),
@@ -434,7 +441,7 @@ fn pane(
     commands: &[QuickCommand],
     split: bool,
     edged: bool,
-    workspace: Option<LinkWorkspace<'_>>,
+    workspace: PaneContext<'_>,
 ) -> Option<(Uuid, Action)> {
     let surface = crate::terminal::background(ui.ctx());
     let edge = if edged {
@@ -458,7 +465,7 @@ fn pane_body(
     terminal: &mut Terminal,
     commands: &[QuickCommand],
     split: bool,
-    workspace: Option<LinkWorkspace<'_>>,
+    workspace: PaneContext<'_>,
 ) -> Option<(Uuid, Action)> {
     let p = theme::palette(ui.ctx());
     let mut action = None;
@@ -469,7 +476,7 @@ fn pane_body(
     let titled = terminal.name.is_some() || terminal.naming.is_some();
     let headed = (split && !terminal.expanded) || titled || terminal.chat_visible();
     if headed {
-        header(ui, terminal, commands, split, &mut action);
+        header(ui, terminal, commands, split, workspace, &mut action);
     }
     if !terminal.chat_visible() && terminal.find.is_some() {
         find_bar(ui, terminal);
@@ -482,7 +489,7 @@ fn pane_body(
     } else {
         Frame::new()
             .inner_margin(egui::Margin::symmetric(x as i8, y as i8))
-            .show(ui, |ui| terminal.show_in(ui, workspace))
+            .show(ui, |ui| terminal.show_in(ui, workspace.links))
             .inner
     };
     // Orca's Terminal attention: the pane outlined until it is used.
@@ -609,7 +616,7 @@ fn pane_body(
                     ui.close();
                 }
             });
-            copy_context_item(ui, terminal);
+            context_items(ui, terminal, workspace, &mut action);
             ui.separator();
             for (icon, label, command, down) in [
                 (
@@ -641,7 +648,21 @@ fn pane_body(
 /// Where the window says whether Terminal attention is on.
 pub(crate) const ATTENTION: &str = "ruca-terminal-attention";
 
-fn copy_context_item(ui: &mut Ui, terminal: &mut Terminal) {
+fn context_items(
+    ui: &mut Ui,
+    terminal: &mut Terminal,
+    workspace: PaneContext<'_>,
+    action: &mut Option<Action>,
+) {
+    if workspace
+        .fork_agents
+        .and_then(|agents| terminal.fork_provider(agents))
+        .is_some()
+        && controls::menu_item(ui, Icon::named("GitFork"), "Fork Agent Session…").clicked()
+    {
+        *action = Some(Action::ForkAgent);
+        ui.close();
+    }
     if controls::menu_item(ui, Icon::named("ClipboardCopy"), "Copy Context").clicked() {
         terminal.copy_context(ui.ctx());
         ui.close();
@@ -744,6 +765,7 @@ fn header(
     terminal: &mut Terminal,
     commands: &[QuickCommand],
     split: bool,
+    workspace: PaneContext<'_>,
     action: &mut Option<Action>,
 ) {
     let surface = crate::terminal::background(ui.ctx());
@@ -858,7 +880,7 @@ fn header(
                     terminal.naming = Some(title.clone());
                 }
                 bar.context_menu(|ui| {
-                    copy_context_item(ui, terminal);
+                    context_items(ui, terminal, workspace, action);
                     ui.separator();
                     pane_menu(ui, terminal, split, action);
                 });

@@ -879,6 +879,7 @@ struct Desktop {
     renaming_entry: Option<(PathBuf, String)>,
     /// Orca's agent launch picker while it is open.
     agent_launch: Option<launch::AgentLaunch>,
+    agent_fork: Option<workbench::AgentFork>,
     /// Git's user.name, once read: Orca's Git username prefix.
     git_username: Option<Option<String>>,
     /// The group Delete group waits to be confirmed for, by id and name.
@@ -1111,6 +1112,7 @@ impl Desktop {
             settings_sub: None,
             git_username: None,
             agent_launch: None,
+            agent_fork: None,
             renaming_entry: None,
             header_rename: None,
             selection_note: String::new(),
@@ -3201,6 +3203,7 @@ impl Desktop {
         self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_sessions(ctx);
+        self.poll_chat_activity(ctx);
         self.finish_creation(ctx);
         self.local_base.poll(
             ctx,
@@ -3353,6 +3356,7 @@ impl Desktop {
         self.zoom_overlay(ctx);
         self.nested_import_dialog(ctx);
         self.agent_launch_dialog(ctx);
+        self.agent_fork_dialog(ctx);
         self.open_failed_dialog(ctx);
         if std::mem::take(&mut self.restore_notice) {
             crate::toast::action(

@@ -1,6 +1,6 @@
+use super::ThreadKey;
 use super::{Ask, Thread};
 use eframe::egui::{self, Key, Modifiers, Ui};
-use ruca_sessions::Uuid;
 use std::{
     collections::{HashMap, HashSet},
     time::Instant,
@@ -8,22 +8,23 @@ use std::{
 
 #[derive(Default)]
 pub(crate) struct Inbox {
+    pub(super) native: super::native::Feed,
     pub(super) query: String,
     pub(super) composing: bool,
     pub(super) unread_only: bool,
-    pub(super) selected: HashSet<Uuid>,
-    pub(super) cursor: Option<Uuid>,
+    pub(super) selected: HashSet<ThreadKey>,
+    pub(super) cursor: Option<ThreadKey>,
     pub(super) focus: bool,
     pub(super) scroll: bool,
-    kept: HashSet<Uuid>,
-    pub(super) marked_unread: HashSet<Uuid>,
-    cleared: HashMap<Uuid, Option<Instant>>,
-    anchor: Option<Uuid>,
+    kept: HashSet<ThreadKey>,
+    pub(super) marked_unread: HashSet<ThreadKey>,
+    cleared: HashMap<ThreadKey, Option<Instant>>,
+    anchor: Option<ThreadKey>,
 }
 
 impl Inbox {
     pub(crate) fn unread(&self, pane: &crate::terminal::Terminal) -> bool {
-        pane.unseen || pane.rung || self.marked_unread.contains(&pane.id())
+        pane.unseen || pane.rung || self.marked_unread.contains(&ThreadKey::Terminal(pane.id()))
     }
 
     pub(crate) fn toggle(&mut self, show: bool) {
@@ -40,51 +41,51 @@ impl Inbox {
     }
 
     pub(super) fn matching(&mut self, rows: &mut Vec<Thread>, matches: impl Fn(&Thread) -> bool) {
-        let live: HashSet<_> = rows.iter().map(|t| t.pane).collect();
+        let live: HashSet<_> = rows.iter().map(|t| t.key).collect();
         self.cleared.retain(|pane, _| live.contains(pane));
         self.kept.retain(|pane| live.contains(pane));
         self.marked_unread.retain(|pane| live.contains(pane));
         rows.retain(|t| {
-            if t.unread || !t.clearable() || self.cleared.get(&t.pane) != Some(&t.quiet_since) {
-                self.cleared.remove(&t.pane);
+            if t.unread || !t.clearable() || self.cleared.get(&t.key) != Some(&t.quiet_since) {
+                self.cleared.remove(&t.key);
             }
-            !self.cleared.contains_key(&t.pane)
-                && (!self.unread_only || t.unread || self.kept.contains(&t.pane))
+            !self.cleared.contains_key(&t.key)
+                && (!self.unread_only || t.unread || self.kept.contains(&t.key))
                 && matches(t)
         });
-        let visible: HashSet<_> = rows.iter().map(|t| t.pane).collect();
+        let visible: HashSet<_> = rows.iter().map(|t| t.key).collect();
         self.selected.retain(|pane| visible.contains(pane));
-        if !rows.iter().any(|t| Some(t.pane) == self.cursor) {
-            self.cursor = rows.first().map(|t| t.pane);
+        if !rows.iter().any(|t| Some(t.key) == self.cursor) {
+            self.cursor = rows.first().map(|t| t.key);
         }
-        if !rows.iter().any(|t| Some(t.pane) == self.anchor) {
+        if !rows.iter().any(|t| Some(t.key) == self.anchor) {
             self.anchor = None;
         }
     }
 
     pub(super) fn clear(&mut self, t: &Thread) {
         if t.clearable() {
-            self.cleared.insert(t.pane, t.quiet_since);
-            self.kept.remove(&t.pane);
-            self.selected.remove(&t.pane);
+            self.cleared.insert(t.key, t.quiet_since);
+            self.kept.remove(&t.key);
+            self.selected.remove(&t.key);
         }
     }
 
-    pub(super) fn keep_opened(&mut self, pane: Uuid) {
+    pub(super) fn keep_opened(&mut self, pane: ThreadKey) {
         self.marked_unread.remove(&pane);
         if self.unread_only {
             self.kept.insert(pane);
         }
     }
 
-    pub(super) fn pick(&mut self, rows: &[Thread], pane: Uuid, range: bool) {
+    pub(super) fn pick(&mut self, rows: &[Thread], pane: ThreadKey, range: bool) {
         self.cursor = Some(pane);
         if range
-            && let Some(start) = rows.iter().position(|r| Some(r.pane) == self.anchor)
-            && let Some(end) = rows.iter().position(|r| r.pane == pane)
+            && let Some(start) = rows.iter().position(|r| Some(r.key) == self.anchor)
+            && let Some(end) = rows.iter().position(|r| r.key == pane)
         {
             self.selected
-                .extend(rows[start.min(end)..=start.max(end)].iter().map(|t| t.pane));
+                .extend(rows[start.min(end)..=start.max(end)].iter().map(|t| t.key));
         } else {
             if !self.selected.insert(pane) {
                 self.selected.remove(&pane);
@@ -97,7 +98,7 @@ impl Inbox {
         self.selected = rows
             .iter()
             .filter(|t| unread.is_none_or(|u| t.unread == u))
-            .map(|t| t.pane)
+            .map(|t| t.key)
             .collect();
         self.anchor = None;
     }
@@ -110,30 +111,30 @@ impl Inbox {
     }
 
     fn handle(&mut self, rows: &[Thread], key: Key, shift: bool) -> Option<Ask> {
-        let at = rows.iter().position(|t| Some(t.pane) == self.cursor)?;
+        let at = rows.iter().position(|t| Some(t.key) == self.cursor)?;
         let row = &rows[at];
         let next = rows.get(at + 1);
         let prev = at.checked_sub(1).map(|i| &rows[i]);
         let mut move_to = |target: Option<&Thread>| {
             if let Some(t) = target {
-                self.cursor = Some(t.pane);
+                self.cursor = Some(t.key);
                 self.scroll = true;
             }
         };
         match key {
             Key::J | Key::ArrowDown => move_to(next),
             Key::K | Key::ArrowUp => move_to(prev),
-            Key::X => self.pick(rows, row.pane, shift),
+            Key::X => self.pick(rows, row.key, shift),
             Key::Enter => return Some(row.open()),
             Key::U => {
-                if self.unread_only && row.unread && !self.kept.contains(&row.pane) {
+                if self.unread_only && row.unread && !self.kept.contains(&row.key) {
                     move_to(next.or(prev));
                 }
-                return Some(Ask::Read(vec![row.pane], row.unread));
+                return Some(Ask::Read(vec![row.key], row.unread));
             }
             Key::E | Key::Backspace if row.clearable() => {
                 move_to(next.or(prev));
-                return Some(Ask::Clear(vec![row.pane]));
+                return Some(Ask::Clear(vec![row.key]));
             }
             Key::Escape => {
                 self.selected.clear();
@@ -210,7 +211,7 @@ mod tests {
     use super::*;
     fn fixture(unread: bool) -> Thread {
         Thread {
-            pane: Uuid::new_v4(),
+            key: crate::activity::ThreadKey::Terminal(ruca_sessions::Uuid::new_v4()),
             unread,
             quiet_since: Some(Instant::now()),
             status: if unread { "Done" } else { "Idle" },
@@ -232,17 +233,17 @@ mod tests {
         inbox.handle(&rows, Key::X, true);
         assert_eq!(inbox.selected.len(), 3);
         inbox.select(&rows, Some(true));
-        assert_eq!(inbox.selected, HashSet::from([rows[1].pane]));
+        assert_eq!(inbox.selected, HashSet::from([rows[1].key]));
         rows.reverse();
         inbox.visible(&mut rows);
-        assert_eq!(inbox.cursor, Some(rows[0].pane));
+        assert_eq!(inbox.cursor, Some(rows[0].key));
         inbox.handle(&rows, Key::J, false);
         assert!(
-            matches!(inbox.handle(&rows,Key::U,false),Some(Ask::Read(ids,true)) if ids==[rows[1].pane])
+            matches!(inbox.handle(&rows,Key::U,false),Some(Ask::Read(ids,true)) if ids==[rows[1].key])
         );
         inbox.handle(&rows, Key::K, false);
         assert!(
-            matches!(inbox.handle(&rows,Key::Enter,false),Some(Ask::Open(_,id)) if id==rows[0].pane)
+            matches!(inbox.handle(&rows,Key::Enter,false),Some(Ask::Open(_,id)) if id==rows[0].key)
         );
         inbox.handle(&rows, Key::Escape, false);
         assert!(inbox.selected.is_empty());
@@ -254,7 +255,7 @@ mod tests {
         let mut rows = vec![fixture(false), fixture(false), fixture(true)];
         rows[1].status = "Working";
         rows[2].status = "Needs attention";
-        let idle = rows[0].pane;
+        let idle = rows[0].key;
         for row in &rows {
             inbox.clear(row);
         }
@@ -265,7 +266,7 @@ mod tests {
         rows[0].quiet_since = Some(Instant::now() + std::time::Duration::from_secs(1));
         inbox.visible(&mut rows);
         assert_eq!(rows.len(), 3);
-        assert_eq!(inbox.cursor, Some(rows[1].pane));
+        assert_eq!(inbox.cursor, Some(rows[1].key));
         inbox.unread_only = true;
         inbox.keep_opened(idle);
         inbox.visible(&mut rows);
@@ -280,7 +281,7 @@ mod tests {
     fn shortcuts_are_scoped_to_the_list_and_leave_text_entry_alone() {
         use egui_kittest::kittest::Queryable;
         let mut rows = vec![fixture(false), fixture(true)];
-        let second = rows[1].pane;
+        let second = rows[1].key;
         let mut inbox = Inbox::default();
         inbox.toggle(true);
         let mut input = String::new();
