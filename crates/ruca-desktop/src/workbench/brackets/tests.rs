@@ -161,9 +161,16 @@ fn incomplete_constructs_and_deep_mixed_nesting_need_no_recursion() {
 
     let raw = "R\"tag(unfinished text ".repeat(repeats);
     assert_eq!(Index::build(&raw, Syntax::Cpp).jump(0), None);
-    let code = format!("const partial = {}\n(fn)", "/[".repeat(repeats));
+    let code = format!("const partial = /[{}]/\n(fn)", "/[".repeat(repeats));
     let index = Index::build(&code, Syntax::JavaScript);
     assert_eq!(index.jump(0), Some(code.len() - 4));
+    let partial = format!("const partial = {}\n(fn)", "/[".repeat(repeats));
+    let index = Index::build(&partial, Syntax::JavaScript);
+    assert_eq!(index.jump(0), partial.find('['));
+    assert_eq!(
+        index.pair(partial.len() - 4),
+        Some([partial.len() - 4, partial.len() - 1])
+    );
     let fence = "`".repeat(repeats);
     let unclosed = format!("{fence}([{}])", &fence[1..]);
     assert_eq!(Index::build(&unclosed, Syntax::Markup).jump(0), None);
@@ -318,5 +325,63 @@ fn ambiguous_punctuation_does_not_hide_the_remaining_source() {
         let at = code[..code.rfind('(').unwrap()].chars().count();
         let index = Index::build(&code, Syntax::for_file(Path::new(name)));
         assert_eq!(index.pair(at), Some([at, at + 3]), "{name}: {code}");
+    }
+}
+
+#[test]
+fn typescript_postfix_assertions_and_unterminated_regex_keep_later_expressions() {
+    for input in [
+        "value! / (a + b)",
+        "value!! / (a + b) / denominator",
+        "get()! / (a + b) / other!",
+        "call<T> / (a + b)",
+        "const incomplete = / (a + b)",
+    ] {
+        let at = input.find("(a").unwrap();
+        let index = Index::build(input, Syntax::for_file(Path::new("app.ts")));
+        assert_eq!(index.pair(at), Some([at, at + 6]), "{input}");
+    }
+    for input in ["if (!/[(]/.test(x)) {}", "let fn = x => /[)]/.test(x)"] {
+        let at = input.find("(x)").unwrap();
+        assert_eq!(
+            Index::build(input, Syntax::JavaScript).pair(at),
+            Some([at, at + 2])
+        );
+    }
+}
+
+#[test]
+fn csharp_verbatim_quotes_do_not_escape_their_closing_delimiter_with_backslashes() {
+    for literal in [
+        r#"@"C:\temp\""#,
+        r#"@"a ""quoted )"" traversal\""#,
+        r#"@"a ""quoted )"" and (text""""#,
+        "@\"first\nsecond ]\"",
+        r#"$@"C:\temp\""#,
+        r#"@$"C:\temp\""#,
+    ] {
+        let code = format!("var path = {literal}; consume(n);");
+        let at = code.rfind('(').unwrap();
+        let index = Index::build(&code, Syntax::for_file(Path::new("main.cs")));
+        assert_eq!(index.pair(at), Some([at, at + 2]), "{code}");
+        assert_eq!(index.jump(0), Some(at), "{code}");
+    }
+}
+
+#[test]
+fn speculative_literals_without_a_closer_retain_later_delimiters() {
+    for (path, prefix) in [
+        ("incomplete.cs", "var incomplete = @\""),
+        ("incomplete.ts", "const bad = /["),
+        ("incomplete.ts", "const bad = `"),
+        ("incomplete.py", "text = '''"),
+        ("incomplete.go", "s := `"),
+        ("incomplete.yaml", "message: '"),
+    ] {
+        let code = format!("{prefix} unfinished\nnext(value)");
+        let at = code.find('(').unwrap();
+        let index = Index::build(&code, Syntax::for_file(Path::new(path)));
+        assert_eq!(index.pair(at), Some([at, at + 6]), "{code}");
+        assert_eq!(index.jump(at + 6), Some(at), "{code}");
     }
 }

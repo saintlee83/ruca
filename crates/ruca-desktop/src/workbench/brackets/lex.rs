@@ -9,6 +9,7 @@ pub(super) enum Syntax {
     Rust,
     C,
     Cpp,
+    CSharp,
     JavaScript,
     Go,
     Json,
@@ -21,6 +22,10 @@ pub(super) enum Syntax {
     Markup,
     Css,
 }
+
+// A speculative literal reached this boundary without a terminator.
+// Scan its punctuation as plain text, without looking ahead over it again.
+struct Plain(usize);
 
 impl Syntax {
     pub fn for_file(path: &Path) -> Self {
@@ -44,21 +49,22 @@ impl Syntax {
             "html" | "htm" | "xml" | "md" | "markdown" => Self::Markup,
             "css" => Self::Css,
             "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" | "m" | "mm" => Self::Cpp,
-            "cs" | "java" | "kt" | "kts" | "swift" | "scala" | "dart" | "php" | "zig" | "jsonc"
+            "cs" => Self::CSharp,
+            "java" | "kt" | "kts" | "swift" | "scala" | "dart" | "php" | "zig" | "jsonc"
             | "json5" | "scss" | "less" => Self::C,
             _ => Self::Plain,
         }
     }
 
-    fn skip(self, source: &str, at: usize) -> usize {
+    fn skip(self, source: &str, at: usize) -> Result<usize, Plain> {
         let rest = &source[at..];
         let bytes = rest.as_bytes();
         let c = bytes[0];
         let slash = matches!(
             self,
-            Self::C | Self::Cpp | Self::Rust | Self::Go | Self::JavaScript
+            Self::C | Self::Cpp | Self::CSharp | Self::Rust | Self::Go | Self::JavaScript
         );
-        match c {
+        Ok(match c {
             b'/' if (slash || matches!(self, Self::Css | Self::Sql)) && rest.starts_with("/*") => {
                 block_comment(bytes, matches!(self, Self::Rust | Self::Sql))
             }
@@ -69,9 +75,14 @@ impl Syntax {
             b'#' if self == Self::Shell && shell_word_start(&source[..at]) => line(rest),
             b'\\' if self == Self::Shell => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
             b'\'' if self == Self::Shell => {
-                quoted(bytes, &bytes[..1], true, source[..at].ends_with('$'))
+                quoted(bytes, &bytes[..1], true, source[..at].ends_with('$'))?
             }
             b'R' if self == Self::Cpp => cpp_raw_string(rest),
+            b'"' if self == Self::CSharp
+                && (source[..at].ends_with('@') || source[..at].ends_with("@$")) =>
+            {
+                doubled_quoted(bytes)?
+            }
             b'#' if self == Self::Yaml
                 && (at == 0 || source[..at].ends_with(char::is_whitespace)) =>
             {
@@ -81,9 +92,9 @@ impl Syntax {
                 if !yaml_scalar_start(&source[..at]) {
                     0
                 } else if c == b'\'' {
-                    yaml_single_quoted(bytes)
+                    doubled_quoted(bytes)?
                 } else {
-                    quoted(bytes, &bytes[..1], true, true)
+                    quoted(bytes, &bytes[..1], true, true)?
                 }
             }
             b'-' if self == Self::Sql && rest.starts_with("--") => line(rest),
@@ -104,13 +115,13 @@ impl Syntax {
                     &bytes[..length],
                     multiline,
                     !(self == Self::Toml && c == b'\''),
-                )
+                )?
             }
-            b'`' if self == Self::Go => quoted(bytes, &bytes[..1], true, false),
+            b'`' if self == Self::Go => quoted(bytes, &bytes[..1], true, false)?,
             b'`' if self == Self::Markup => code_span(bytes),
-            b'/' if self == Self::JavaScript && can_start_regex(&source[..at]) => regex(bytes),
+            b'/' if self == Self::JavaScript && can_start_regex(&source[..at]) => regex(bytes)?,
             _ => 0,
-        }
+        })
     }
 
     pub fn scan(self, source: &str, mut emit: impl FnMut(u32, u8)) {
@@ -119,6 +130,7 @@ impl Syntax {
         let mut braces = 0usize;
         let mut templates = Vec::new();
         let mut resume = false;
+        let mut plain_until = 0;
         while at < bytes.len() {
             let c = bytes[at];
             // Consume C/C++ numeric literals in one run, including hexadecimal
@@ -140,16 +152,18 @@ impl Syntax {
                 character += (at - start) as u32;
                 continue;
             }
-            if self == Self::JavaScript && (resume || c == b'`') {
+            if at >= plain_until && self == Self::JavaScript && (resume || c == b'`') {
                 let start = at + usize::from(!resume);
-                let (end, interpolation) = template(bytes, start);
                 resume = false;
-                if interpolation {
-                    templates.push(braces);
+                if let Some((end, interpolation)) = template(bytes, start) {
+                    if interpolation {
+                        templates.push(braces);
+                    }
+                    character += source[at..end].chars().count() as u32;
+                    at = end;
+                    continue;
                 }
-                character += source[at..end].chars().count() as u32;
-                at = end;
-                continue;
+                plain_until = bytes.len();
             }
             match c {
                 b'(' | b')' | b'[' | b']' | b'{' | b'}' => {
@@ -165,13 +179,16 @@ impl Syntax {
                     }
                 }
                 b'/' | b'#' | b'-' | b'<' | b'r' | b'R' | b'\\' | b'\'' | b'"' | b'`'
-                    if self != Self::Plain =>
+                    if at >= plain_until && self != Self::Plain =>
                 {
-                    let skipped = self.skip(source, at);
-                    if skipped > 0 {
-                        character += source[at..at + skipped].chars().count() as u32;
-                        at += skipped;
-                        continue;
+                    match self.skip(source, at) {
+                        Ok(0) => {}
+                        Ok(skipped) => {
+                            character += source[at..at + skipped].chars().count() as u32;
+                            at += skipped;
+                            continue;
+                        }
+                        Err(Plain(scanned)) => plain_until = at + scanned,
                     }
                 }
                 _ => {}
@@ -275,32 +292,32 @@ fn code_span(bytes: &[u8]) -> usize {
     if n < 3 { n } else { bytes.len() }
 }
 
-fn quoted(bytes: &[u8], delimiter: &[u8], multiline: bool, escapes: bool) -> usize {
+fn quoted(bytes: &[u8], delimiter: &[u8], multiline: bool, escapes: bool) -> Result<usize, Plain> {
     let mut at = delimiter.len();
     while at < bytes.len() {
         if !multiline && matches!(bytes[at], b'\r' | b'\n') {
-            return at;
+            return Err(Plain(at));
         }
         if bytes[at..].starts_with(delimiter) {
-            return at + delimiter.len();
+            return Ok(at + delimiter.len());
         }
         at += if escapes && bytes[at] == b'\\' { 2 } else { 1 };
     }
-    bytes.len()
+    Err(Plain(bytes.len()))
 }
 
 // A template's literal parts are opaque. Its interpolations can themselves
 // contain objects and further templates, without recursive calls.
-fn template(bytes: &[u8], mut at: usize) -> (usize, bool) {
+fn template(bytes: &[u8], mut at: usize) -> Option<(usize, bool)> {
     while at < bytes.len() {
         match bytes[at] {
-            b'`' => return (at + 1, false),
-            b'$' if bytes.get(at + 1) == Some(&b'{') => return (at + 1, true),
+            b'`' => return Some((at + 1, false)),
+            b'$' if bytes.get(at + 1) == Some(&b'{') => return Some((at + 1, true)),
             b'\\' => at += 2,
             _ => at += 1,
         }
     }
-    (bytes.len(), false)
+    None
 }
 
 // A quote in a YAML plain scalar is ordinary text. Only recognize quoted
@@ -314,24 +331,30 @@ fn yaml_scalar_start(before: &str) -> bool {
             .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
 }
 
-fn yaml_single_quoted(bytes: &[u8]) -> usize {
+// Both YAML single quotes and C# verbatim strings escape a quote by
+// doubling it. A trailing backslash is an ordinary character.
+fn doubled_quoted(bytes: &[u8]) -> Result<usize, Plain> {
+    let quote = bytes[0];
     let mut at = 1;
     while at < bytes.len() {
-        if bytes[at] == b'\'' {
-            if bytes.get(at + 1) != Some(&b'\'') {
-                return at + 1;
+        if bytes[at] == quote {
+            if bytes.get(at + 1) != Some(&quote) {
+                return Ok(at + 1);
             }
             at += 1;
         }
         at += 1;
     }
-    bytes.len()
+    Err(Plain(bytes.len()))
 }
 
 fn can_start_regex(before: &str) -> bool {
-    let prefix = before.trim_end();
+    // Unary ! preserves an expression-start context. TypeScript's postfix
+    // non-null assertion preserves the preceding operand instead.
+    let prefix = before.trim_end_matches(|c: char| c.is_whitespace() || c == '!');
     if prefix.is_empty()
-        || prefix.ends_with(['=', '(', '[', '{', ':', ',', ';', '?', '!', '&', '|', '>'])
+        || prefix.ends_with("=>")
+        || prefix.ends_with(['=', '(', '[', '{', ':', ',', ';', '?', '&', '|'])
     {
         return true;
     }
@@ -358,19 +381,20 @@ fn can_start_regex(before: &str) -> bool {
     !head.ends_with('.')
 }
 
-fn regex(bytes: &[u8]) -> usize {
+fn regex(bytes: &[u8]) -> Result<usize, Plain> {
     let mut at = 1;
     let mut class = false;
     while at < bytes.len() {
         match bytes[at] {
-            b'\n' | b'\r' => return at,
+            b'\n' | b'\r' => return Err(Plain(at)),
             b'[' => class = true,
             b']' => class = false,
-            b'/' if !class => return at + 1,
+            b'/' if !class => return Ok(at + 1),
+            b'\\' if matches!(bytes.get(at + 1), Some(b'\n' | b'\r')) => return Err(Plain(at + 1)),
             b'\\' => at += 1,
             _ => {}
         }
         at += 1;
     }
-    bytes.len()
+    Err(Plain(bytes.len()))
 }
