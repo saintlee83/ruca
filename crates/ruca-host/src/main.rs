@@ -3429,6 +3429,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.google.is_some() {
                             caps.push(json!(ruca_remote::google::CAPABILITY));
                         }
+                        if worker.plugins.catalogs_enabled() {
+                            caps.push(json!(ruca_remote::plugins::CATALOG));
+                        }
                         if worker.plugins.enabled() {
                             caps.push(json!(ruca_remote::plugins::CAPABILITY));
                         }

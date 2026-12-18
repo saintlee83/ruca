@@ -323,6 +323,40 @@ The registered active workspace `.agents/skills/<name>/\` is the target for inst
 
 The UTF-8 frontmatter of `SKILL.md\` requires \`name\` and \`description\`, composed of lowercase English letters, digits, and hyphens. Bundles support 1 MiB per file, up to 4 MiB total, 256 items, and 12-level paths. Paths are restricted to portable ASCII names and reject hidden files, links, special files, and empty subdirectories. Copied files do not inherit the original file's execution permissions. Installation management commands do not execute the skill's code.
 
+## Offline plugin catalogs
+
+A local directory containing `orca-catalog.json` can supply a reviewed
+v2 release list. Obtain the catalog and the unpacked plugin independently.
+Catalog commands never fetch a repository or execute plugin code.
+
+```sh
+ruca --json plugin catalog inspect "$CATALOG_DIR"
+ruca --json plugin catalog add team "$CATALOG_DIR" --fingerprint "$CATALOG_SHA"
+ruca --json plugin catalog list
+ruca --json plugin catalog list team --limit 10
+ruca --json plugin catalog verify "$WORKER_DIR" --catalog team
+ruca --json plugin catalog install team "$WORKER_DIR" --fingerprint "$WORKER_SHA"
+ruca --json plugin catalog remove team --fingerprint "$CATALOG_SHA"
+```
+
+The first fingerprint comes from `inspect` and binds the exact catalog bytes.
+The second comes from `verify` and binds the worker manifest and modules.
+`verify` also computes `contentHash` using the catalog's length-framed SHA-256
+directory format, including non-code assets and excluding the root `.git`.
+Installation requires a matching publisher-qualified plugin key, version,
+trusted-worker execution type and full directory hash. The installed worker
+starts disabled. Removing the catalog keeps installed workers and their data.
+
+The offline reader accepts up to 64 catalogs of 1 MiB each, with up to 2,048
+entries and 32 releases per entry. It recognizes GitHub and GitLab HTTPS
+sources owned by the publisher and numeric three-part versions. Unsupported
+and duplicate entries count toward `skipped`. Use `--offset` and `--limit`
+for pages of up to 50 entries. Commit IDs and `minimumOrca` are listing data.
+The offline verifier checks local content against the catalog and cannot
+verify upstream Git provenance. A worker must also satisfy Ruca's local
+plugin API and module limits. Catalog verification accepts up to 2,000
+directory entries, 50 MiB in total and 1 MiB per file, without links.
+
 ## Runnable plugin
 
 `ruca plugin system` or `ruca plugin system status` indicates the global active state of the current profile. The default value for both existing and new profiles is `enabled`. `ruca plugin system disable` waits until the currently running worker call completes, then disables subsequent worker commands, manual events, and automatic worktree events. The theme list is cleared and upon re-reading the appearance, the system default theme is applied. From this state, the selected theme saved as `theme reset` can be directly removed.

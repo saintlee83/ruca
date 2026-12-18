@@ -1,6 +1,10 @@
 //! Operate only the exact trusted worker snapshots chosen by the host.
 use serde_json::Value;
 use uuid::Uuid;
+pub const CATALOG: &str = "ruca.plugins.catalogs.v1";
+fn page() -> usize {
+    25
+}
 pub const CAPABILITY: &str = "ruca.plugins.workers.v1";
 fn payload(s: &str) -> Result<Value, String> {
     if s.len() > 256 * 1024 {
@@ -15,6 +19,16 @@ pub enum Decision {
     KeepDisabled,
 }
 crate::rpc_commands::rpc_commands! {
+    /// List approved catalogs and offers, or inspect a page of releases.
+    CatalogList=>"plugins.catalogList"{
+        #[arg(long)]catalog:Option<String>,
+        #[arg(long,default_value_t=0)]#[serde(default)]offset:usize,
+        #[arg(long,default_value_t=25)]#[serde(default="page")]limit:usize,
+    }
+    /// Register this host-provided, reviewed v2 catalog snapshot.
+    CatalogAdd=>"plugins.catalogAdd"{input:String,#[arg(long="fingerprint")]approval_fingerprint:String}
+    /// Remove this exact catalog grant, retaining installed code and settings.
+    CatalogRemove=>"plugins.catalogRemove"{catalog:String,#[arg(long="fingerprint")]approval_fingerprint:String}
     /// List approved workers and their activation states.
     List=>"plugins.list"{}
     /// Recheck the operator-selected candidate on the host.

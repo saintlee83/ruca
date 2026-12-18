@@ -1,5 +1,6 @@
 //! Runtime worker grants are additive per installed plugin. Execution,
 //! lifecycle changes, removal, logs and catalog exposure are independent.
+mod catalogs;
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Result, ensure};
 use ruca_plugins::paired::{Call, Candidate, Worker};
@@ -17,6 +18,8 @@ use std::{
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct Options {
+    #[command(flatten)]
+    catalogs: Box<catalogs::Options>,
     /// Permit installing an exact reviewed local package as a disabled worker.
     #[arg(long,num_args=2,value_names=["FOLDER","FINGERPRINT"],action=clap::ArgAction::Append)]
     install_plugin_source: Vec<String>,
@@ -59,6 +62,7 @@ struct Rights {
     fingerprint: Option<String>,
 }
 pub(super) struct Grants {
+    catalogs: catalogs::Catalogs,
     sources: BTreeMap<String, Candidate>,
     workers: BTreeMap<String, (Worker, Rights)>,
     system: bool,
@@ -81,7 +85,10 @@ fn fault(e: io::Error) -> Fault {
 pub(super) fn handles(method: &str) -> bool {
     matches!(
         method,
-        "plugins.list"
+        "plugins.catalogList"
+            | "plugins.catalogAdd"
+            | "plugins.catalogRemove"
+            | "plugins.list"
             | "plugins.refresh"
             | "plugins.install"
             | "plugins.update"
@@ -99,7 +106,10 @@ impl Grants {
     pub fn open(store: &Store, o: Options) -> Result<Self> {
         let mut sources = BTreeMap::new();
         ensure!(
-            o.install_plugin_source.len() / 2 + o.update_plugin_source.len() / 3 <= 32,
+            o.install_plugin_source.len() / 2
+                + o.update_plugin_source.len() / 3
+                + o.catalogs.install_catalog_worker.len() / 3
+                <= 32,
             "Select up to 32 local plugin sources"
         );
         for pair in o.install_plugin_source.chunks_exact(2) {
@@ -116,6 +126,7 @@ impl Grants {
                 "Select a single source per plugin"
             );
         }
+        let catalogs = catalogs::Catalogs::open(store, &o.catalogs, &mut sources)?;
         let mut rights = BTreeMap::<String, Rights>::new();
         for (args, n, what) in [
             (o.share_plugin, 1, "show"),
@@ -188,11 +199,15 @@ impl Grants {
             workers.insert(id, (pin, access));
         }
         Ok(Self {
+            catalogs,
             sources,
             workers,
             system: o.control_plugin_system,
             slots: tokio::sync::Semaphore::new(2),
         })
+    }
+    pub fn catalogs_enabled(&self) -> bool {
+        self.catalogs.enabled()
     }
     pub fn enabled(&self) -> bool {
         self.system || !self.workers.is_empty() || !self.sources.is_empty()
@@ -204,7 +219,16 @@ impl Grants {
         })
     }
     pub fn query(&self, store: &Store, method: &str, params: Value) -> Result<Value, Fault> {
-        if !self.enabled() {
+        let catalog = matches!(
+            method,
+            "plugins.catalogList" | "plugins.catalogAdd" | "plugins.catalogRemove"
+        );
+        let permitted = if catalog {
+            self.catalogs.enabled()
+        } else {
+            self.enabled()
+        };
+        if !permitted {
             return Err(DENIED);
         }
         let cmd: Command = serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
@@ -214,6 +238,9 @@ impl Grants {
             .map_err(|_| ("plugin_busy", "Too many worker operations"))?;
         let lookup = |key: &str| self.workers.get(key).ok_or(DENIED);
         let result = match cmd {
+            CatalogList { .. } | CatalogAdd { .. } | CatalogRemove { .. } => {
+                self.catalogs.query(store, cmd)?
+            }
             List {} => {
                 let mut entries = vec![];
                 for (key, (pin, rights)) in &self.workers {

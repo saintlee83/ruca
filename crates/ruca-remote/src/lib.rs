@@ -3637,6 +3637,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 google::CAPABILITY,
                 "The host has not enabled Google Workspace access",
             )),
+            RuntimeRequest::Plugin(cmd)
+                if matches!(
+                    cmd.as_ref(),
+                    plugins::Command::CatalogList { .. }
+                        | plugins::Command::CatalogAdd { .. }
+                        | plugins::Command::CatalogRemove { .. }
+                ) =>
+            {
+                Some((plugins::CATALOG, "The host does not share plugin catalogs"))
+            }
             RuntimeRequest::Plugin(_) => Some((
                 plugins::CAPABILITY,
                 "The runtime has not shared plugin access",

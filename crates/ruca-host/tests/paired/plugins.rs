@@ -336,3 +336,119 @@ async fn candidate_install_and_update_recheck_the_source_and_never_authorize_exe
     assert!(ruca_plugins::installed(&store)?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn catalog_offers_bind_code_resources_and_the_original_registration() -> Result<()> {
+    use ruca_plugins::catalogs::{self, Offer as CatalogOffer, Pin};
+    let tmp = tempdir()?;
+    let root = tmp.path();
+    let profile = root.join("profile");
+    fs::create_dir(&profile)?;
+    let store = Store::new(profile.clone());
+    let folder = root.join("catalog");
+    let package = root.join("counter");
+    fs::create_dir(&folder)?;
+    fixture(&package, false)?;
+    let manifest = package.join("orca-plugin.json");
+    let mut meta: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    meta["publisher"] = "acme".into();
+    meta["version"] = "1.0.0".into();
+    fs::write(&manifest, meta.to_string())?;
+    let extra = package.join("README.md");
+    fs::write(&extra, "reviewed")?;
+    let worker = catalogs::inspect_package(&package)?;
+    let hash = worker["approvalFingerprint"].as_str().unwrap();
+    let entry = json!({"id":"acme.counter","source":{"kind":"git","url":"https://github.com/acme/counter.git","ref":"main"},
+        "description":"UNSHARED_DETAIL",
+        "releases":[{"version":"1.0.0","commit":"c".repeat(40),"contentHash":worker["contentHash"],
+            "execution":"trusted-worker","minimumOrca":"1.4.245"}]});
+    let catalog = json!({"catalogVersion":2,"name":"Internal packages","owner":"acme","plugins":[entry,entry,{"id":"invalid"}]});
+    let file = folder.join("orca-catalog.json");
+    fs::write(&file, catalog.to_string())?;
+    let inspected = catalogs::inspect(&folder, 0, 1)?;
+    assert_eq!(inspected["entries"], 1);
+    assert_eq!(inspected["skipped"], 2);
+    let fingerprint = inspected["approvalFingerprint"].as_str().unwrap();
+    let offer = profile.join("offer");
+    let mobile = profile.join("phone");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.args(["--offer-plugin-catalog", "work"])
+        .arg(&folder)
+        .arg(fingerprint);
+    let _offer = start_command(cmd, &profile, "127.0.0.1:0", &offer, Some(&mobile), &[])?;
+    let mut owner = Peer::open(&offer).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let list = "plugins.catalogList";
+    let add = "plugins.catalogAdd";
+    let remove = "plugins.catalogRemove";
+    let input = json!({"input":"work","approvalFingerprint":fingerprint});
+    assert_eq!(
+        phone.call(list, json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        owner.call("plugins.list", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    let offered = result(&mut owner, list, json!({})).await?;
+    assert_eq!(offered["offers"][0]["approvalFingerprint"], fingerprint);
+    fs::write(&file, format!("{catalog}\n"))?;
+    assert_eq!(owner.call(add, input.clone()).await?["ok"], false);
+    fs::write(&file, catalog.to_string())?;
+    result(&mut owner, add, input.clone()).await?;
+    assert_eq!(owner.call(add, input).await?["ok"], false);
+    let view = RuntimeRequest::Plugin(Box::new(Plugin::CatalogList {
+        catalog: Some("work".into()),
+        offset: 0,
+        limit: 5,
+    }));
+    let page = inspect(Offer::read_file(&offer)?, view).await?["result"].clone();
+    assert_eq!(page["plugins"][0]["id"], "acme.counter");
+    assert!(
+        !page.to_string().contains("UNSHARED_DETAIL") && !page.to_string().contains("github.com")
+    );
+    let original = Pin::capture(&store, "work")?;
+    let remove_args = json!({"catalog":"work","approvalFingerprint":fingerprint});
+    assert_eq!(
+        owner.call(remove, remove_args.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let serve = |path: &Path| -> Result<Host> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        cmd.args(["--install-catalog-worker", "work"])
+            .arg(&package)
+            .arg(hash)
+            .args(["--remove-plugin-catalog", "work", fingerprint]);
+        start_command(cmd, &profile, "127.0.0.1:0", path, None, &[])
+    };
+    let old = profile.join("old");
+    let _old = serve(&old)?;
+    let mut reader = Peer::open(&old).await?;
+    let install = json!({"pluginKey":"acme.counter","approvalFingerprint":hash});
+    fs::write(&extra, "changed a non-code file")?;
+    assert_eq!(
+        reader.call("plugins.install", install.clone()).await?["ok"],
+        false
+    );
+    fs::write(&extra, "reviewed")?;
+    result(&mut reader, remove, remove_args.clone()).await?;
+    CatalogOffer::capture("work", &folder, fingerprint)?.add(&store, fingerprint)?;
+    assert!(original.page(&store, 0, 10).is_err());
+    assert_eq!(
+        reader.call("plugins.install", install.clone()).await?["ok"],
+        false
+    );
+    let fresh = profile.join("fresh");
+    let _fresh = serve(&fresh)?;
+    let mut current = Peer::open(&fresh).await?;
+    let installed = result(&mut current, "plugins.install", install).await?;
+    assert_eq!(installed["enabled"], false);
+    result(&mut current, remove, remove_args).await?;
+    assert_eq!(ruca_plugins::installed(&store)?, vec!["acme.counter"]);
+    assert!(manifest.is_file() && file.is_file());
+    Ok(())
+}

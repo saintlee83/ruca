@@ -13,6 +13,7 @@ mod issue;
 mod jira;
 mod linear;
 mod migration;
+mod plugin_catalog;
 mod ports;
 mod pull;
 mod references;
@@ -253,6 +254,9 @@ enum RemoteQuery {
 
 #[derive(Subcommand)]
 enum Plugin {
+    /// Review offline v2 catalogs and verify catalogued worker packages.
+    #[command(subcommand)]
+    Catalog(plugin_catalog::Action),
     /// Show or change whether installed plugins can run or contribute themes in this profile.
     System {
         #[arg(value_enum, default_value_t = PluginSystem::Status)]
@@ -1113,6 +1117,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             pull.run(&store, &ws.path, cli.json)?;
         }
         Command::Skills(command) => command.run(&store, cli.json)?,
+        Command::Plugin(Plugin::Catalog(action)) => plugin_catalog::run(&store, action, cli.json)?,
         Command::Plugin(Plugin::System { action }) => {
             let enabled = match action {
                 PluginSystem::Status => store.plugin_system_enabled()?,

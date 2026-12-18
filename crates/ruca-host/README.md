@@ -2968,6 +2968,34 @@ with the relevant grant. Claude has the corresponding commands. Renaming
 retires the original host label. Revocation retains the provider files and
 does not stop an already running process.
 
+### Offline plugin catalog grants
+
+Review the [local catalog](../ruca-cli/README.md#offline-plugin-catalogs)
+and its package fingerprints on the host. Repeat the flags for each
+authorized alias or worker.
+
+| Operator choice | Runtime permission |
+| --- | --- |
+| `--offer-plugin-catalog ALIAS DIRECTORY CATALOG_SHA` | Register the reviewed local document under this alias once |
+| `--share-plugin-catalog ALIAS` | Read an existing catalog and its release metadata |
+| `--remove-plugin-catalog ALIAS CATALOG_SHA` | Remove this registration, preserving installed code |
+| `--install-catalog-worker ALIAS DIRECTORY WORKER_SHA` | Install one approved worker from an already registered catalog, disabled |
+
+```sh
+ruca-remote --pairing-file "$LINK" plugin catalog-list
+ruca-remote --pairing-file "$LINK" plugin catalog-add team --fingerprint "$CATALOG_SHA"
+ruca-remote --pairing-file "$LINK" plugin catalog-list --catalog team --offset 0 --limit 10
+ruca-remote --pairing-file "$LINK" plugin install acme.counter --fingerprint "$WORKER_SHA"
+ruca-remote --pairing-file "$LINK" plugin catalog-remove team --fingerprint "$CATALOG_SHA"
+```
+
+The catalog response omits paths and repository URLs. A catalog grant
+alone never authorizes installation or activation. After initial registration,
+the owner must grant installation separately. The host revalidates both
+the package and the original catalog registration inside the worker write
+transaction. Removing and re-adding even an identical document invalidates
+previous installation and removal grants.
+
 ### Approved plugin workers
 
 The host can share selected trusted-worker packages with runtime clients.

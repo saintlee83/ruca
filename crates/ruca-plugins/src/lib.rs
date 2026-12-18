@@ -2,6 +2,7 @@
 //! turned on and off, and run in an embedded JavaScript engine. The command line prints
 //! what these give; the desktop shows it.
 
+pub mod catalogs;
 mod engine;
 mod lifecycle;
 mod logs;

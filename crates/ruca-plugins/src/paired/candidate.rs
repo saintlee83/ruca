@@ -11,6 +11,7 @@ use std::{
 
 pub struct Candidate {
     path: PathBuf,
+    catalog: Option<crate::catalogs::Pin>,
     key: String,
     expected: String,
     installed: Option<Worker>,
@@ -20,6 +21,23 @@ pub struct Candidate {
 impl Candidate {
     pub fn new_install(path: &Path, expected: &str) -> io::Result<Self> {
         Self::open(path, expected, None)
+    }
+    pub fn from_catalog(
+        store: &Store,
+        alias: &str,
+        folder: &Path,
+        expected: &str,
+    ) -> io::Result<Self> {
+        let pin = crate::catalogs::Pin::capture(store, alias)?;
+        let package = pin.worker(store, folder)?;
+        if package["approvalFingerprint"] != expected {
+            return Err(denied());
+        }
+        let mut candidate = Self::new_install(folder, expected)?;
+        candidate.metadata["catalog"] = alias.into();
+        candidate.metadata["contentHash"] = package["contentHash"].clone();
+        candidate.catalog = Some(pin);
+        Ok(candidate)
     }
     pub fn update(store: &Store, key: &str, installed: &str, expected: &str) -> io::Result<Self> {
         let current = Worker::capture(store, key)?;
@@ -44,6 +62,7 @@ impl Candidate {
         let metadata = json!({"pluginKey":key,"name":meta["name"],"version":meta["version"],
             "approvalFingerprint":expected,"update":installed.is_some(),"enabledAfterInstall":false});
         Ok(Self {
+            catalog: None,
             path,
             key,
             expected: expected.into(),
@@ -100,6 +119,9 @@ impl Candidate {
     ) -> io::Result<()> {
         if self.path != path || self.key != id || self.expected != snapshot {
             return Err(denied());
+        }
+        if let Some(pin) = &self.catalog {
+            pin.verify_worker(db, path, id, snapshot)?;
         }
         let previous: Option<String> = db
             .query_row("SELECT origin FROM workers WHERE id=?", [id], |r| r.get(0))

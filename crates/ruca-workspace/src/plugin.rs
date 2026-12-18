@@ -1,9 +1,11 @@
+mod catalog;
 use crate::{Store, invalid};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
     fs::{Dir, File, OpenOptions},
 };
+pub use catalog::WorkerTree;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
