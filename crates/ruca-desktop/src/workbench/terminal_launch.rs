@@ -303,6 +303,7 @@ impl Desktop {
 mod tests {
     mod agent_rows;
     mod close_focus;
+    mod preview;
     mod shortcut_notices;
     use super::*;
     use crate::{Page, Store, shortcuts::Command, tabs::Tabs};

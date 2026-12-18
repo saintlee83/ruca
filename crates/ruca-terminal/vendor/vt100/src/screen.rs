@@ -724,6 +724,13 @@ impl Screen {
         self.grid().visible_cell(crate::grid::Pos { row, col })
     }
 
+    /// Return a cell on the active drawing grid without moving the user's
+    /// scrollback viewport. Used for a read-only live terminal preview.
+    #[must_use]
+    pub fn live_cell(&self, row: u16, col: u16) -> Option<&crate::Cell> {
+        self.grid().drawing_cell(crate::grid::Pos { row, col })
+    }
+
     /// Returns whether the text in row `row` should wrap to the next line.
     #[must_use]
     pub fn row_wrapped(&self, row: u16) -> bool {

@@ -130,6 +130,7 @@ pub(crate) fn fix_commit(
     worktree: &str,
     message: &str,
     staged: &[(String, String)],
+    summary: &str,
     error: &str,
 ) -> String {
     let mut lines = vec![
@@ -141,7 +142,7 @@ pub(crate) fn fix_commit(
             "- Commit message the user attempted: {}",
             quoted(message.trim())
         ),
-        format!("- Failure summary: {}", quoted("Commit failed.")),
+        format!("- Failure summary: {}", quoted(summary)),
         format!("- Staged files at failure time ({}):", staged.len()),
     ];
     lines.extend(file_lines(staged));
@@ -172,6 +173,7 @@ pub(crate) fn fix_push(
     worktree: &str,
     branch: &str,
     changed: &[(String, String)],
+    summary: &str,
     error: &str,
 ) -> String {
     let mut lines = vec![
@@ -187,7 +189,7 @@ pub(crate) fn fix_push(
                 branch
             })
         ),
-        format!("- Failure summary: {}", quoted("Push failed.")),
+        format!("- Failure summary: {}", quoted(summary)),
         format!("- Changed files at failure time ({}):", changed.len()),
     ];
     lines.extend(file_lines(changed));
@@ -237,9 +239,9 @@ mod tests {
         assert!(prompt.contains("- \"src/a.rs\" (Both modified)"));
         assert!(prompt.contains("Skip command: git rebase --skip"));
         assert!(!resolve_conflicts("/w", "merge", &files).contains("Skip command"));
-        let commit = fix_commit("/w", "Add it", &files, "hook failed");
+        let commit = fix_commit("/w", "Add it", &files, "Commit failed.", "hook failed");
         assert!(commit.contains("Failure output JSON string: \"hook failed\""));
-        assert!(fix_push("/w", "", &[], "rejected").contains("\"current branch\""));
+        assert!(fix_push("/w", "", &[], "Push failed.", "rejected").contains("\"current branch\""));
         assert!(
             explain_commit("0123456789", "Fix")
                 .starts_with("Explain the changes introduced by commit 01234567.")

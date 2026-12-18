@@ -3,8 +3,23 @@
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2_foundation::{NSDictionary, NSNumber, NSString, NSUserDefaults, ns_string};
 use std::ffi::{CStr, CString};
 use std::panic;
+
+/// Register the terminal-friendly fallback before AppKit creates any input
+/// clients. Registration is process-local and lower priority than a user's
+/// app, global, managed or command-line preference.
+fn prefer_key_repeat(defaults: &NSUserDefaults, key: &NSString) {
+    if defaults.objectForKey(key).is_none() {
+        let off = NSNumber::new_bool(false);
+        let values =
+            NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(&[key], &[&off]);
+        // SAFETY: The dictionary contains one NSString key and a boolean
+        // NSNumber. Both are property-list values accepted by NSUserDefaults.
+        unsafe { defaults.registerDefaults(&values) };
+    }
+}
 
 /// Closing the last window keeps a regular Mac app available from the Dock.
 /// A helper without a Dock icon must still be able to exit.
@@ -99,6 +114,12 @@ pub(super) fn run(desktop: impl FnOnce() -> eframe::Result) -> eframe::Result {
         previous(info);
     }));
     record(c"startup");
+    objc2::rc::autoreleasepool(|_| {
+        prefer_key_repeat(
+            &NSUserDefaults::standardUserDefaults(),
+            ns_string!("ApplePressAndHoldEnabled"),
+        );
+    });
     let result = desktop();
     record(outcome(&result));
     result
@@ -110,6 +131,36 @@ mod tests {
     use crate::{Desktop, Navigation, Tab, egui};
     use egui_kittest::{Harness, kittest::Queryable};
     use std::io;
+
+    #[test]
+    fn press_and_hold_is_a_process_fallback_and_respects_existing_choices() {
+        use objc2::AnyThread;
+        objc2::rc::autoreleasepool(|_| {
+            let suite = ns_string!("app.ruca.tests.key-repeat");
+            let defaults =
+                NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(suite)).unwrap();
+            let before = defaults.persistentDomainForName(suite);
+            let missing = ns_string!("RucaTestPressAndHoldUnset");
+            let enabled = ns_string!("RucaTestPressAndHoldOn");
+            let disabled = ns_string!("RucaTestPressAndHoldOff");
+            let initial = NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(
+                &[enabled, disabled],
+                &[&NSNumber::new_bool(true), &NSNumber::new_bool(false)],
+            );
+            // SAFETY: Test-only registration uses boolean values and string keys.
+            unsafe { defaults.registerDefaults(&initial) };
+            assert!(defaults.objectForKey(missing).is_none());
+            for key in [missing, enabled, disabled] {
+                prefer_key_repeat(&defaults, key);
+                prefer_key_repeat(&defaults, key);
+            }
+            assert!(defaults.objectForKey(missing).is_some());
+            assert!(!defaults.boolForKey(missing));
+            assert!(defaults.boolForKey(enabled));
+            assert!(!defaults.boolForKey(disabled));
+            assert_eq!(before, defaults.persistentDomainForName(suite));
+        })
+    }
 
     fn request_close(h: &mut Harness<'_, Desktop>) -> bool {
         h.input_mut()

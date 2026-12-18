@@ -1,0 +1,597 @@
+use super::*;
+use crate::{
+    Desktop, configure_style,
+    tabs::{Tab, Tabs},
+};
+use egui::{Event, Key, Modifiers, PointerButton, accesskit::Role};
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_workspace::Store;
+use std::{
+    fs,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+type Window = Harness<'static, Desktop>;
+
+fn git(path: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(path)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "-c",
+            "user.name=Jay Lee",
+            "-c",
+            "user.email=author@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+fn repo(root: &Path) -> io::Result<PathBuf> {
+    let path = root.join("project");
+    fs::create_dir(&path)?;
+    git(&path, &["init", "-q", "-b", "main"]);
+    ruca_workspace::canonical_path(&path)
+}
+
+fn graph(h: &Window) -> &Graph {
+    &h.state().graphs[h.state().workspace.as_ref().unwrap()]
+}
+
+fn wait(h: &mut Window, label: &str, ready: impl Fn(&Window) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        h.run_steps(3);
+        if ready(h) {
+            h.run_steps(2);
+            return;
+        }
+        assert!(Instant::now() < deadline, "waiting for {label}");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn settled(h: &mut Window) {
+    wait(h, "the graph", |h| {
+        let graph = graph(h);
+        graph.listing.is_none() && graph.reading.is_none()
+    });
+}
+
+fn window(root: &Path, path: &Path) -> io::Result<Window> {
+    let store = Store::new(root.join("state"));
+    store.add(path)?;
+    let mut app = Desktop::new(store)?;
+    app.sidebar_open = false;
+    app.right_sidebar_open = false;
+    app.benches
+        .insert(path.to_owned(), Tabs::new(vec![Tab::Chat, Tab::Graph], 1));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1400., 960.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    configure_style(&h.ctx);
+    settled(&mut h);
+    Ok(h)
+}
+
+fn fixture(root: &Path) -> io::Result<(Window, PathBuf)> {
+    let path = repo(root)?;
+    fs::write(path.join("initial"), "first\n")?;
+    git(&path, &["add", "."]);
+    git(
+        &path,
+        &[
+            "commit",
+            "-qm",
+            "Root commit",
+            "-m",
+            "The full root message",
+        ],
+    );
+    git(&path, &["tag", "initial-tag"]);
+    git(&path, &["switch", "-qc", "side"]);
+    fs::write(path.join("side"), "side work\n")?;
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-qm", "Add side"]);
+    git(&path, &["switch", "-q", "main"]);
+    git(&path, &["mv", "initial", "new name"]);
+    git(&path, &["commit", "-qm", "Rename"]);
+    git(
+        &path,
+        &[
+            "merge",
+            "--no-ff",
+            "-q",
+            "-m",
+            "Merge subject",
+            "-m",
+            "Body with 한글\n\nLast line",
+            "side",
+        ],
+    );
+    fs::write(path.join("side"), "editor version\n")?;
+    Ok((window(root, &path)?, path))
+}
+
+fn click(h: &mut Window, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(3);
+}
+
+fn double(h: &mut Window, label: &str) {
+    let pos = h.get_by_label(label).rect().center();
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    for pressed in [true, false, true, false] {
+        h.input_mut().events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+}
+
+fn copy(h: &mut Window, label: &str, expected: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(1);
+    assert!(
+        h.output()
+            .platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText(expected.to_owned())),
+        "copy {label}"
+    );
+    h.run_steps(3);
+}
+
+fn label(id: &str, subject: &str) -> String {
+    format!("{} Jay Lee {subject}", &id[..8])
+}
+
+#[test]
+fn one_click_shows_metadata_and_parent_controls_without_modifying_the_checkout() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let snapshot = || {
+        (
+            git(&path, &["rev-parse", "HEAD"]),
+            git(&path, &["status", "--porcelain"]),
+            fs::read(path.join(".git/index")).unwrap(),
+            fs::read(path.join("side")).unwrap(),
+        )
+    };
+    let before = snapshot();
+    let head = before.0.clone();
+    let left = git(&path, &["rev-parse", "HEAD^1"]);
+    let right = git(&path, &["rev-parse", "HEAD^2"]);
+    click(&mut h, &label(&head, "Merge subject"));
+    settled(&mut h);
+    assert!(matches!(h.state().front_tab(), Some(Tab::Graph)));
+    h.get_by_label("Merge subject");
+    h.get_by_label("Body with 한글\n\nLast line");
+    h.get_by_label("Jay Lee <author@example.invalid>");
+    h.get_by_label(&git(&path, &["show", "-s", "--format=%aI", "HEAD"]).replace('T', " "));
+    h.get_by_label_contains("HEAD -> main");
+    h.get_by_label("Parents");
+    h.get_by_label(&right[..7]);
+    h.get_by_label(&head);
+    copy(&mut h, "Copy commit hash", &head);
+    copy(&mut h, "Copy summary", "Merge subject");
+    copy(
+        &mut h,
+        "Copy commit message",
+        "Merge subject\n\nBody with 한글\n\nLast line",
+    );
+    click(&mut h, &left[..7]);
+    settled(&mut h);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&left));
+    h.get_by_label("Rename");
+    h.get_by_label_contains("initial → new name");
+    assert!(h.query_by_label("Body with 한글\n\nLast line").is_none());
+    let root = git(&path, &["rev-parse", "initial-tag"]);
+    click(&mut h, &root[..7]);
+    settled(&mut h);
+    h.get_by_label("The full root message");
+    assert!(h.query_by_label("Parents").is_none());
+    assert_eq!(snapshot(), before);
+    Ok(())
+}
+
+#[test]
+fn double_click_and_file_diff_reuse_their_tabs_and_return_to_the_graph() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    let row = label(&head, "Merge subject");
+    double(&mut h, &row);
+    wait(&mut h, "commit diff", |h| {
+        h.query_by_label_contains("+side work").is_some()
+    });
+    assert!(matches!(h.state().front_tab(),Some(Tab::CommitDiff(view)) if view.id==head));
+    assert!(h.query_by_label_contains("editor version").is_none());
+    click(&mut h, "Git Graph");
+    click(&mut h, "Open diff");
+    assert_eq!(h.state().benches[&path].list.len(), 3);
+    click(&mut h, &format!("Close Commit {}", &head[..8]));
+    settled(&mut h);
+    assert!(matches!(h.state().front_tab(), Some(Tab::Graph)));
+    assert_eq!(graph(&h).selected.as_ref(), Some(&head));
+    click(&mut h, "side A");
+    wait(&mut h, "commit file", |h| {
+        h.query_by_label_contains("+side work").is_some()
+    });
+    let Some(Tab::Diff(view)) = h.state().front_tab() else {
+        panic!("no file tab")
+    };
+    assert_eq!(view.target.path, "side");
+    assert_eq!(view.target.source, file::Source::Commit(head.clone()));
+    assert!(h.query_by_label_contains("editor version").is_none());
+    click(&mut h, &format!("Close side ({})", &head[..8]));
+    settled(&mut h);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&head));
+    assert!(h.get_by_label(&row).is_focused());
+    Ok(())
+}
+
+#[test]
+fn later_selections_supersede_delayed_reads_and_missing_commits_clear_old_details() -> io::Result<()>
+{
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let current = git(&path, &["rev-parse", "HEAD"]);
+    let root = git(&path, &["rev-parse", "initial-tag"]);
+    let ctx = h.ctx.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    let old = history::details(&path, &current)?;
+    {
+        let g = h.state_mut().graphs.get_mut(&path).unwrap();
+        g.details = None;
+        g.reading = Some(Job::start(&ctx, move || {
+            receive.recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(old)
+        }));
+    }
+    click(&mut h, &label(&root, "Root commit"));
+    send.send(()).unwrap();
+    settled(&mut h);
+    assert_eq!(
+        graph(&h).details.as_ref().unwrap().as_ref().unwrap().id,
+        root
+    );
+    h.get_by_label("The full root message");
+    let missing = "f".repeat(40);
+    h.state_mut()
+        .graphs
+        .get_mut(&path)
+        .unwrap()
+        .select(&ctx, Some(missing.clone()));
+    settled(&mut h);
+    h.get_by_label_contains("no longer available");
+    assert!(h.query_by_label("The full root message").is_none());
+    assert!(h.query_by_label("Open diff").is_none());
+    click(&mut h, "Retry commit");
+    settled(&mut h);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&missing));
+    click(&mut h, &label(&current, "Merge subject"));
+    settled(&mut h);
+    h.get_by_label("Merge subject");
+    assert!(h.query_by_label_contains("no longer available").is_none());
+    Ok(())
+}
+
+#[test]
+fn branch_filter_and_text_filter_keep_independent_drafts_and_cancel_with_escape() -> io::Result<()>
+{
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let root = git(&path, &["rev-parse", "initial-tag"]);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    click(&mut h, "All branches");
+    click(&mut h, "refs/tags/initial-tag");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert_eq!(graph(&h).scope, Scope::All);
+    click(&mut h, "All branches");
+    click(&mut h, "refs/tags/initial-tag");
+    click(&mut h, "Apply");
+    settled(&mut h);
+    h.get_by_label("Chosen branches");
+    assert_eq!(graph(&h).selected.as_ref(), Some(&root));
+    assert!(h.query_by_label(&label(&head, "Merge subject")).is_none());
+    click(&mut h, "Chosen branches");
+    click(&mut h, "Current branch");
+    settled(&mut h);
+    click(&mut h, &label(&head, "Merge subject"));
+    h.get_by_role(Role::TextInput).click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("root".into()));
+    settled(&mut h);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&root));
+    assert!(h.query_by_label(&label(&head, "Merge subject")).is_none());
+    click(&mut h, "Clear commit filter");
+    settled(&mut h);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&head));
+    Ok(())
+}
+
+#[test]
+fn scrolling_revealing_an_older_parent_and_refresh_preserve_the_selected_row() -> io::Result<()> {
+    use std::{io::Write, process::Stdio};
+    let tmp = tempfile::tempdir()?;
+    let path = repo(tmp.path())?;
+    let mut import = Command::new("git")
+        .current_dir(&path)
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()?;
+    {
+        let mut input = import.stdin.take().unwrap();
+        for index in 0..212 {
+            let subject = format!("Revision {index:03}");
+            writeln!(
+                input,
+                "commit refs/heads/main\ncommitter Jay Lee <author@example.invalid> {} +0000\ndata {}\n{subject}\n",
+                1_700_000_000 + index,
+                subject.len()
+            )?;
+        }
+        writeln!(input, "done")?;
+    }
+    assert!(import.wait()?.success());
+    let mut h = window(tmp.path(), &path)?;
+    assert!(graph(&h).page.more);
+    assert_eq!(graph(&h).page.rows.len(), 200);
+    let id = git(&path, &["rev-parse", "HEAD~60"]);
+    let selected = label(&id, "Revision 151");
+    h.state_mut().graphs.get_mut(&path).unwrap().offset.y = 1200.0;
+    h.run_steps(4);
+    click(&mut h, &selected);
+    settled(&mut h);
+    let position = h.get_by_label(&selected).rect().center().y;
+    assert_eq!(graph(&h).selected.as_ref(), Some(&id));
+    let offset = graph(&h).offset.y;
+    assert!(offset > 1000.0);
+    click(&mut h, "Open diff");
+    wait(&mut h, "empty patch", |h| {
+        h.query_by_label("No files changed.").is_some()
+    });
+    click(&mut h, &format!("Close Commit {}", &id[..8]));
+    settled(&mut h);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&id));
+    assert!((graph(&h).offset.y - offset).abs() < 2.0);
+
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "new head"]);
+    click(&mut h, "Refresh commits");
+    settled(&mut h);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&id));
+    assert!((h.get_by_label(&selected).rect().center().y - position).abs() < 2.0);
+
+    let last = graph(&h).page.rows.last().unwrap().id.clone();
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .graphs
+        .get_mut(&path)
+        .unwrap()
+        .select(&ctx, Some(last));
+    settled(&mut h);
+    let parent = graph(&h)
+        .details
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .parents[0]
+        .clone();
+    assert!(!graph(&h).page.rows.iter().any(|r| r.id == parent));
+    click(&mut h, &parent[..7]);
+    settled(&mut h);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&parent));
+    assert_eq!(graph(&h).page.rows.len(), 213);
+    let title = graph(&h)
+        .details
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .subject
+        .clone();
+    h.run_steps(8);
+    let parent_label = label(&parent, &title);
+    let row = h.get_by_label(&parent_label);
+    assert!(row.is_focused());
+    assert!(h.ctx.screen_rect().contains(row.rect().center()));
+    Ok(())
+}
+
+#[test]
+fn ref_and_commit_menu_reads_use_the_clicked_id_and_cancel_does_not_checkout() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    let root = git(&path, &["rev-parse", "initial-tag"]);
+    click(&mut h, &label(&head, "Merge subject"));
+    settled(&mut h);
+    click(&mut h, "Branch main");
+    copy(&mut h, "Copy branch name", "main");
+    h.get_by_label(&label(&root, "Root commit"))
+        .click_secondary();
+    h.run_steps(3);
+    click(&mut h, "Checkout");
+    h.get_by_label("Confirm Checkout");
+    click(&mut h, "Cancel");
+    assert!(graph(&h).confirm.is_none() && graph(&h).mutation.is_none());
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&path, &["branch", "--show-current"]), "main");
+    click(&mut h, &label(&root, "Root commit"));
+    settled(&mut h);
+    click(&mut h, "Tag initial-tag");
+    copy(&mut h, "Copy tag name", "initial-tag");
+    click(&mut h, "Tag initial-tag");
+    click(&mut h, "Filter by this ref");
+    settled(&mut h);
+    assert_eq!(graph(&h).page.rows.len(), 1);
+    assert_eq!(graph(&h).page.rows[0].id, root);
+    Ok(())
+}
+
+#[test]
+fn historical_diffs_stay_in_the_graph_group_and_restore_the_exact_revision() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let id = git(&path, &["rev-parse", "HEAD^1"]);
+    h.state_mut()
+        .benches
+        .get_mut(&path)
+        .unwrap()
+        .move_to_group(1, true, false, false);
+    h.run_steps(5);
+    click(&mut h, &label(&id, "Rename"));
+    settled(&mut h);
+    h.get_by_label_contains("initial → new name").click();
+    wait(&mut h, "rename file patch", |h| {
+        h.query_by_label_contains("rename from initial").is_some()
+    });
+    let tabs = &h.state().benches[&path];
+    assert_eq!(tabs.group_indices(false), [0]);
+    assert_eq!(tabs.group_indices(true), [1, 2]);
+    assert!(tabs.in_group(tabs.front));
+    click(&mut h, "Git Graph");
+    click(&mut h, "Open diff");
+    wait(&mut h, "rename commit patch", |h| {
+        h.query_by_label_contains("rename from initial").is_some()
+    });
+    let tabs = &h.state().benches[&path];
+    assert_eq!(tabs.group_indices(true), [1, 2, 3]);
+    let order = tabs.list.iter().map(Tab::key).collect::<Vec<_>>();
+    let ctx = h.ctx.clone();
+    h.state_mut().save_state(&ctx);
+    drop(h);
+    let mut app = Desktop::new(Store::new(tmp.path().join("state")))?;
+    app.sidebar_open = false;
+    app.right_sidebar_open = false;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440., 860.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    configure_style(&h.ctx);
+    wait(&mut h, "restored commit", |h| {
+        h.query_by_label_contains("rename from initial").is_some()
+    });
+    let tabs = &h.state().benches[&path];
+    assert_eq!(tabs.list.iter().map(Tab::key).collect::<Vec<_>>(), order);
+    assert!(matches!(tabs.front(), Some(Tab::CommitDiff(view)) if view.id == id));
+    Ok(())
+}
+
+#[test]
+fn a_deleted_ref_has_no_stale_files_and_the_filter_can_recover() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    click(&mut h, "All branches");
+    click(&mut h, "refs/tags/initial-tag");
+    click(&mut h, "Apply");
+    settled(&mut h);
+    h.get_by_label("The full root message");
+    git(&path, &["tag", "-d", "initial-tag"]);
+    click(&mut h, "Refresh commits");
+    settled(&mut h);
+    h.get_by_label_contains("chosen branch or tag is unavailable");
+    assert!(h.query_by_label("The full root message").is_none());
+    assert!(h.query_by_label("Open diff").is_none());
+    click(&mut h, "Chosen branches");
+    click(&mut h, "All branches");
+    settled(&mut h);
+    h.get_by_label("Open diff");
+    assert!(graph(&h).error.is_none());
+    Ok(())
+}
+
+#[test]
+fn workspace_switch_uses_the_existing_checkout_and_preserves_the_previous_selection()
+-> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let other = tmp.path().join("linked");
+    git(
+        &path,
+        &["worktree", "add", "-q", other.to_str().unwrap(), "side"],
+    );
+    let other = ruca_workspace::canonical_path(&other)?;
+    let project = h.state().project.clone().unwrap();
+    let active = h.state().store.workspaces(&project, false)?;
+    h.state_mut().workspaces = active;
+    h.state_mut()
+        .benches
+        .insert(other.clone(), Tabs::new(vec![Tab::Chat], 0));
+    let side = git(&path, &["rev-parse", "side"]);
+    click(&mut h, &label(&side, "Add side"));
+    settled(&mut h);
+    click(&mut h, "Branch side");
+    click(&mut h, "Switch to workspace");
+    assert_eq!(h.state().workspace.as_ref(), Some(&other));
+    assert!(matches!(h.state().front_tab(), Some(Tab::Chat)));
+    assert_eq!(git(&path, &["branch", "--show-current"]), "main");
+    assert_eq!(git(&other, &["branch", "--show-current"]), "side");
+    h.state_mut().select_workspace(path);
+    settled(&mut h);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&side));
+    h.get_by_label("Add side");
+    Ok(())
+}
+
+#[test]
+fn changing_selection_or_closing_the_graph_cancels_pending_copy_intent() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(tmp.path())?;
+    let ctx = h.ctx.clone();
+    let root = git(&path, &["rev-parse", "initial-tag"]);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    let (send, receive) = std::sync::mpsc::channel();
+    let old = history::details(&path, &head)?;
+    {
+        let g = h.state_mut().graphs.get_mut(&path).unwrap();
+        g.details = None;
+        g.reading = Some(Job::start(&ctx, move || {
+            receive.recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(old)
+        }));
+        g.copy_message = true;
+    }
+    click(&mut h, &label(&root, "Root commit"));
+    send.send(()).unwrap();
+    settled(&mut h);
+    assert!(!graph(&h).copy_message);
+    assert_eq!(graph(&h).selected.as_ref(), Some(&root));
+    h.state_mut()
+        .graphs
+        .get_mut(&path)
+        .unwrap()
+        .select(&ctx, Some(head));
+    h.state_mut().graphs.get_mut(&path).unwrap().copy_message = true;
+    let index = h.state().benches[&path].front;
+    h.state_mut().close_tab(&path, index);
+    h.run_steps(4);
+    assert!(!h.state().graphs.contains_key(&path));
+    assert!(matches!(h.state().front_tab(), Some(Tab::Chat)));
+    assert!(
+        !h.output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|o| matches!(o, egui::OutputCommand::CopyText(_)))
+    );
+    Ok(())
+}

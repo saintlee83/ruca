@@ -55,7 +55,8 @@ fn label(h: &mut Window, name: &str) {
 fn finish_reads(h: &mut Window) {
     wait(h, "the panel's Git reads", |h| {
         let review = &h.state().review;
-        !review.status.busy()
+        !matches!(h.state().front_tab(), Some(crate::tabs::Tab::Diff(file)) if file.busy())
+            && !review.status.busy()
             && !review.diff.busy()
             && !review.branch_scope.busy()
             && review.counts_job.is_none()
@@ -198,12 +199,13 @@ fn choosing_a_base_persists_only_in_its_worktree_and_keeps_local_changes() -> io
 }
 
 #[test]
-fn committed_rows_ignore_working_edits_and_the_changes_tab_follows_new_pins() -> io::Result<()> {
+fn view_all_committed_ignores_working_edits_and_the_changes_tab_follows_new_pins() -> io::Result<()>
+{
     let root = tempfile::tempdir()?;
     let (mut h, path, _) = fixture(root.path())?;
     h.get_by_label("All changes").click();
     label(&mut h, "Committed file");
-    h.get_by_label("Committed file").click();
+    h.get_by_label("View all committed changes").click();
     let patch = |h: &Window, needle: &str| {
         h.state()
             .review
@@ -223,7 +225,12 @@ fn committed_rows_ignore_working_edits_and_the_changes_tab_follows_new_pins() ->
         patch(h, "-committed") && patch(h, "+working")
     });
     assert_eq!(
-        h.state().review.diff.reference.as_deref(),
+        h.state()
+            .review
+            .diff
+            .revision
+            .as_ref()
+            .map(|rev| rev.reference.as_str()),
         Some("refs/heads/release")
     );
     assert_eq!(git(&path, &["branch", "--show-current"]), "topic");
@@ -295,6 +302,7 @@ fn notes_action_expands_only_the_active_worktrees_notes() -> io::Result<()> {
     h.state_mut().review.notes.insert(
         path.clone(),
         vec![Note {
+            source: None,
             path: "file".into(),
             line: 1,
             text: "Check this line".into(),
@@ -495,4 +503,23 @@ fn all_changes_applies_the_filter_and_tree_mode_to_both_sections() -> io::Result
     h.get_by_label("No changed files match \"absent\"");
     finish_reads(&mut h);
     Ok(())
+}
+
+mod file_tabs;
+
+#[test]
+fn committed_numstat_handles_renames_literal_names_binary_and_cutoff_records() {
+    let files = committed_files(
+        "11\t3\tsrc/a b/name\0-\t-\tasset.png\x000\t0\t\0previous\0current\x001\t2\t\0old\0new-incomplete",
+    );
+    assert_eq!(files.len(), 3);
+    assert_eq!(
+        (files[0].path, files[0].added, files[0].deleted),
+        ("src/a b/name", 11, 3)
+    );
+    assert_eq!(
+        (files[1].path, files[1].added, files[1].deleted),
+        ("asset.png", 0, 0)
+    );
+    assert_eq!((files[2].old, files[2].path), (Some("previous"), "current"));
 }

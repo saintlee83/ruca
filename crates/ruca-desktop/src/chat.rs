@@ -16,6 +16,9 @@ use std::{
 mod composer;
 mod find;
 pub(crate) mod hidden;
+mod message;
+pub(crate) use message::{FileAction, links::resolve as file_link};
+pub(crate) mod model_choice;
 mod pictures;
 mod reply;
 mod tabs;
@@ -81,10 +84,12 @@ pub(super) struct Chat {
     before: Option<u64>,
     error: Option<String>,
     markdown: egui_commonmark::CommonMarkCache,
+    pub(crate) file_action: Option<FileAction>,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     /// The model the conversation runs on; none is the agent's own default.
     model: Option<String>,
+    reasoning: model_choice::Reasoning,
     pictures: pictures::Pictures,
     /// What the agent may do without asking; none leaves it to the agent's settings.
     permission: Option<String>,
@@ -193,6 +198,8 @@ impl Chat {
         self.turns.clear();
         self.updated = None;
         self.bot = Some(bot);
+        self.model = None;
+        self.reasoning = Default::default();
         // A first read would otherwise open the newest conversation instead.
         self.loaded = true;
     }
@@ -211,6 +218,7 @@ impl Chat {
         }
         self.find = Default::default();
         self.provider = provider;
+        self.reasoning = model_choice::Reasoning::explicit(model.is_some());
         self.bot = None;
         let previous = self.current.take();
         self.switch_draft(previous);
@@ -311,8 +319,10 @@ impl Default for Chat {
             before: None,
             error: None,
             markdown: Default::default(),
+            file_action: None,
             unfolded: Default::default(),
             model: None,
+            reasoning: Default::default(),
             // A new conversation starts in Full access, Orca's default.
             permission: Some("full-access".to_owned()),
             long_prompts: Default::default(),
@@ -448,12 +458,21 @@ impl Chat {
             self.find.refresh(&chats, id, latest)?;
             let options = chats.options(id, None, None)?;
             self.model = options.model;
+            self.reasoning = model_choice::Reasoning {
+                effort: options.reasoning_effort,
+                explicit: false,
+            };
             self.permission = options.permission;
             self.goal = options.goal;
             self.thread = chats.thread(id)?;
         } else {
             // A conversation not made yet has no goal, and no thread for its CLI to resume.
             (self.goal, self.thread) = (None, None);
+            if self.bot.is_none() && self.provider == Provider::Codex && !self.reasoning.explicit {
+                let seed = chats.interactive_codex(None)?;
+                self.model = seed.model;
+                self.reasoning.effort = seed.effort;
+            }
         }
         Ok(())
     }
@@ -608,6 +627,11 @@ impl Chat {
             && let Some(first) = providers.first()
         {
             self.provider = *first;
+            if self.current.is_none() {
+                self.model = None;
+                self.reasoning = Default::default();
+                self.updated = None;
+            }
         }
         let agent = selected.map_or(self.provider, |c| c.provider);
         let previous = self.current;
@@ -649,9 +673,11 @@ impl Chat {
                                     )
                                     .clicked()
                                 {
-                                    if self.provider != provider {
+                                    if self.provider != provider || self.bot.is_some() {
                                         self.model = None;
+                                        self.reasoning = Default::default();
                                         self.model_query.clear();
+                                        self.updated = None;
                                     }
                                     self.provider = provider;
                                     self.bot = None;
@@ -661,8 +687,14 @@ impl Chat {
                                 ui.separator();
                             }
                             for b in &self.bots {
-                                ui.selectable_value(&mut self.bot, Some(b.id), &b.role.name)
-                                    .on_hover_text(&b.role.purpose);
+                                if ui
+                                    .selectable_value(&mut self.bot, Some(b.id), &b.role.name)
+                                    .on_hover_text(&b.role.purpose)
+                                    .changed()
+                                {
+                                    self.model = None;
+                                    self.reasoning = Default::default();
+                                }
                             }
                         });
                 }
@@ -738,6 +770,7 @@ impl Chat {
             // The next conversation's own settings are read with it; a new one starts on the
             // defaults, Full access among them as in Orca.
             self.model = None;
+            self.reasoning = Default::default();
             self.permission = self.current.is_none().then(|| "full-access".to_owned());
             self.stalled = false;
             self.before = None;
@@ -796,6 +829,7 @@ impl Chat {
             }
         }
         let mut chosen_model: Option<Option<String>> = None;
+        let mut chosen_effort = None;
         let mut chosen_permission: Option<Option<String>> = None;
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
@@ -1256,6 +1290,17 @@ impl Chat {
                                                 .clicked();
                                         }
                                         ui.add_space(6.0);
+                                        let codex = agent == Provider::Codex && self.bot.is_none();
+                                        let compact = codex && ui.available_width() < 250.0;
+                                        if self.pending.is_some() || active || self.bot.is_some()
+                                            || (self.current.is_some() && !replyable) {
+                                            ui.disable();
+                                        }
+                                        if codex && !compact {
+                                            chosen_effort = model_choice::effort_picker(
+                                                ui, self.model.as_deref(), self.reasoning.effort.as_deref(), false,
+                                            );
+                                        }
                                         let models = models(agent);
                                         if models.is_empty() {
                                             ui.label(
@@ -1271,10 +1316,18 @@ impl Chat {
                                                 .and_then(|m| {
                                                     models.iter().find(|(id, _)| *id == m)
                                                 })
-                                                .map_or("Default model", |(_, label)| label);
-                                            egui::ComboBox::from_id_salt("chat-model")
+                                                .map_or(self.model.as_deref().unwrap_or("Default model"), |(_, label)| *label);
+                                            let picker = egui::ComboBox::from_id_salt("chat-model")
                                                 .selected_text(shown)
+                                                .width(ui.available_width().clamp(54.0, 140.0))
+                                                .truncate()
                                                 .show_ui(ui, |ui| {
+                                                    if compact {
+                                                        ui.set_min_width(220.0);
+                                                        chosen_effort = model_choice::effort_picker(
+                                                            ui, self.model.as_deref(), self.reasoning.effort.as_deref(), true,
+                                                        );
+                                                    }
                                                     // Orca's Search models….
                                                     ui.add(
                                                         egui::TextEdit::singleline(&mut self.model_query)
@@ -1311,6 +1364,10 @@ impl Chat {
                                                         }
                                                     }
                                                 });
+                                            ui.ctx().accesskit_node_builder(picker.response.id, |node| {
+                                                node.set_label("Chat model");
+                                                node.set_value(shown);
+                                            });
                                         }
                                     });
                                 },
@@ -1493,8 +1550,9 @@ impl Chat {
                                                 let can_reply = replyable
                                                     && t.state != "queued"
                                                     && !body.trim().is_empty();
-                                                let (reply, find) =
-                                                    reply::menu(ui, &message, body, can_reply);
+                                                let (reply, find) = reply::menu(
+                                                    ui, &message, body, can_reply, None,
+                                                );
                                                 open_find |= find;
                                                 if reply {
                                                     reply_to = Some((t.number, None));
@@ -1575,28 +1633,26 @@ impl Chat {
                                     }
                                 }
                                 if !t.answer.is_empty() {
-                                    // Agents answer in Markdown. Each turn gets its own
-                                    // ids, or two code blocks would share one.
+                                    let message = message::Message::new(t.session);
                                     let answer = self.find.message(
                                         ui,
                                         t.number,
-                                        find::Body::Reply(&t.answer),
-                                        |ui| {
-                                            ui.push_id(t.number, |ui| {
-                                                egui_commonmark::CommonMarkViewer::new().show(
-                                                    ui,
-                                                    &mut self.markdown,
-                                                    &t.answer,
-                                                );
-                                            })
-                                            .response
-                                        },
+                                        find::Body::Reply(&t.answer, &message),
+                                        |ui| message.show(ui, &mut self.markdown, &t.answer),
                                     );
                                     self.replies.reveal(ui, t.number, true, answer.rect);
                                     let can_reply =
                                         replyable && !running && !t.answer.trim().is_empty();
-                                    let (reply, find) =
-                                        reply::menu(ui, &answer, &t.answer, can_reply);
+                                    let (reply, find) = reply::menu(
+                                        ui,
+                                        &answer,
+                                        &t.answer,
+                                        can_reply,
+                                        Some(&message),
+                                    );
+                                    if let Some(action) = message.file() {
+                                        self.file_action = Some(action);
+                                    }
                                     open_find |= find;
                                     if reply {
                                         reply_to = Some((t.number, Some(agent)));
@@ -1817,22 +1873,12 @@ impl Chat {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        if let Some(model) = chosen_model {
-            // A conversation keeps its model in the store; a new one takes it when created.
-            let stored = match self.current {
-                Some(id) => sessions
-                    .chats()
-                    .and_then(|chats| chats.options(id, Some(model.clone()), None))
-                    .map(drop),
-                None => Ok(()),
-            };
-            match stored {
-                Ok(()) => {
-                    self.restarts = self.current.is_some();
-                    self.model = model;
-                }
-                Err(e) => self.error = Some(e.to_string()),
-            }
+        if (chosen_model.is_some() || chosen_effort.is_some())
+            && let Err(error) = self.change_model(sessions, agent, chosen_model, chosen_effort)
+        {
+            self.error = Some(error.to_string());
+            self.updated = None;
+            return;
         }
         if let Some(index) = removed
             && let Err(e) = self.unqueue(sessions, index)
@@ -1873,6 +1919,7 @@ impl Chat {
             };
             let provider = self.provider;
             let model = self.model.clone();
+            let codex = self.reasoning.pick(&model);
             let permission = self.permission.clone();
             // Kept until the message is in: a failed send leaves them picked.
             let images = match self.pictures.snapshot() {
@@ -1914,6 +1961,11 @@ impl Chat {
                     }
                     let id = match current {
                         Some(id) => id,
+                        None if provider == Provider::Codex => chats.create_interactive_codex(
+                            &cwd,
+                            codex.as_ref(),
+                            permission.as_deref(),
+                        )?,
                         None => {
                             let id = chats.create(&cwd, provider)?;
                             if model.is_some() {
@@ -2215,47 +2267,6 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
     }
 }
 
-/// Takes a link of a reply that names a file of the workspace, for the editor, as Orca opens
-/// them; other links are left to the browser.
-pub(crate) fn take_file_link(ctx: &egui::Context, root: &Path) -> Option<PathBuf> {
-    ctx.output_mut(|o| {
-        let mut found = None;
-        o.commands.retain(|command| {
-            let egui::OutputCommand::OpenUrl(open) = command else {
-                return true;
-            };
-            match file_link(&open.url, root) {
-                Some(file) if found.is_none() => {
-                    found = Some(file);
-                    false
-                }
-                _ => true,
-            }
-        });
-        found
-    })
-}
-
-/// The workspace file a link names, `src/a.rs`, `src/a.rs:12` or `file:///…/src/a.rs#L12`.
-fn file_link(url: &str, root: &Path) -> Option<PathBuf> {
-    let path = url.strip_prefix("file://").unwrap_or(url);
-    if path.contains("://") || path.starts_with("mailto:") {
-        return None;
-    }
-    let path = path.split('#').next()?;
-    // shortcut: the line a link names is dropped, open the file there once the editor takes a line from navigation.
-    let path = match path.rsplit_once(':') {
-        Some((file, line)) if !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) => file,
-        _ => path,
-    };
-    let full = root.join(path);
-    let inside = full.strip_prefix(root).ok()?.to_owned();
-    let plain = inside
-        .components()
-        .all(|part| matches!(part, std::path::Component::Normal(_)));
-    (plain && full.is_file()).then_some(inside)
-}
-
 /// What follows an @ that ends the prompt: the mention being written.
 fn mention_query(prompt: &str) -> Option<&str> {
     prompt.rsplit(char::is_whitespace).next()?.strip_prefix('@')
@@ -2394,13 +2405,7 @@ pub(crate) fn models(provider: Provider) -> &'static [(&'static str, &'static st
             ("sonnet", "Sonnet"),
             ("haiku", "Haiku"),
         ],
-        Provider::Codex => &[
-            ("gpt-5.6-sol", "GPT-5.6 Sol"),
-            ("gpt-5.6-terra", "GPT-5.6 Terra"),
-            ("gpt-5.6-luna", "GPT-5.6 Luna"),
-            ("gpt-5.5", "GPT-5.5"),
-            ("gpt-5.2-codex", "GPT-5.2 Codex"),
-        ],
+        Provider::Codex => ruca_sessions::chat::codex::MODELS,
         _ => &[],
     }
 }
@@ -2667,12 +2672,20 @@ mod tests {
         let root = tempfile::tempdir()?;
         std::fs::create_dir(root.path().join("src"))?;
         std::fs::write(root.path().join("src/a.rs"), "")?;
-        let at = |url: &str| file_link(url, root.path());
+        let dir = cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
+        let workspace = crate::terminal::LinkWorkspace {
+            path: root.path(),
+            root: &dir,
+        };
+        let at = |url: &str| file_link(url, workspace).map(|source| source.path);
         assert_eq!(at("src/a.rs"), Some(PathBuf::from("src/a.rs")));
         assert_eq!(at("src/a.rs:12"), Some(PathBuf::from("src/a.rs")));
-        let full = format!("file://{}#L3", root.path().join("src/a.rs").display());
+        let full = format!(
+            "{}#L3",
+            url::Url::from_file_path(root.path().join("src/a.rs")).unwrap()
+        );
         assert_eq!(at(&full), Some(PathBuf::from("src/a.rs")));
-        // The web, files that are not there and files outside the workspace stay links.
+        // Only existing workspace files qualify for editor navigation.
         assert_eq!(at("https://example.com/src/a.rs"), None);
         assert_eq!(at("src/b.rs"), None);
         assert_eq!(at("../a.rs"), None);

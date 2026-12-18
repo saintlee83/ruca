@@ -26,6 +26,13 @@ pub(crate) struct Position {
 }
 
 impl Position {
+    pub(crate) fn from_one_based(line: usize, column: Option<usize>) -> Option<Self> {
+        (line > 0).then_some(Self {
+            line,
+            column: column.unwrap_or(1).max(1),
+        })
+    }
+
     /// Diagnostics use one-based columns. Keep an out-of-bounds column on
     /// the requested line, including a final empty line.
     pub fn byte(self, text: &str) -> usize {
@@ -49,7 +56,12 @@ impl Source {
 }
 
 impl Workspace<'_> {
-    fn source(self, cwd: &Path, name: &str, position: Option<Position>) -> Option<Source> {
+    pub(crate) fn source(
+        self,
+        cwd: &Path,
+        name: &str,
+        position: Option<Position>,
+    ) -> Option<Source> {
         if name.is_empty() || name.contains("://") || name.chars().any(char::is_control) {
             return None;
         }
@@ -202,7 +214,7 @@ fn grep(line: &str) -> impl Iterator<Item = (usize, usize, Position)> + '_ {
     choices.into_iter().rev()
 }
 
-fn diagnostic(word: &str) -> Option<(&str, Position)> {
+pub(crate) fn diagnostic(word: &str) -> Option<(&str, Position)> {
     let (head, tail) = word.rsplit_once(':')?;
     let number = positive(tail)?;
     if let Some((file, earlier)) = head.rsplit_once(':')

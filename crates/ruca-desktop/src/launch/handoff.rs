@@ -239,8 +239,7 @@ impl Desktop {
                     launch.prompt = crate::recipes::render(template, &preview.snapshot.prompt);
                     let agent = flow.destination;
                     launch.chosen = agent;
-                    launch.model_query.clear();
-                    launch.model = None;
+                    launch.model_picker = Default::default();
                     flow.preview = Some(preview);
                     let chat = agent.is_some_and(|id| self.surface_is_chat(id));
                     if let Some(launch) = self.agent_launch.as_mut() {

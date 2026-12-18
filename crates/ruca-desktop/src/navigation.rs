@@ -21,6 +21,7 @@ pub enum Navigation {
         crate::workbench::agent_drop::SessionTarget,
     ),
     Activity(PathBuf, Option<ruca_sessions::Uuid>),
+    ChatActivity(PathBuf, ruca_sessions::Uuid),
     /// A workspace of any project.
     Open(Project, PathBuf),
     Directory(PathBuf),
@@ -216,6 +217,12 @@ impl Desktop {
 
             // Reuse the tab in place, even if it is the only tab in the strip.
             if previews && fresh {
+                if !replaced && let Some(at) = tabs.diff_preview(second) {
+                    tabs.replace_tab(at, Tab::File(path.clone()));
+                    tabs.focus(at);
+                    tabs.preview = Some(path);
+                    return;
+                }
                 if replaced && let Some(at) = slot {
                     tabs.replace_tab(at, Tab::File(path.clone()));
                     tabs.focus(at);
@@ -273,7 +280,9 @@ impl Desktop {
             // selected tab while Save addresses the dirty document by index.
             if !matches!(
                 nav,
-                Navigation::CloseFile { .. } | Navigation::ResumeConversation(..)
+                Navigation::CloseFile { .. }
+                    | Navigation::ResumeConversation(..)
+                    | Navigation::ChatActivity(..)
             ) {
                 self.explorer.as_mut().unwrap().active = i;
                 self.front_active_document();
@@ -311,7 +320,10 @@ impl Desktop {
                     );
                 });
             if modal.should_close() {
-                if matches!(self.next, Some(Navigation::ResumeConversation(..))) {
+                if matches!(
+                    self.next,
+                    Some(Navigation::ResumeConversation(..) | Navigation::ChatActivity(..))
+                ) {
                     self.settings_visit.restore_after_modal();
                     ctx.request_repaint();
                 }
@@ -326,6 +338,7 @@ impl Desktop {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
             Navigation::Activity(path, pane) => self.visit_activity(path, pane),
+            Navigation::ChatActivity(path, id) => self.visit_chat_thread(path, id),
             Navigation::ResumeConversation(path, chat, target) => {
                 self.visit_agent_session(path, chat, target)
             }
