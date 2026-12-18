@@ -10,6 +10,7 @@ pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod keyboard;
 mod ligatures;
 mod links;
+pub(crate) mod preview;
 mod search;
 use crate::terminal_session::Attachment;
 use crate::theme;
@@ -1548,6 +1549,18 @@ fn paint(
     marks: &Marks,
     colors: &Colors,
 ) {
+    paint_grid(painter, origin, size, font, (screen, None), marks, colors);
+}
+
+fn paint_grid(
+    painter: &egui::Painter,
+    origin: Pos2,
+    size: Vec2,
+    font: &FontId,
+    (screen, crop): (&Screen, Option<preview::Crop>),
+    marks: &Marks,
+    colors: &Colors,
+) {
     let Marks {
         selection,
         find,
@@ -1555,21 +1568,26 @@ fn paint(
     } = *marks;
     let first = search::first_visible(screen);
     let (rows, cols) = screen.size();
+    let (rows, cols) = crop.map_or((rows.get(), cols.get()), |area| (area.rows, area.cols));
     // A row taller than the font, by the line height, keeps its text in the middle.
     let row_height = painter.ctx().fonts(|f| f.row_height(font));
     let lift = ((size.y - row_height) / 2.0).max(0.0);
     let shaper = ligatures::Shaper::new(painter, font.size, row_height);
-    let mut glyphs = Vec::with_capacity(usize::from(cols.get()));
+    let mut glyphs = Vec::with_capacity(usize::from(cols));
     let mut run = String::new();
-    for r in 0..rows.get() {
+    for r in 0..rows {
         glyphs.clear();
         let found = find
             .and_then(|results| results.pattern.as_ref())
-            .map(|pattern| cells::Line::read(screen, r, cols.get()).matches(pattern))
+            .map(|pattern| cells::Line::read(screen, r, cols).matches(pattern))
             .unwrap_or_default();
         let earlier = find.map_or(0, |results| results.before(first + usize::from(r)));
-        for c in 0..cols.get() {
-            let Some(cell) = screen.cell(r, c) else {
+        for c in 0..cols {
+            let cell = match crop {
+                Some(area) => screen.live_cell(area.top + r, area.left + c),
+                None => screen.cell(r, c),
+            };
+            let Some(cell) = cell else {
                 continue;
             };
             if cell.is_wide_continuation() {

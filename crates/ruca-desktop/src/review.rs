@@ -1,4 +1,5 @@
 mod base_ref;
+pub(crate) mod file;
 use crate::controls::{self, RowFill};
 use crate::diff::{DiffView, Note, Preview, preview_of};
 use crate::history::History;
@@ -10,7 +11,7 @@ pub(crate) use base_ref::Selection;
 use base_ref::Target;
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 use ruca_sessions::Uuid;
-use ruca_workspace::comparison::{self, Scope};
+use ruca_workspace::comparison::{self, Revision, Scope};
 use ruca_workspace::index::conflict::Resolution;
 use ruca_workspace::index::remote::{Operation, transfer};
 use ruca_workspace::index::{
@@ -29,8 +30,8 @@ const MAX_ROWS: usize = 400;
 #[derive(Default)]
 struct Load {
     requested: Option<(PathBuf, ChangeView, Target)>,
-    pending: Option<Job<(Option<String>, Changes)>>,
-    reference: Option<String>,
+    pending: Option<Job<(Option<Revision>, Changes)>>,
+    revision: Option<Revision>,
     result: Option<io::Result<Changes>>,
     /// Counts finished reads, so a view built from a result knows when it was replaced.
     generation: u64,
@@ -49,16 +50,16 @@ impl Load {
         // A refresh keeps the last result on screen. Another worktree's or view's result
         // must go at once, and with it a read still running: its rows would act on this one.
         if moved {
-            self.reference = None;
+            self.revision = None;
             self.result = None;
             self.pending = None;
         }
         if let Some(job) = &self.pending {
             let Some(result) = job.poll() else { return };
             let resolved = result.as_ref().ok().and_then(|(name, _)| name.clone());
-            if self.reference != resolved {
+            if self.revision != resolved {
                 // The header displaying this result is drawn before the rows.
-                self.reference = resolved;
+                self.revision = resolved;
                 ctx.request_repaint();
             }
             self.result = Some(result.map(|(_, changes)| changes));
@@ -70,8 +71,10 @@ impl Load {
             self.pending = Some(Job::start(ctx, move || {
                 let (path, view, target) = current;
                 if view == ChangeView::Branch {
-                    comparison::read(&path, &target.base, target.scope)
-                        .map(|(name, patch)| (Some(name), patch))
+                    comparison::snapshot(&path, &target.base, target.scope)
+                        .map(|(revision, patch)| (Some(revision), patch))
+                } else if view == ChangeView::Summary {
+                    comparison::file::status(&path).map(|status| (None, status))
                 } else {
                     read_changes(&path, view).map(|patch| (None, patch))
                 }
@@ -239,6 +242,8 @@ fn write_message(worktree: &Path, agent: &CommitAgent) -> io::Result<String> {
 struct Entry {
     code: char,
     path: String,
+    /// The literal source of a staged rename, separate from its display label.
+    old_path: Option<String>,
     /// A regular file that still exists, so the editor can open it.
     openable: bool,
     /// The two letters Git gives an unmerged path, such as `UU` or `UD`.
@@ -246,24 +251,23 @@ struct Entry {
 }
 
 impl Entry {
-    /// The path as Git takes it literally: the new name of a rename, and nothing for a
-    /// path Git had to quote.
     fn target(&self) -> Option<PathBuf> {
-        let path = self
-            .path
-            .rsplit_once(" -> ")
-            .map_or(&*self.path, |(_, new)| new);
-        (!path.starts_with('"')).then(|| PathBuf::from(path))
+        comparison::file::valid_path(&self.path).then(|| PathBuf::from(&self.path))
     }
 
-    /// Every path of the entry as Git takes them literally: both names of a rename, since
-    /// unstaging only the new one leaves the removal of the old one staged. Nothing when
-    /// Git had to quote either.
     fn paths(&self) -> Vec<PathBuf> {
-        if self.path.contains('"') {
-            return vec![];
-        }
-        self.path.split(" -> ").map(PathBuf::from).collect()
+        self.old_path
+            .iter()
+            .map(PathBuf::from)
+            .chain(self.target())
+            .collect()
+    }
+
+    fn label(&self) -> std::borrow::Cow<'_, str> {
+        self.old_path.as_ref().map_or_else(
+            || self.path.as_str().into(),
+            |old| format!("{old} -> {}", self.path).into(),
+        )
     }
 }
 
@@ -405,24 +409,6 @@ fn line_counts(worktree: &Path) -> LineCounts {
         }
     }
     counts
-}
-
-/// The files a patch changes, with the lines it adds and deletes in each.
-fn patch_files(patch: &str) -> Vec<(String, u32, u32)> {
-    let mut files: Vec<(String, u32, u32)> = vec![];
-    for line in patch.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            let path = rest.rsplit_once(" b/").map_or(rest, |(_, b)| b);
-            files.push((path.to_owned(), 0, 0));
-        } else if let Some(file) = files.last_mut() {
-            if line.starts_with('+') && !line.starts_with("+++") {
-                file.1 += 1;
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                file.2 += 1;
-            }
-        }
-    }
-    files
 }
 
 /// What a row of the Commits section asked for.
@@ -629,9 +615,12 @@ fn tracking_of(tracking: &str) -> (Option<&str>, usize, usize) {
 }
 
 /// Reads `git status --short --branch`.
+/// Parse Git porcelain v1 -z. A rename lists the new name first and the old
+/// one as an extra record. Only the staged half of an RM uses that old name.
 fn parse_status(text: &str) -> Status {
     let mut status = Status::default();
-    for line in text.lines() {
+    let mut lines = text.split('\0');
+    while let Some(line) = lines.next() {
         if let Some(head) = line.strip_prefix("## ") {
             let (branch, tracking) = head.split_once("...").unwrap_or((head, ""));
             status.branch = branch.to_owned();
@@ -644,16 +633,24 @@ fn parse_status(text: &str) -> Status {
         }
         let (index, tree) = (bytes[0] as char, bytes[1] as char);
         let path = &line[3..];
+        let old = if matches!(index, 'R' | 'C') || matches!(tree, 'R' | 'C') {
+            let Some(path) = lines.next() else { break };
+            if !comparison::file::valid_path(path) {
+                continue;
+            }
+            Some(path)
+        } else {
+            None
+        };
+        if !comparison::file::valid_path(path) {
+            continue;
+        }
         let conflict = index == 'U' || tree == 'U' || (index == tree && matches!(index, 'A' | 'D'));
         let entry = |code: char| Entry {
             code,
             path: path.to_owned(),
-            // Quoted, renamed and directory entries do not name one file to open.
-            openable: index != 'D'
-                && tree != 'D'
-                && !path.starts_with('"')
-                && !path.contains(" -> ")
-                && !path.ends_with('/'),
+            old_path: old.filter(|_| code == 'R').map(str::to_owned),
+            openable: index != 'D' && tree != 'D',
             conflict: conflict.then(|| line[..2].to_owned()),
         };
         if index == '?' {
@@ -685,6 +682,7 @@ fn code_color(p: &Palette, code: char) -> Color32 {
 /// What a click in the source control panel asks the workbench to show.
 pub enum Activation {
     Changes,
+    Diff(file::Request),
     File(PathBuf),
     /// Orca's Open in Orca Browser, for a changed page, by its full path.
     Browser(PathBuf),
@@ -738,6 +736,8 @@ pub struct Review {
     base_picker: Option<base_ref::Picker>,
     committed_only: bool,
     branch_scope: Load,
+    /// Invalidate independent file tabs even while they are hidden.
+    file_generation: u64,
     /// Orca's line counts by path and whether staged, the read in flight, and the status
     /// generation they were read for.
     counts: LineCounts,
@@ -772,8 +772,6 @@ pub struct Review {
     /// The operation Git stopped in the middle of, read after every status.
     sequence: Option<Job<&'static str>>,
     stopped: Option<(&'static str, SequenceOperation)>,
-    /// The file whose diff the changes tab scrolls to once it is loaded.
-    focus: Option<String>,
     /// Remarks on lines of the diff by worktree, kept until they are sent to an agent or
     /// cleared. Another worktree's lines and sessions are not theirs.
     pub notes: HashMap<PathBuf, Vec<Note>>,
@@ -843,7 +841,6 @@ impl Default for Review {
             pick: Pick::Switch,
             sequence: None,
             stopped: None,
-            focus: None,
             notes: HashMap::new(),
             split: false,
             upstream: false,
@@ -863,6 +860,7 @@ impl Default for Review {
             committed_only: false,
             clearing_notes: false,
             branch_scope: Load::default(),
+            file_generation: 0,
             counts_job: None,
             counts_for: None,
             picked_anchor: None,
@@ -888,6 +886,7 @@ impl Review {
             message: std::mem::take(&mut self.message),
             notes: std::mem::take(&mut self.notes),
             comparisons: std::mem::take(&mut self.comparisons),
+            file_generation: self.file_generation.wrapping_add(1),
             upstream: self.upstream,
             staged_first: self.staged_first,
             commit_agent: self.commit_agent.take(),
@@ -913,6 +912,7 @@ impl Review {
         self.status.stale = true;
         self.diff.stale = true;
         self.branch_scope.stale = true;
+        self.file_generation = self.file_generation.wrapping_add(1);
     }
 
     /// The right sidebar panel: branch, pull requests and the changed files.
@@ -1079,7 +1079,12 @@ impl Review {
         };
         let generation = self.status.generation;
         if self.parsed.as_ref().map(|(at, _)| *at) != Some(generation) {
-            self.parsed = Some((generation, parse_status(&data.text)));
+            // A capped read may end partway through a pathname.
+            let text = data
+                .text
+                .rsplit_once('\0')
+                .map_or("", |(complete, _)| complete);
+            self.parsed = Some((generation, parse_status(text)));
             // A status that changed may mean a merge or a rebase stopped, or went on.
             let path = worktree.to_owned();
             self.sequence = Some(Job::start(ctx, move || {
@@ -1111,6 +1116,7 @@ impl Review {
         worktree: &Path,
         store: &Store,
         show_tree: &mut bool,
+        active_file: Option<&file::View>,
     ) -> Option<Activation> {
         self.enter(worktree);
         let p = theme::palette(ui.ctx());
@@ -1119,7 +1125,7 @@ impl Review {
         let mut commit_open = false;
         let mut review_conflicts = false;
         let mut clear_picked = false;
-        let mut row_view = None::<(ChangeView, Option<PathBuf>)>;
+        let mut committed_all = false;
         let mut open_view = None;
         if let Some((job, after)) = &self.op
             && let Some(result) = job.poll()
@@ -1849,11 +1855,12 @@ impl Review {
                                     .iter()
                                     .filter(|(_, v)| *v == wanted)
                                     .flat_map(|(path, _)| {
-                                        status
-                                            .staged
-                                            .iter()
-                                            .chain(&status.unstaged)
-                                            .find(|e| e.path == *path)
+                                        let section = if wanted == ChangeView::Staged {
+                                            &status.staged
+                                        } else {
+                                            &status.unstaged
+                                        };
+                                        section.iter().find(|e| e.path == *path)
                                             .map(Entry::paths)
                                             .unwrap_or_default()
                                     })
@@ -1999,14 +2006,17 @@ impl Review {
                                 }
                                 // A tracked change has a diff to show even when its file is gone.
                                 let picked = self.picked.iter().any(|(p, v)| *p == entry.path && *v == view);
-                                let (rect, response) = controls::row(
-                                    ui,
-                                    24.0,
-                                    picked,
-                                    entry.openable || entry.code != 'U',
-                                    fill,
-                                    &entry.path,
-                                );
+                                let active = active_file.filter(|tab| {
+                                    entry.path == tab.target.path && entry.source(view) == tab.target.source
+                                        && entry.old_path == tab.target.old_path
+                                });
+                                let label = entry.label();
+                                // A refresh can replace a row between pointer-down and
+                                // release. The same coordinates must not target another path.
+                                let identity = (worktree, title, &entry.path, &entry.old_path, entry.code);
+                                let (rect, response) = ui.push_id(identity, |ui| {
+                                    controls::row(ui, 24.0, picked || active.is_some(), true, fill, &label)
+                                }).inner;
                                 let middle = rect.center().y;
                                 ui.painter().text(
                                     pos2(rect.right() - 14.0, middle),
@@ -2029,6 +2039,7 @@ impl Review {
                                 if hot && let Some(target) = entry.target() {
                                     let mut actions = ui.new_child(
                                         egui::UiBuilder::new()
+                                            .id_salt(identity)
                                             .max_rect(Rect::from_min_max(
                                                 pos2(rect.right() - 92.0, rect.top()),
                                                 pos2(rect.right() - 26.0, rect.bottom()),
@@ -2036,7 +2047,7 @@ impl Review {
                                             .layout(Layout::right_to_left(Align::Center)),
                                     );
                                     actions.spacing_mut().item_spacing.x = 2.0;
-                                    let name = &entry.path;
+                                    let name = &label;
                                     // Opening a file changes nothing, so it stays available.
                                     if entry.openable
                                         && controls::small_icon_button(
@@ -2143,6 +2154,13 @@ impl Review {
                                     }
                                     _ => limit,
                                 };
+                                let count = self.notes.get(worktree).into_iter().flatten()
+                                    .filter(|note| note.path == entry.path && note.source.as_ref()
+                                        .is_none_or(|source| *source == entry.source(view)))
+                                    .count();
+                                let limit = file::review_marks(
+                                    ui, &entry.path, count, active.is_some_and(file::View::viewed), limit, middle,
+                                );
                                 let used = controls::text(
                                     ui,
                                     pos2(left, middle),
@@ -2153,9 +2171,13 @@ impl Review {
                                 );
                                 // Orca's row menu.
                                 response.context_menu(|ui| {
-                                    if entry.code != 'U' && ui.button("View").clicked() {
-                                        row_view = Some((view, entry.target()));
-                                        ui.close();
+                                    if entry.conflict.is_some() {
+                                        if ui.button("Review conflicts").clicked() {
+                                            activation = Some(Activation::Conflicts);
+                                            ui.close();
+                                        }
+                                    } else if let Some(mode) = file::view_menu(ui) {
+                                        activation = Some(entry.open(view, mode));
                                     }
                                     // Orca's opens of a changed page or Markdown file, while the
                                     // working tree has it.
@@ -2172,19 +2194,7 @@ impl Review {
                                             ui.close();
                                         }
                                     }
-                                    let full = worktree.join(&entry.path);
-                                    if ui.button("Copy Path").clicked() {
-                                        crate::toast::copy(ui.ctx(), full.display().to_string(), "path");
-                                        ui.close();
-                                    }
-                                    if ui.button("Copy Relative Path").clicked() {
-                                        crate::toast::copy(ui.ctx(), entry.path.clone(), "relative path");
-                                        ui.close();
-                                    }
-                                    if ui.button("Open in File Explorer").clicked() {
-                                        crate::sidebar::reveal(&full);
-                                        ui.close();
-                                    }
+                                    file::path_menu(ui, worktree, &entry.path);
                                 });
                                 // The tree names the folder on its own row.
                                 if !nested {
@@ -2204,12 +2214,13 @@ impl Review {
                                         entry.path,
                                         crate::recipes::conflict_kind(code)
                                     ),
-                                    None => entry.path.clone(),
+                                    None => label.into_owned(),
                                 };
                                 let held = ui.input(|i| i.modifiers);
-                                let clicked = response.on_hover_text(hover).clicked();
+                                let response = response.on_hover_text(hover);
+                                let clicked = response.clicked();
                                 // Orca's multi-select: Command adds or takes away, Shift takes a run.
-                                if clicked && (held.command || held.shift) {
+                                if clicked && !held.alt && (held.command || held.shift) {
                                     let key = (entry.path.clone(), view);
                                     if held.shift
                                         && let Some(from) = self.picked_anchor.as_ref().filter(|(_, v)| *v == view)
@@ -2230,16 +2241,8 @@ impl Review {
                                     self.picked_anchor = Some(key);
                                 } else if clicked {
                                     self.picked.clear();
-                                    // An untracked file has no diff to show: it opens instead.
-                                    if entry.code == 'U' {
-                                        activation =
-                                            Some(Activation::File(PathBuf::from(&entry.path)));
-                                    } else {
-                                        open_view = Some(view);
-                                        self.focus = entry
-                                            .target()
-                                            .map(|path| path.to_string_lossy().into_owned());
-                                    }
+                                    self.picked_anchor = Some((entry.path.clone(), view));
+                                    activation = Some(entry.open(view, file::Mode::from_click(&response, false)));
                                 }
                             }
                             if entries.len() > MAX_ROWS {
@@ -2262,9 +2265,11 @@ impl Review {
                         &selection,
                         *show_tree,
                         uncommitted_matches,
+                        active_file,
                     )
                 {
-                    row_view = Some(row);
+                    committed_all = matches!(row, Activation::Changes);
+                    activation = Some(row);
                 }
                 if let Some(notes) = self.notes.get(worktree).filter(|notes| !notes.is_empty()) {
                     let section = egui::Frame::new()
@@ -2303,12 +2308,10 @@ impl Review {
         if review_conflicts {
             activation = Some(Activation::Conflicts);
         }
-        if let Some((view, target)) = row_view {
-            self.committed_only = view == ChangeView::Branch;
-            self.focus = target.map(|path| path.to_string_lossy().into_owned());
+        if committed_all {
+            self.committed_only = true;
             (self.github, self.history) = (None, None);
-            self.view = view;
-            activation = Some(Activation::Changes);
+            self.view = ChangeView::Branch;
         }
         if retry {
             self.invalidate();
@@ -2360,6 +2363,7 @@ impl Review {
         ui: &mut Ui,
         worktree: &Path,
         terminals: &[(Uuid, String)],
+        focused: bool,
     ) -> Option<Ask> {
         self.enter(worktree);
         let p = theme::palette(ui.ctx());
@@ -2437,7 +2441,7 @@ impl Review {
         let mut sent = self
             .notes
             .get_mut(worktree)
-            .and_then(|notes| Self::notes_strip(ui, notes, terminals));
+            .and_then(|notes| Self::notes_strip(ui, notes, terminals, None));
         if refresh {
             self.diff.stale = true;
         }
@@ -2451,7 +2455,6 @@ impl Review {
                     .changed()
                 {
                     self.committed_only = !include;
-                    self.focus = None;
                 }
                 if selection.compare_button(ui, self.upstream, &self.diff) {
                     self.change_base(ui.ctx(), worktree);
@@ -2476,13 +2479,6 @@ impl Review {
                     }
                     self.patch = Some((self.diff.generation, view));
                 }
-                // A file chosen in the panel waits for the diff of its section to arrive.
-                if !self.diff.busy()
-                    && let Some(path) = self.focus.take()
-                    && let Some((_, patch)) = &mut self.patch
-                {
-                    patch.reveal(&path);
-                }
                 if data.truncated {
                     notice(ui, "Showing the first 256 KiB.");
                 }
@@ -2497,7 +2493,7 @@ impl Review {
                     );
                 } else if let Some((_, patch)) = &mut self.patch {
                     patch.split = self.split;
-                    if let Some(note) = patch.show(ui) {
+                    if let Some(note) = patch.show_active(ui, focused) {
                         self.notes
                             .entry(worktree.to_owned())
                             .or_default()
@@ -2604,8 +2600,14 @@ impl Review {
         ui: &mut Ui,
         notes: &mut Vec<Note>,
         terminals: &[(Uuid, String)],
+        target: Option<&file::Target>,
     ) -> Option<Ask> {
-        if notes.is_empty() {
+        let belongs = |note: &Note| {
+            target.is_none_or(|target| {
+                note.path == target.path && note.source.as_ref() == Some(&target.source)
+            })
+        };
+        if !notes.iter().any(belongs) {
             return None;
         }
         let p = theme::palette(ui.ctx());
@@ -2617,7 +2619,7 @@ impl Review {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                for (index, note) in notes.iter_mut().enumerate() {
+                for (index, note) in notes.iter_mut().enumerate().filter(|(_, n)| belongs(n)) {
                     ui.horizontal(|ui| {
                         let label = format!("Remove note {}", index + 1);
                         if controls::small_icon_button(ui, Icon::Close, &label).clicked() {
@@ -2666,7 +2668,8 @@ impl Review {
                                 .weak(),
                         );
                     }
-                    let text = message(&to_send(notes));
+                    let visible: Vec<_> = notes.iter().filter(|n| belongs(n)).cloned().collect();
+                    let text = message(&to_send(&visible));
                     for (id, title) in terminals {
                         if controls::ghost_button(ui, true, &format!("Send to {title}")).clicked() {
                             sent = Some(Ask::Paste(*id, text.clone()));
@@ -2680,7 +2683,7 @@ impl Review {
                         sent = Some(Ask::Agent("reviewNotes", text.clone()));
                     }
                     if controls::ghost_button(ui, true, "Clear Notes").clicked() {
-                        notes.clear();
+                        notes.retain(|note| !belongs(note));
                     }
                 });
             });
@@ -2689,7 +2692,7 @@ impl Review {
         }
         // Orca marks the notes sent; they stay until cleared.
         if sent.is_some() {
-            for note in notes.iter_mut() {
+            for note in notes.iter_mut().filter(|n| belongs(n)) {
                 note.sent = true;
             }
         }
@@ -2714,6 +2717,7 @@ mod notes_tests {
     #[test]
     fn notes_name_their_line_or_the_whole_file_and_unsent_ones_go_first() {
         let note = |line, sent| Note {
+            source: None,
             path: "a.rs".into(),
             line,
             text: "fix".into(),
@@ -2724,20 +2728,6 @@ mod notes_tests {
         assert!(said.contains("- a.rs (whole file): fix") && said.contains("- a.rs:3: fix"));
         assert_eq!(to_send(&notes).len(), 1);
         assert_eq!(to_send(&[note(1, true)]).len(), 1);
-    }
-}
-
-#[cfg(test)]
-mod patch_tests {
-    use super::patch_files;
-
-    #[test]
-    fn a_patch_names_its_files_and_their_lines() {
-        let patch = "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1,2 @@\n-a\n+b\n+c\ndiff --git a/two b/two\n+++ b/two\n+x\n";
-        assert_eq!(
-            patch_files(patch),
-            [("one".to_owned(), 2, 1), ("two".to_owned(), 1, 0)]
-        );
     }
 }
 
@@ -2904,14 +2894,15 @@ mod tests {
                 " M src/tree.rs",
                 "MM both.rs",
                 "D  gone.rs",
-                "R  old.rs -> new.rs",
+                "R  new.rs",
+                "old.rs",
                 "UU conflict.rs",
-                "?? notes/",
-                "?? \"sp ace.txt\"",
+                "?? notes/one.txt",
+                "?? sp ace.txt",
                 "?? 한글.md",
                 "",
             ]
-            .join("\n"),
+            .join("\0"),
         );
         assert_eq!(status.branch, "feature/x");
         assert_eq!(status.tracking, "origin/feature/x [ahead 2]");
@@ -2926,7 +2917,7 @@ mod tests {
                 ('M', "staged.rs", true),
                 ('M', "both.rs", true),
                 ('D', "gone.rs", false),
-                ('R', "old.rs -> new.rs", false),
+                ('R', "new.rs", true),
             ]
         );
         let unstaged: Vec<_> = status
@@ -2940,13 +2931,13 @@ mod tests {
                 ('M', "src/tree.rs", true),
                 ('M', "both.rs", true),
                 ('!', "conflict.rs", true),
-                ('U', "notes/", false),
-                ('U', "\"sp ace.txt\"", false),
+                ('U', "notes/one.txt", true),
+                ('U', "sp ace.txt", true),
                 ('U', "한글.md", true),
             ]
         );
         assert_eq!(
-            parse_status("## No commits yet on main\n").branch,
+            parse_status("## No commits yet on main\0").branch,
             "No commits yet on main"
         );
     }
