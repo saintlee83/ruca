@@ -495,6 +495,42 @@ fn preview_find_includes_literal_copy_glyphs_but_not_code_copy_controls() -> io:
 }
 
 #[test]
+fn preview_table_keeps_inline_code_spacing_after_an_edit_in_the_previous_cell() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let body = "| 이름 | Code | More |\n|---|---|---|\n| old | `a  b\tc` | ``k ` x  y`` |\n";
+    let mut h = split(
+        dir.path(),
+        [("left.txt", "other"), ("table.md", body)],
+        false,
+    )?;
+    h.state_mut().settings.autosave = false;
+    click_source(&mut h, "table.md");
+    let start = body[..body.find("old").unwrap()].chars().count();
+    brackets::select(&mut h, "table.md", start, start + 3);
+    type_text(&mut h, "수정");
+    let expected = body.replace("old", "수정");
+    assert_eq!(texts(&h)[1], expected);
+    toggle(&mut h);
+    h.get_by_label("a  b\tc");
+    h.get_by_label("k ` x  y");
+    text_query(&mut h, "a  b");
+    h.get_by_label("1/1");
+    assert!(!selected(&h).is_empty());
+    text_query(&mut h, "a b");
+    h.get_by_label("No results");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    toggle(&mut h);
+    command(&mut h, Key::S);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("project/table.md"))?,
+        expected
+    );
+    assert_eq!(texts(&h)[0], "other");
+    Ok(())
+}
+
+#[test]
 fn preview_find_table_cells_join_their_own_inline_runs_only() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let body = "| **prefix**suffix | [prefix](https://example.invalid)suffix |\n\
