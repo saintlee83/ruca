@@ -78,6 +78,22 @@ fn frame(panel: &mut Notice, screen: &Screen, rev: u64, cols: u16) -> bool {
 }
 
 #[test]
+fn a_patch_version_split_after_a_digit_is_reexamined_on_the_next_pty_revision() {
+    let mut parser = ruca_terminal::Parser::default();
+    let mut panel = Notice::default();
+    parser.process(b"\x1b[?1049h\x1b[HClaude Code v2.1.26");
+    assert!(!frame(&mut panel, parser.screen(), 1, 80));
+    assert_eq!(panel.capable, Some(false));
+    parser.process(b"0");
+    assert!(!frame(&mut panel, parser.screen(), 2, 80));
+    assert_eq!(panel.capable, Some(true));
+    parser.process(b"\x1b[2J");
+    assert!(!frame(&mut panel, parser.screen(), 3, 80));
+    assert_eq!(panel.capable, Some(true));
+    assert_eq!(panel.inspected, Some(2));
+}
+
+#[test]
 fn a_resize_uses_the_live_pane_width_without_losing_the_header_or_reusing_a_stale_answer() {
     let mut parser = ruca_terminal::Parser::default();
     let mut panel = Notice::default();

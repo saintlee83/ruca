@@ -53,7 +53,9 @@ impl Notice {
         }
         // Remember the welcome header even if the session starts narrow and
         // scrolls it away before the pane is expanded.
-        if self.capable.is_none() && self.inspected != Some(revision) {
+        // A PTY update can split the patch digits (2.1.26 followed by 0).
+        // Only cache confirmation. Recheck a negative result on new output.
+        if self.capable != Some(true) && self.inspected != Some(revision) {
             self.inspected = Some(revision);
             self.capable = screen
                 .rows(0, screen.size().1.get())
