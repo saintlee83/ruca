@@ -13,7 +13,9 @@ fn start_pty(home: &Path, work: &Path) -> Result<Pty> {
     let session=Pty(sessions.start(work,&["/bin/sh".into(),"-c".into(),
         "stty -echo; printf 'READY\\n'; while IFS= read -r line; do printf 'received:%s\\n' \"$line\"; done".into()],&std::env::current_exe()?)?);
     let until = Instant::now() + Duration::from_secs(5);
-    while !String::from_utf8_lossy(&session.0.transcript()?).contains("READY") {
+    // The journal commits before the worker publishes a grid. A snapshot
+    // test needs to wait for the grid it will assert on, not just the bytes.
+    while !String::from_utf8_lossy(&session.0.screen()?.bytes).contains("READY") {
         anyhow::ensure!(Instant::now() < until, "PTY did not start");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -252,5 +254,74 @@ async fn json_stream_credit_uses_utf16_and_is_bound_to_one_socket() -> Result<()
         peer.call(method, frame(units)).await?["error"]["code"],
         "invalid_params"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_earlier_grid_catches_up_from_its_journal_offset_exactly_once() -> Result<()> {
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let work = tmp.path().join("project");
+    fs::create_dir(&work)?;
+    Store::new(home.clone()).add_as(&work, ProjectKind::Folder)?;
+    let link = home.join("runtime");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--share-terminals", &work)],
+    )?;
+    let mut pty = start_pty(&home, &work)?;
+    let id = pty.0.id();
+    // Reproduce the interval after output commits and before the first grid
+    // update, with a stable, idle PTY and only this test's temporary database.
+    let db = rusqlite::Connection::open(
+        home.join("sessions")
+            .join(id.to_string())
+            .join("session.sqlite3"),
+    )?;
+    db.execute(
+        "UPDATE session SET screen=X'',position=0,revision=revision+1",
+        [],
+    )?;
+    assert_eq!(pty.0.screen()?.position, 0);
+    assert!(String::from_utf8_lossy(&pty.0.transcript()?).contains("READY"));
+    let mut peer = Peer::open(&link).await?;
+    assert_eq!(
+        peer.call("terminal.multiplex", json!({})).await?["result"]["type"],
+        "ready"
+    );
+    let open = json!({"terminal":id,"streamId":12,"client":{"type":"desktop","id":"lag-test"},"capabilities":{"ackOutput":1}});
+    peer.binary(wire::SUBSCRIBE, 0, 0, &serde_json::to_vec(&open)?)
+        .await?;
+    assert_eq!(peer.recv().await?["result"]["type"], "subscribed");
+    assert_eq!(peer.binary_reply().await?.0, wire::SNAPSHOT_START);
+    assert_eq!(peer.binary_reply().await?.0, wire::SNAPSHOT_END);
+    let mut text = String::new();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut sent = false;
+        while !text.contains("received:next") {
+            let (op, stream, _, data) = peer.binary_reply().await?;
+            assert_eq!((op, stream), (wire::OUTPUT, 12));
+            text.push_str(std::str::from_utf8(&data)?);
+            peer.binary(
+                wire::ACK,
+                stream,
+                0,
+                &serde_json::to_vec(&json!({"bytes":data.len()}))?,
+            )
+            .await?;
+            if text.contains("READY") && !sent {
+                pty.0.send(b"next\r")?;
+                sent = true;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(text.matches("READY").count(), 1);
+    assert_eq!(text.matches("received:next").count(), 1);
     Ok(())
 }
