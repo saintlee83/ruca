@@ -2,8 +2,9 @@
 //! snapshot the user reviewed, even if the file at that path is replaced.
 
 use super::mark::Note;
+use crate::image_decode::decode;
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, ImageFormat};
 use ruca_sessions::{
     Uuid,
     chat::{Chats, attachments::WRITE_CHUNK},
@@ -142,32 +143,6 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("This image exceeds 8 MiB."));
     }
     Ok(data)
-}
-
-fn decode(data: &[u8]) -> io::Result<DynamicImage> {
-    let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
-    let (w, h) = decoder.dimensions();
-    if w == 0
-        || h == 0
-        || u64::from(w) * u64::from(h) > 16 * 1024 * 1024
-        || decoder.total_bytes() > 64 * 1024 * 1024
-    {
-        return Err(io::Error::other(
-            "Image dimensions exceed the preview limit.",
-        ));
-    }
-    let orientation = decoder.orientation().ok();
-    let mut image = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
-    if let Some(orientation) = orientation {
-        image.apply_orientation(orientation);
-    }
-    Ok(image)
 }
 
 #[cfg(target_os = "macos")]

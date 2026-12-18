@@ -21,6 +21,7 @@ mod find;
 mod format;
 mod history;
 mod icons;
+mod image_decode;
 mod issues;
 mod job;
 mod launch;
@@ -206,6 +207,8 @@ pub(crate) fn open_with_default_app(path: &Path) {
 }
 
 fn configure_style(ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    terminal::install_image_paste(ctx);
     ctx.set_fonts(app_fonts(None, None));
     egui_extras::install_image_loaders(ctx);
     theme::apply(ctx, None, None);
@@ -3325,6 +3328,8 @@ impl eframe::App for Desktop {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.show(ctx);
+        #[cfg(target_os = "macos")]
+        terminal::finish_paste_frame(ctx);
         self.present_picker(ctx, frame);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);
         #[cfg(target_os = "macos")]

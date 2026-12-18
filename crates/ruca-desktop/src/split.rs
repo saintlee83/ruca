@@ -527,9 +527,7 @@ fn pane_body(
     let ctrl = ui.input(|i| i.modifiers.ctrl);
     let pastes = prefs.right_click_paste && !ctrl;
     if pastes && !terminal.ended && surface.secondary_clicked() {
-        terminal.grab_focus();
-        ui.ctx()
-            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        terminal.request_paste(ui.ctx());
     }
     // The terminal's own menu, as Orca has it: what the clipboard does here, then the pane.
     let menu = if pastes { None } else { Some(&surface) };
@@ -564,10 +562,7 @@ fn pane_body(
             }
             let paste = egui::Button::new("Paste").shortcut_text(platform(egui::Key::V));
             if ui.add_enabled(!terminal.ended, paste).clicked() {
-                // The platform answers with a paste, which goes to the pane with the keyboard.
-                terminal.grab_focus();
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                terminal.request_paste(ui.ctx());
                 ui.close();
             }
             ui.separator();

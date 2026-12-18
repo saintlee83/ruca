@@ -1,5 +1,9 @@
 mod cells;
 mod fonts;
+#[cfg(target_os = "macos")]
+mod image_paste;
+#[cfg(target_os = "macos")]
+pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod ligatures;
 use crate::terminal_session::Attachment;
 use crate::theme;
@@ -32,6 +36,12 @@ type CellPos = (u16, u16);
 /// A search's text, its Case sensitive and Regex choices and the output it read, with the
 /// lines that matched.
 type Found = (String, bool, bool, Option<Instant>, Vec<usize>);
+
+struct Chip {
+    path: std::path::PathBuf,
+    preview: Option<egui::TextureHandle>,
+}
+
 pub struct Terminal {
     session: Attachment,
     /// The program the session was started with.
@@ -76,8 +86,10 @@ pub struct Terminal {
     pub retry: Option<bool>,
     /// Orca's line over a pane that came back, or started fresh in place of one, and when.
     pub note: Option<(&'static str, Instant)>,
-    /// Orca's recent images: pictures dropped on the pane, the latest last, shown as chips.
-    images: Vec<std::path::PathBuf>,
+    /// Recent pasted and dropped images, newest last.
+    images: Vec<Chip>,
+    #[cfg(target_os = "macos")]
+    pasted: Option<Box<image_paste::Images>>,
     /// Orca's search choices: Case sensitive and Regex.
     pub find_case: bool,
     pub find_regex: bool,
@@ -242,6 +254,8 @@ impl Terminal {
             retry: None,
             note: None,
             images: vec![],
+            #[cfg(target_os = "macos")]
+            pasted: None,
             find_case: false,
             find_regex: false,
             found: None,
@@ -410,9 +424,35 @@ impl Terminal {
         }
     }
 
+    fn send_input(&mut self, bytes: &[u8]) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        if let Some(images) = &mut self.pasted
+            && let Some(result) = images.defer(bytes)
+        {
+            return result;
+        }
+        self.session.send(bytes)
+    }
+
+    /// The pane that requested a paste owns its image, including in a split.
+    pub(crate) fn request_paste(&mut self, ctx: &egui::Context) {
+        if self.ended {
+            return;
+        }
+        // A platform text paste arrives on a later frame. Transfer focus now
+        // so a sibling drawn first cannot also receive the text.
+        ctx.memory_mut(|memory| memory.request_focus(self.input_id()));
+        self.grab_focus();
+        #[cfg(target_os = "macos")]
+        if self.explicit_image(ctx) {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+
     /// Types a command into the session and runs it.
     pub fn run(&mut self, command: &str) {
-        match self.session.send(format!("{command}\r").as_bytes()) {
+        match self.send_input(format!("{command}\r").as_bytes()) {
             // Back to the newest output, where the command's result appears.
             Ok(()) => self.session.scroll(isize::MIN),
             Err(err) => self.error = Some(err.to_string()),
@@ -427,7 +467,7 @@ impl Terminal {
         }
         self.paste(text);
         if enter {
-            match self.session.send(b"\r") {
+            match self.send_input(b"\r") {
                 Ok(()) => self.session.scroll(isize::MIN),
                 Err(err) => self.error = Some(err.to_string()),
             }
@@ -437,7 +477,7 @@ impl Terminal {
     /// Pastes text at the program's prompt without running it.
     pub fn paste(&mut self, text: &str) {
         let bracketed = self.session.with_screen(|s| s.bracketed_paste());
-        if let Err(err) = self.session.send(&paste(text, bracketed)) {
+        if let Err(err) = self.send_input(&paste(text, bracketed)) {
             self.error = Some(err.to_string());
         }
     }
@@ -449,6 +489,8 @@ impl Terminal {
     /// Reads what the session printed since the last look, shown or not, and tells whether a
     /// program is at work in it. Reports a session that just went quiet out of sight.
     pub fn poll(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        self.finish_image();
         match self.session.status() {
             Ok(exit) => self.ended = exit.is_some(),
             Err(err) => self.error = Some(err.to_string()),
@@ -509,6 +551,8 @@ impl Terminal {
     /// Paints the terminal and handles its input. Returns the link the user opened, if any,
     /// and the response of the terminal's surface.
     pub fn show(&mut self, ui: &mut Ui) -> (Option<(Link, LinkClick)>, egui::Response) {
+        #[cfg(target_os = "macos")]
+        self.finish_image();
         self.shown_at = Some(Instant::now());
         self.unseen = false;
         // The bell is answered by using the pane.
@@ -752,17 +796,15 @@ impl Terminal {
                     && let Ok(bytes) = std::fs::read(path)
                 {
                     ui.ctx().include_bytes(image_uri(path), bytes);
-                    self.images.retain(|p| p != path);
-                    self.images.push(path.to_owned());
-                    let keep = self.images.len().saturating_sub(4);
-                    self.images.drain(..keep);
+                    self.remember_image(Chip {
+                        path: path.to_owned(),
+                        preview: None,
+                    });
                 }
             }
             let bracketed = self.session.with_screen(|s| s.bracketed_paste());
             if !words.is_empty()
-                && let Err(err) = self
-                    .session
-                    .send(&paste(&(words.join(" ") + " "), bracketed))
+                && let Err(err) = self.send_input(&paste(&(words.join(" ") + " "), bracketed))
             {
                 self.error = Some(err.to_string());
             }
@@ -804,7 +846,7 @@ impl Terminal {
                     composed = true;
                     let mut bytes = vec![0x1b];
                     bytes.extend(c.to_string().into_bytes());
-                    if let Err(err) = self.session.send(&bytes) {
+                    if let Err(err) = self.send_input(&bytes) {
                         self.error = Some(err.to_string());
                     }
                     continue;
@@ -836,6 +878,15 @@ impl Terminal {
                     Event::Copy if !cfg!(target_os = "macos") => vec![3],
                     Event::Cut if !cfg!(target_os = "macos") => vec![24],
                     Event::Text(s) if self.preedit.is_empty() => s.into_bytes(),
+                    // egui-winit marks the exact position of an image-only
+                    // request, even between two keystrokes in this frame.
+                    #[cfg(target_os = "macos")]
+                    Event::Paste(s) if s.is_empty() => {
+                        if running {
+                            self.keyboard_image(ui.ctx());
+                        }
+                        continue;
+                    }
                     Event::Paste(s) => paste(&s, bracketed),
                     Event::Ime(egui::ImeEvent::Preedit(s)) => {
                         self.preedit = s;
@@ -878,7 +929,7 @@ impl Terminal {
                     _ => continue,
                 };
                 if running && !bytes.is_empty() {
-                    match self.session.send(&bytes) {
+                    match self.send_input(&bytes) {
                         Ok(()) => {
                             self.selection = None;
                             self.session.scroll(isize::MIN);
@@ -887,6 +938,10 @@ impl Terminal {
                         Err(err) => self.error = Some(err.to_string()),
                     }
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if running && self.preedit.is_empty() {
+                image_paste::arm(ui.ctx(), self.input_id());
             }
         }
         let prefs = theme::terminal_prefs(ui.ctx());
@@ -1008,9 +1063,7 @@ impl Terminal {
         }
         // A middle click anywhere else pastes, as terminals do.
         if running && opened.is_none() && response.middle_clicked() {
-            response.request_focus();
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            self.request_paste(ui.ctx());
         }
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Terminal"));
@@ -1050,28 +1103,45 @@ impl Terminal {
         (opened, response)
     }
 
+    fn remember_image(&mut self, chip: Chip) {
+        self.images.retain(|old| old.path != chip.path);
+        self.images.push(chip);
+        let keep = self.images.len().saturating_sub(4);
+        self.images.drain(..keep);
+    }
+
     /// Orca's recent image chips at the pane's top right: each opens the picture, shows it
     /// larger on hover, and copies its path from its menu.
     fn image_chips(&mut self, ui: &mut Ui, pane: egui::Rect) {
         let mut right = pane.right() - 8.0;
         let mut forget = None;
-        for path in self.images.iter().rev() {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+        for entry in self.images.iter().rev() {
+            let path = &entry.path;
+            let name = if entry.preview.is_some() {
+                "Pasted image".into()
+            } else {
+                path.file_name().unwrap_or_default().to_string_lossy()
+            };
             let at = egui::Rect::from_min_max(
                 egui::pos2(right - 28.0, pane.top() + 6.0),
                 egui::pos2(right, pane.top() + 34.0),
             );
             right -= 32.0;
-            let image = egui::Image::new(image_uri(path)).corner_radius(4);
+            let image = match &entry.preview {
+                Some(texture) => egui::Image::new(texture),
+                None => egui::Image::new(image_uri(path)),
+            }
+            .corner_radius(4);
             let chip = ui
                 .put(at, egui::Button::image(image.clone()).frame(true))
                 .on_hover_ui(|ui| {
                     ui.label(name.as_ref());
                     ui.add(image.max_size(egui::vec2(240.0, 180.0)));
                 });
-            if chip.clicked() {
-                ui.ctx()
-                    .open_url(egui::OpenUrl::new_tab(format!("file://{}", path.display())));
+            if chip.clicked()
+                && let Ok(url) = url::Url::from_file_path(path)
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url.to_string()));
             }
             chip.context_menu(|ui| {
                 if ui.button("Copy path").clicked() {
@@ -1085,7 +1155,7 @@ impl Terminal {
             });
         }
         if let Some(path) = forget {
-            self.images.retain(|p| *p != path);
+            self.images.retain(|entry| entry.path != path);
         }
     }
 
