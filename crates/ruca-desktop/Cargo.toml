@@ -57,7 +57,7 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Already built for wry; named for the one switch WebKit keeps out of its public settings.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSCell"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSData", "NSArray"] }
 tempfile.workspace = true
 
