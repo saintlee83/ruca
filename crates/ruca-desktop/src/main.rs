@@ -882,6 +882,7 @@ struct Desktop {
     last_draft: Option<Form>,
     /// The terminal font family and weight the fonts were last built with.
     terminal_font_applied: Option<(String, String, String)>,
+    scrollback_applied: usize,
     /// Orca's zoom overlay: what it says, and since when.
     zoom_note: Option<(String, std::time::Instant)>,
     /// What the empty workbench's landing searches for.
@@ -1113,6 +1114,7 @@ impl Desktop {
             create_more: false,
             last_draft: None,
             terminal_font_applied: None,
+            scrollback_applied: 0,
             zoom_note: None,
             landing_query: String::new(),
             plus_query: String::new(),
@@ -1356,7 +1358,11 @@ impl Desktop {
                             None if ended.contains(&id) => false,
                             None => return None,
                         };
-                        let mut terminal = Terminal::attach(self.sessions.open(id).ok()?).ok()?;
+                        let mut terminal = Terminal::attach_with_scrollback(
+                            self.sessions.open(id).ok()?,
+                            self.settings.scrollback_rows,
+                        )
+                        .ok()?;
                         if restored {
                             let now = std::time::Instant::now();
                             terminal.note = Some(("--- session restored ---", now));
@@ -1403,9 +1409,12 @@ impl Desktop {
             }
         }
         for id in running {
-            list.push(Tab::Terminal(split::Split::Leaf(Terminal::attach(
-                self.sessions.open(id)?,
-            )?)));
+            list.push(Tab::Terminal(split::Split::Leaf(
+                Terminal::attach_with_scrollback(
+                    self.sessions.open(id)?,
+                    self.settings.scrollback_rows,
+                )?,
+            )));
         }
         // A pane comes back under the name it was given.
         for tab in &mut list {
@@ -3065,6 +3074,23 @@ impl Desktop {
         }
     }
 
+    fn apply_scrollback(&mut self) {
+        let rows = terminal_session::scrollback_rows(self.settings.scrollback_rows);
+        if self.scrollback_applied == rows {
+            return;
+        }
+        self.scrollback_applied = rows;
+        for split in self
+            .benches
+            .values_mut()
+            .flat_map(tabs::Tabs::terminals_mut)
+        {
+            for pane in split.leaves_mut() {
+                pane.set_scrollback_rows(rows);
+            }
+        }
+    }
+
     fn project_sidebar_visible(&self) -> bool {
         self.sidebar_open
             && self.page != Page::Settings
@@ -3127,10 +3153,7 @@ impl Desktop {
             );
             self.themes_applied = Some(chosen);
         }
-        terminal_session::SCROLLBACK.store(
-            self.settings.scrollback_rows.clamp(1_000, 50_000),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        self.apply_scrollback();
         theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
         // The terminal's font family, found again only when the settings change it.
         // and the editor's.

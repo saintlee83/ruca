@@ -170,7 +170,7 @@ pub struct Settings {
     pub keep_awake: String,
     /// Orca's appearance: `system`, `light` or `dark`.
     pub appearance: String,
-    /// The rows a new terminal pane keeps above its screen, 1,000 to 50,000 as in Orca.
+    /// The rows each terminal pane keeps above its screen, 1,000 to 50,000 as in Orca.
     pub scrollback_rows: usize,
     /// Orca's Agent task complete: a terminal that goes quiet in the background notifies.
     pub notify_complete: bool,
@@ -434,7 +434,7 @@ impl Default for Settings {
             line_endings: "auto".to_owned(),
             keep_awake: "off".to_owned(),
             appearance: "system".to_owned(),
-            scrollback_rows: 5_000,
+            scrollback_rows: crate::terminal_session::DEFAULT_SCROLLBACK,
             notify_complete: true,
             notify_bell: false,
             notify_suppress_focused: true,

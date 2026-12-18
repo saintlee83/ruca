@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["crates/ruca-terminal/vendor/vt100"]
 default-members = ["crates/ruca-cli"]
 resolver = "3"
 
