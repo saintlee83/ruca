@@ -1,0 +1,298 @@
+use super::*;
+use crate::{
+    Desktop, Store,
+    right_sidebar::Activity,
+    tabs::{Tab, Tabs},
+};
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_workspace::comparison::file::{Source, SubmoduleView, Target};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+const SUB: &str = "deps/lib one";
+type Window = Harness<'static, Desktop>;
+
+fn git(path: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(path)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn repo(root: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let parent = root.join("parent");
+    let child = parent.join(SUB);
+    fs::create_dir_all(&child)?;
+    git(&parent, &["init", "-q", "-b", "main"]);
+    git(&child, &["init", "-q", "-b", "main"]);
+    fs::write(child.join("file.txt"), "base\n")?;
+    fs::write(child.join("moved"), "stable\n")?;
+    git(&child, &["add", "."]);
+    git(&child, &["commit", "-qm", "base"]);
+    fs::write(
+        parent.join(".gitmodules"),
+        format!("[submodule \"one\"]\n\tpath = {SUB}\n\turl = ../local\n"),
+    )?;
+    git(&parent, &["add", ".gitmodules", SUB]);
+    git(&parent, &["commit", "-qm", "parent"]);
+    fs::write(child.join("file.txt"), "submodule commit\n")?;
+    git(&child, &["mv", "moved", "renamed"]);
+    git(&child, &["commit", "-qam", "next"]);
+    git(&parent, &["add", SUB]);
+    fs::write(child.join("file.txt"), "index content\n")?;
+    git(&child, &["add", "file.txt"]);
+    fs::write(child.join("file.txt"), "working content\n")?;
+    fs::create_dir(child.join("new"))?;
+    fs::write(child.join("new/note.txt"), "new file\n")?;
+    Ok((parent, child))
+}
+
+fn target(status: &submodule::Status, staged: bool, path: &str, kind: &str) -> Target {
+    status
+        .entries
+        .iter()
+        .filter(|e| e.path() == path)
+        .filter_map(|e| e.comparison(SUB, staged))
+        .find(|target| {
+            matches!(
+                (&target.source, kind),
+                (
+                    Source::Submodule {
+                        view: SubmoduleView::Index,
+                        ..
+                    },
+                    "index"
+                ) | (
+                    Source::Submodule {
+                        view: SubmoduleView::Working,
+                        ..
+                    },
+                    "working"
+                ) | (
+                    Source::Submodule {
+                        view: SubmoduleView::Untracked,
+                        ..
+                    },
+                    "untracked"
+                ) | (
+                    Source::Submodule {
+                        view: SubmoduleView::Commits { .. },
+                        ..
+                    },
+                    "range"
+                )
+            )
+        })
+        .unwrap_or_else(|| panic!("no {kind} for {path}"))
+}
+
+#[test]
+fn a_staged_gitlink_compares_its_real_commits_and_working_children_are_independent()
+-> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (parent, child) = repo(temp.path())?;
+    let snapshot = || {
+        (
+            git(&parent, &["ls-files", "--stage"]),
+            git(&child, &["ls-files", "--stage"]),
+            git(&child, &["status", "--porcelain"]),
+        )
+    };
+    let before = snapshot();
+    let tracked = submodule::tracked(
+        &parent,
+        vec![SUB.into(), ".gitmodules".into(), "deps".into()],
+    )?;
+    assert_eq!(tracked, HashSet::from([SUB.to_owned()]));
+    let staged = submodule::expanded_status(&parent, Path::new(SUB), true)?;
+    let committed = target(&staged, true, "file.txt", "range");
+    let data = committed.read(&parent)?.text;
+    assert!(data.contains("+submodule commit") && !data.contains("index content"));
+    let rename = target(&staged, true, "renamed", "range");
+    assert_eq!(rename.old_path.as_deref(), Some("deps/lib one/moved"));
+    assert!(rename.read(&parent)?.text.contains("rename to renamed"));
+    let working = submodule::expanded_status(&parent, Path::new(SUB), false)?;
+    for (path, kind, add, absent) in [
+        ("file.txt", "index", "+index content", "+working content"),
+        (
+            "file.txt",
+            "working",
+            "+working content",
+            "+submodule commit",
+        ),
+        ("new/note.txt", "untracked", "+new file", "+working content"),
+    ] {
+        let item = target(&working, false, path, kind);
+        let restored: Target = serde_json::from_str(&serde_json::to_string(&item)?)?;
+        assert_eq!(restored, item);
+        let text = restored.read(&parent)?.text;
+        assert!(text.contains(add) && !text.contains(absent), "{text}");
+    }
+    assert_eq!(before, snapshot());
+    git(&parent, &["restore", "--staged", "--", SUB]);
+    assert!(committed.read(&parent).is_err());
+    let moved = submodule::expanded_status(&parent, Path::new(SUB), false)?;
+    for (kind, added) in [("index", "+index content"), ("working", "+working content")] {
+        assert!(
+            target(&moved, false, "file.txt", kind)
+                .read(&parent)?
+                .text
+                .contains(added)
+        );
+    }
+    assert!(
+        target(&moved, false, "file.txt", "range")
+            .read(&parent)?
+            .text
+            .contains("+submodule commit")
+    );
+    Ok(())
+}
+
+#[test]
+fn refreshing_drops_a_late_result_for_a_module_that_no_longer_exists() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (parent, _) = repo(root.path())?;
+    let key = Key::new(SUB, true);
+    let mut modules = Modules::default();
+    let ctx = egui::Context::default();
+    let ready = submodule::expanded_status(&parent, Path::new(SUB), true)?;
+    modules.expanded.insert(key.clone(), Children::default());
+    modules.pending = Some((key, 0, Job::start(&ctx, move || Ok(ready))));
+    let start = Instant::now();
+    while modules.pending.is_some() {
+        modules.poll(&ctx, &parent, 2, &Status::default());
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::yield_now();
+    }
+    assert!(modules.expanded.is_empty());
+    assert!(modules.roots.is_empty());
+    Ok(())
+}
+
+#[test]
+fn stale_and_unavailable_submodules_do_not_open_a_neighbouring_file_or_initialize_a_checkout()
+-> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (parent, child) = repo(temp.path())?;
+    let working = submodule::expanded_status(&parent, Path::new(SUB), false)?;
+    let mut item = target(&working, false, "new/note.txt", "untracked");
+    let original = item.clone();
+    for bad in [
+        "deps/lib one other/new/note.txt",
+        "deps/lib one/../other",
+        "deps/lib one/.git/config",
+        ".gitmodules",
+    ] {
+        item.path = bad.into();
+        assert!(!item.valid());
+        assert!(item.read(&parent).is_err());
+    }
+    let mut staged = original.clone();
+    if let Source::Submodule { staged, .. } = &mut staged.source {
+        *staged = true;
+    }
+    assert!(!staged.valid());
+    fs::rename(&child, temp.path().join("unused"))?;
+    fs::create_dir(&child)?;
+    assert!(original.read(&parent).is_err());
+    assert!(fs::read_dir(child)?.next().is_none());
+    Ok(())
+}
+
+fn wait(h: &mut Window, label: &str) {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        h.run_steps(2);
+        if h.query_all_by_label_contains(label).next().is_some() {
+            return;
+        }
+        assert!(Instant::now() < until, "Missing {label}");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+}
+
+#[test]
+fn opening_and_collapsing_one_parent_row_never_stages_its_children() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (parent, child) = repo(root.path())?;
+    let store = Store::new(root.path().join("state"));
+    store.add(&parent)?;
+    let mut app = Desktop::new(store)?;
+    let workspace = app.workspace.clone().unwrap();
+    app.benches
+        .insert(workspace.clone(), Tabs::new(vec![Tab::Chat], 0));
+    app.right_sidebar_open = true;
+    app.activity = Activity::SourceControl;
+    app.settings.source_control_tree = false;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440., 1000.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    let before = (
+        git(&parent, &["ls-files", "--stage"]),
+        git(&child, &["ls-files", "--stage"]),
+    );
+    wait(&mut h, "Expand unstaged submodule");
+    assert!(h.state().review.submodules.pending.is_none());
+    assert!(h.state().review.submodules.expanded.is_empty());
+    assert!(
+        h.query_by_label("Unstaged · deps/lib one/file.txt")
+            .is_none()
+    );
+    h.get_by_label("Expand unstaged submodule deps/lib one")
+        .click();
+    wait(&mut h, "Unstaged · deps/lib one/file.txt");
+    assert!(matches!(h.state().front_tab(), Some(Tab::Chat)));
+    h.get_by_label("Expand staged submodule deps/lib one");
+    h.get_by_label("Untracked · deps/lib one/new/note.txt");
+    h.get_by_label("Unstaged · deps/lib one/file.txt").click();
+    wait(&mut h, "+working content");
+    assert!(h.state().review.picked.is_empty());
+    h.get_by_label("Collapse unstaged submodule deps/lib one")
+        .click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Unstaged · deps/lib one/file.txt")
+            .is_none()
+    );
+    h.state_mut().settings.source_control_tree = true;
+    h.run_steps(3);
+    h.get_by_label("Expand staged submodule deps/lib one")
+        .click();
+    wait(&mut h, "Commits · deps/lib one/renamed");
+    h.get_by_label("Commits · deps/lib one/renamed").click();
+    wait(&mut h, "Staged submodule");
+    assert!(
+        matches!(h.state().front_tab(),Some(Tab::Diff(tab)) if tab.target.path=="deps/lib one/renamed")
+    );
+    assert_eq!(
+        before,
+        (
+            git(&parent, &["ls-files", "--stage"]),
+            git(&child, &["ls-files", "--stage"])
+        )
+    );
+    Ok(())
+}

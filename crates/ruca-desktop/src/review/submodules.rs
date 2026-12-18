@@ -1,0 +1,289 @@
+//! The parent status identifies gitlinks. Only expanded rows read a child,
+//! and a child row can never join the parent's bulk operations.
+use super::{
+    Activation, ChangeView, Entry, Icon, Job, MAX_ROWS, Path, Rect, RowFill, Status, Ui, controls,
+    egui, file, icons, pos2, theme, vec2,
+};
+use ruca_workspace::index::submodule;
+use std::{
+    collections::{BTreeMap, HashSet},
+    io,
+};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub(super) struct Key {
+    path: String,
+    staged: bool,
+}
+
+impl Key {
+    fn new(path: &str, staged: bool) -> Self {
+        Self {
+            path: path.to_owned(),
+            staged,
+        }
+    }
+    fn scope(&self) -> &'static str {
+        if self.staged { "staged" } else { "unstaged" }
+    }
+}
+
+#[derive(Default)]
+struct Children {
+    serial: u64,
+    result: Option<io::Result<submodule::Status>>,
+}
+
+#[derive(Default)]
+pub(super) struct Modules {
+    identified: Option<u64>,
+    roots: HashSet<String>,
+    identifying: Option<(u64, Job<HashSet<String>>)>,
+    expanded: BTreeMap<Key, Children>,
+    pending: Option<(Key, u64, Job<submodule::Status>)>,
+    serial: u64,
+}
+
+fn candidate(e: &Entry) -> bool {
+    e.conflict.is_none() && !matches!(e.code, 'D' | 'U')
+}
+
+impl Modules {
+    pub(super) fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        generation: u64,
+        status: &Status,
+    ) {
+        if let Some((at, job)) = &self.identifying
+            && let Some(result) = job.poll()
+        {
+            if *at == generation {
+                self.identified = Some(generation);
+                self.roots = result.unwrap_or_default();
+                self.expanded.retain(|key, value| {
+                    // A listed file may keep its name through an index change.
+                    // An old result must not be installed after this refresh.
+                    value.result = None;
+                    self.serial += 1;
+                    value.serial = self.serial;
+                    let rows = if key.staged {
+                        &status.staged
+                    } else {
+                        &status.unstaged
+                    };
+                    self.roots.contains(&key.path)
+                        && rows.iter().any(|e| candidate(e) && e.path == key.path)
+                });
+            }
+            self.identifying = None;
+        }
+        if self.identified != Some(generation) && self.identifying.is_none() {
+            let names: Vec<_> = status
+                .staged
+                .iter()
+                .chain(&status.unstaged)
+                .filter(|e| candidate(e))
+                .map(|e| e.path.clone())
+                .collect();
+            self.roots.clear();
+            if names.is_empty() {
+                self.identified = Some(generation);
+                self.expanded.clear();
+            } else {
+                let dir = path.to_owned();
+                self.identifying = Some((
+                    generation,
+                    Job::start(ctx, move || submodule::tracked(&dir, names)),
+                ));
+            }
+        }
+        if let Some((key, serial, job)) = &self.pending
+            && let Some(result) = job.poll()
+        {
+            if self.identified == Some(generation)
+                && let Some(children) = self.expanded.get_mut(key)
+                && *serial == children.serial
+            {
+                children.result = Some(result);
+            }
+            self.pending = None;
+        }
+        // At most one read in flight across staged and unstaged sections.
+        if self.identified == Some(generation)
+            && self.pending.is_none()
+            && let Some((key, rows)) = self.expanded.iter().find(|(_, rows)| rows.result.is_none())
+        {
+            let dir = path.to_owned();
+            let read = key.clone();
+            self.pending = Some((
+                key.clone(),
+                rows.serial,
+                Job::start(ctx, move || {
+                    submodule::expanded_status(&dir, Path::new(&read.path), read.staged)
+                }),
+            ));
+        }
+    }
+
+    pub(super) fn key(&self, entry: &Entry, view: ChangeView) -> Option<Key> {
+        (candidate(entry) && self.roots.contains(&entry.path))
+            .then(|| Key::new(&entry.path, view == ChangeView::Staged))
+    }
+
+    pub(super) fn disclosure(&mut self, ui: &mut Ui, key: &Key, row: Rect, x: f32) {
+        let open = self.expanded.contains_key(key);
+        let bounds = Rect::from_center_size(pos2(x + 6., row.center().y), vec2(18., 22.));
+        let hit = ui.interact(
+            bounds,
+            ui.id().with(("submodule", key)),
+            egui::Sense::click(),
+        );
+        let icon = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        let p = theme::palette(ui.ctx());
+        if hit.hovered() || hit.has_focus() {
+            ui.painter().rect_filled(bounds, 3, p.pill_hover());
+        }
+        icons::paint(
+            ui.painter(),
+            Rect::from_center_size(bounds.center(), vec2(13., 13.)),
+            icon,
+            p.foreground,
+        );
+        let verb = if open { "Collapse" } else { "Expand" };
+        let label = format!("{verb} {} submodule {}", key.scope(), key.path);
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+        if hit.on_hover_text(label).clicked() {
+            if open {
+                self.expanded.remove(key);
+            } else {
+                self.serial += 1;
+                self.expanded.insert(
+                    key.clone(),
+                    Children {
+                        serial: self.serial,
+                        result: None,
+                    },
+                );
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn children(
+        &mut self,
+        ui: &mut Ui,
+        key: &Key,
+        worktree: &Path,
+        active: Option<&file::View>,
+        fill: RowFill,
+    ) -> Option<Activation> {
+        let children = self.expanded.get_mut(key)?;
+        let mut retry = false;
+        let mut ask = None;
+        ui.push_id(("children", worktree, key), |ui| {
+            let p = theme::palette(ui.ctx());
+            match &children.result {
+                None => {
+                    ui.weak("Loading submodule changes…");
+                }
+                Some(Err(error)) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(p.destructive, "Could not load submodule")
+                            .on_hover_text(error.to_string());
+                        retry = ui.small_button("Retry").clicked();
+                    });
+                }
+                Some(Ok(status)) => {
+                    if status.entries.is_empty() && !status.truncated() {
+                        ui.weak("No changes inside this submodule");
+                    }
+                    for entry in status.entries.iter().take(MAX_ROWS) {
+                        let target = entry.comparison(&key.path, key.staged);
+                        let full = format!("{}/{}", key.path, entry.path());
+                        let current =
+                            active.is_some_and(|tab| target.as_ref() == Some(&tab.target));
+                        let kind = entry.status();
+                        let source = target.as_ref().map(|t| &t.source);
+                        let area = match source {
+                            Some(file::Source::Submodule { view, .. }) => {
+                                use ruca_workspace::comparison::file::SubmoduleView;
+                                match view {
+                                    SubmoduleView::Commits { .. } => "Commits",
+                                    SubmoduleView::Index => "Staged",
+                                    SubmoduleView::Untracked => "Untracked",
+                                    SubmoduleView::Working => "Unstaged",
+                                }
+                            }
+                            _ if kind == "conflicted" => "Conflict",
+                            _ => "Unavailable",
+                        };
+                        let name = format!("{area} · {full}");
+                        let (rect, response) = ui
+                            .push_id((&name, kind), |ui| {
+                                controls::row(ui, 24., current, target.is_some(), fill, &name)
+                            })
+                            .inner;
+                        let mid = rect.center().y;
+                        icons::paint(
+                            ui.painter(),
+                            Rect::from_center_size(pos2(rect.left() + 33., mid), vec2(12., 12.)),
+                            crate::file_icons::for_path(entry.path()),
+                            p.muted_foreground,
+                        );
+                        controls::text(
+                            ui,
+                            pos2(rect.left() + 45., mid),
+                            (rect.width() - 119.).max(0.),
+                            entry.path(),
+                            theme::sans(12.),
+                            p.foreground,
+                        );
+                        ui.painter().text(
+                            pos2(rect.right() - 8., mid),
+                            egui::Align2::RIGHT_CENTER,
+                            area,
+                            theme::sans(10.5),
+                            p.muted_foreground,
+                        );
+                        let response =
+                            response.on_hover_text(format!("{full}\n{kind} · read-only"));
+                        let Some(target) = target else { continue };
+                        if response.clicked() {
+                            ask = Some(Activation::Diff(file::Request {
+                                target: target.clone(),
+                                mode: file::Mode::from_click(&response, true),
+                            }));
+                        }
+                        response.context_menu(|ui| {
+                            if let Some(mode) = file::view_menu(ui) {
+                                ask = Some(Activation::Diff(file::Request {
+                                    target: target.clone(),
+                                    mode,
+                                }));
+                                ui.close();
+                            }
+                            file::path_menu(ui, worktree, &full);
+                        });
+                    }
+                    if status.truncated() || status.entries.len() > MAX_ROWS {
+                        ui.weak("More submodule changes were omitted");
+                    }
+                }
+            }
+        });
+        if retry {
+            children.result = None;
+            ui.ctx().request_repaint();
+        }
+        ask
+    }
+}

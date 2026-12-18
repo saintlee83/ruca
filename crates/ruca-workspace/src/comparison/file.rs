@@ -19,6 +19,20 @@ pub enum Source {
     Committed(Revision),
     /// One historical commit against its first parent, or the empty tree.
     Commit(String),
+    /// A single read-only change inside a tracked, initialized gitlink.
+    Submodule {
+        root: String,
+        staged: bool,
+        view: SubmoduleView,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubmoduleView {
+    Index,
+    Working,
+    Untracked,
+    Commits { from: String, to: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,10 +64,30 @@ impl Target {
                     && old != &self.path
                     && matches!(
                         self.source,
-                        Source::Staged | Source::Committed(_) | Source::Commit(_)
+                        Source::Staged
+                            | Source::Committed(_)
+                            | Source::Commit(_)
+                            | Source::Submodule { .. }
                     )
             })
             && match &self.source {
+                Source::Submodule { root, staged, view } => {
+                    let child = |path: &str| {
+                        path.strip_prefix(root.as_str())
+                            .and_then(|p| p.strip_prefix('/'))
+                            .is_some_and(valid_path)
+                    };
+                    valid_path(root)
+                        && child(&self.path)
+                        && self.old_path.as_deref().is_none_or(child)
+                        && match view {
+                            SubmoduleView::Commits { from, to } => {
+                                oid(from) && oid(to) && from != to && from.len() == to.len()
+                            }
+                            SubmoduleView::Untracked => !*staged && self.old_path.is_none(),
+                            _ => !*staged,
+                        }
+                }
                 Source::Commit(id) => oid(id),
                 Source::Committed(rev) => {
                     name(&rev.reference).is_some()
@@ -70,13 +104,44 @@ impl Target {
             return Err(invalid("Invalid file comparison target."));
         }
         let path = root(worktree)?;
-        if self.source == Source::Untracked {
-            return untracked(&path, &self.path);
+        if let Source::Submodule { root, staged, .. } = &self.source {
+            // Restored tabs and stale rows must pass the same ownership,
+            // index and advertised-range checks as a freshly expanded row.
+            let status = crate::index::submodule::expanded_status(&path, Path::new(root), *staged)?;
+            if !status
+                .entries
+                .iter()
+                .filter_map(|e| e.comparison(root, *staged))
+                .any(|t| t == *self)
+            {
+                return Err(outdated());
+            }
+            let prefix = root.len() + 1;
+            let child = Self {
+                path: self.path[prefix..].to_owned(),
+                old_path: self.old_path.as_ref().map(|p| p[prefix..].to_owned()),
+                source: self.source.clone(),
+            };
+            return child.read_verified(&path.join(root));
+        }
+        self.read_verified(&path)
+    }
+
+    fn read_verified(&self, path: &Path) -> io::Result<Changes> {
+        if matches!(
+            self.source,
+            Source::Untracked
+                | Source::Submodule {
+                    view: SubmoduleView::Untracked,
+                    ..
+                }
+        ) {
+            return untracked(path, &self.path);
         }
         let mut git = if let Source::Commit(id) = &self.source {
-            super::history::file_patch(&path, id)?
+            super::history::file_patch(path, id)?
         } else {
-            let mut git = command(&path);
+            let mut git = command(path);
             git.args([
                 "--literal-pathspecs",
                 "diff",
@@ -94,13 +159,26 @@ impl Target {
                 "--dst-prefix=b/",
             ]);
             match &self.source {
-                Source::Staged => {
+                Source::Staged
+                | Source::Submodule {
+                    view: SubmoduleView::Index,
+                    ..
+                } => {
                     git.arg("--cached");
+                }
+                Source::Submodule {
+                    view: SubmoduleView::Commits { from, to },
+                    ..
+                } => {
+                    git.args(["--find-copies", from, to]);
                 }
                 Source::Committed(rev) => {
                     git.arg(&rev.merge_base).arg(&rev.head);
                 }
-                Source::Unstaged | Source::Untracked | Source::Commit(_) => {}
+                Source::Unstaged
+                | Source::Untracked
+                | Source::Commit(_)
+                | Source::Submodule { .. } => {}
             }
             git.arg("--");
             git
@@ -120,7 +198,7 @@ impl Target {
         let renamed = record
             .split_whitespace()
             .last()
-            .is_some_and(|s| s.starts_with('R'));
+            .is_some_and(|s| s.starts_with(['R', 'C']));
         let expected = match &self.old_path {
             Some(old) => format!("{old}\0{}", self.path),
             None => self.path.clone(),
