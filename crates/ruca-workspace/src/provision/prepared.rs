@@ -55,6 +55,11 @@ impl PreparedProject {
         Ok(Self { scratch })
     }
 
+    /// Private destination for a checked clone before exclusive publication.
+    pub fn staging_path(&self) -> std::path::PathBuf {
+        self.scratch.path().join("project")
+    }
+
     pub fn directory(&self) -> io::Result<Dir> {
         Dir::open_ambient_dir(self.scratch.path(), cap_std::ambient_authority())?
             .open_dir_nofollow("project")

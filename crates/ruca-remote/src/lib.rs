@@ -746,6 +746,11 @@ pub enum RuntimeRequest {
         worktree: String,
         operation: GitOperation,
     },
+    RepoClone {
+        url: String,
+        destination: String,
+        folder_name: Option<String>,
+    },
     RepoCheckCloneTarget {
         url: String,
         destination: String,
@@ -1522,6 +1527,9 @@ impl From<Query> for RuntimeRequest {
 
 impl RuntimeRequest {
     fn query_timeout(&self, default_seconds: u64) -> Duration {
+        if matches!(self, Self::RepoClone { .. }) {
+            return Duration::from_secs(135);
+        }
         if matches!(
             self,
             Self::HostedReviewCreateStacked { .. }
@@ -1915,6 +1923,17 @@ impl RuntimeRequest {
             Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
             Self::DefaultCreateParent => ("repo.defaultCreateParent", None),
             Self::GitAvailable => ("repo.gitAvailable", None),
+            Self::RepoClone {
+                url,
+                destination,
+                folder_name,
+            } => {
+                let mut p = serde_json::json!({"url":url,"destination":destination});
+                if let Some(name) = folder_name {
+                    p["folderName"] = name.into()
+                }
+                ("repo.clone", Some(p))
+            }
             Self::RepoCheckCloneTarget {
                 url,
                 destination,
@@ -3095,6 +3114,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Bot(_) => {
                 Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))
             }
+            RuntimeRequest::RepoClone { .. } => Some((
+                ruca_transport::catalog::APPROVED_REPO_CLONE,
+                "Host did not approve repository cloning",
+            )),
             RuntimeRequest::RepoCheckCloneTarget { .. } => Some((
                 ruca_transport::catalog::APPROVED_CLONE_CHECK,
                 "Destination did not advertise operator-approved clone target checks",

@@ -157,6 +157,9 @@ struct Args {
     /// Permit desktop clone-target checks on public direct children of this existing parent.
     #[arg(long, value_name = "EXISTING_PARENT")]
     share_clone_parent: Vec<PathBuf>,
+    /// Clone this exact public HTTPS URL or local checkout into an absent child of the existing parent.
+    #[arg(long,num_args=3,value_names=["SOURCE","EXISTING_PARENT","NAME"],action=clap::ArgAction::Append)]
+    allow_clone_repo: Vec<String>,
     /// Permit a desktop to create this exact Git project or plain folder under an existing parent.
     #[arg(long,num_args=3,value_names=["KIND","EXISTING_PARENT","NAME"],action=clap::ArgAction::Append)]
     allow_create_repo: Vec<String>,
@@ -714,6 +717,7 @@ struct Host {
     ssh_moves: ssh_targets::move_address::Moves,
     project_groups: project_groups::Groups,
     clone_parents: files::nested_projects::Grants,
+    repo_clone: files::nested_projects::creation::Clones,
     repo_create: files::nested_projects::creation::Creations,
     repo_add: files::nested_projects::registration::Destinations,
     nested_projects: files::nested_projects::Grants,
@@ -2906,6 +2910,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .clone_parents
                         .check_clone_target(&worker.store, &params);
                 }
+                if method == "repo.clone" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.repo_clone.clone_repo(&worker.store, params);
+                }
                 if method == "repo.create" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3460,6 +3470,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("files.watch.v1"));
                     }
+                    if worker.repo_clone.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_REPO_CLONE));
+                    }
                     if worker.clone_parents.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3873,6 +3889,11 @@ async fn serve_with_token(
     }
     let clone_parents =
         files::nested_projects::Grants::open(&store, &args.share_clone_parent, &[], credentials)?;
+    let repo_clone = files::nested_projects::creation::Clones::open(
+        &store,
+        &args.allow_clone_repo,
+        credentials,
+    )?;
     let repo_create = files::nested_projects::creation::Creations::open(
         &store,
         &args.allow_create_repo,
@@ -4388,6 +4409,7 @@ async fn serve_with_token(
         repo_settings,
         project_groups,
         clone_parents,
+        repo_clone,
         repo_create,
         repo_add,
         nested_projects,

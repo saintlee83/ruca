@@ -118,10 +118,13 @@ fn config_values(config: &str, profile: &Path) -> io::Result<String> {
     }
     String::from_utf8(bytes).map_err(|_| denied())
 }
-fn saved_matches(
+pub(super) fn valid_https(input: &str) -> bool {
+    input.starts_with("https://") && Remote::parse(input).is_some()
+}
+pub(super) fn saved_matches(
     dir: &Dir,
     private: &[Handle],
-    remote: &Remote,
+    matches_origin: impl FnOnce(&str) -> bool,
     profile: &Path,
 ) -> io::Result<bool> {
     let marker = discovery::primary_marker(dir, private).map_err(|_| denied())?;
@@ -156,13 +159,7 @@ fn saved_matches(
         }
         Ok(value)
     };
-    let origin = one("remote.origin.url")?.and_then(Remote::parse);
-    if !origin.is_some_and(|s| {
-        s.host == remote.host
-            && s.port == remote.port
-            && s.path.strip_suffix(".git").unwrap_or(&s.path)
-                == remote.path.strip_suffix(".git").unwrap_or(&remote.path)
-    }) {
+    if !one("remote.origin.url")?.is_some_and(matches_origin) {
         return Ok(false);
     }
     let format = match one("extensions.objectformat")? {
@@ -244,8 +241,23 @@ impl Grants {
                         return Ok(Some(conflict));
                     }
                     let free = if registered {
-                        saved_matches(&dir, &self.private, &remote, store.profile_dir())
-                            .unwrap_or(false)
+                        saved_matches(
+                            &dir,
+                            &self.private,
+                            |origin| {
+                                Remote::parse(origin).is_some_and(|s| {
+                                    s.host == remote.host
+                                        && s.port == remote.port
+                                        && s.path.strip_suffix(".git").unwrap_or(&s.path)
+                                            == remote
+                                                .path
+                                                .strip_suffix(".git")
+                                                .unwrap_or(&remote.path)
+                                })
+                            },
+                            store.profile_dir(),
+                        )
+                        .unwrap_or(false)
                     } else {
                         dir.entries()?.next().transpose()?.is_none()
                     };

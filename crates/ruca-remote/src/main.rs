@@ -993,6 +993,15 @@ enum Action {
         #[arg(long)]
         folder_name: Option<String>,
     },
+    /// Clone an operator-approved source under an exact destination parent.
+    RepoClone {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        destination: String,
+        #[arg(long)]
+        folder_name: Option<String>,
+    },
     /// Create and register this exact approved project on the destination runtime.
     RepoCreate {
         parent: String,
@@ -2976,6 +2985,15 @@ async fn run(cli: Cli) -> Result<bool> {
             destination,
             folder_name,
         } => RuntimeRequest::RepoCheckCloneTarget {
+            url,
+            destination,
+            folder_name,
+        },
+        Action::RepoClone {
+            url,
+            destination,
+            folder_name,
+        } => RuntimeRequest::RepoClone {
             url,
             destination,
             folder_name,

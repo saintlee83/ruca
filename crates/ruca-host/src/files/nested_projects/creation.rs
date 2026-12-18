@@ -1,4 +1,5 @@
 //! Create one exact destination under its owner's captured parent directory.
+mod clone;
 use super::{Grants, Scope, discovery};
 #[cfg(any(windows, test))]
 use crate::files::edit::bytes;
@@ -9,6 +10,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
+pub(crate) use clone::Clones;
 use ruca_workspace::{PreparedProject, ProjectKind, Store, repo_registration::Registration};
 use same_file::Handle;
 use serde::Deserialize;
@@ -247,7 +249,7 @@ impl Creations {
         let mut state = s.state.lock().map_err(|_| DENIED)?;
         let result = s.registration.register_with(store, None, |registered| {
             s.create_or_verify(
-                store,
+                || PreparedProject::new(store, s.kind),
                 scope,
                 &self.roots.private,
                 name,
@@ -277,7 +279,7 @@ impl Creations {
 impl Selected {
     fn create_or_verify(
         &self,
-        store: &Store,
+        prepare: impl FnOnce() -> io::Result<PreparedProject>,
         scope: &Scope,
         private: &[Handle],
         name: &str,
@@ -320,7 +322,7 @@ impl Selected {
             *state = State::Published(candidate);
             return Ok(());
         }
-        let prepared = PreparedProject::new(store, self.kind).map_err(|error| {
+        let prepared = prepare().map_err(|error| {
             PreparedProject::failure_code(&error)
                 .map(fail)
                 .unwrap_or(error)

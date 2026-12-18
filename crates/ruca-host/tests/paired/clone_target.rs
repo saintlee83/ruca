@@ -224,3 +224,150 @@ async fn saved_checkout_proof_uses_one_local_origin_and_bounded_nofollow_trackin
     assert_eq!(store.list()?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn clone_only_the_approved_source_once_and_preserve_uncommitted_work_on_retry() -> Result<()>
+{
+    use ruca_remote::RuntimeRequest;
+    let owner = tempdir()?;
+    let data = tempdir()?;
+    let root = ruca_workspace::canonical_path(data.path())?;
+    let parent = root.join("projects");
+    let source = root.join("source");
+    for dir in [&parent, &source] {
+        fs::create_dir(dir)?;
+    }
+    let git = |path: &Path, args: &[&str]| -> Result<()> {
+        anyhow::ensure!(
+            Command::new("git")
+                .current_dir(path)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join("empty"))
+                .args([
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=test@example.org"
+                ])
+                .args(args)
+                .status()?
+                .success(),
+            "git fixture {args:?}"
+        );
+        Ok(())
+    };
+    git(&source, &["init", "-q", "-b", "main"])?;
+    fs::write(source.join("notes.txt"), "original")?;
+    git(&source, &["add", "notes.txt"])?;
+    git(&source, &["commit", "-qm", "first"])?;
+    let selected = parent.join("tools");
+    let occupied = parent.join("occupied");
+    fs::create_dir(&occupied)?;
+    fs::write(occupied.join("keep"), "unchanged")?;
+    let start_host = |name: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        for leaf in ["tools", "occupied", "fresh"] {
+            command
+                .arg("--allow-clone-repo")
+                .arg(&source)
+                .arg(&parent)
+                .arg(leaf);
+        }
+        // A global insteadOf would change the source if inherited by the clone.
+        command
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "url.https://invalid.example/.insteadOf")
+            .env("GIT_CONFIG_VALUE_0", &source);
+        start_command(
+            command,
+            owner.path(),
+            "127.0.0.1:0",
+            &owner.path().join(name),
+            Some(&owner.path().join(format!("{name}-mobile"))),
+            &[],
+        )
+    };
+    let host = start_host("link")?;
+    let runtime = owner.path().join("link");
+    let mut peer = Peer::open(&runtime).await?;
+    let mut phone = Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(owner.path().join("link-mobile"))?, "mobile")?,
+        false,
+    )
+    .await?;
+    let method = "repo.clone";
+    let params = json!({"url":source,"destination":parent,"folderName":"tools"});
+    assert_eq!(
+        phone.call(method, params.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut other = params.clone();
+    other["url"] = json!("https://example.invalid/other");
+    assert_eq!(
+        peer.call(method, other).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut conflict = params.clone();
+    conflict["folderName"] = json!("occupied");
+    assert_eq!(
+        peer.call(method, conflict).await?["error"]["code"],
+        "clone_target_taken"
+    );
+    assert_eq!(fs::read_to_string(occupied.join("keep"))?, "unchanged");
+    assert!(!selected.exists());
+    let result = inspect(
+        Offer::read_file(&runtime)?,
+        RuntimeRequest::RepoClone {
+            url: source.to_str().unwrap().to_owned(),
+            destination: parent.to_str().unwrap().to_owned(),
+            folder_name: Some("tools".into()),
+        },
+    )
+    .await?;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(fs::read_to_string(selected.join("notes.txt"))?, "original");
+    fs::write(selected.join("notes.txt"), "owner edits")?;
+    assert_eq!(
+        peer.call(method, params.clone()).await?["result"],
+        result["result"]
+    );
+    drop(host);
+    let _host = start_host("second")?;
+    let mut peer = Peer::open(&owner.path().join("second")).await?;
+    assert_eq!(
+        peer.call(method, params.clone()).await?["result"],
+        result["result"]
+    );
+    git(
+        &selected,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.invalid/changed",
+        ],
+    )?;
+    assert_eq!(
+        peer.call(method, params.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        fs::read_to_string(selected.join("notes.txt"))?,
+        "owner edits"
+    );
+    assert_eq!(Store::new(owner.path().to_owned()).list()?.len(), 1);
+    #[cfg(unix)]
+    {
+        fs::rename(&source, root.join("old-source"))?;
+        fs::create_dir(&source)?;
+        git(&source, &["init", "-q"])?;
+        let mut replaced = params;
+        replaced["folderName"] = json!("fresh");
+        assert_eq!(
+            peer.call(method, replaced).await?["error"]["code"],
+            "permission_denied"
+        );
+        assert!(!parent.join("fresh").exists());
+    }
+    Ok(())
+}

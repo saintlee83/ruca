@@ -2136,3 +2136,24 @@ This is a presentation preference and does not restrict access.
 Reordering moves only the named projects among their existing positions.
 An unauthorized or duplicate ID rejects the entire request. Activation does
 not open or switch desktop windows. Mobile credentials cannot change the catalog.
+
+### Clone into an approved directory
+
+```sh
+ruca-host --pairing-file "$LINK" --allow-clone-repo "$SOURCE" "$PARENT" tools
+ruca-remote --pairing-file "$LINK" repo-clone --url "$SOURCE" --destination "$PARENT" --folder-name tools
+```
+
+The host chooses the source, existing absolute parent path and new directory
+name together. Use a public HTTPS Git URL without credentials, query parameters
+or redirects, or an absolute path to a trusted local primary checkout. The client
+must repeat the approved source exactly. The operator can grant up to eight
+destinations. `--share-clone-parent` on its own grants only preflight checks.
+
+Git runs in private staging with global configuration, credential helpers,
+hooks and submodule recursion disabled. It has a two-minute timeout and does
+not hold the catalog lock during the transfer. Publication requires an absent
+destination on the profile's filesystem. Even an existing empty directory is
+left untouched. A retry on a registered clone verifies its origin and keeps
+local edits. An in-progress clone returns `clone_busy`. Use the same arguments
+again after a lost reply.
