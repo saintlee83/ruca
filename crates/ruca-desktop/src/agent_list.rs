@@ -50,6 +50,7 @@ pub struct Row {
     pub model: Option<String>,
     pub created_ms: u64,
     pub updated_ms: u64,
+    modified_ms: u64,
     pub messages: u64,
     pub queued: u64,
     pub last_prompt: Option<String>,
@@ -170,11 +171,16 @@ impl AgentList {
                     && (needle.is_empty() || row.title.to_lowercase().contains(&needle))
             })
             .collect();
-        if view.by_created {
-            rows.sort_by_key(|row| std::cmp::Reverse(row.created_ms));
-        } else {
-            rows.sort_by_key(|row| std::cmp::Reverse(row.updated_ms));
-        }
+        // Match the vault's ID tie-break before the visible page is cut.
+        // A refresh can enumerate concurrent imports in another order.
+        rows.sort_by_key(|row| {
+            use std::cmp::Reverse;
+            if view.by_created {
+                (Reverse(row.created_ms), Reverse(row.updated_ms), row.chat)
+            } else {
+                (Reverse(row.updated_ms), Reverse(row.modified_ms), row.chat)
+            }
+        });
         rows
     }
 
@@ -236,6 +242,8 @@ fn row(chat: Uuid, item: &Value) -> Row {
                 session.clone()
             }
         });
+    let modified = item["modifiedAt"].as_str().and_then(iso_ms);
+    let updated = item["updatedAt"].as_str().and_then(iso_ms);
     Row {
         chat,
         agent: text("agent").unwrap_or_default(),
@@ -243,7 +251,8 @@ fn row(chat: Uuid, item: &Value) -> Row {
         title,
         model: text("model"),
         created_ms: item["createdAt"].as_str().and_then(iso_ms).unwrap_or(0),
-        updated_ms: item["updatedAt"].as_str().and_then(iso_ms).unwrap_or(0),
+        updated_ms: updated.or(modified).unwrap_or(0),
+        modified_ms: modified.or(updated).unwrap_or(0),
         messages: item["messageCount"].as_u64().unwrap_or(0),
         queued: item["queuedMessageCount"].as_u64().unwrap_or(0),
         last_prompt: text("lastUserPrompt"),
@@ -271,6 +280,71 @@ pub(crate) fn iso_ms(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tied_recent_sessions_keep_their_page_when_the_source_is_reordered() {
+        let mut list = AgentList::default();
+        for n in 1..=PAGE + 2 {
+            let chat = Uuid::from_u128(n as u128);
+            list.rows.push(row(
+                chat,
+                &json!({
+                    "title":"공통 thread", "agent":"codex","messageCount":1,
+                    "sessionId":"same-provider-id",
+                    "createdAt":"2026-12-18T10:20:00.000Z",
+                    "updatedAt":"2026-12-18T11:20:00.000Z",
+                    "modifiedAt":"2026-12-18T11:20:00.000Z"
+                }),
+            ));
+        }
+        let first = |list: &AgentList, view: &View| {
+            list.sorted(view, "공통")
+                .into_iter()
+                .take(PAGE)
+                .map(|row| row.chat.as_u128())
+                .collect::<Vec<_>>()
+        };
+        for by_created in [false, true] {
+            let view = View {
+                by_created,
+                ..Default::default()
+            };
+            list.rows.reverse();
+            let expected = (1..=PAGE as u128).collect::<Vec<_>>();
+            assert_eq!(first(&list, &view), expected);
+            list.rows.rotate_left(3);
+            assert_eq!(first(&list, &view), expected);
+        }
+    }
+
+    #[test]
+    fn modification_breaks_activity_ties_and_covers_sessions_without_an_update() {
+        let at = |id, modified, updated| {
+            row(
+                Uuid::from_u128(id),
+                &json!({
+                    "agent":"claude","createdAt":"2026-12-18T00:00:00.000Z",
+                    "modifiedAt":modified,"updatedAt":updated,"messageCount":2
+                }),
+            )
+        };
+        let early = "2026-12-18T07:00:00.000Z";
+        let late = "2026-12-18T07:00:01.000Z";
+        let list = AgentList {
+            rows: vec![
+                at(1, early, Some(early)),
+                at(2, late, Some(early)),
+                at(3, late, None),
+            ],
+            ..Default::default()
+        };
+        let shown: Vec<_> = list
+            .sorted(&View::default(), "")
+            .into_iter()
+            .map(|row| row.chat.as_u128())
+            .collect();
+        assert_eq!(shown, [3, 2, 1]);
+    }
 
     #[test]
     fn a_listing_gives_its_sessions_with_their_times() {

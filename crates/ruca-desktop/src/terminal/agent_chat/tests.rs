@@ -613,3 +613,55 @@ fn workspace_card_continues_a_verified_native_thread_without_sending_the_draft()
     assert!(fixture.input().is_empty());
     Ok(())
 }
+
+#[test]
+fn window_title_prioritizes_agent_bells_in_hidden_splits_and_skips_plain_shells() -> io::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let (mut app, path) = window(dir.path())?;
+    let ctx = egui::Context::default();
+    let title = |app: &Desktop| {
+        let out = ctx.run(Default::default(), |ctx| app.sync_window_title(ctx));
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                egui::ViewportCommand::Title(name) => Some(name.clone()),
+                _ => None,
+            })
+    };
+    let first = Fixture::new(&app, &path)?;
+    let second = Fixture::new(&app, &path)?;
+    let mut plain = first.terminal(&app, "private shell")?;
+    plain.title = "zsh".into();
+    plain.argv = None;
+    plain.rung = true;
+    plain.working = true;
+    let mut agent = second.terminal(&app, "confidential title")?;
+    agent.title = "codex".into();
+    agent.working = true;
+    let split = Split::Branch {
+        first: Box::new(Split::Leaf(plain)),
+        second: Box::new(Split::Leaf(agent)),
+        down: true,
+    };
+    app.benches.insert(
+        path.clone(),
+        Tabs::new(vec![Tab::Browser, Tab::Terminal(split)], 0),
+    );
+    assert_eq!(title(&app).as_deref(), Some("◌ Ruca"));
+    let mut update = |working, rung, ended| {
+        let tabs = app.benches.get_mut(&path).unwrap();
+        let mut leaves = tabs.terminals_mut().next().unwrap().leaves_mut();
+        leaves[1].working = working;
+        leaves[1].rung = rung;
+        leaves[1].ended = ended;
+        drop(leaves);
+        title(&app)
+    };
+    assert_eq!(update(true, true, false).as_deref(), Some("● Ruca"));
+    assert!(update(false, true, false).is_none());
+    assert_eq!(update(false, true, true).as_deref(), Some("Ruca"));
+    assert!(first.input().is_empty() && second.input().is_empty());
+    Ok(())
+}
