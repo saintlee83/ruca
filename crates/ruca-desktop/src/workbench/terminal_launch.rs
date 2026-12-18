@@ -215,7 +215,13 @@ impl Desktop {
         if let Some(title) = launch.title {
             terminal.title = title;
         }
-        if index != tabs.front {
+        // A tab can already be taking title input when its worker arrives.
+        if index != tabs.front
+            || tabs
+                .renaming
+                .as_ref()
+                .is_some_and(|edit| edit.key == tabs.list[index].key())
+        {
             terminal.defer_focus();
         }
         if launch.replaces {
@@ -495,6 +501,37 @@ mod tests {
             assert_eq!(split.leaves().len(), 2);
             assert!(split.leaves().iter().all(|t| !t.expanded));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pending_launch_preserves_the_inline_tab_rename_and_its_focus() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let tx = request(&mut app, &path, false);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440., 900.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        let ctx = h.ctx.clone();
+        h.state_mut().run_command(&ctx, Command::RenameTab);
+        h.run_steps(4);
+        let field = ctx.memory(|m| m.focused()).unwrap();
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("Build".to_owned()));
+        h.run_steps(2);
+        let pane = terminal(h.state(), &path)?;
+        let id = pane.input_id();
+        assert!(tx.send(Ok(pane)).is_ok());
+        finish(h.state_mut(), 0);
+        h.run_steps(3);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let tabs = &h.state().benches[&path];
+        assert_eq!(tabs.title(tabs.front), "Build");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id));
         Ok(())
     }
 

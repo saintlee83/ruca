@@ -45,12 +45,15 @@ impl Desktop {
             && !egui::Popup::is_any_open(ctx)
             && !ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
         {
-            self.settings_visit.focus = ctx.memory(|m| m.focused()).map(|widget| ReturnFocus {
-                page: self.page,
-                workspace: self.workspace.clone(),
-                tab: self.front_tab().map(crate::tabs::Tab::key),
-                widget,
-            });
+            self.settings_visit.focus = ctx
+                .memory(|m| m.focused())
+                .and_then(|widget| self.tab_focus_owner(widget))
+                .map(|widget| ReturnFocus {
+                    page: self.page,
+                    workspace: self.workspace.clone(),
+                    tab: self.front_tab().map(crate::tabs::Tab::key),
+                    widget,
+                });
         }
     }
 

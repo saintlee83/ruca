@@ -514,6 +514,9 @@ pub struct SavedTabs {
     /// Orca's Tab Color, by who each tab is.
     #[serde(default)]
     pub colors: BTreeMap<String, String>,
+    /// User-entered tab names, independent of the active terminal pane.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub titles: BTreeMap<String, String>,
     /// The second tab group of a split workbench: its tabs by who they are, and its side.
     #[serde(default)]
     pub group: Vec<String>,
@@ -705,6 +708,7 @@ mod tests {
                     side: Some(0),
                     pinned: 1,
                     colors: BTreeMap::from([(pane.to_string(), "#3b82f6".to_owned())]),
+                    titles: BTreeMap::from([(pane.to_string(), "작업".to_owned())]),
                     group: vec!["file:src/한글.rs".to_owned()],
                     group_shown: Some(pane.to_string()),
                     group_down: true,

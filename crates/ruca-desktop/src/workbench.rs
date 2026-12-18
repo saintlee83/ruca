@@ -7,12 +7,14 @@ mod editor_view;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
+mod tab_rename;
 mod tab_switcher;
 #[cfg(target_os = "macos")]
 pub(crate) mod terminal_app;
 mod terminal_launch;
 mod terminal_reopen;
 pub(crate) use tab_closing::ClosingTabs;
+pub(crate) use tab_rename::TabRename;
 pub(crate) use tab_switcher::TabSwitcher;
 
 use crate::Page;
@@ -294,6 +296,7 @@ struct TabButton<'a> {
 enum TabEvent {
     None,
     Select,
+    DoubleClickTitle,
     Close,
 }
 
@@ -314,7 +317,11 @@ fn tab_cap(mut wanted: Vec<f32>, room: f32) -> f32 {
     220.0
 }
 
-fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response, f32) {
+fn tab_button(
+    ui: &mut Ui,
+    tab: &TabButton,
+    edit: Option<&mut TabRename>,
+) -> (TabEvent, egui::Response, f32) {
     let p = theme::palette(ui.ctx());
     // Something to say before the tab's own icon: a bell for what waits, a ring for work.
     let waiting = tab.rung || tab.unseen;
@@ -330,7 +337,12 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response, f32) {
         f32::INFINITY,
     );
     let natural = (wanted.size().x + before + after).clamp(88.0, 220.0);
-    let width = natural.min(tab.cap.max(88.0));
+    let editing = edit.is_some();
+    let mut width = natural.min(tab.cap.max(88.0));
+    if editing {
+        // Preserve room for input when the strip shrinks and status icons appear.
+        width = width.max(142.0);
+    }
     // Placeholder ink: the state color is chosen after the hit test.
     let mut job = egui::text::LayoutJob::single_section(
         tab.title.to_owned(),
@@ -354,14 +366,22 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response, f32) {
     };
     let title = ui.fonts(|fonts| fonts.layout_job(job));
     // Dragging reorders the strip, so a tab senses drags as well as clicks.
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(width, HEADER_HEIGHT), Sense::click_and_drag());
+    let sense = if editing {
+        Sense::hover()
+    } else {
+        Sense::click_and_drag()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, HEADER_HEIGHT), sense);
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::SelectableLabel, true, tab.active, tab.title)
     });
     let pill = Rect::from_center_size(rect.center(), vec2(width, theme::PILL_HEIGHT));
     let close_rect =
         Rect::from_center_size(pos2(pill.right() - 16.0, pill.center().y), vec2(16.0, 16.0));
+    let label_rect = Rect::from_min_max(
+        pos2(pill.left() + before, pill.top() + 2.0),
+        pos2(pill.right() - after, pill.bottom() - 2.0),
+    );
     // Added after the tab so it sits on top and takes its own clicks.
     let close = tab.close.map(|hint| {
         ui.interact(close_rect, response.id.with("close"), Sense::click())
@@ -430,9 +450,16 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response, f32) {
         }
         x += 16.0;
         let size = title.size();
-        painter.galley(pos2(x, pill.center().y - size.y / 2.0), title, ink);
+        if !editing {
+            painter.galley(pos2(x, pill.center().y - size.y / 2.0), title, ink);
+        }
         if let Some(color) = tab.color {
-            let dot = pos2(x + size.x + 8.0, pill.center().y);
+            let end = if editing {
+                label_rect.right()
+            } else {
+                x + size.x
+            };
+            let dot = pos2(end + 8.0, pill.center().y);
             painter.circle_filled(dot, 4.0, color);
         }
         if let Some(close) = &close {
@@ -463,6 +490,9 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response, f32) {
             }
         }
     }
+    if let Some(edit) = edit {
+        edit.show(ui, label_rect);
+    }
     let closed = close.is_some_and(|c| {
         // Named after its tab: several close buttons sit in one strip.
         c.widget_info(|| {
@@ -476,6 +506,9 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response, f32) {
     }
     // Orca's tab hover card: the title, its state, then the program by its icon.
     let response = response.on_hover_ui(|ui| {
+        if editing {
+            return;
+        }
         ui.set_max_width(320.0);
         ui.label(RichText::new(tab.title).strong());
         if let Some(state) = &tab.tooltip {
@@ -495,6 +528,12 @@ fn tab_button(ui: &mut Ui, tab: &TabButton) -> (TabEvent, egui::Response, f32) {
     });
     let event = if closed {
         TabEvent::Close
+    } else if response.double_clicked()
+        && response
+            .interact_pointer_pos()
+            .is_some_and(|p| label_rect.contains(p))
+    {
+        TabEvent::DoubleClickTitle
     } else if selected {
         TabEvent::Select
     } else {
@@ -885,6 +924,7 @@ impl Desktop {
                         }
                     })
                 });
+            self.finish_tab_rename(ctx);
             return;
         }
         // Orca's E′: the strip and the work area sit on the shell frame; the tabs are cards on it.
@@ -905,6 +945,7 @@ impl Desktop {
             .show(ctx, |ui| {
                 self.guarded(ui, "workbench", |app, ui| app.contents(ui))
             });
+        self.finish_tab_rename(ctx);
         self.advance_tab_closes(ctx);
     }
 
@@ -1230,9 +1271,10 @@ impl Desktop {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
-        let Some(tabs) = self.benches.get(&workspace) else {
+        let Some(tabs) = self.benches.get_mut(&workspace) else {
             return;
         };
+        let mut editor = tabs.renaming.take();
         let p = theme::palette(ui.ctx());
         // A file opened from a sidebar may land on a tab scrolled out of the strip.
         let shown = (workspace.clone(), tabs.front);
@@ -1325,6 +1367,17 @@ impl Desktop {
                 (.., true) => Some("Working".to_owned()),
                 _ => None,
             };
+            let edit = editor.as_mut().filter(|edit| edit.key == tab.key());
+            let missing = file.is_some_and(|path| !workspace.join(path).exists());
+            let document = file.and_then(|path| {
+                self.explorer
+                    .as_ref()?
+                    .documents
+                    .iter()
+                    .find(|doc| &doc.path == path)
+            });
+            let editable_file =
+                !missing && matches!(tab, Tab::File(_)) && document.is_some_and(|d| !d.read_only);
             let (event, response, natural) = tab_button(
                 ui,
                 &TabButton {
@@ -1341,7 +1394,7 @@ impl Desktop {
                             .find_map(|terminal| terminal.progress()),
                         _ => None,
                     },
-                    missing: file.is_some_and(|path| !workspace.join(path).exists()),
+                    missing,
                     title: &title,
                     tooltip: state,
                     program: match tab {
@@ -1358,24 +1411,24 @@ impl Desktop {
                     // The other group's selected tab, while the keyboard is in this one.
                     unfocused: fronts.is_some() && tabs.in_group(tabs.front) != second,
                     close: Some(close_hint),
-                    dirty: file.is_some_and(|path| {
-                        self.explorer.as_ref().is_some_and(|e| {
-                            e.documents.iter().any(|d| &d.path == path && d.dirty())
-                        })
-                    }),
+                    dirty: document.is_some_and(|d| d.dirty()),
                     reveal: reveal && i == tabs.front,
                 },
+                edit,
             );
             match event {
-                TabEvent::Select => select = Some(i),
+                TabEvent::Select | TabEvent::DoubleClickTitle => select = Some(i),
                 TabEvent::Close => close = Some(i),
                 TabEvent::None => {}
             }
-            // Orca's double-click: a preview tab stays; a terminal tab takes a new title.
+            // A preview becomes permanent first. Double-clicking a file's
+            // icon alone must never start an on-disk rename.
             if response.double_clicked() {
                 if file.is_some() && tabs.preview.as_ref() == file {
                     keep_preview = true;
-                } else if matches!(tab, Tab::Terminal(_)) {
+                } else if tab.accepts_title()
+                    || (editable_file && event == TabEvent::DoubleClickTitle)
+                {
                     rename = Some(i);
                 }
             }
@@ -1471,9 +1524,17 @@ impl Desktop {
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Rename").clicked() {
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        renaming_file = Some((path.clone(), name.into_owned()));
+                    let image = matches!(tab, Tab::Image(_));
+                    if ui
+                        .add_enabled(editable_file || image, egui::Button::new("Rename"))
+                        .clicked()
+                    {
+                        if image {
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            renaming_file = Some((path.clone(), name.into_owned()));
+                        } else {
+                            rename = Some(i);
+                        }
                         ui.close();
                     }
                     let markdown = path.extension().is_some_and(|e| {
@@ -1490,8 +1551,7 @@ impl Desktop {
                     }
                 }
                 ui.separator();
-                // `tab.rename`: the title goes to the pane that names the tab.
-                if matches!(tab, Tab::Terminal(_))
+                if tab.accepts_title()
                     && ui
                         .add(
                             egui::Button::new("Change Title")
@@ -1641,12 +1701,10 @@ impl Desktop {
         }
         let target = target.map(|(from_at, to_at)| (visible[from_at], visible[to_at]));
 
-        if let Some(tabs) = self.benches.get(&workspace)
-            && tabs.in_group(tabs.front) == second
-        {
+        if tabs.in_group(tabs.front) == second {
             self.revealed = Some(shown);
         }
-
+        tabs.renaming = editor;
         // The work area learns of a tab dragged out of the strip, to split there.
         if let Some(index) = dragged {
             self.tab_dragging = Some((index, dropped));
@@ -1669,8 +1727,8 @@ impl Desktop {
         if let Some(index) = rename
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
-            tabs.focus(index);
-            self.run_command(ui.ctx(), Command::RenameTab);
+            tabs.edit_tab_title(index, self.explorer.as_ref());
+            ui.ctx().request_repaint();
         }
         if let Some(side) = beside
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -3761,12 +3819,9 @@ impl Desktop {
                     ui_focus_release(ctx);
                 }
             }
-            (Command::RenameTab, Some(_)) => {
-                if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
-                    let pane = split.focused_mut();
-                    // As Orca's, the field starts from the title the tab shows.
-                    pane.naming = Some(pane.header().0);
-                }
+            (Command::RenameTab, _) if tabs.front().is_some_and(Tab::accepts_title) => {
+                tabs.edit_tab_title(front, None);
+                ctx.request_repaint();
             }
             (Command::ExpandPane, Some(_)) => {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {

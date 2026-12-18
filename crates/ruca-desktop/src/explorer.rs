@@ -419,7 +419,10 @@ impl Explorer {
     fn relocate(&mut self, from: &Path, to: PathBuf) -> io::Result<PathBuf> {
         // shortcut: an entry created at `to` between this check and the move is replaced, and a
         // change of letter case alone is refused; use a no-replace rename to lift both.
-        if self.root.symlink_metadata(&to).is_ok() {
+        // A deleted file can still own the destination in an unsaved editor.
+        if self.root.symlink_metadata(&to).is_ok()
+            || self.documents.iter().any(|doc| doc.path.starts_with(&to))
+        {
             return Err(io::Error::other("That name is taken in this folder."));
         }
         self.root.rename(from, &self.root, &to)?;
