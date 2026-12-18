@@ -69,6 +69,18 @@ impl Flow {
     }
 }
 
+/// Keep the destination visible at both steps, even when the parent path
+/// alone is longer than the dialog. The full path is available on hover.
+pub(super) fn destination(ui: &mut egui::Ui, workspace: &std::path::Path) {
+    let name = workspace.file_name().unwrap_or(workspace.as_os_str());
+    let label = format!("Destination · {}", name.to_string_lossy());
+    let full = workspace.display().to_string();
+    let response = ui.add(egui::Label::new(RichText::new(label).weak()).truncate());
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_description(full.as_str()));
+    response.on_hover_text(full);
+}
+
 impl Desktop {
     pub(crate) fn open_handoff(
         &mut self,
@@ -142,11 +154,11 @@ impl Desktop {
                 ui.set_width(426.);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.heading("Hand off to another agent");
-                let source = format!("From {} · {}",flow.source,flow.name);
-                ui.add(egui::Label::new(RichText::new(&source).weak()).truncate()).on_hover_text(&source);
+                let source = format!("From {} · {}", flow.source, flow.name);
+                ui.add(egui::Label::new(RichText::new(&source).weak()).truncate())
+                    .on_hover_text(&source);
                 ui.label("The original session stays unchanged.");
-                let destination = format!("Destination · {}", launch.workspace.display());
-                ui.add(egui::Label::new(RichText::new(&destination).weak()).truncate()).on_hover_text(&destination);
+                destination(ui, &launch.workspace);
                 ui.add_enabled_ui(!busy, |ui| {
                     ui.horizontal(|ui| {
                         let label = ui.label("Agent");
