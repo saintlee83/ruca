@@ -394,3 +394,33 @@ fn submodule_patches_ignore_user_log_and_inline_diff_formats() -> io::Result<()>
     check(Source::Committed(revision))?;
     Ok(())
 }
+
+#[test]
+fn review_patches_use_full_object_ids_and_stable_prefixes_without_changing_git_defaults()
+-> io::Result<()> {
+    use ruca_workspace::{ChangeView, read_changes};
+    let tmp = repo()?;
+    let path = tmp.path();
+    git(path, &["config", "core.abbrev", "5"]);
+    git(path, &["config", "diff.noprefix", "true"]);
+    fs::write(path.join("file"), "staged\n")?;
+    git(path, &["add", "file"]);
+    fs::write(path.join("file"), "working\n")?;
+    let config = fs::read(path.join(".git/config"))?;
+    for area in [ChangeView::Unstaged, ChangeView::Staged, ChangeView::Branch] {
+        let (_, patch) = comparison::review_patch(path, area, &Base::Primary, Scope::WorkingTree)?;
+        assert!(patch.text.starts_with("diff --git a/file b/file\n"));
+        let index = patch
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("index "))
+            .unwrap();
+        let ids = index.split_whitespace().next().unwrap();
+        let full = git(path, &["rev-parse", "HEAD"]).len();
+        assert!(ids.split("..").all(|id| id.len() == full));
+        let original = read_changes(path, area)?;
+        assert!(original.text.starts_with("diff --git file file\n"));
+    }
+    assert_eq!(fs::read(path.join(".git/config"))?, config);
+    Ok(())
+}
