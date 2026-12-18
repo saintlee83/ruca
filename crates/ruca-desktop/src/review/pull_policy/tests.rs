@@ -1,0 +1,179 @@
+use super::*;
+use crate::{Desktop, right_sidebar::Activity};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use ruca_workspace::Store;
+use std::{
+    fs, io,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+type Window = Harness<'static, Desktop>;
+
+fn git(path: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(path)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "Git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+fn settle(h: &mut Window) {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        h.run_steps(2);
+        let review = &h.state().review;
+        if review.parsed.is_some()
+            && !review.status.busy()
+            && review.counts_job.is_none()
+            && review.commits_job.is_none()
+            && review.sequence.is_none()
+            && h.query_by_label("More remote actions")
+                .is_some_and(|item| !item.accesskit_node().is_disabled())
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "source control stayed busy");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn fixture(root: &Path) -> io::Result<(Window, PathBuf, PathBuf)> {
+    let repo = root.join("repo");
+    let other = root.join("second");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("base"), "base\n")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["switch", "-qc", "upstream"]);
+    fs::write(repo.join("remote"), "remote\n")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "upstream"]);
+    git(&repo, &["switch", "-q", "main"]);
+    fs::write(repo.join("local"), "local\n")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "local"]);
+    // A local tracking branch exercises the real pull with no network.
+    git(&repo, &["branch", "--set-upstream-to=upstream"]);
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "second",
+            other.to_str().unwrap(),
+        ],
+    );
+    let store = Store::new(root.join("state"));
+    store.add(&repo)?;
+    let mut app = Desktop::new(store)?;
+    app.activity = Activity::SourceControl;
+    app.right_sidebar_open = true;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440., 1040.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    settle(&mut h);
+    h.get_by_label("Sync");
+    Ok((
+        h,
+        ruca_workspace::canonical_path(&repo)?,
+        ruca_workspace::canonical_path(&other)?,
+    ))
+}
+
+#[test]
+fn a_refused_sync_shows_the_reason_and_copies_each_command_without_running_it() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, repo, other) = fixture(tmp.path())?;
+    let read = || {
+        (
+            git(&repo, &["rev-parse", "HEAD"]),
+            git(&repo, &["rev-parse", "upstream"]),
+            git(&repo, &["ls-files", "--stage"]),
+            fs::read(repo.join(".git/config")).unwrap(),
+        )
+    };
+    let original = read();
+    h.get_by_label("Sync").click();
+    settle(&mut h);
+    h.get_by_label("Pull needs a policy");
+    h.get_by_label("Diverged");
+    h.get_by_label_contains("Ruca only fast-forwards");
+    assert!(h.query_by_label("Fix with AI").is_none());
+    for (action, command) in [
+        (
+            "Copy merge pull policy command",
+            "git config pull.rebase false",
+        ),
+        (
+            "Copy rebase pull policy command",
+            "git config pull.rebase true",
+        ),
+        (
+            "Copy fast-forward only pull policy command",
+            "git config pull.ff only",
+        ),
+    ] {
+        h.get_by_label(command);
+        let rect = h.get_by_label(action).rect();
+        h.get_by_label(action).click();
+        h.run_steps(1);
+        assert!(
+            h.output()
+                .platform_output
+                .commands
+                .contains(&egui::OutputCommand::CopyText(command.to_owned())),
+            "{action} at {rect:?} did not copy the expected command. Now at {:?}, output {:?}",
+            h.get_by_label(action).rect(),
+            h.output().platform_output.commands
+        );
+        h.run_steps(3);
+        assert_eq!(read(), original);
+    }
+    h.state_mut().select_workspace(other);
+    settle(&mut h);
+    assert!(h.query_by_label("Pull needs a policy").is_none());
+    assert!(h.query_by_label("Copy merge pull policy command").is_none());
+    Ok(())
+}
+
+#[test]
+fn pull_from_the_menu_cannot_deliver_a_late_refusal_to_another_workspace() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, _, other) = fixture(tmp.path())?;
+    h.get_by_label("More remote actions").click();
+    h.run_steps(3);
+    h.get_by_label("Pull").click();
+    h.run_steps(1);
+    h.state_mut().select_workspace(other);
+    settle(&mut h);
+    h.get_by_label("Branch second");
+    assert!(h.query_by_label("Pull needs a policy").is_none());
+    assert!(h.query_by_label_contains("divergent branches").is_none());
+    Ok(())
+}
