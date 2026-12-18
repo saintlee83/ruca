@@ -40,7 +40,15 @@ impl Line {
         line
     }
 
-    fn columns(&self, bytes: Range<usize>) -> Range<usize> {
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn byte_at(&self, column: usize) -> Option<usize> {
+        self.bytes.get(column).map(|range| range.start)
+    }
+
+    pub(super) fn columns(&self, bytes: Range<usize>) -> Range<usize> {
         self.bytes.partition_point(|span| span.end <= bytes.start)
             ..self.bytes.partition_point(|span| span.start < bytes.end)
     }

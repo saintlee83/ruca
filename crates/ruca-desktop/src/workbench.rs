@@ -1906,7 +1906,7 @@ impl Desktop {
         use crate::terminal::LinkClick;
         match (link, click) {
             (link, LinkClick::Actions(at)) => self.link_actions = Some((link, at)),
-            (Link::File(file), _) => self.next = Some(Navigation::File(file)),
+            (Link::File(file), _) => self.request_terminal_file(file),
             (link @ Link::Url(_), LinkClick::Open) if self.settings.links_in_ruca.is_none() => {
                 // Asked once where links open, then remembered.
                 self.link_asking = Some(link);
@@ -1964,7 +1964,7 @@ impl Desktop {
                             }
                             Link::File(file) => {
                                 if ui.button("Open file").clicked() {
-                                    self.next = Some(Navigation::File(file.clone()));
+                                    self.request_terminal_file(file.clone());
                                     done = true;
                                 }
                             }
@@ -2236,8 +2236,15 @@ impl Desktop {
         // Orca's Continue in CLI from a chat, started once the tab is drawn.
         let mut resume = None;
         let here = path.clone();
+        let links = self
+            .explorer
+            .as_ref()
+            .map(|explorer| crate::terminal::LinkWorkspace {
+                path: path.as_path(),
+                root: &explorer.root,
+            });
         match front {
-            Some(Tab::Terminal(split)) => match split.show(ui, &quick, groups) {
+            Some(Tab::Terminal(split)) => match split.show(ui, &quick, groups, links) {
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
@@ -2856,6 +2863,15 @@ impl Desktop {
             && let Some((_, line)) = self.reveal_line.take()
         {
             let at = find::line_start(&doc.text, line);
+            reveal = Some(at..at);
+            focus = true;
+        }
+        if focused
+            && let Some(position) = ui.data_mut(|d| {
+                d.remove_temp::<crate::terminal::SourcePosition>(id.with("terminal-position"))
+            })
+        {
+            let at = position.byte(&doc.text);
             reveal = Some(at..at);
             focus = true;
         }
