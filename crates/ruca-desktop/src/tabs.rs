@@ -137,7 +137,7 @@ pub struct Tabs {
     /// A tab shown beside the front one, on the right.
     pub side: Option<usize>,
     /// Show Beside is bound to two specific tabs rather than a persistent group.
-    beside_size: Option<BesideSize>,
+    beside_sizes: HashMap<[String; 2], Ratio>,
     /// One workspace's close order across tools, documents and fresh shell requests.
     pub closed: ClosedTabs,
     /// Drafts can be reopened in this window. Only their tab IDs reach the state file.
@@ -267,9 +267,11 @@ impl ClosedTabs {
     }
 }
 
-struct BesideSize {
-    keys: [String; 2],
-    ratio: Ratio,
+pub(crate) struct BesideLayout {
+    pub index: usize,
+    pub panel: crate::egui::Id,
+    pub keys: [String; 2],
+    pub ratio: Ratio,
 }
 
 /// The second of two tab groups, by who its tabs are, so that moves and closes keep it.
@@ -574,25 +576,22 @@ impl Tabs {
         Some((side, [self.front()?.key(), self.list[side].key()]))
     }
 
-    pub(crate) fn beside_layout(
-        &self,
-        workspace: &std::path::Path,
-    ) -> Option<(usize, crate::egui::Id, Ratio)> {
-        let (side, keys) = self.beside_pair()?;
-        let id = crate::egui::Id::new(("tab-beside", workspace, &keys));
-        let ratio = self
-            .beside_size
-            .as_ref()
-            .filter(|size| size.keys == keys)
-            .map(|size| size.ratio)
-            .unwrap_or_default();
-        Some((side, id, ratio))
+    pub(crate) fn beside_layout(&self, workspace: &std::path::Path) -> Option<BesideLayout> {
+        let (index, keys) = self.beside_pair()?;
+        // The visible side tab owns its scroll areas even if the front
+        // changes. The ordered pair owns only its divider position.
+        Some(BesideLayout {
+            index,
+            panel: crate::egui::Id::new(("tab-beside", workspace, &keys[1])),
+            ratio: self.beside_sizes.get(&keys).copied().unwrap_or_default(),
+            keys,
+        })
     }
 
     pub(crate) fn remember_beside_ratio(&mut self, ratio: Ratio) {
-        self.beside_size = self
-            .beside_pair()
-            .map(|(_, keys)| BesideSize { keys, ratio });
+        if let Some((_, keys)) = self.beside_pair() {
+            self.beside_sizes.insert(keys, ratio);
+        }
     }
 
     pub fn show_beside(&mut self, index: usize) {
@@ -789,12 +788,17 @@ impl Tabs {
         if old == new || self.index_of(old).is_some() || self.index_of(new).is_none() {
             return;
         }
-        if let Some(size) = &mut self.beside_size {
-            for key in &mut size.keys {
+        let moved: Vec<_> = self
+            .beside_sizes
+            .extract_if(|keys, _| keys.iter().any(|key| key == old))
+            .collect();
+        for (mut pair, ratio) in moved {
+            for key in &mut pair {
                 if key == old {
                     new.clone_into(key);
                 }
             }
+            self.beside_sizes.insert(pair, ratio);
         }
         if let Some(group) = &mut self.group {
             for member in &mut group.members {
@@ -833,13 +837,7 @@ impl Tabs {
     pub fn close(&mut self, index: usize) -> Tab {
         self.initial_shell = false;
         let key = self.list[index].key();
-        if self
-            .beside_size
-            .as_ref()
-            .is_some_and(|size| size.keys.contains(&key))
-        {
-            self.beside_size = None;
-        }
+        self.beside_sizes.retain(|pair, _| !pair.contains(&key));
         let second = self.in_group(index);
         let fronts = self.group_fronts();
         let visible = fronts.map_or(self.front, |(a, b)| if second { b } else { a });

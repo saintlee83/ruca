@@ -1535,21 +1535,32 @@ impl Desktop {
         }
         let (front, beside) =
             shown.map_or((0, None), |tabs| (tabs.front, tabs.beside_layout(&path)));
-        let Some((beside, id, mut ratio)) = beside else {
+        let Some(beside) = beside else {
             self.tab_contents(ui, path, front, false, false);
             return;
         };
         // The front tab keeps the left; the tab shown beside it takes the right, past a gutter
         // with the handle Orca's groups have.
-        let previous = ratio;
-        Divider::beside(id).show(ui, Frame::NONE, &mut ratio, |ui| {
-            self.tab_contents(ui, path.clone(), beside, true, false)
+        let id = beside.panel;
+        // A keyboard tab switch can change the left side during a drag.
+        // Cancel only this divider's gesture before egui applies the pointer.
+        let pair = egui::Id::new(&beside.keys);
+        let changed = ui.data_mut(|data| {
+            let shown = data.get_temp_mut_or_insert_with(id.with("visible-pair"), || pair);
+            std::mem::replace(shown, pair) != pair
         });
-        if ratio != previous
+        if changed && controls::panel_handle(ui.ctx(), id).is_some_and(|h| h.dragged()) {
+            ui.ctx().stop_dragging();
+        }
+        let mut ratio = beside.ratio;
+        Divider::beside(id).show(ui, Frame::NONE, &mut ratio, |ui| {
+            self.tab_contents(ui, path.clone(), beside.index, true, false)
+        });
+        if ratio != beside.ratio
             && let Some(tabs) = self.benches.get_mut(&path)
             && tabs
                 .beside_layout(&path)
-                .is_some_and(|(_, current, _)| current == id)
+                .is_some_and(|current| current.keys == beside.keys)
         {
             tabs.remember_beside_ratio(ratio);
         }
@@ -1748,9 +1759,6 @@ impl Desktop {
         let divider = Divider::group(&path, down, before);
         let other = divider.show(ui, Frame::NONE, &mut ratio, |ui| {
             let rect = ui.max_rect();
-            // A nested CentralPanel does not allocate space in its parent. The
-            // resizable panel must measure its body as well as its header.
-            ui.set_min_size(ui.available_size());
             egui::TopBottomPanel::top("tab-group-strip")
                 .frame(controls::surface(p.frame()))
                 .show_separator_line(false)

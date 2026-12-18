@@ -1818,9 +1818,9 @@ impl Desktop {
             }
             if front_saved
                 && saved.side.is_some()
-                && let Some((_, _, ratio)) = tabs.beside_layout(path)
+                && let Some(layout) = tabs.beside_layout(path)
             {
-                saved.side_ratio = ratio;
+                saved.side_ratio = layout.ratio;
             }
             if tabs.pinned >= tabs.list.len() {
                 saved.pinned = saved.tabs.len();

@@ -264,7 +264,7 @@ fn show_beside_size_only_applies_to_the_restored_pair() -> io::Result<()> {
         0,
     );
     tabs.show_beside(1);
-    let (_, id, _) = tabs.beside_layout(&path).unwrap();
+    let id = tabs.beside_layout(&path).unwrap().panel;
     app.benches.insert(path.clone(), tabs);
     let ctx = render(&mut app);
     drag(&mut app, &ctx, id, false, -260.);
@@ -277,8 +277,14 @@ fn show_beside_size_only_applies_to_the_restored_pair() -> io::Result<()> {
     app.benches.get_mut(&path).unwrap().show_beside(2);
     let other = frame(&mut app, &ctx, SIZE, vec![], [ids[0], ids[2]]);
     assert!((share(other, false) - 0.5).abs() < 0.01, "pair {other:?}");
+    let other_id = app.benches[&path].beside_layout(&path).unwrap().panel;
+    drag(&mut app, &ctx, other_id, false, 170.);
+    let other_pair = [ids[0], ids[2]];
+    let other_size = grids(&ctx, other_pair);
     app.benches.get_mut(&path).unwrap().show_beside(1);
     same_size(expected, frame(&mut app, &ctx, SIZE, vec![], pair));
+    app.benches.get_mut(&path).unwrap().show_beside(2);
+    same_size(other_size, frame(&mut app, &ctx, SIZE, vec![], other_pair));
     Ok(())
 }
 
@@ -302,7 +308,7 @@ fn omitted_tabs_cannot_pass_their_beside_size_to_a_replacement() -> io::Result<(
         0,
     );
     tabs.show_beside(2);
-    let (_, id, _) = tabs.beside_layout(&path).unwrap();
+    let id = tabs.beside_layout(&path).unwrap().panel;
     app.benches.insert(path.clone(), tabs);
     let ctx = render(&mut app);
     drag(&mut app, &ctx, id, false, 260.);
@@ -389,13 +395,13 @@ fn show_beside_keeps_the_divider_when_a_split_loses_its_first_pane() -> io::Resu
             1 - side,
         );
         tabs.show_beside(side);
-        let (_, id, _) = tabs.beside_layout(&path).unwrap();
+        let id = tabs.beside_layout(&path).unwrap().panel;
         app.benches.insert(path.clone(), tabs);
         let ctx = render(&mut app);
         drag(&mut app, &ctx, id, false, -270.);
         let before = grids(&ctx, ids);
         let tabs = app.benches.get_mut(&path).unwrap();
-        let saved = tabs.beside_layout(&path).unwrap().2;
+        let saved = tabs.beside_layout(&path).unwrap().ratio;
         assert!(!saved.is_auto());
         for _ in 0..2 {
             let old = tabs.list[0].key();
@@ -404,7 +410,7 @@ fn show_beside_keeps_the_divider_when_a_split_loses_its_first_pane() -> io::Resu
             };
             split.swap(&|t| t.id() == first, &|t| t.id() == second);
             tabs.remap_key(&old, &tabs.list[0].key());
-            assert_eq!(tabs.beside_layout(&path).unwrap().2, saved);
+            assert_eq!(tabs.beside_layout(&path).unwrap().ratio, saved);
         }
         let removed = tabs.remove_pane(0, first);
         assert!(removed.is_some());
@@ -429,15 +435,114 @@ fn a_promoted_chat_keeps_its_pair_but_a_separate_tab_does_not() {
     tabs.show_beside(1);
     let saved = serde_json::from_str("0.3").unwrap();
     tabs.remember_beside_ratio(saved);
+    let other = serde_json::from_str("0.72").unwrap();
+    tabs.show_beside(2);
+    tabs.remember_beside_ratio(other);
     let conversation = Uuid::new_v4();
     tabs.replace_tab(0, Tab::Conversation(conversation, "title".into()))
         .unwrap();
-    assert_eq!(tabs.beside_layout(path).unwrap().2, saved);
-    tabs.show_beside(2);
-    assert!(tabs.beside_layout(path).unwrap().2.is_auto());
+    assert_eq!(tabs.beside_layout(path).unwrap().ratio, other);
     tabs.show_beside(1);
+    assert_eq!(tabs.beside_layout(path).unwrap().ratio, saved);
     let browser = tabs.close(1);
     tabs.list.push(browser);
     tabs.show_beside(2);
-    assert!(tabs.beside_layout(path).unwrap().2.is_auto());
+    assert!(tabs.beside_layout(path).unwrap().ratio.is_auto());
+    tabs.show_beside(1);
+    assert_eq!(tabs.beside_layout(path).unwrap().ratio, other);
+}
+
+#[test]
+fn changing_the_front_tab_keeps_the_visible_side_diffs_scroll_state() {
+    use egui::scroll_area::State;
+    let ctx = Context::default();
+    crate::configure_style(&ctx);
+    let path = Path::new("workspace");
+    let commit = "a".repeat(40);
+    let mut tabs = Tabs::new(
+        vec![
+            Tab::Chat,
+            Tab::new_browser(),
+            Tab::CommitDiff(crate::history::CommitDiff::new(commit.clone())),
+        ],
+        0,
+    );
+    tabs.show_beside(2);
+    let mut diff = crate::diff::DiffView::new(format!(
+        "diff --git a/test b/test\n--- a/test\n+++ b/test\n@@ -0,0 +1,300 @@\n{}",
+        "+line\n".repeat(300)
+    ));
+    let mut draw = |tabs: &Tabs| {
+        let layout = tabs.beside_layout(path).unwrap();
+        let panel = layout.panel;
+        let mut ratio = layout.ratio;
+        let mut scroll = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, SIZE)),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    Divider::beside(panel).show(ui, egui::Frame::NONE, &mut ratio, |ui| {
+                        // CommitDiff scopes its plain DiffView to the workspace and SHA.
+                        ui.push_id((path, &commit), |ui| {
+                            diff.show_active(ui, false);
+                            scroll = Some(ui.make_persistent_id(Id::new("scroll_area")));
+                        });
+                    });
+                });
+            },
+        );
+        let id = scroll.unwrap();
+        (id, State::load(&ctx, id).unwrap())
+    };
+    let (id, mut state) = draw(&tabs);
+    state.offset.y = 320.;
+    state.store(&ctx, id);
+    assert_eq!(draw(&tabs).1.offset.y, 320.);
+    tabs.focus(1);
+    assert_eq!(draw(&tabs).1.offset.y, 320.);
+}
+
+#[test]
+fn changing_the_front_tab_mid_drag_does_not_resize_the_new_pair() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    app.sidebar_open = false;
+    app.right_sidebar_open = false;
+    let tabs = app.benches.get_mut(&path).unwrap();
+    *tabs = Tabs::new(vec![Tab::Chat, Tab::new_browser(), Tab::new_chat()], 0);
+    tabs.show_beside(1);
+    let id = tabs.beside_layout(&path).unwrap().panel;
+    let ctx = render(&mut app);
+    let from = controls::panel_handle(&ctx, id).unwrap().rect.center();
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Default::default(),
+    };
+    for event in [
+        Event::PointerMoved(from),
+        button(from, true),
+        Event::PointerMoved(from + vec2(100., 0.)),
+    ] {
+        frame(&mut app, &ctx, SIZE, vec![event], []);
+    }
+    let tabs = app.benches.get_mut(&path).unwrap();
+    let ratio = tabs.beside_layout(&path).unwrap().ratio;
+    assert!(!ratio.is_auto());
+    tabs.focus(2);
+    let target = from + vec2(170., 0.);
+    for event in [Event::PointerMoved(target), button(target, false)] {
+        frame(&mut app, &ctx, SIZE, vec![event], []);
+    }
+    let tabs = app.benches.get_mut(&path).unwrap();
+    let shown = tabs.beside_layout(&path).unwrap();
+    assert_eq!(shown.panel, id);
+    assert!(shown.ratio.is_auto());
+    tabs.focus(0);
+    assert_eq!(tabs.beside_layout(&path).unwrap().ratio, ratio);
+    Ok(())
 }

@@ -95,7 +95,13 @@ impl Divider {
         let result = controls::panel_edge(ui, Stroke::NONE, Stroke::NONE, |ui, own| {
             let body = |ui: &mut Ui| {
                 own(ui);
-                contents(ui)
+                // Reserve the exact allocation for this subtree. An oversized
+                // child must not push its sibling past the resize handle.
+                let bounds = ui.available_rect_before_wrap();
+                ui.set_min_size(ui.available_size());
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+                child.shrink_clip_rect(bounds);
+                contents(&mut child)
             };
             if self.down {
                 let panel = if self.before {

@@ -418,9 +418,6 @@ impl Split<Terminal> {
                     ..Default::default()
                 });
                 let a = Divider::pane(id, *down, share).show(ui, frame, ratio, |ui| {
-                    // Nested CentralPanel contents do not advance their parent.
-                    // Reserve both grandchildren before placing the next sibling.
-                    ui.set_min_size(ui.available_size());
                     first.panes(ui, commands, split, edged, workspace)
                 });
                 let b = egui::CentralPanel::default()
