@@ -278,7 +278,7 @@ impl Find {
         let frame = ui.ctx().cumulative_frame_nr();
         self.layouts
             .retain(|_, layout| frame.saturating_sub(layout.frame) <= 1);
-        let field = ui.id().with("chat-find");
+        let field = composer.with("chat-find");
         if std::mem::take(&mut self.focus) {
             ui.memory_mut(|m| m.request_focus(field));
             if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field) {

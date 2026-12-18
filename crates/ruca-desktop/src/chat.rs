@@ -126,6 +126,9 @@ pub(super) struct Chat {
     open_tab: Option<tabs::Open>,
     /// The new tab gets the keyboard as its launch menu closes.
     focus_composer: bool,
+    /// Keep this pane's selection, undo and focus independent of the split
+    /// that currently hosts it. Two panes can display the same conversation.
+    composer_scope: egui::Id,
     /// The currently editable input, for returning focus after a tab rename.
     pub(crate) composer_input: Option<egui::Id>,
     /// The composer: a failure's Details shown, the queued message being edited, the
@@ -373,6 +376,7 @@ impl Default for Chat {
             pinned: false,
             open_tab: None,
             focus_composer: false,
+            composer_scope: egui::Id::new(Uuid::new_v4()),
             composer_input: None,
             error_details: false,
             editing: None,
@@ -951,8 +955,8 @@ impl Chat {
         let mut jump_to_reply = None;
         let scroll_target = self.scroll_target;
         let mut removed = None;
-        let field_id = ui
-            .id()
+        let field_id = self
+            .composer_scope
             .with(("chat-prompt", cwd, self.pinned, self.current));
         self.composer_input = editable.then_some(field_id);
         let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =

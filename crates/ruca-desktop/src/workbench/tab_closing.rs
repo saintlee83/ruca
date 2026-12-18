@@ -232,7 +232,7 @@ impl Desktop {
         }
     }
 
-    fn commit_tab_close(&mut self, workspace: &Path, index: usize, confirmed: bool) {
+    pub(crate) fn commit_tab_close(&mut self, workspace: &Path, index: usize, confirmed: bool) {
         let Some(tabs) = self.benches.get(workspace) else {
             return;
         };
@@ -255,7 +255,7 @@ impl Desktop {
         self.close_tab(workspace, index);
         // A dirty document may still be waiting for a close decision.
         if self.next.is_none() {
-            self.schedule_input(previous, confirmed, return_to_editor);
+            self.schedule_input(previous, confirmed, confirmed || return_to_editor);
         }
     }
 
