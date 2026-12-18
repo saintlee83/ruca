@@ -23,6 +23,7 @@ pub use hook_source::{HookSource, HookSourceArgs};
 pub mod agent_accounts;
 pub mod agent_chat;
 pub mod agents;
+pub mod bot_admin;
 pub mod bots;
 mod caller_parent;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -546,6 +547,7 @@ pub enum RuntimeRequest {
     Chat(Box<agent_chat::Request>),
     Run(Box<orchestration::Request>),
     Schedule(Box<schedules::Command>),
+    BotAdmin(Box<bot_admin::Command>),
     Bot(Box<bots::Command>),
     Plugin(Box<plugins::Command>),
     Webhook(WebhookCommand),
@@ -2281,6 +2283,7 @@ impl RuntimeRequest {
             Self::Run(request) => request.into_rpc(),
             Self::Schedule(command) => command.rpc(),
             Self::Plugin(command) => command.rpc(),
+            Self::BotAdmin(command) => command.rpc(),
             Self::Bot(command) => command.rpc(),
             Self::Webhook(command) => match command {
                 WebhookCommand::Delete { hook } => {
@@ -3520,6 +3523,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Plugin(_) => Some((
                 plugins::CAPABILITY,
                 "The runtime has not shared plugin access",
+            )),
+            RuntimeRequest::BotAdmin(_) => Some((
+                bot_admin::CAPABILITY,
+                "The host has not shared bot profiles or group administration",
             )),
             RuntimeRequest::Bot(_) => {
                 Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))

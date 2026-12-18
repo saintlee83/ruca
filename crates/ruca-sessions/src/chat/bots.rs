@@ -2,6 +2,7 @@
 use super::*;
 pub mod avatar;
 pub mod inbox;
+mod profile;
 pub mod suggestions;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -129,6 +130,8 @@ impl Chats {
 
     /// Gives a bot another name; the rest of its role stays.
     pub fn rename_bot(&self, id: Uuid, name: &str) -> io::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
         let mut role = self.bot(id)?.role;
         role.name = name.to_owned();
         role.validate()?;
@@ -138,7 +141,7 @@ impl Chats {
                 params![serde_json::to_string(&role)?, id.to_string()],
             )
             .map_err(db_err)?;
-        Ok(())
+        tx.commit().map_err(db_err)
     }
 
     pub fn bot(&self, id: Uuid) -> io::Result<Bot> {

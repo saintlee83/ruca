@@ -2884,3 +2884,36 @@ A paired client can list the offered snapshots, recheck one using
 or `plugin update ID --fingerprint NEW_SHA`. Only the owner chooses a
 directory. These approvals are single-use. A changed source fails before
 publication. The new worker is saved disabled, with no automatic activation.
+
+### Bot profile and group administration
+
+`--create-bot SLOT_UUID PROVIDER WORKTREE` authorizes one registration in
+an active project. Choose a separate UUID for each slot. `bot-admin choices`
+returns eligible providers and opaque workspace IDs. Repeating the same
+request, even after restart, returns the registered bot ID. Changing the
+role or project registration cannot repurpose the slot. Creating a bot does
+not send work to it or share its private information.
+
+| Host option | Permitted operation |
+| --- | --- |
+| `--share-bot-profile BOT` | Read that role, including instructions, via `bot-admin roster` |
+| `--edit-bot-profile BOT` | Also replace the role at the reviewed revision, affecting future prompts |
+| `--create-bot-group SLOT_UUID BOT` | Create one group with exactly the configured roster. Repeat for each required member |
+| `--manage-bot-group GROUP` | View or change the name and member list with the current group revision |
+| `--allow-group-member GROUP BOT` | Permit adding this additional bot to the managed group |
+| `--stop-bot-group GROUP` | Stop selected worker replies on one existing group post |
+
+```sh
+ruca-remote --pairing-file "$LINK" bot-admin choices
+ruca-remote --pairing-file "$LINK" bot-admin create "$SLOT" --name Reviewer \
+  --purpose "Review changes in this workspace"
+ruca-remote --pairing-file "$LINK" bot-admin roster
+ruca-remote --pairing-file "$LINK" bot-admin create-group "$GROUP_SLOT" --name Review
+ruca-remote --pairing-file "$LINK" bot-admin update-group "$GROUP" \
+  --revision "$REVISION" --member "$BOT_ONE" --member "$BOT_TWO"
+```
+
+Role edits replace all role fields. Group edits with member arguments
+replace the entire roster. With no members specified, a name edit keeps
+the existing roster. Group administration does not grant access to messages
+or enable starting agent turns. Select a group read or note grant separately.

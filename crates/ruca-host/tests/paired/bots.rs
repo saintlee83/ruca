@@ -576,3 +576,134 @@ async fn avatar_bytes_have_their_own_grant_and_cannot_revert_a_newer_clear() -> 
     assert!(empty["png"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn administration_grants_pin_bot_creation_and_revision_and_limit_group_members() -> Result<()>
+{
+    use ruca_remote::bot_admin::Command as Admin;
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let root = tmp.path().join("work");
+    fs::create_dir(&root)?;
+    let store = Store::new(profile.clone());
+    store.add_as(&root, ProjectKind::Folder)?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let edit = register(&chats, &root, "edit")?;
+    let view = register(&chats, &root, "view")?;
+    let private = register(&chats, &root, "hidden")?;
+    let group = chats.create_group("original", &[edit])?;
+    let slot = Uuid::new_v4();
+    let room = Uuid::new_v4();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.arg("--create-bot")
+        .arg(slot.to_string())
+        .arg("claude")
+        .arg(&root)
+        .arg("--share-bot-profile")
+        .arg(view.to_string())
+        .arg("--edit-bot-profile")
+        .arg(edit.to_string())
+        .arg("--manage-bot-group")
+        .arg(&group.id)
+        .arg("--allow-group-member")
+        .arg(&group.id)
+        .arg(view.to_string());
+    for id in [edit, view] {
+        cmd.arg("--create-bot-group")
+            .arg(room.to_string())
+            .arg(id.to_string());
+    }
+    let link = profile.join("admin");
+    let mobile = profile.join("mobile");
+    let _host = start_command(cmd, &profile, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let first = inspect(
+        Offer::read_file(&link)?,
+        RuntimeRequest::BotAdmin(Box::new(Admin::Roster {})),
+    )
+    .await?;
+    let profiles = first["result"]["bots"].as_array().unwrap();
+    assert_eq!(profiles.len(), 2);
+    assert!(
+        !first.to_string().contains("hidden")
+            && !first.to_string().contains(root.to_str().unwrap())
+    );
+    assert_eq!(
+        phone.call("bots.roster", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call("bots.memory.history", json!({"botId":edit}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let role = json!({"name":"worker","purpose":"review"});
+    let create = json!({"slot":slot,"role":role});
+    let receipt = result(&mut peer, "bots.create", create.clone()).await?;
+    assert_eq!(
+        result(&mut peer, "bots.create", create.clone()).await?,
+        receipt
+    );
+    let created: Uuid = serde_json::from_value(receipt["botId"].clone())?;
+    assert_eq!(chats.bot(created)?.cwd, root.canonicalize()?);
+    assert_eq!(chats.bots()?.len(), 4);
+    let mut bad = create.clone();
+    bad["role"]["purpose"] = "changed".into();
+    assert_eq!(peer.call("bots.create", bad).await?["ok"], false);
+    let request = |id: Uuid| json!({"botId":id,"revision":profiles.iter().find(|v|v["botId"]==json!(id)).unwrap()["revision"],"role":role});
+    assert_eq!(
+        peer.call("bots.update", request(view)).await?["error"]["code"],
+        "permission_denied"
+    );
+    chats.rename_bot(edit, "owner edit")?;
+    assert_eq!(
+        peer.call("bots.update", request(edit)).await?["error"]["code"],
+        "profile_changed"
+    );
+    assert_eq!(chats.bot(edit)?.role.name, "owner edit");
+    let updated = result(
+        &mut peer,
+        "bots.update",
+        json!({"botId":edit,"revision":chats.bot(edit)?.role.revision()?,"role":role}),
+    )
+    .await?;
+    assert_eq!(updated["role"]["purpose"], "review");
+    let form = json!({"slot":room,"name":"planning"});
+    let first = result(&mut peer, "bots.groups.create", form.clone()).await?;
+    assert_eq!(result(&mut peer, "bots.groups.create", form).await?, first);
+    assert_eq!(chats.groups(None, 10)?.len(), 2);
+    let update = "bots.groups.update";
+    let select = |id: Uuid| json!({"groupId":group.id,"revision":1,"members":[edit,id]});
+    assert_eq!(
+        peer.call(update, select(private)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        result(&mut peer, update, select(view)).await?["revision"],
+        2
+    );
+    assert_eq!(peer.call(update, select(view)).await?["ok"], false);
+    assert_eq!(
+        peer.call("bots.groups.read", json!({"groupId":group.id}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call("bots.groups.stop", json!({"groupId":group.id,"post":1}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    store.remove(&root)?;
+    store.add_as(&root, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call("bots.create", create).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(chats.list()?.is_empty());
+    Ok(())
+}

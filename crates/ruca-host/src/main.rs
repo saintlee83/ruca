@@ -6,6 +6,7 @@ mod agent_teams;
 mod agent_updates;
 mod agents;
 mod artifacts;
+mod bot_admin;
 mod bots;
 mod catalog;
 mod catalog_edits;
@@ -97,6 +98,8 @@ use tokio_tungstenite::{
 struct Args {
     #[command(flatten)]
     bots: bots::BotOptions,
+    #[command(flatten)]
+    bot_admin: bot_admin::Options,
     #[command(flatten)]
     plugins: plugins::Options,
     #[command(flatten)]
@@ -577,6 +580,7 @@ struct Host {
     skills: skills::Grants,
     schedules: Option<schedules::Grants>,
     bots: Option<bots::Grants>,
+    bot_admin: Option<bot_admin::Grants>,
     plugins: plugins::Grants,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
@@ -1874,6 +1878,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.plugins.query(&worker.store, &method, params);
+                }
+                if bot_admin::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.bot_admin.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
                 }
                 if bots::handles(&method) {
                     if caller.is_some() {
@@ -3343,6 +3357,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.linear_views.context_enabled() {
                             caps.push(json!(ruca_remote::linear_change::READ));
                         }
+                        if worker.bot_admin.is_some() {
+                            caps.push(json!(ruca_remote::bot_admin::CAPABILITY));
+                        }
                         if worker.plugins.enabled() {
                             caps.push(json!(ruca_remote::plugins::CAPABILITY));
                         }
@@ -4805,6 +4822,7 @@ async fn serve_with_token(
     )?;
     let skills = skills::Grants::open(&store, args.skills, credentials)?;
     let catalog_edits = catalog_edits::Grants::open(&store, args.catalog_edits, credentials)?;
+    let bot_admin = bot_admin::Grants::open(&store, args.bot_admin, credentials)?;
     let agent_chats = agent_chat::Grants::open(
         &store,
         args.agent_chats,
@@ -4843,6 +4861,7 @@ async fn serve_with_token(
         agent_chats,
         runs,
         bots,
+        bot_admin,
         plugins,
         webhooks,
         linear_views,

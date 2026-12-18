@@ -471,6 +471,9 @@ enum Action {
     FolderCreate(ruca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Manage approved bot profiles, creation slots and group rosters.
+    #[command(subcommand)]
+    BotAdmin(ruca_remote::bot_admin::Command),
     /// Inspect or invoke explicitly approved installed plugin snapshots.
     #[command(subcommand)]
     Plugin(ruca_remote::plugins::Command),
@@ -3220,6 +3223,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
         Action::Schedule { command } => RuntimeRequest::Schedule(Box::new(command)),
         Action::Plugin(command) => RuntimeRequest::Plugin(Box::new(command)),
+        Action::BotAdmin(command) => RuntimeRequest::BotAdmin(Box::new(command)),
         Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
         Action::Webhook { command } => RuntimeRequest::Webhook(command),
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,

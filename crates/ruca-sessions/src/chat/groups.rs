@@ -134,10 +134,54 @@ impl Chats {
         Ok(ids)
     }
     pub fn create_group(&self, title: &str, members: &[Uuid]) -> io::Result<Group> {
+        self.create_group_once(None, title, members)
+    }
+    pub fn create_group_once(
+        &self,
+        slot: Option<Uuid>,
+        title: &str,
+        members: &[Uuid],
+    ) -> io::Result<Group> {
         name(title)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         let members = self.roster(members)?;
+        let mut claim = None;
+        if let Some(slot) = slot {
+            if slot.is_nil() {
+                return Err(invalid("Choose a nonempty group slot"));
+            }
+            let hash = ring::digest::digest(
+                &ring::digest::SHA256,
+                &serde_json::to_vec(&(title, &members))?,
+            );
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS paired_group_creations(
+                slot TEXT PRIMARY KEY, hash BLOB NOT NULL, group_id TEXT NOT NULL UNIQUE)",
+            )
+            .map_err(db_err)?;
+            let saved: Option<(Vec<u8>, String)> = tx
+                .query_row(
+                    "SELECT hash,group_id FROM paired_group_creations WHERE slot=?",
+                    [slot.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if let Some((digest, saved)) = saved {
+                if digest != hash.as_ref() {
+                    return Err(invalid("The group slot has already been used"));
+                }
+                let group = self.group(saved.parse().map_err(io::Error::other)?)?;
+                // A later owner edit must not reveal unapproved membership
+                // through replaying an old group creation.
+                if group.members.iter().any(|member| !members.contains(member)) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                return Ok(group);
+            }
+            claim = Some((slot, hash));
+        }
         let id = Uuid::new_v4();
         let g = id.to_string();
         tx.execute(
@@ -154,6 +198,13 @@ impl Chats {
             tx.execute(
                 "INSERT INTO bot_group_members VALUES(?,?,?)",
                 params![g, m, Uuid::new_v4().to_string()],
+            )
+            .map_err(db_err)?;
+        }
+        if let Some((slot, hash)) = claim {
+            tx.execute(
+                "INSERT INTO paired_group_creations(slot,hash,group_id) VALUES(?,?,?)",
+                params![slot.to_string(), hash.as_ref(), g],
             )
             .map_err(db_err)?;
         }
