@@ -1,0 +1,217 @@
+use super::*;
+use crate::{review::file::Source, tabs::Tab};
+use egui::{Event, Key, Modifiers, PointerButton};
+
+fn click(h: &mut Window, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(4);
+}
+
+fn text(h: &mut Window, value: &str) {
+    h.input_mut().events.push(Event::Text(value.into()));
+    h.run_steps(2);
+}
+
+fn select(h: &mut Window, first: u32, last: u32) {
+    for (line, pressed) in [(first, true), (last, false)] {
+        let pos = h
+            .get_by_label(&format!("Add note on file:{line}"))
+            .rect()
+            .center();
+        h.input_mut().events.extend([
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        h.run_steps(3);
+    }
+    h.get_by_label("file:1-3");
+}
+
+fn copy(h: &mut Window, label: &str, expected: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(1);
+    assert!(
+        h.output()
+            .platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText(expected.to_owned())),
+        "{label}"
+    );
+    h.run_steps(3);
+}
+
+#[test]
+fn a_staged_file_range_can_be_edited_copied_restored_and_handed_off_without_other_scopes()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = fixture(root.path())?;
+    fs::write(path.join("file"), "index 1\nindex 2\nindex 3\n")?;
+    git(&path, &["add", "file"]);
+    fs::write(path.join("file"), "disk 1\ndisk 2\ndisk 3\n")?;
+    h.state_mut().settings.split_diff = true;
+    h.state_mut().settings.staged_first = true;
+    h.state_mut().review.invalidate();
+    finish_reads(&mut h);
+    h.get_all_by_label("file").next().unwrap().click();
+    h.run_steps(4);
+    finish_reads(&mut h);
+    h.get_by_label_contains("+index 1");
+    select(&mut h, 3, 1);
+    text(&mut h, "first comment");
+    click(&mut h, "Add note");
+    let note = &h.state().review.notes[&path][0];
+    assert_eq!(
+        (note.start_line, note.line, note.source.as_ref()),
+        (Some(1), 3, Some(&Source::Staged))
+    );
+    assert!(matches!(h.state().front_tab(),Some(Tab::Diff(view)) if !view.preview));
+    copy(&mut h, "Copy note on file:1-3", "file:1-3: first comment");
+    copy(
+        &mut h,
+        "Copy notes",
+        "Review notes on the current changes:\n- file:1-3: first comment\n",
+    );
+
+    h.state_mut().right_sidebar_open = false;
+    h.state_mut().review.notes.get_mut(&path).unwrap()[0].sent = true;
+    h.run_steps(3);
+    click(&mut h, "first comment");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    text(&mut h, "temporary");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().review.notes[&path][0].text, "first comment");
+    assert!(h.state().review.notes[&path][0].sent);
+
+    click(&mut h, "first comment");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    text(&mut h, "changed");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let note = &h.state().review.notes[&path][0];
+    assert_eq!(
+        (note.start_line, note.line, note.text.as_str(), note.sent),
+        (Some(1), 3, "changed", false)
+    );
+    copy(&mut h, "Copy note 1", "file:1-3: changed");
+    let other = Note {
+        source: Some(Source::Unstaged),
+        text: "unrelated".into(),
+        ..h.state().review.notes[&path][0].clone()
+    };
+    h.state_mut()
+        .review
+        .notes
+        .get_mut(&path)
+        .unwrap()
+        .push(other);
+    let ctx = h.ctx.clone();
+    h.state_mut().save_state(&ctx);
+    drop(h);
+
+    let mut h = window(Store::new(root.path().join("state")))?;
+    let note = &h.state().review.notes[&path][0];
+    assert_eq!(
+        (note.start_line, note.line, note.text.as_str()),
+        (Some(1), 3, "changed")
+    );
+    click(&mut h, "Send to new agent");
+    let prompt = h.state().agent_launch_prompt().unwrap();
+    assert!(prompt.contains("file:1-3: changed") && !prompt.contains("unrelated"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().agent_launch_prompt().is_none());
+    assert!(!h.state().review.notes[&path][0].sent);
+    assert!(h.state().session_starts.is_empty());
+
+    click(&mut h, "Send to Chat");
+    assert!(matches!(h.state().front_tab(), Some(Tab::Chat)));
+    let prompt = h.state().chat_panes[&path].composer();
+    assert!(prompt.contains("file:1-3: changed") && !prompt.contains("unrelated"));
+    assert!(h.state().review.notes[&path][0].sent && !h.state().review.notes[&path][1].sent);
+    finish_reads(&mut h);
+    Ok(())
+}
+
+#[test]
+fn a_delayed_delivery_only_marks_the_targeted_unchanged_range() {
+    let mut review = Review::default();
+    let owner = PathBuf::from("one");
+    let other = PathBuf::from("two");
+    let note = Note {
+        path: "test".into(),
+        source: None,
+        start_line: Some(2),
+        line: 5,
+        text: "review".into(),
+        sent: false,
+    };
+    let later = Note {
+        text: "review later".into(),
+        ..note.clone()
+    };
+    let changed = Note {
+        line: 6,
+        ..note.clone()
+    };
+    review.notes.insert(
+        owner.clone(),
+        vec![note.clone(), later.clone(), changed.clone()],
+    );
+    review.notes.insert(other.clone(), vec![note.clone()]);
+    let approved = message(std::slice::from_ref(&later));
+    let handoff = Delivery(vec![note, later, changed]).included(&approved);
+    review.delivered(&owner, handoff);
+    assert_eq!(
+        review.notes[&owner]
+            .iter()
+            .map(|n| n.sent)
+            .collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert!(!review.notes[&other][0].sent);
+}
+
+#[test]
+fn a_background_refresh_resumes_a_draft_only_for_the_identical_patch() -> io::Result<()> {
+    for individual in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut h, path, _) = fixture(root.path())?;
+        fs::write(path.join("file"), "line one\nline two\nline three\n")?;
+        h.state_mut().review.invalidate();
+        finish_reads(&mut h);
+        if individual {
+            click(&mut h, "file");
+        } else {
+            h.state_mut()
+                .benches
+                .get_mut(&path)
+                .unwrap()
+                .reveal(Tab::Changes);
+        }
+        finish_reads(&mut h);
+        select(&mut h, 1, 3);
+        text(&mut h, "survives");
+        h.state_mut().review.invalidate();
+        finish_reads(&mut h);
+        h.get_by_label("Add note");
+        h.get_by_label("file:1-3");
+        assert!(
+            h.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+                .any(|node| node.value().as_deref() == Some("survives"))
+        );
+        fs::write(path.join("file"), "different\n")?;
+        h.state_mut().review.invalidate();
+        finish_reads(&mut h);
+        assert!(h.query_by_label("Add note").is_none());
+        assert!(h.state().review.notes.get(&path).is_none_or(Vec::is_empty));
+    }
+    Ok(())
+}

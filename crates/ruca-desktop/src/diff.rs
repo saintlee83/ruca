@@ -1,6 +1,8 @@
 //! A unified diff in one galley: colored ink per line and a full-width tint behind changes.
 
 mod header;
+mod ranges;
+pub(crate) use ranges::{Edit, Editor as NoteEditor};
 mod sections;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, Galley, Rect, Shape, Stroke, TextFormat, Ui, text::LayoutJob};
@@ -29,7 +31,7 @@ fn hunk_counts(header: &str) -> Option<(u32, u32)> {
     Some((count('-')?, count('+')?))
 }
 
-/// A remark on one line of a diff, for whoever made the change.
+/// A whole-file note, one line or an inclusive range in a diff.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Note {
     pub path: String,
@@ -37,12 +39,40 @@ pub struct Note {
     /// notes continue to appear in the workspace-wide Changes tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ruca_workspace::comparison::file::Source>,
-    /// The line in the file as it is now.
+    /// The inclusive last line. Zero identifies a whole-file note.
     pub line: u32,
+    /// Omitted in older profiles and for single-line and whole-file notes.
+    #[serde(default, alias = "startLine", skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
     pub text: String,
     /// Orca's mark of a note already sent to an agent.
     #[serde(default)]
     pub sent: bool,
+}
+
+impl Note {
+    pub(crate) fn location(&self) -> String {
+        if self.line == 0 {
+            format!("{} (whole file)", self.path)
+        } else if let Some(start) = self
+            .start_line
+            .filter(|start| *start > 0 && *start < self.line)
+        {
+            format!("{}:{start}-{}", self.path, self.line)
+        } else {
+            format!("{}:{}", self.path, self.line)
+        }
+    }
+
+    /// Keep each note on one line in copies and agent prompts.
+    pub(crate) fn formatted(&self) -> String {
+        let body = self
+            .text
+            .replace('\\', "\\\\")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r");
+        format!("{}: {body}", self.location())
+    }
 }
 
 /// The file a diff line belongs to and its line there, on the new side: a removed line is
@@ -175,6 +205,9 @@ struct Sides {
     right_kinds: Vec<Line>,
     /// The row each line of the patch landed on.
     rows: Vec<usize>,
+    /// The reverse mapping for the modified column. Old-only changes
+    /// introduce blank padding that cannot be a review note target.
+    modified: Vec<Option<usize>>,
 }
 
 /// Sets removed lines beside the added lines that follow them; the shorter run is padded
@@ -198,6 +231,7 @@ fn sides(text: &str, lines: &[Line]) -> Sides {
                 }
                 let old = removed.get(row).map(|(_, line)| *line);
                 push(&mut out.left, &mut out.left_kinds, old, Line::Removed);
+                out.modified.push(added.get(row).map(|(at, _)| *at));
                 let new = added.get(row).map(|(_, line)| *line);
                 push(&mut out.right, &mut out.right_kinds, new, Line::Added);
             }
@@ -211,6 +245,7 @@ fn sides(text: &str, lines: &[Line]) -> Sides {
             _ => {
                 flush(&mut out, &mut removed, &mut added);
                 out.rows[at] = out.left_kinds.len();
+                out.modified.push(Some(at));
                 push(&mut out.left, &mut out.left_kinds, Some(line), *kind);
                 push(&mut out.right, &mut out.right_kinds, Some(line), *kind);
             }
@@ -324,8 +359,7 @@ pub struct DiffView {
     at: Option<usize>,
     /// Whether a line's menu offers to note something about it.
     pub notes: bool,
-    /// The line whose menu is open and the note being written for it.
-    noting: Option<(usize, String)>,
+    comments: ranges::State,
     /// Each file of the patch: the line its header is on, its path, and its lines added and
     /// deleted.
     files: Vec<File>,
@@ -385,7 +419,7 @@ impl DiffView {
             reveal: None,
             at: None,
             notes: false,
-            noting: None,
+            comments: ranges::State::default(),
             files: vec![],
             folded: Default::default(),
             viewed: Default::default(),
@@ -409,6 +443,7 @@ impl DiffView {
             self.folded.remove(&header)
         };
         if changed {
+            self.comments.reset();
             self.shown = None;
             self.galley = None;
             self.sides = None;
@@ -471,6 +506,10 @@ impl DiffView {
             view.reveal(path);
         }
         view
+    }
+
+    pub(crate) fn waiting_for_patch(&mut self, ui: &Ui, active: bool) {
+        self.comments.waiting(ui, active);
     }
 
     pub(crate) fn matches_patch(&self, text: &str) -> bool {
@@ -615,14 +654,16 @@ impl DiffView {
             ));
         }
         if self.split {
-            if !self.file_tab || self.folded.is_empty() {
-                self.show_sides(ui, p);
-            }
-            return None;
+            return if !self.file_tab || self.folded.is_empty() {
+                self.show_sides(ui, p, active)
+            } else {
+                None
+            };
         }
         // Measured here: inside an area that scrolls sideways there is no edge to wrap at.
+        let gutter = if self.notes { ranges::GUTTER } else { 12.0 };
         let width = if wraps(ui.ctx()) {
-            (ui.available_width() - 24.0).max(80.0)
+            (ui.available_width() - gutter - 12.0).max(80.0)
         } else {
             f32::INFINITY
         };
@@ -637,18 +678,13 @@ impl DiffView {
                 ui.set_clip_rect(ui.clip_rect().intersect(content));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(12.0);
+                    ui.add_space(gutter);
                     // Reserved before the text so the tints paint behind it.
                     let tints = ui.painter().add(Shape::Noop);
                     let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
                     let origin = response.rect.min;
                     let clip = ui.clip_rect();
-                    // The line a secondary click lands on is the one its menu is about.
-                    let asked = response
-                        .secondary_clicked()
-                        .then(|| response.interact_pointer_pos())
-                        .flatten()
-                        .filter(|_| self.notes);
+                    let mut surface = self.notes.then(|| ranges::Surface::new(clip, origin.x));
                     let mut shapes = Vec::new();
                     let mut index = 0;
                     let mut reveal = self.reveal.take();
@@ -658,8 +694,8 @@ impl DiffView {
                         let bottom = top + placed.row.size.y;
                         // The patch's own line, past the folded files.
                         let line = kept.get(index).copied().unwrap_or(index);
-                        if asked.is_some_and(|pos| (top..bottom).contains(&pos.y)) {
-                            self.noting = Some((line, String::new()));
+                        if let Some(surface) = &mut surface {
+                            surface.row(kept.get(index).copied(), first_row, top, bottom);
                         }
                         // Orca's file header: fold and Viewed at its end.
                         if first_row
@@ -704,11 +740,15 @@ impl DiffView {
                         }
                     }
                     ui.painter().set(tints, Shape::Vec(shapes));
-                    if self.notes {
-                        // The menu holds a text field, so a click inside must not close it.
-                        egui::Popup::context_menu(&response)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                            .show(|ui| note = self.note_menu(ui));
+                    if let Some(surface) = surface {
+                        note = self.comments.interact(
+                            ui,
+                            surface,
+                            active,
+                            &self.text,
+                            &self.lines,
+                            &self.files,
+                        );
                     }
                     ui.add_space(12.0);
                 });
@@ -720,7 +760,7 @@ impl DiffView {
 
     /// Draws the old side and the new side in two columns that scroll down together. A
     /// line longer than its column is reached by scrolling that column sideways.
-    fn show_sides(&mut self, ui: &mut Ui, p: Palette) {
+    fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
         let (kept, shown, kinds) = self.shown.as_ref().expect("computed before either layout");
         let (sides, left, right) = self
             .sides
@@ -756,6 +796,8 @@ impl DiffView {
             .filter_map(|file| Some((file, row(file.0)?)));
         let first = columns[0].0.clone();
         let mut origin_y = 0.0;
+        let mut surface = None;
+        let mut note = None;
         let mut action = None;
         // The parent clip still includes the tree panel. A file header
         // must never intercept a click on a tree row at the same height.
@@ -779,6 +821,7 @@ impl DiffView {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_min_size(size);
+                            let column = Rect::from_min_size(ui.max_rect().min, size);
                             egui::ScrollArea::horizontal()
                                 .id_salt(("side", side))
                                 .auto_shrink([false, true])
@@ -789,16 +832,31 @@ impl DiffView {
                                     let clip = ui.clip_rect();
                                     let tints = ui.painter().add(Shape::Noop);
                                     ui.horizontal(|ui| {
-                                        ui.add_space(12.0);
+                                        let modified = side == 1 && self.notes;
+                                        ui.add_space(if modified { ranges::GUTTER } else { 12.0 });
                                         let label = egui::Label::new(galley.clone());
                                         let origin = ui.add(label.selectable(true)).rect.min;
                                         if side == 0 {
                                             origin_y = origin.y;
+                                        } else if modified {
+                                            surface = Some(ranges::Surface::new(
+                                                clip.intersect(column),
+                                                origin.x,
+                                            ));
                                         }
                                         let mut shapes = Vec::new();
                                         for (row, placed) in galley.rows.iter().enumerate() {
                                             let top = origin.y + placed.pos.y;
                                             let span = top..=top + placed.row.size.y;
+                                            if let Some(surface) = &mut surface {
+                                                let raw = sides
+                                                    .modified
+                                                    .get(row)
+                                                    .copied()
+                                                    .flatten()
+                                                    .and_then(|at| kept.get(at).copied());
+                                                surface.row(raw, true, top, *span.end());
+                                            }
                                             let band = Rect::from_x_y_ranges(clip.x_range(), span);
                                             if let Some(tint) = tint(kinds.get(row), &p)
                                                 && band.intersects(clip)
@@ -842,59 +900,20 @@ impl DiffView {
                     .or(action.take());
                 }
             }
+            if let Some(surface) = surface {
+                note = self.comments.interact(
+                    ui,
+                    surface,
+                    active,
+                    &self.text,
+                    &self.lines,
+                    &self.files,
+                );
+            }
             ui.add_space(8.0);
         });
         self.apply(action);
-    }
-
-    fn note_menu(&mut self, ui: &mut Ui) -> Option<Note> {
-        let (index, text) = self.noting.as_mut()?;
-        let literal = match self.files.as_slice() {
-            [(_, name, ..)] => Some(name.as_str()),
-            _ => None,
-        };
-        // Both sections of a type change have a header, but they refer
-        // to the same whole-file note target.
-        let header = || {
-            let rest = self.text.lines().nth(*index)?.strip_prefix("diff --git ")?;
-            let name = literal.unwrap_or_else(|| rest.rsplit_once(" b/").map_or(rest, |(_, b)| b));
-            Some((name.to_owned(), 0))
-        };
-        let Some((path, line)) = locate(&self.text, &self.lines, *index, literal).or_else(header)
-        else {
-            ui.label("Notes go on a line of a file, or on its header for the whole file.");
-            return None;
-        };
-        ui.set_width(300.0);
-        let place = if line == 0 {
-            format!("{path} (whole file)")
-        } else {
-            format!("{path}:{line}")
-        };
-        ui.label(egui::RichText::new(place).font(theme::mono(12.0)));
-        let field = ui.add(
-            egui::TextEdit::singleline(text)
-                .hint_text("Note for the agent")
-                .desired_width(f32::INFINITY),
-        );
-        if ui.memory(|memory| memory.focused().is_none()) {
-            field.request_focus();
-        }
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let ready = !text.trim().is_empty();
-        if (crate::controls::ghost_button(ui, ready, "Add note").clicked() || entered) && ready {
-            let text = text.trim().to_owned();
-            self.noting = None;
-            ui.close();
-            return Some(Note {
-                path,
-                source: None,
-                line,
-                text,
-                sent: false,
-            });
-        }
-        None
+        note
     }
 }
 
@@ -1098,3 +1117,6 @@ mod tests {
 
 #[cfg(test)]
 mod fold_tests;
+
+#[cfg(test)]
+mod range_tests;

@@ -696,6 +696,8 @@ struct Launch {
     title: Option<String>,
     /// Only a claimed, fresh tab may receive the saved command.
     quick: Option<state::QuickCommand>,
+    /// A failed or cancelled launch must leave its review notes unsent.
+    review_notes: Option<review::Delivery>,
     result: job::Job<Terminal>,
 }
 
@@ -7343,6 +7345,7 @@ mod tests {
         bind(&mut harness, Command::SendReviewNotes, Key::U);
         let workspace = harness.state().workspace.clone().unwrap();
         let note = |sent| diff::Note {
+            start_line: None,
             source: None,
             path: "file".into(),
             line: 1,

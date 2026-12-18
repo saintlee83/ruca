@@ -2119,7 +2119,7 @@ impl Desktop {
                 };
                 self.settings.split_diff = self.review.split;
                 match ask {
-                    Some(crate::review::Ask::Paste(id, text)) => {
+                    Some(crate::review::Ask::Paste(id, batch)) => {
                         // The agent reads the notes in its prompt; sending them stays with
                         // the user.
                         let tabs = self.benches.get_mut(&path).into_iter();
@@ -2129,8 +2129,9 @@ impl Desktop {
                                     Tab::Terminal(split) => Some(split.leaves_mut()),
                                     _ => None,
                                 });
-                        if let Some(terminal) = panes.flatten().find(|t| t.id() == id) {
-                            terminal.paste(&text);
+                        if let Some(terminal) = panes.flatten().find(|t| t.id() == id && !t.ended) {
+                            terminal.paste(&batch.message());
+                            self.review.delivered(&path, batch);
                         }
                     }
                     Some(crate::review::Ask::Browse(url)) => {
@@ -2141,11 +2142,15 @@ impl Desktop {
                     Some(crate::review::Ask::Agent(action, prompt)) => {
                         self.open_agent_action(path.clone(), action, &prompt);
                     }
-                    Some(crate::review::Ask::Chat(text)) => {
+                    Some(crate::review::Ask::ReviewAgent(batch)) => {
+                        self.open_review_notes(path.clone(), batch);
+                    }
+                    Some(crate::review::Ask::Chat(batch)) => {
                         self.chat_panes
                             .entry(path.clone())
                             .or_default()
-                            .add_to_composer(&text);
+                            .add_to_composer(&batch.message());
+                        self.review.delivered(&path, batch);
                         self.benches
                             .entry(path.clone())
                             .or_default()
@@ -3006,6 +3011,7 @@ impl Desktop {
                             .clicked()
                         {
                             selection_note = Some(crate::diff::Note {
+                                start_line: None,
                                 source: None,
                                 path: doc.path.display().to_string(),
                                 line,
