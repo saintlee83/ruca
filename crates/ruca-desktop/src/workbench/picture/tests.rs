@@ -221,6 +221,7 @@ fn failed_preview_is_read_only_until_a_successful_reload_then_context_copy_is_fu
         h.step();
     }
     h.run_steps(3);
+    assert!(!zoom_key(&h.ctx, &dir, Path::new("vector.SVG"), 1.));
     h.get_by_label("Copy Image").click();
     h.step();
     let copy = copied(&h).expect("copy through the context menu");
@@ -263,6 +264,16 @@ fn a_split_zooms_the_clicked_or_hovered_picture_without_changing_the_window() ->
     let left = canvas(&h, "left.png").rect;
     let right = canvas(&h, "right.png").rect;
     assert!(left.right() <= right.left());
+    h.get_all_by_role_and_label(Role::Button, "Fit")
+        .find(|button| button.rect().center().x < right.left())
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    assert!(
+        h.get_all_by_role_and_label(Role::Button, "Fit")
+            .any(|b| b.is_focused())
+    );
+    assert!(!zoom_key(&h.ctx, &dir, Path::new("right.png"), 1.));
     let point = left.center() + vec2(12., 0.);
     for pressed in [true, false] {
         h.input_mut().events.extend([
@@ -343,5 +354,52 @@ fn reload_preserves_the_view_only_while_dimensions_match() -> io::Result<()> {
         assert_eq!(current.size, vec2(width as f32, 8.));
         assert_eq!(current.zoom, if width == 16 { STEP } else { 1. });
     }
+    Ok(())
+}
+
+#[test]
+fn zoom_keys_follow_the_picture_toolbar_by_mouse_and_keyboard() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    let name = "wide.png";
+    fs::write(
+        dir.join(name),
+        fixtures::raster(image::ImageFormat::Png, 1600, 80),
+    )?;
+    open(&mut h, name);
+    h.get_by_label("Actual Size").click();
+    h.run_steps(2);
+    assert!(state(&h, name).zoom > 1.);
+    zoom(&mut h, Key::Num0);
+    assert_eq!(state(&h, name).zoom, 1.);
+
+    h.get_by_role_and_label(Role::Button, "Zoom out").focus();
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Fit").is_focused());
+    zoom(&mut h, Key::Equals);
+    assert_eq!(state(&h, name).zoom, STEP);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Actual Size")
+            .is_focused()
+    );
+    zoom(&mut h, Key::Minus);
+    assert_eq!(state(&h, name).zoom, 1.);
+
+    h.get_by_role_and_label(Role::Button, name).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, name).is_focused());
+    assert!(!zoom_key(&h.ctx, &dir, Path::new(name), 1.));
+
+    h.state_mut().palette = Some(String::new());
+    h.run_steps(3);
+    assert!(h.state().palette.is_some());
+    zoom(&mut h, Key::Plus);
+    assert_eq!(state(&h, name).zoom, 1.);
     Ok(())
 }
