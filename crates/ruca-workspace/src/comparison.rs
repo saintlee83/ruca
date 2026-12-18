@@ -2,6 +2,7 @@
 //! branch names from the picker can become overrides. Resolve to immutable
 //! object IDs before diffing so abbreviated names cannot select a same-named tag.
 pub mod file;
+pub mod history;
 
 use crate::{Changes, changes::bounded_output, git, invalid};
 use std::{

@@ -1,5 +1,6 @@
 mod base_ref;
 pub(crate) mod file;
+mod pull_policy;
 mod recovery;
 use crate::controls::{self, RowFill};
 use crate::diff::{DiffView, Note, Preview, preview_of};
@@ -541,15 +542,7 @@ fn remote(path: &Path, operations: &[Operation], committed: Option<String>) -> r
             Operation::Pull { .. } => "Pulled",
             Operation::Push { .. } => "Pushed",
         };
-        let target = transfer(path, *operation, None, None).map_err(|e| {
-            // Orca's Pull needs a policy, for a branch that went two ways.
-            let text = e.to_string();
-            if text.contains("fast-forward") || text.contains("diverg") {
-                io::Error::other(format!("Pull needs a policy: Diverged. {text}"))
-            } else {
-                e
-            }
-        });
+        let target = transfer(path, *operation, None, None);
         let target = match target {
             Ok(target) => target,
             Err(error) => return recovery::Outcome::RemoteError(*operation, error.to_string()),
@@ -1464,7 +1457,7 @@ impl Review {
                         });
                     });
                 }
-                self.actions.notice(ui);
+                self.actions.notice(ui, worktree);
             });
 
         let fill = RowFill {

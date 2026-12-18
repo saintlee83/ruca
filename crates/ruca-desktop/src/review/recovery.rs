@@ -160,13 +160,16 @@ impl Actions {
         Some(context)
     }
 
-    pub fn notice(&mut self, ui: &mut Ui) {
+    pub fn notice(&mut self, ui: &mut Ui, worktree: &Path) {
         if self.committed_before_error {
             ui.label("The commit succeeded locally.");
         }
         match &self.latest {
             Some(Ok(text)) if !text.is_empty() => {
                 ui.label(egui::RichText::new(text).size(12.0).weak());
+            }
+            Some(Err(error)) if error == ruca_workspace::index::remote::PULL_DIVERGED => {
+                super::pull_policy::show(ui, worktree);
             }
             Some(Err(error)) => {
                 ui.colored_label(

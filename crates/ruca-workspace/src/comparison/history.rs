@@ -1,0 +1,324 @@
+//! Read-only Git Graph queries. Resolve choices from local refs and keep
+//! revision arguments separate from Git's path and option parsers.
+use super::{command, file::valid_path, root};
+use crate::{Changes, changes::bounded_output, invalid};
+use std::{
+    collections::BTreeSet,
+    io,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    #[default]
+    All,
+    Current,
+    Chosen(BTreeSet<String>),
+}
+
+#[derive(Debug, Default)]
+pub struct Page {
+    pub rows: Vec<Row>,
+    pub refs: Vec<Reference>,
+    pub more: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug)]
+pub struct Reference {
+    pub name: String,
+    pub id: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Row {
+    /// Empty for a connector between two graph lanes.
+    pub id: String,
+    pub lanes: String,
+    pub author: String,
+    pub date: String,
+    pub refs: String,
+    pub subject: String,
+}
+
+#[derive(Debug)]
+pub struct Details {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub date: String,
+    pub refs: String,
+    pub subject: String,
+    pub message: String,
+    pub message_truncated: bool,
+    pub files: Vec<File>,
+    pub files_truncated: bool,
+}
+
+#[derive(Debug)]
+pub struct File {
+    pub status: char,
+    pub path: String,
+    pub old_path: Option<String>,
+}
+
+pub fn valid_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn git(path: &Path) -> Command {
+    let mut git = command(path);
+    git.env("GIT_NO_REPLACE_OBJECTS", "1")
+        .stderr(Stdio::null())
+        .args(["--literal-pathspecs", "-c", "log.showSignature=false"]);
+    git
+}
+
+fn complete_lines(output: &Changes) -> impl Iterator<Item = &str> {
+    let text = if output.truncated {
+        output
+            .text
+            .rsplit_once('\n')
+            .map_or("", |(complete, _)| complete)
+    } else {
+        &output.text
+    };
+    text.lines()
+}
+
+/// Values passed to log are full object IDs from the live local ref list.
+/// Never accept arbitrary revspecs from the filter.
+pub fn list(worktree: &Path, scope: &Scope, limit: usize) -> io::Result<Page> {
+    if !(1..=1000).contains(&limit) {
+        return Err(invalid("Choose between 1 and 1000 commits."));
+    }
+    let path = root(worktree)?;
+    let mut refs = git(&path);
+    refs.args([
+        "for-each-ref",
+        "--sort=refname",
+        "--format=%(refname)%00%(objectname)%00%(symref)%00%(*objectname)",
+        "refs/heads/",
+        "refs/remotes/",
+        "refs/tags/",
+    ]);
+    let names = bounded_output(refs)?;
+    let mut page = Page {
+        truncated: names.truncated,
+        ..Default::default()
+    };
+    let mut chosen = Vec::new();
+    for line in complete_lines(&names) {
+        let mut fields = line.split('\0');
+        let (Some(name), Some(oid), Some("")) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        // Annotated tags decorate their target commit, not the tag object.
+        let oid = fields
+            .next()
+            .filter(|peeled| valid_id(peeled))
+            .unwrap_or(oid);
+        if !valid_id(oid) || name.contains('\u{fffd}') {
+            continue;
+        }
+        if matches!(scope, Scope::Chosen(wanted) if wanted.contains(name)) {
+            chosen.push(oid);
+        }
+        page.refs.push(Reference {
+            name: name.to_owned(),
+            id: oid.to_owned(),
+        });
+    }
+    let mut log = git(&path);
+    log.args([
+        "log",
+        "--graph",
+        "--date-order",
+        "--no-show-signature",
+        "--no-color",
+        "--no-notes",
+        "--format=%H%x00%aI%x00%D%x00%an%x00%s",
+    ])
+    .arg(format!("--max-count={}", limit + 1));
+    match scope {
+        Scope::All | Scope::Current => {
+            let head = git(&path)
+                .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+                .output()?;
+            if *scope == Scope::All {
+                log.args(["--branches", "--tags", "--remotes"]);
+            }
+            if head.status.success() {
+                log.arg("HEAD");
+            } else if *scope == Scope::Current || page.refs.is_empty() {
+                return Ok(page);
+            }
+        }
+        Scope::Chosen(names) => {
+            if names.is_empty() || names.len() > 128 || chosen.len() != names.len() {
+                return Err(invalid(
+                    "A chosen branch or tag is unavailable. Change the graph filter.",
+                ));
+            }
+            log.args(chosen);
+        }
+    }
+    log.arg("--");
+    let text = bounded_output(log)?;
+    page.truncated |= text.truncated;
+    let mut count = 0;
+    for line in complete_lines(&text) {
+        let mut fields = line.splitn(5, '\0');
+        let lead = fields.next().unwrap_or_default();
+        if let (Some(date), Some(refs), Some(author), Some(subject)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        {
+            let (lanes, id) = lead
+                .rsplit_once(' ')
+                .map_or(("", lead), |(_, id)| (&lead[..lead.len() - id.len()], id));
+            if !valid_id(id) {
+                continue;
+            }
+            if count == limit {
+                page.more = true;
+                break;
+            }
+            count += 1;
+            page.rows.push(Row {
+                id: id.to_owned(),
+                lanes: lanes.to_owned(),
+                author: author.to_owned(),
+                date: date.to_owned(),
+                refs: refs.to_owned(),
+                subject: subject.to_owned(),
+            });
+        } else if lead.is_ascii() {
+            page.rows.push(Row {
+                lanes: lead.to_owned(),
+                ..Default::default()
+            });
+        }
+    }
+    Ok(page)
+}
+
+fn missing() -> io::Error {
+    invalid("This commit is no longer available. Refresh the graph or select another commit.")
+}
+
+fn metadata(path: &Path, id: &str) -> io::Result<Details> {
+    if !valid_id(id) {
+        return Err(missing());
+    }
+    let mut show = git(path);
+    show.args([
+        "show",
+        "--no-patch",
+        "--no-show-signature",
+        "--no-notes",
+        "--no-color",
+        "--format=format:%H%x00%P%x00%an%x00%ae%x00%aI%x00%D%x00%s%x00%B",
+        id,
+        "--",
+    ]);
+    let output = bounded_output(show).map_err(|_| missing())?;
+    let mut fields = output.text.splitn(8, '\0');
+    let mut field = || fields.next().ok_or_else(missing);
+    let resolved = field()?;
+    if !resolved.eq_ignore_ascii_case(id) {
+        return Err(missing());
+    }
+    let parents = field()?
+        .split_ascii_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if parents.iter().any(|id| !valid_id(id)) {
+        return Err(missing());
+    }
+    Ok(Details {
+        id: resolved.to_owned(),
+        parents,
+        author: field()?.to_owned(),
+        email: field()?.to_owned(),
+        date: field()?.to_owned(),
+        refs: field()?.to_owned(),
+        subject: field()?.to_owned(),
+        message: field()?.trim_end_matches(['\n', '\r']).to_owned(),
+        message_truncated: output.truncated,
+        files: vec![],
+        files_truncated: false,
+    })
+}
+
+/// File summaries, whole-commit patches and file tabs must compare the same
+/// two trees. A root commit is compared to the empty tree.
+fn diff(path: &Path, commit: &Details, options: &[&str]) -> Command {
+    let mut git = git(path);
+    git.args([
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "-r",
+        "--no-color",
+        "--no-textconv",
+        "--no-ext-diff",
+        "--submodule=short",
+        "--find-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ])
+    .args(options);
+    if let Some(parent) = commit.parents.first() {
+        git.arg(parent);
+    }
+    git.arg(&commit.id).arg("--");
+    git
+}
+
+pub fn details(worktree: &Path, id: &str) -> io::Result<Details> {
+    let path = root(worktree)?;
+    let mut details = metadata(&path, id)?;
+    let files = bounded_output(diff(&path, &details, &["--name-status", "-z"]))
+        .map_err(|_| invalid("The commit's file list is unavailable locally."))?;
+    details.files_truncated = files.truncated;
+    let mut fields = files
+        .text
+        .rsplit_once('\0')
+        .map_or("", |(complete, _)| complete)
+        .split('\0');
+    while let Some(status) = fields.next().and_then(|field| field.chars().next()) {
+        let old = if matches!(status, 'R' | 'C') {
+            fields.next()
+        } else {
+            None
+        };
+        let Some(path) = fields.next() else { break };
+        if valid_path(path) && old.is_none_or(valid_path) {
+            details.files.push(File {
+                status,
+                path: path.to_owned(),
+                old_path: old.map(str::to_owned),
+            });
+        } else {
+            details.files_truncated = true;
+        }
+    }
+    Ok(details)
+}
+
+pub fn patch(worktree: &Path, id: &str) -> io::Result<Changes> {
+    let path = root(worktree)?;
+    bounded_output(diff(&path, &metadata(&path, id)?, &["--patch"]))
+        .map_err(|_| invalid("This commit's patch is unavailable locally."))
+}
+
+pub(super) fn file_patch(path: &Path, id: &str) -> io::Result<Command> {
+    Ok(diff(
+        path,
+        &metadata(path, id)?,
+        &["--raw", "--patch", "-z"],
+    ))
+}
