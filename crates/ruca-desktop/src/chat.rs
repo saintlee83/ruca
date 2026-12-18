@@ -933,6 +933,12 @@ impl Chat {
         let mut exit_goal = false;
         let mut edit = None;
         let mut save_edit = false;
+        if editable
+            && self.editing.is_none()
+            && let Some(to) = documents
+        {
+            crate::workbench::file_drop::composer(ui, cwd, field_id, to.id);
+        }
         // A drop belongs to the visible destination under the pointer.
         if editable && supports_images && ui.rect_contains_pointer(ui.max_rect()) {
             let paths: Vec<_> = ui.input(|i| {

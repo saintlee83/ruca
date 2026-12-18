@@ -12,6 +12,7 @@ pub(crate) use disk_change::DiskChange;
 mod editor_tests;
 mod editor_view;
 mod file_diff;
+pub(crate) mod file_drop;
 mod markdown_notes;
 mod preview_find;
 mod quick;
@@ -1850,6 +1851,7 @@ impl Desktop {
             bottom: if above { theme::GUTTER as i8 } else { 0 },
             ..Default::default()
         };
+        self.offer_editor_drop(ui, ui.max_rect() - gap, &path, index);
         let tab = self
             .benches
             .get(&path)
@@ -2322,6 +2324,9 @@ impl Desktop {
             .is_some_and(|t| t.changes.contains_key(&doc.path));
         let mut requested = None;
         let mut preview = markdown && !changes && self.previews.contains(&doc.path);
+        if focused {
+            file_drop::focus_editor(ui, id, preview);
+        }
         let mut front_visible = tabs
             .as_deref()
             .is_none_or(|tabs| !tabs.hidden_front_matter.contains(&doc.path));
