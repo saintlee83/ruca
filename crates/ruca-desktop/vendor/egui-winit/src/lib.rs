@@ -125,6 +125,9 @@ impl State {
             ..Default::default()
         };
 
+        let display = display_target.display_handle().ok().map(|h| h.as_raw());
+        clipboard::remember_display(&egui_ctx, viewport_id, display);
+
         let mut slf = Self {
             egui_ctx,
             viewport_id,
@@ -134,9 +137,7 @@ impl State {
             any_pointer_button_down: false,
             current_cursor_icon: None,
 
-            clipboard: clipboard::Clipboard::new(
-                display_target.display_handle().ok().map(|h| h.as_raw()),
-            ),
+            clipboard: clipboard::Clipboard::new(display),
 
             simulate_touch_screen: false,
             pointer_touch_id: None,
@@ -775,18 +776,10 @@ impl State {
                     self.egui_input.events.push(command);
                     return;
                 } else if is_paste_command(self.egui_input.modifiers, active_key) {
-                    #[cfg(target_os = "macos")]
                     if let Some(paste) =
                         clipboard::paste_event(&self.egui_ctx, self.clipboard.get(), event.repeat)
                     {
                         self.egui_input.events.push(paste);
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    if let Some(contents) = self.clipboard.get() {
-                        let contents = contents.replace("\r\n", "\n");
-                        if !contents.is_empty() {
-                            self.egui_input.events.push(egui::Event::Paste(contents));
-                        }
                     }
                     return;
                 }
@@ -1069,7 +1062,9 @@ fn is_copy_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
         || (cfg!(target_os = "windows") && modifiers.ctrl && keycode == egui::Key::Insert)
 }
 
-fn is_paste_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
+/// The terminal's headless tests exercise the same native shortcut predicate.
+#[doc(hidden)]
+pub fn is_paste_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
     keycode == egui::Key::Paste
         || (modifiers.command && keycode == egui::Key::V)
         || (cfg!(target_os = "windows") && modifiers.shift && keycode == egui::Key::Insert)

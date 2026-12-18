@@ -1,16 +1,26 @@
-//! Image-only terminal paste on macOS. Capture the pasteboard on the main
-//! thread. Decode and write the snapshot off-thread, in the owning pane.
+//! Image-only clipboard paste. Claim a single ordered request on its live
+//! terminal, then transfer, decode and write off the UI thread.
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+mod linux;
+#[cfg(target_os = "macos")]
 mod macos;
+mod route;
 #[cfg(test)]
 mod tests;
+#[cfg(any(windows, test))]
+mod windows;
 use super::{Chip, Terminal, paste, shell_word};
 use crate::job::Job;
 use eframe::egui::{self, Context, TextureHandle};
 use image::{ImageEncoder, ImageFormat};
-pub(super) use macos::arm;
-pub(crate) use macos::{finish_paste_frame, install_image_paste};
+pub(super) use route::arm;
+#[cfg(test)]
+pub(super) use route::inject;
+pub(crate) use route::{finish_paste_frame, install_image_paste};
 use std::{io, path::Path};
 use tempfile::TempPath;
+
+type Reader = Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>;
 
 const MAX_BYTES: usize = 64 << 20;
 const MAX_FILES: usize = 128;
@@ -23,12 +33,13 @@ struct Prepared {
 }
 
 fn prepare(ctx: &Context, data: &[u8], dir: &Path) -> io::Result<Prepared> {
-    if data.len() > MAX_BYTES
-        || !matches!(
-            image::guess_format(data),
-            Ok(ImageFormat::Png | ImageFormat::Tiff | ImageFormat::Jpeg)
-        )
-    {
+    let format = image::guess_format(data).ok();
+    let supported = matches!(
+        format,
+        Some(ImageFormat::Png | ImageFormat::Tiff | ImageFormat::Jpeg)
+    ) || (cfg!(any(windows, target_os = "linux", test))
+        && format == Some(ImageFormat::Bmp));
+    if data.len() > MAX_BYTES || !supported {
         return Err(io::Error::other(
             "Unsupported or oversized clipboard image.",
         ));
@@ -85,20 +96,24 @@ impl Images {
         self.pending.is_some()
     }
 
-    fn start(&mut self, ctx: &Context, data: Vec<u8>, bracketed: bool) -> io::Result<()> {
+    fn start(&mut self, ctx: &Context, read: Reader, bracketed: bool) -> io::Result<()> {
         if self.pending.is_some() {
             return Err(io::Error::other(
                 "Wait for the previous image to finish pasting.",
             ));
         }
-        if self.files.len() >= MAX_FILES || self.size >= MAX_STORAGE {
-            return Err(io::Error::other(
-                "This pane reached its temporary image limit.",
-            ));
-        }
+        let full = self.files.len() >= MAX_FILES || self.size >= MAX_STORAGE;
         let repaint = ctx.clone();
         self.pending = Some(Pending {
-            save: Job::start(ctx, move || prepare(&repaint, &data, &std::env::temp_dir())),
+            save: Job::start(ctx, move || {
+                // A refused paste must also catch Enter in this input batch.
+                if full {
+                    return Err(io::Error::other(
+                        "This pane reached its temporary image limit.",
+                    ));
+                }
+                prepare(&repaint, &read()?, &std::env::temp_dir())
+            }),
             bracketed,
             following: Vec::new(),
         });
@@ -153,31 +168,34 @@ impl Terminal {
     pub(super) fn keyboard_image(&mut self, ctx: &Context) {
         if self.preedit.is_empty() {
             let input = self.input_id();
-            self.image_paste(ctx, || macos::claim(ctx, input));
+            self.image_paste(ctx, || route::claim(ctx, input));
         }
     }
 
     pub(super) fn explicit_image(&mut self, ctx: &Context) -> bool {
-        self.preedit.is_empty() && self.image_paste(ctx, || macos::read(None))
+        self.preedit.is_empty() && self.image_paste(ctx, || route::explicit(ctx))
     }
 
     fn image_paste(
         &mut self,
         ctx: &Context,
-        read: impl FnOnce() -> io::Result<Option<Vec<u8>>>,
+        read: impl FnOnce() -> io::Result<Option<Reader>>,
     ) -> bool {
-        let result = read().and_then(|data| {
-            let Some(data) = data else { return Ok(false) };
-            let bracketed = self.session.with_screen(|s| s.bracketed_paste());
-            self.pasted
-                .get_or_insert_with(Default::default)
-                .start(ctx, data, bracketed)?;
-            Ok(true)
-        });
-        result.unwrap_or_else(|err| {
+        let transfer: Reader = match read() {
+            Ok(None) => return false,
+            Ok(Some(transfer)) => transfer,
+            // Keep subsequent Enter behind the failed read as well.
+            Err(err) => Box::new(move || Err(err)),
+        };
+        let bracketed = self.session.with_screen(|s| s.bracketed_paste());
+        if let Err(err) = self
+            .pasted
+            .get_or_insert_with(Default::default)
+            .start(ctx, transfer, bracketed)
+        {
             self.error = Some(format!("Image paste failed. {err}"));
-            true
-        })
+        }
+        true
     }
 
     pub(super) fn finish_image(&mut self) {
@@ -195,4 +213,21 @@ impl Terminal {
             None => {}
         }
     }
+}
+
+#[cfg(any(windows, test))]
+fn unchanged<V: Copy + Eq, T>(
+    expected: V,
+    version: impl Fn() -> Option<V>,
+    read: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let changed = || io::Error::other("Clipboard changed during paste. Try again.");
+    if version() != Some(expected) {
+        return Err(changed());
+    }
+    let data = read()?;
+    if version() != Some(expected) {
+        return Err(changed());
+    }
+    Ok(data)
 }
