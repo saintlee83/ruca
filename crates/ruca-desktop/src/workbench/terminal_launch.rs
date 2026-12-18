@@ -814,6 +814,50 @@ mod tests {
     }
 
     #[test]
+    fn copy_context_reads_only_the_clicked_pane_and_keeps_an_empty_clipboard_untouched()
+    -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, [a, b, c]) = split_window(root.path(), true)?;
+        let path = h.state().workspace.clone().unwrap();
+        let mut leaves = h
+            .state_mut()
+            .benches
+            .get_mut(&path)
+            .unwrap()
+            .terminals_mut()
+            .next()
+            .unwrap()
+            .leaves_mut();
+        leaves[0].seed_find_rows("   \r\n");
+        leaves[1].seed_find_rows("작업\x1b[2C\x1b[32mok\x1b[0m");
+        leaves[2].seed_find_rows("unrelated output");
+        let copy = |h: &mut SplitWindow, input| {
+            open_pane_menu(h, input, false);
+            h.get_by_label("Copy Context").click();
+            h.step();
+            let output = h
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            h.run_steps(3);
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+            output
+        };
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(c));
+        assert_eq!(copy(&mut h, b), ["작업  ok"]);
+        assert!(copy(&mut h, a).is_empty());
+        h.get_by_label("No terminal context to copy");
+        Ok(())
+    }
+
+    #[test]
     fn pane_menu_resets_only_the_clicked_pane_and_leaves_the_split_in_place() -> io::Result<()> {
         use egui_kittest::kittest::Queryable;
         let root = tempfile::tempdir()?;

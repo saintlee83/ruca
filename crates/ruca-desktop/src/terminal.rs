@@ -1,4 +1,5 @@
 mod cells;
+mod context;
 mod fonts;
 #[cfg(target_os = "macos")]
 mod image_paste;

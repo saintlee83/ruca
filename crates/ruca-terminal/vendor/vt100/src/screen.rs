@@ -204,6 +204,47 @@ impl Screen {
         self.grid().scrollback()
     }
 
+    /// Read up to `history` retained rows plus the live rows of either
+    /// buffer without moving the viewport. Each item is plain text and,
+    /// for a soft wrap, the number of blank columns to append before
+    /// joining the next row. A wide character that could not fit can
+    /// leave a padding cell that is not part of the printed text.
+    pub fn retained_rows(
+        &self,
+        alternate: bool,
+        history: usize,
+    ) -> impl Iterator<Item = (String, Option<u16>)> + '_ {
+        let grid = if alternate {
+            &self.alternate_grid
+        } else {
+            &self.grid
+        };
+        let cols = grid.size().cols();
+        let mut rows = grid.retained_rows(history).peekable();
+        core::iter::from_fn(move || {
+            let row = rows.next()?;
+            let mut text = String::new();
+            row.write_contents(&mut text, 0, cols, false);
+            let padded = row.padded_wrap
+                && rows
+                    .peek()
+                    .and_then(|next| next.get(0))
+                    .is_some_and(crate::Cell::is_wide);
+            let gap = (row.wrapped() || padded).then(|| {
+                let mut end = cols;
+                while end > 0
+                    && !row.get(end - 1).is_some_and(|cell| {
+                        cell.has_contents() || cell.is_wide_continuation()
+                    })
+                {
+                    end -= 1;
+                }
+                cols - end - u16::from(padded && end < cols)
+            });
+            Some((text, gap))
+        })
+    }
+
     /// Returns the text contents of the terminal.
     ///
     /// This will not include any formatting information, and will be in plain

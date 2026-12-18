@@ -5,6 +5,9 @@ use alloc::{string::String, vec::Vec};
 pub struct Row {
     cells: Vec<crate::Cell>,
     wrapped: bool,
+    // For plain-text capture only. Keep the wire formatter's existing
+    // wrapping behavior when a wide character could not fit.
+    pub(crate) padded_wrap: bool,
 }
 
 impl Row {
@@ -12,6 +15,7 @@ impl Row {
         Self {
             cells: vec![crate::Cell::new(); usize::from(cols)],
             wrapped: false,
+            padded_wrap: false,
         }
     }
 
@@ -27,12 +31,12 @@ impl Row {
         for cell in &mut self.cells {
             cell.clear(attrs);
         }
-        self.wrapped = false;
+        self.wrap(false);
     }
 
     pub fn reset(&mut self) {
         self.cells.fill(crate::Cell::new());
-        self.wrapped = false;
+        self.wrap(false);
     }
 
     fn cells(&self) -> impl Iterator<Item = &crate::Cell> {
@@ -57,7 +61,7 @@ impl Row {
             // didn't actually insert any cells, we don't need to follow the
             // whole truncation procedure in `Self::set_truncated`; we can just
             // clear the `wrapped` flag.
-            self.wrapped = false;
+            self.wrap(false);
             return;
         }
 
@@ -82,7 +86,7 @@ impl Row {
     ///
     /// Empty cells are added to the end.
     pub fn remove(&mut self, range: core::ops::Range<u16>) {
-        self.wrapped = false;
+        self.wrap(false);
         if range.start >= range.end {
             return;
         }
@@ -108,7 +112,7 @@ impl Row {
         // degenerate case of an orphaned wide cell in a one-column row, where
         // cols() - 2 would underflow.
         if i == self.cols().saturating_sub(if wide { 2 } else { 1 }) {
-            self.wrapped = false;
+            self.wrap(false);
         }
     }
 
@@ -118,7 +122,7 @@ impl Row {
     }
 
     fn set_truncated(&mut self) {
-        self.wrapped = false;
+        self.wrap(false);
         if let Some(last_cell) = self.cells.last_mut() {
             if last_cell.is_wide() {
                 last_cell.clear(*last_cell.attrs());
@@ -129,7 +133,7 @@ impl Row {
     fn grow_unchecked(&mut self, len: u16, cell: crate::Cell) {
         debug_assert!(self.cells.len() < usize::from(len));
         self.cells.resize(len.into(), cell);
-        self.wrapped = false;
+        self.wrap(false);
     }
 
     /// Like [`Self::resize`], but never decreases the size of the row.
@@ -165,6 +169,7 @@ impl Row {
 
     pub fn wrap(&mut self, wrap: bool) {
         self.wrapped = wrap;
+        self.padded_wrap = false;
     }
 
     pub fn wrapped(&self) -> bool {

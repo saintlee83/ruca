@@ -601,6 +601,10 @@ fn pane_body(
                     ui.close();
                 }
             });
+            if controls::menu_item(ui, Icon::named("ClipboardCopy"), "Copy Context").clicked() {
+                terminal.copy_context(&ctx);
+                ui.close();
+            }
             ui.separator();
             for (icon, label, command, down) in [
                 (

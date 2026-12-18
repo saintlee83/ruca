@@ -298,8 +298,8 @@ impl Attachment {
         self.revision
     }
 
-    pub(super) fn visit_lines(&mut self, visit: &mut dyn FnMut(&str)) {
-        visit_lines(self.parser.screen_mut(), visit);
+    pub(super) fn visit_lines(&self, visit: &mut dyn FnMut(&str)) {
+        visit_lines(self.parser.screen(), visit);
     }
 
     /// Keep a visible match in place and scroll only to reveal an offscreen row.
@@ -433,24 +433,16 @@ impl History {
     }
 }
 
-/// Visit every retained row once, restoring the original viewport. The last
-/// page can overlap the preceding one if the history isn't a multiple of the height.
-fn visit_lines(s: &mut Screen, visit: &mut dyn FnMut(&str)) {
-    let kept = s.scrollback();
-    let oldest = s.scrollback_len();
-    let (rows, cols) = s.size();
-    let rows = usize::from(rows.get());
-    for start in (0..oldest + rows).step_by(rows) {
-        s.set_scrollback(oldest.saturating_sub(start));
-        for text in s.rows(0, cols.get()).skip(start.saturating_sub(oldest)) {
-            visit(&text);
-        }
+/// Find counts physical rows in the active buffer. It never scrolls the pane
+/// while indexing the retained text.
+fn visit_lines(s: &Screen, visit: &mut dyn FnMut(&str)) {
+    for (text, _) in s.retained_rows(s.alternate_screen(), usize::MAX) {
+        visit(&text);
     }
-    s.set_scrollback(kept);
 }
 
 #[cfg(test)]
-fn all_lines(s: &mut Screen) -> Vec<String> {
+fn all_lines(s: &Screen) -> Vec<String> {
     let mut rows = Vec::new();
     visit_lines(s, &mut |text| rows.push(text.to_owned()));
     rows
@@ -522,7 +514,7 @@ mod tests {
         assert_eq!(parser.screen_mut().set_scrollback_capacity(3), 4);
         assert_eq!(parser.screen().scrollback(), 3);
         assert_eq!(
-            all_lines(parser.screen_mut()),
+            all_lines(parser.screen()),
             ["line6", "line7", "line8", "line9", "line10", ""]
         );
         parser.screen_mut().set_scrollback(0);
@@ -581,7 +573,7 @@ mod tests {
         parser.process(b"\x1b[?1049l");
         assert_eq!(parser.screen().contents(), primary);
         assert_eq!(parser.screen().scrollback_capacity(), 2);
-        assert_eq!(all_lines(parser.screen_mut()), ["3", "4", "5", "6"]);
+        assert_eq!(all_lines(parser.screen()), ["3", "4", "5", "6"]);
         assert_eq!(parser.callbacks().1, 0);
         assert!(parser.callbacks().3.is_none());
         parser.set_size(NonZeroU16::new(4).unwrap(), NonZeroU16::new(24).unwrap());
@@ -594,7 +586,7 @@ mod tests {
         let mut parser = Parser::new_with_callbacks(n(3), n(22), 100, Titles::default());
         parser.process(b"\x1b]2;my shell\x07a\r\nb\r\nc\r\nd\r\n$ ");
         let cursor = parser.screen().cursor_position();
-        let kept = all_lines(parser.screen_mut());
+        let kept = all_lines(parser.screen());
         parser.screen_mut().set_scrollback_capacity(50);
         parser.process(b"\x1b[?1049hTUI\x1b[?25l\x1b[?1003;1006h\x1b[?2004h\x1b[?1h\x1b=\x1b[>3u\x1b[?u\x1b[31m");
         assert!(parser.screen().alternate_screen() && parser.screen().hide_cursor());
@@ -619,7 +611,7 @@ mod tests {
             parser.screen().mouse_protocol_encoding(),
             ruca_terminal::MouseProtocolEncoding::Default
         );
-        assert_eq!(all_lines(parser.screen_mut()), kept);
+        assert_eq!(all_lines(parser.screen()), kept);
         assert_eq!(parser.screen().scrollback_capacity(), 50);
         // Already on the normal screen: no jump to a previously saved cursor.
         parser.process(b"next");
@@ -687,8 +679,8 @@ mod tests {
             clicked.screen().state_formatted(),
             worker.screen().state_formatted()
         );
-        let history = all_lines(clicked.screen_mut());
-        assert_eq!(history, all_lines(worker.screen_mut()));
+        let history = all_lines(clicked.screen());
+        assert_eq!(history, all_lines(worker.screen()));
         assert!(!history.iter().any(|line| line.contains("tui")));
         assert!(clicked.screen().bracketed_paste());
         // No marker will arrive for a legacy worker.
@@ -696,7 +688,7 @@ mod tests {
         after_reset_request(&mut clicked, false);
         assert!(!clicked.screen().alternate_screen());
         assert!(!clicked.screen().hide_cursor());
-        assert_eq!(all_lines(clicked.screen_mut()), history);
+        assert_eq!(all_lines(clicked.screen()), history);
     }
 
     #[test]
@@ -720,10 +712,7 @@ mod tests {
             &[first.len() as u64, bytes.len() as u64],
         );
         attached.process(live.screen().state_formatted().as_bytes());
-        assert_eq!(
-            all_lines(attached.screen_mut()),
-            all_lines(live.screen_mut())
-        );
+        assert_eq!(all_lines(attached.screen()), all_lines(live.screen()));
     }
 
     #[test]
@@ -733,7 +722,7 @@ mod tests {
         let output: String = (1..=8).map(|n| format!("line {n}\r\n")).collect();
         parser.process(output.as_bytes());
         parser.screen_mut().set_scrollback(2);
-        let lines = all_lines(parser.screen_mut());
+        let lines = all_lines(parser.screen());
         let kept: Vec<&str> = lines.iter().map(|l| l.trim_end()).collect();
         assert_eq!(
             kept[..8],

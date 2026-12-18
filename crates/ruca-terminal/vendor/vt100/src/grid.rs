@@ -194,6 +194,20 @@ impl Grid {
         self.origin_mode = self.saved_origin_mode;
     }
 
+    /// An immutable tail of the retained grid, independent of scrolling.
+    pub(crate) fn retained_rows(
+        &self,
+        history: usize,
+    ) -> impl Iterator<Item = &crate::row::Row> {
+        self.scrollback
+            .as_ref()
+            .into_iter()
+            .flat_map(move |s| {
+                s.rows.iter().skip(s.rows.len().saturating_sub(history))
+            })
+            .chain(&self.rows)
+    }
+
     pub fn visible_rows(&self) -> impl Iterator<Item = &crate::row::Row> {
         self.scrollback
             .as_ref()
@@ -891,12 +905,16 @@ impl Grid {
 
         prev_pos.row -= scrolled;
         let new_pos = self.pos;
-        self.drawing_row_mut(prev_pos.row)
+        let padded = width == 2 && prev_pos.col == self.size.cols() - 1;
+        let previous = self
+            .drawing_row_mut(prev_pos.row)
             // we assume self.pos.row is always valid, and so prev_pos.row
             // must be valid because it is always less than or equal to
             // self.pos.row
-            .unwrap()
-            .wrap(wrap && prev_pos.row + 1 == new_pos.row);
+            .unwrap();
+        let adjacent = prev_pos.row + 1 == new_pos.row;
+        previous.wrap(wrap && adjacent);
+        previous.padded_wrap = padded && adjacent && !wrap;
     }
 
     fn row_clamp_top(&mut self, limit_to_scroll_region: bool) -> u16 {
