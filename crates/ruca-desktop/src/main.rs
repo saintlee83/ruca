@@ -974,7 +974,8 @@ struct Desktop {
     /// Orca's onboarding, while it is open.
     onboarding: Option<onboarding::Onboarding>,
     /// When chats were last looked at for turns that finished, and the time of the last one.
-    chat_watch: Option<(std::time::Instant, u64)>,
+    chat_watch: (Option<std::time::Instant>, u64),
+    chat_completions: ruca_sessions::chat::CompletionReader,
     /// Orca's Activity in the sidebar's place for the projects, how it groups the threads,
     /// and whether it shows only the unread ones.
     activity_view: bool,
@@ -991,6 +992,9 @@ struct Desktop {
 
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
+        let opened_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
         let (saved, save_locked, window_writes) = state::WindowWrites::load(store.profile_dir());
         let browser_url = saved.browser_url.clone();
         // The review notes written before the window closed come back with it.
@@ -1186,7 +1190,8 @@ impl Desktop {
             git_warning_dismissed: false,
             agent_list: Default::default(),
             activity_view: false,
-            chat_watch: None,
+            chat_watch: (None, opened_ms),
+            chat_completions: Default::default(),
             bot_list: None,
             skills: Default::default(),
             plugins: Default::default(),
@@ -2174,28 +2179,21 @@ impl Desktop {
         }
         // Orca's notice for chats too: a turn that completed or failed since the last look.
         let every = std::time::Duration::from_secs(3);
-        if self.chat_watch.is_none_or(|(at, _)| at.elapsed() >= every) {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            let since = self.chat_watch.map_or(now_ms, |(_, ms)| ms);
-            let mut latest = since;
-            if let Ok(chats) = self.sessions.chats()
-                && let Ok(done) = chats.finished_since(since)
-            {
-                for (chat, state, at) in done {
-                    latest = latest.max(at);
-                    let said = match state.as_str() {
+        if self.chat_watch.0.is_none_or(|at| at.elapsed() >= every) {
+            let since = self.chat_watch.1;
+            let latest = self
+                .chat_completions
+                .poll(&self.sessions, since, |info, state| {
+                    let said = match state {
                         "completed" => "finished.",
                         "failed" => "failed.",
-                        _ => continue,
+                        _ => return,
                     };
-                    let Ok(info) = chats.info(chat) else { continue };
                     let key = info.cwd.to_str();
                     let muted =
                         key.is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
                     if muted || !self.settings.notify_complete {
-                        continue;
+                        return;
                     }
                     let title = info.title.as_deref().map_or_else(
                         || "Chat".to_owned(),
@@ -2207,9 +2205,9 @@ impl Desktop {
                         .unwrap_or(info.cwd.as_os_str())
                         .to_owned();
                     quiet.push((format!("{title} {said}"), place, info.cwd.clone()));
-                }
-            }
-            self.chat_watch = Some((std::time::Instant::now(), latest));
+                })
+                .unwrap_or(since);
+            self.chat_watch = (Some(std::time::Instant::now()), latest);
         }
         self.sessions_live = live;
         if live {
