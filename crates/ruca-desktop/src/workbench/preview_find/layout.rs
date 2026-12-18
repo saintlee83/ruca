@@ -57,28 +57,38 @@ impl Hits {
         }
         let mut rendered = String::new();
         let mut runs = Vec::new();
-        let mut previous = None::<Rect>;
+        let button_font = egui::TextStyle::Button.resolve(ui.style());
+        let mut inline = false;
         for shape in list.all_entries() {
             let egui::Shape::Text(text) = &shape.shape else {
                 continue;
             };
             let run = text.galley.text();
-            if matches!(run, "" | "\n" | "🗐" | "✔") || text.galley.job.halign == Align::RIGHT {
+            let job = &text.galley.job;
+            // The code block's overlay is a button, whereas its code and a
+            // literal glyph in a heading or paragraph use document fonts.
+            let copy = matches!(run, "🗐" | "✔")
+                && job.first_row_min_height == 0.0
+                && job
+                    .sections
+                    .first()
+                    .is_some_and(|s| s.format.font_id == button_font);
+            // CommonMark emits an explicit newline label between blocks.
+            // Wrapped rows within a label never introduce a logical break.
+            if run == "\n" || copy || job.halign == Align::RIGHT {
+                inline = false;
                 continue;
             }
-            // Emphasis, literal escapes and links can split a word into
-            // adjacent labels. Keep paragraphs and distinct cells apart.
-            let rect = |row: &egui::epaint::text::PlacedRow| {
-                row.rect_without_leading_space()
-                    .translate(text.pos.to_vec2())
-            };
-            let first = text.galley.rows.first().map(rect);
-            if !previous.zip(first).is_some_and(|(a, b)| {
-                (a.right() - b.left()).abs() < 2.0 && a.y_range().contains(b.center().y)
-            }) {
+            if run.is_empty() {
+                continue;
+            }
+            // egui labels in CommonMark's wrapping inline layout inherit the
+            // row height. Grid cells, code blocks and metadata are independent.
+            let continues = job.first_row_min_height > 0.0 && text.pos.y >= layout.body_top;
+            if !inline || !continues {
                 rendered.push('\n');
             }
-            previous = text.galley.rows.last().map(rect);
+            inline = continues;
             runs.push((rendered.len(), text));
             rendered.push_str(run);
         }

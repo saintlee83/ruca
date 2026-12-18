@@ -444,3 +444,52 @@ fn preview_find_bounds_large_result_sets_and_query_bytes() -> io::Result<()> {
     assert!(selected(&h).is_empty());
     Ok(())
 }
+
+#[test]
+fn preview_find_keeps_logical_runs_across_soft_wraps_but_not_block_boundaries() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut body = String::from("# prefix\nsuffix\n\nprefix\n\nsuffix\n\n");
+    // Vary the distance to the margin so a style transition lands on the
+    // wrap boundary at either supported font scale and both pane widths.
+    for n in 0..80 {
+        body.push_str(&format!("{}**prefix**suffix\n\n", "w".repeat(n)));
+    }
+    body.push_str("**prefix**[suffix](https://example.invalid)\n");
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "other"), ("guide.md", &body)],
+        false,
+    )?;
+    click_source(&mut h, "guide.md");
+    toggle(&mut h);
+    text_query(&mut h, "prefixsuffix");
+    h.get_by_label("1/81");
+    h.get_by_role_and_label(Role::Button, "Table of Contents")
+        .click();
+    h.run_steps(16);
+    h.get_by_label("1/81");
+    // The toolbar click leaves the search field. Refocus its current query.
+    command(&mut h, Key::F);
+    enter(&mut h, true);
+    h.get_by_label("81/81");
+    assert!(!selected(&h).is_empty());
+    Ok(())
+}
+
+#[test]
+fn preview_find_includes_literal_copy_glyphs_but_not_code_copy_controls() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let body = "✔\n\n# ✔\n\n`✔`\n\n```\ntext\n```\n\n🗐\n\n# 🗐\n\n`🗐`\n\n```\n🗐\n```\n";
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "other"), ("guide.md", body)],
+        false,
+    )?;
+    click_source(&mut h, "guide.md");
+    toggle(&mut h);
+    text_query(&mut h, "✔");
+    h.get_by_label("1/3");
+    text_query(&mut h, "🗐");
+    h.get_by_label("1/4");
+    Ok(())
+}
