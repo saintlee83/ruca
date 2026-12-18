@@ -374,6 +374,54 @@ mod tests {
     }
 
     #[test]
+    fn saved_zoom_sizes_both_terminal_groups_correctly_from_the_first_frame() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, workspace) = window(root.path())?;
+        let a = terminal(&app, &workspace)?;
+        let b = terminal(&app, &workspace)?;
+        let ids = [a.input_id(), b.input_id()];
+        let mut tabs = Tabs::new(
+            vec![Tab::Terminal(Split::Leaf(a)), Tab::Terminal(Split::Leaf(b))],
+            0,
+        );
+        tabs.move_to_group(1, true, false, false);
+        tabs.focus(0);
+        app.benches.insert(workspace.clone(), tabs);
+        app.sidebar_open = false;
+        app.right_sidebar_open = true;
+        let mut saved = app.snapshot(&egui::Context::default());
+        saved.zoom = Some(0.5);
+        saved.right_sidebar_width = Some(260.);
+        saved.store(app.store.profile_dir())?;
+        drop(app);
+
+        let mut restored = Desktop::new(Store::new(root.path().join("state")))?;
+        let ctx = egui::Context::default();
+        restored.prepare_window(&ctx);
+        // The native event adapter divides the logical window size by zoom
+        // before starting an egui frame.
+        let mut widths = Vec::new();
+        for _ in 0..3 {
+            let points = egui::vec2(760., 480.) / ctx.zoom_factor();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, points)),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| restored.show(ctx));
+            widths.push(ids.map(|id| ctx.read_response(id).unwrap().rect.width()));
+        }
+        assert_eq!(ctx.zoom_factor(), 0.5);
+        for [left, right] in widths {
+            assert!(
+                left > 500. && right > 500.,
+                "unexpected grid widths {left}, {right}"
+            );
+            assert!((left - right).abs() < 16., "unequal split {left}, {right}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn restoring_terminal_splits_returns_input_only_to_the_remembered_pane() -> io::Result<()> {
         use egui_kittest::Harness;
         let root = tempfile::tempdir()?;

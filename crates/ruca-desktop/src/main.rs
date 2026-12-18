@@ -124,8 +124,9 @@ fn run_desktop() -> eframe::Result {
         "ruca",
         options,
         Box::new(|cc| {
-            configure_style(&cc.egui_ctx);
-            Ok(Box::new(Desktop::new(store?)?))
+            let mut desktop = Desktop::new(store?)?;
+            desktop.prepare_window(&cc.egui_ctx);
+            Ok(Box::new(desktop))
         }),
     )
 }
@@ -206,10 +207,15 @@ pub(crate) fn open_with_default_app(path: &Path) {
     }
 }
 
+#[cfg(test)]
 fn configure_style(ctx: &egui::Context) {
+    configure_shared_style(ctx);
+    ctx.set_fonts(app_fonts(None, None));
+}
+
+fn configure_shared_style(ctx: &egui::Context) {
     #[cfg(target_os = "macos")]
     terminal::install_image_paste(ctx);
-    ctx.set_fonts(app_fonts(None, None));
     egui_extras::install_image_loaders(ctx);
     theme::apply(ctx, None, None);
     // The zoom keys are the app's: a terminal in focus takes them for its font.
@@ -718,8 +724,8 @@ struct Desktop {
     restore_notice: bool,
     saved_at: std::time::Instant,
     settings: state::Settings,
-    /// The saved zoom and full screen still have to be applied: that takes a frame.
-    zoom_pending: bool,
+    /// Native full screen waits until the first window has appeared.
+    fullscreen_pending: bool,
     activity: right_sidebar::Activity,
     review: review::Review,
     /// The task lists for the workspace last shown in Tasks.
@@ -1002,7 +1008,7 @@ impl Desktop {
             // Orca's onboarding opens by itself once, on the first launch.
             onboarding: (!cfg!(test) && !saved.settings.onboarded)
                 .then(onboarding::Onboarding::new),
-            zoom_pending: true,
+            fullscreen_pending: saved.window.fullscreen,
             saved,
             save_locked,
             restore_notice: save_locked,
@@ -3089,6 +3095,41 @@ impl Desktop {
         }
     }
 
+    /// Winit reads the zoom when it computes the first window's logical size.
+    /// A deferred zoom would resize restored PTYs to temporary column counts,
+    /// truncating existing output before the split settles at its saved width.
+    fn prepare_window(&mut self, ctx: &egui::Context) {
+        configure_shared_style(ctx);
+        if let Some(zoom) = self.saved.zoom.filter(|value| value.is_finite()) {
+            ctx.options_mut(|options| options.zoom_factor = zoom.clamp(0.5, 2.0));
+        }
+        self.apply_workspace_fonts(ctx);
+    }
+
+    fn apply_workspace_fonts(&mut self, ctx: &egui::Context) {
+        theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
+        // Look up the terminal and editor faces again only after a setting changes.
+        let wanted = (
+            terminal::primary_family(&self.settings.terminal_font_family).to_owned(),
+            self.settings.terminal_font_weight.clone(),
+            self.settings.editor_font_family.trim().to_owned(),
+        );
+        if self.terminal_font_applied.as_ref() != Some(&wanted) {
+            let read = |family: &str, weight: &str| {
+                (!family.is_empty())
+                    .then(|| theme::find_font(family, weight))
+                    .flatten()
+                    .and_then(terminal::read_font)
+            };
+            let found = read(&wanted.0, &wanted.1);
+            let editor = read(&wanted.2, "Regular");
+            theme::set_terminal_family(ctx, found.is_some());
+            theme::set_editor_family(ctx, editor.is_some());
+            ctx.set_fonts(app_fonts(found, editor));
+            self.terminal_font_applied = Some(wanted);
+        }
+    }
+
     fn apply_scrollback(&mut self) {
         let rows = terminal_session::scrollback_rows(self.settings.scrollback_rows);
         if self.scrollback_applied == rows {
@@ -3133,15 +3174,8 @@ impl Desktop {
         }
         self.finish_provision();
         self.load_appearance();
-        if std::mem::take(&mut self.zoom_pending) {
-            if let Some(zoom) = self.saved.zoom {
-                ctx.set_zoom_factor(zoom);
-            }
-            // Orca's full screen comes once the window shows at its own size, which leaving it
-            // returns to; the window shows before this frame's commands are carried out.
-            if self.saved.window.fullscreen {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
-            }
+        if std::mem::take(&mut self.fullscreen_pending) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }
         // Orca's Theme: light, dark, or the system's.
         let wanted = match self.settings.appearance.as_str() {
@@ -3169,28 +3203,7 @@ impl Desktop {
             self.themes_applied = Some(chosen);
         }
         self.apply_scrollback();
-        theme::set_terminal_font_size(ctx, self.settings.terminal_font_size);
-        // The terminal's font family, found again only when the settings change it.
-        // and the editor's.
-        let wanted = (
-            terminal::primary_family(&self.settings.terminal_font_family).to_owned(),
-            self.settings.terminal_font_weight.clone(),
-            self.settings.editor_font_family.trim().to_owned(),
-        );
-        if self.terminal_font_applied.as_ref() != Some(&wanted) {
-            let read = |family: &str, weight: &str| {
-                (!family.is_empty())
-                    .then(|| theme::find_font(family, weight))
-                    .flatten()
-                    .and_then(terminal::read_font)
-            };
-            let found = read(&wanted.0, &wanted.1);
-            let editor = read(&wanted.2, "Regular");
-            theme::set_terminal_family(ctx, found.is_some());
-            theme::set_editor_family(ctx, editor.is_some());
-            ctx.set_fonts(app_fonts(found, editor));
-            self.terminal_font_applied = Some(wanted);
-        }
+        self.apply_workspace_fonts(ctx);
         crate::diff::set_wrap(ctx, self.settings.diff_word_wrap);
         // The source control panel and the changes tab both read these.
         self.review.upstream = self.settings.compare_upstream;
@@ -8930,6 +8943,27 @@ mod tests {
         assert_eq!(app.terminal_palette(&ctx).background, 0x282a36);
         app.settings.terminal_overrides = vec![("color1".into(), "#010203".into())];
         assert_eq!(app.terminal_palette(&ctx).ansi[1], 0x010203);
+        Ok(())
+    }
+
+    #[test]
+    fn initial_scale_is_bounded_and_saved_fonts_are_ready_before_layout() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut desktop = Desktop::new(Store::new(root.path().join("state")))?;
+        desktop.saved.zoom = Some(25.0);
+        desktop.settings.terminal_font_size = 18.0;
+        let ctx = egui::Context::default();
+        desktop.prepare_window(&ctx);
+        assert_eq!(ctx.zoom_factor(), 2.0);
+        assert!(desktop.terminal_font_applied.is_some());
+        let _ = ctx.run(Default::default(), |ctx| {
+            let font = theme::terminal_font(ctx);
+            assert_eq!(font.size, 18.0);
+            assert_eq!(
+                font.family,
+                egui::FontFamily::Name(theme::TERMINAL_FAMILY.into())
+            );
+        });
         Ok(())
     }
 
