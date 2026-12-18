@@ -20,9 +20,31 @@ const OVERLAP_MS: u64 = 10_000;
 
 struct Recent {
     root: PathBuf,
+    #[cfg(unix)]
+    file: (u64, u64),
+    #[cfg(unix)]
+    wal: Option<(u64, u64)>,
+    #[cfg(windows)]
+    file: Option<[u8; 24]>,
     after: u64,
     through: u64,
     seen: HashSet<String>,
+}
+
+// A malformed conversation should not prevent unrelated completions from
+// reaching the user. Database/statement failures must still retry the batch.
+fn invalid_row(error: &io::Error) -> bool {
+    use rusqlite::Error;
+    matches!(
+        error.get_ref().and_then(|e| e.downcast_ref::<Error>()),
+        Some(
+            Error::FromSqlConversionFailure(..)
+                | Error::InvalidColumnType(..)
+                | Error::IntegralValueOutOfRange(..)
+                | Error::Utf8Error(_)
+                | Error::QueryReturnedNoRows
+        )
+    )
 }
 
 #[cfg(unix)]
@@ -43,6 +65,18 @@ fn identity(store: &Store) -> io::Result<(u64, u64)> {
     Ok((meta.dev(), meta.ino()))
 }
 
+#[cfg(unix)]
+fn journal(store: &Store) -> io::Result<Option<((u64, u64), u64)>> {
+    use std::os::unix::fs::MetadataExt;
+    let path = store.root.join(format!("{}-wal", super::DATABASE));
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => Ok(Some(((m.dev(), m.ino()), m.len()))),
+        Ok(_) => Err(io::Error::other("Invalid chat journal path")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 impl CompletionReader {
     #[cfg(unix)]
     fn open(&mut self, store: &Store) -> io::Result<Option<Open>> {
@@ -54,6 +88,20 @@ impl CompletionReader {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
+        // Never let SQLite apply a previous database's uncheckpointed
+        // frames to a replacement. Keep this check independent of the live
+        // connection, including after a failed poll has released it.
+        if let Some(last) = &self.recent
+            && last.root == store.root
+            && last.file != before
+            && let Some((wal, bytes)) = journal(store)?
+            && bytes > 0
+            && last.wal.is_none_or(|old| old == wal)
+        {
+            return Err(io::Error::other(
+                "Chat database was replaced without its journal",
+            ));
+        }
         if let Some(open) = previous
             && open.chats.store.root == store.root
             && open.file == before
@@ -83,12 +131,18 @@ impl CompletionReader {
         };
         #[cfg(unix)]
         let chats = &open.chats;
+        #[cfg(unix)]
+        let file = open.file;
         #[cfg(not(unix))]
         let chats = &store.chats()?;
+        #[cfg(windows)]
+        let file = std::fs::File::open(store.root.join(super::DATABASE))
+            .and_then(|handle| crate::control::file_id(&handle))
+            .ok();
         let prior = self
             .recent
             .as_ref()
-            .filter(|r| r.root == store.root && r.through == since);
+            .filter(|r| r.root == store.root && r.through == since && r.file == file);
         let after = prior.map_or(since, |r| r.after);
         // Read all metadata before delivering anything or advancing the
         // cursor, so a failed query can be retried without repeating alerts.
@@ -110,9 +164,14 @@ impl CompletionReader {
                 if !prior.is_some_and(|r| r.seen.contains(&id)) {
                     let chat: String = row.get(1).map_err(db_err)?;
                     let state: String = row.get(2).map_err(db_err)?;
-                    if matches!(state.as_str(), "completed" | "failed") {
-                        let chat = Uuid::parse_str(&chat).map_err(io::Error::other)?;
-                        notices.push((chats.info(chat)?, state));
+                    if matches!(state.as_str(), "completed" | "failed")
+                        && let Ok(chat) = Uuid::parse_str(&chat)
+                    {
+                        match chats.info(chat) {
+                            Ok(info) => notices.push((info, state)),
+                            Err(error) if invalid_row(&error) => {}
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
                 seen.push((id, at));
@@ -121,6 +180,9 @@ impl CompletionReader {
         let after = after.max(latest.saturating_sub(OVERLAP_MS));
         self.recent = Some(Recent {
             root: store.root.clone(),
+            file,
+            #[cfg(unix)]
+            wal: journal(store)?.map(|(id, _)| id),
             after,
             through: latest,
             seen: seen
@@ -294,6 +356,84 @@ mod tests {
         assert!(read(&mut reader, &a, 0).is_err());
         assert!(reader.cached.is_none());
         assert_eq!(read(&mut reader, &b, 0)?, (8, vec![two]));
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_conversation_data_cannot_block_other_completions() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path();
+        let store = Store::at(&cwd.join("profile"))?;
+        let mut reader = CompletionReader::default();
+        let first = record(&store, cwd, 1)?;
+        let broken = record(&store, cwd, 2)?;
+        let second = record(&store, cwd, 3)?;
+        store
+            .chats()?
+            .db
+            .execute(
+                "UPDATE chats SET cwd=X'FF' WHERE id=?",
+                [broken.to_string()],
+            )
+            .map_err(crate::db_err)?;
+        assert_eq!(read(&mut reader, &store, 0)?, (3, vec![first, second]));
+        assert_eq!(read(&mut reader, &store, 3)?, (3, vec![]));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restoring_the_previous_database_does_not_repeat_its_last_notification() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path();
+        let a = Store::at(&cwd.join("a"))?;
+        let b = Store::at(&cwd.join("b"))?;
+        let mut reader = CompletionReader::default();
+        let id = record(&a, cwd, 40)?;
+        drop(b.chats()?);
+        assert_eq!(read(&mut reader, &a, 0)?, (40, vec![id]));
+        let previous = cwd.join("parked");
+        fs::rename(&a.root, &previous)?;
+        fs::rename(&b.root, &a.root)?;
+        assert_eq!(read(&mut reader, &a, 40)?, (40, vec![]));
+        fs::rename(&a.root, &b.root)?;
+        fs::rename(&previous, &a.root)?;
+        assert_eq!(read(&mut reader, &a, 40)?, (40, vec![]));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_wal_is_never_recovered_into_a_replaced_database() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path();
+        let a = Store::at(&cwd.join("a"))?;
+        let b = Store::at(&cwd.join("b"))?;
+        let mut reader = CompletionReader::default();
+        let first = record(&a, cwd, 4)?;
+        let other = record(&b, cwd, 8)?;
+        assert_eq!(read(&mut reader, &a, 0)?, (4, vec![first]));
+        record(&a, cwd, 12)?;
+        let main = a.root.join(super::super::DATABASE);
+        let wal = a.root.join("chats.sqlite3-wal");
+        assert!(fs::metadata(&wal)?.len() > 0);
+        let clean = b.root.join(super::super::DATABASE);
+        let untouched = fs::read(&clean)?;
+        fs::rename(&clean, &main)?;
+        assert!(read(&mut reader, &a, 4).is_err());
+        assert_eq!(fs::read(&main)?, untouched);
+        if wal.metadata().is_ok_and(|m| m.len() > 0) {
+            assert!(read(&mut reader, &a, 4).is_err());
+            assert_eq!(fs::read(&main)?, untouched);
+        }
+        // Only this test owns the sandbox. Simulate the operator completing
+        // the replacement with a clean pair of sidecars.
+        for path in [wal, a.root.join("chats.sqlite3-shm")] {
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+        }
+        assert_eq!(read(&mut reader, &a, 4)?, (8, vec![other]));
         Ok(())
     }
 }
