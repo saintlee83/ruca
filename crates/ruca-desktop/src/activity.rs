@@ -2,6 +2,7 @@
 //! projects, with what each is doing and whether it holds something unread.
 
 mod inbox;
+mod notes;
 mod view;
 use crate::Desktop;
 use crate::controls;
@@ -11,6 +12,7 @@ use crate::tabs::Tab;
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
 pub(crate) use inbox::Inbox;
+pub(crate) use notes::Notes;
 use ruca_sessions::Uuid;
 use std::path::PathBuf;
 pub(crate) use view::View;
@@ -44,6 +46,7 @@ enum Ask {
     Workspace(PathBuf),
     Read(Vec<Uuid>, bool),
     Clear(Vec<Uuid>),
+    EditNotes(PathBuf),
 }
 
 /// Orca's word for what an agent's terminal is doing.
@@ -312,6 +315,7 @@ impl Desktop {
                         );
                     }
                     // Orca's hover card.
+                    let workspace_notes = self.notes_for(&thread.workspace);
                     let response = response.on_hover_ui(|ui| {
                         ui.label(RichText::new(&thread.title).strong());
                         ui.label(
@@ -323,6 +327,19 @@ impl Desktop {
                                 .size(11.5)
                                 .weak(),
                         );
+                        if let Some(notes) = workspace_notes {
+                            ui.separator();
+                            if !notes.trim().is_empty() {
+                                let mut excerpt = notes.chars().take(512).collect::<String>();
+                                if excerpt.len() < notes.len() {
+                                    excerpt.push('…');
+                                }
+                                ui.add(egui::Label::new(excerpt).wrap());
+                            }
+                            if ui.small_button("Edit notes").clicked() {
+                                asked = Some(Ask::EditNotes(thread.workspace.clone()));
+                            }
+                        }
                     });
                     if response.clicked() {
                         asked = Some(thread.open());
@@ -333,7 +350,7 @@ impl Desktop {
                             asked = Some(thread.open());
                             ui.close();
                         }
-                        if thread.clearable() && ui.button("Clear").clicked() {
+                        if thread.clearable() && ui.button("Clear from List").clicked() {
                             asked = Some(Ask::Clear(vec![thread.pane]));
                             ui.close();
                         }
@@ -348,6 +365,10 @@ impl Desktop {
                         }
                         if ui.button("Go to Workspace").clicked() {
                             asked = Some(Ask::Workspace(thread.workspace.clone()));
+                            ui.close();
+                        }
+                        if workspace_notes.is_some() && ui.button("Edit notes").clicked() {
+                            asked = Some(Ask::EditNotes(thread.workspace.clone()));
                             ui.close();
                         }
                         ui.separator();
@@ -367,6 +388,7 @@ impl Desktop {
                 }
             });
         match asked {
+            Some(Ask::EditNotes(path)) => self.edit_activity_notes(&path),
             Some(Ask::Open(workspace, pane)) => {
                 self.inbox.cursor = Some(pane);
                 self.next = Some(Navigation::Activity(workspace, Some(pane)));
