@@ -1,6 +1,7 @@
 //! The right sidebar: a top or side activity bar and its active panel.
 
 mod activity_bar;
+pub(crate) mod file_copy;
 
 use crate::Desktop;
 use crate::controls::{self, RowFill};
@@ -79,6 +80,10 @@ struct TreeDrag(PathBuf);
 /// Actions shared by the tree and Explorer's file-name results.
 pub(super) enum RowAsk {
     Create(PathBuf, bool),
+    Copy(Vec<PathBuf>),
+    CopyPaths(Vec<PathBuf>, bool),
+    Paste(PathBuf),
+    View(PathBuf),
     Duplicate(PathBuf),
     Move(PathBuf),
     Delete(PathBuf),
@@ -100,7 +105,11 @@ pub(super) fn explorer_row_menu(
     path: &Path,
     folder: Option<bool>,
     selection: &[PathBuf],
+    can_paste: bool,
 ) -> Option<RowAsk> {
+    // Reserve enough room for the longest path shortcut before the first
+    // layout. A wrapping shortcut would move later actions under the pointer.
+    ui.set_width((ui.ctx().screen_rect().width() - 16.0).clamp(1., 304.));
     let mut ask = None;
     let inside = if folder.is_some() {
         path
@@ -114,13 +123,14 @@ pub(super) fn explorer_row_menu(
     }
     ui.separator();
     let full = workspace.join(path);
-    if ui.button("Copy Path").clicked() {
-        crate::toast::copy(ui.ctx(), full.display().to_string(), "path");
-        ui.close();
-    }
-    if ui.button("Copy Relative Path").clicked() {
-        crate::toast::copy(ui.ctx(), path.display().to_string(), "relative path");
-        ui.close();
+    let single = [path.to_owned()];
+    let selected = if selection.iter().any(|p| p == path) {
+        selection
+    } else {
+        &single
+    };
+    if let Some(action) = file_copy::menu(ui, selected, inside, can_paste) {
+        ask = Some(action);
     }
     if let Some(expanded) = folder {
         if full.join(".git").exists() && ui.button("Add as Project...").clicked() {
@@ -138,6 +148,9 @@ pub(super) fn explorer_row_menu(
     } else {
         if ui.button("Duplicate").clicked() {
             ask = Some(RowAsk::Duplicate(path.to_owned()));
+        }
+        if controls::menu_item(ui, Icon::File, "View File").clicked() {
+            ask = Some(RowAsk::View(path.to_owned()));
         }
         let ext = path
             .extension()
@@ -494,6 +507,7 @@ impl Desktop {
     /// renames; Space opens; Delete moves the selection to the trash; Command-Z undoes the
     /// last rename or move; Escape lets go of the selection.
     fn tree_keys(&mut self, ui: &mut Ui, order: &[(PathBuf, bool, bool)]) {
+        self.file_keys(ui.ctx(), order);
         let busy = (ui.memory(|m| m.focused().is_some()) && !self.search.tree_focused(ui.ctx()))
             || self.renaming_entry.is_some()
             || self.prompt.is_some()
@@ -564,6 +578,7 @@ impl Desktop {
         }
         if pressed(ui, Modifiers::NONE, Key::Escape) {
             self.tree_selection.clear();
+            self.tree_anchor = None;
             self.tree_keys = false;
             return;
         }
@@ -706,6 +721,8 @@ impl Desktop {
         let mut clicked = None::<(PathBuf, egui::Modifiers)>;
         let mut dropped = None::<(PathBuf, PathBuf)>;
         let mut hovered_folder = None::<PathBuf>;
+        let mut empty_clicked = false;
+        let can_paste = self.file_copy.can_paste();
         egui::ScrollArea::vertical()
             .id_salt("entries")
             .auto_shrink([false, false])
@@ -843,13 +860,22 @@ impl Desktop {
                                     ink,
                                 );
                             }
+                            if response.secondary_clicked() && !picked {
+                                clicked = Some((row.path.clone(), egui::Modifiers::NONE));
+                            }
                             response.context_menu(|ui| {
+                                let picked: Vec<_> = rows
+                                    .iter()
+                                    .filter(|r| selection.contains(&r.path))
+                                    .map(|r| r.path.clone())
+                                    .collect();
                                 row_ask = explorer_row_menu(
                                     ui,
                                     &workspace,
                                     &row.path,
                                     entry.is_dir.then_some(row.expanded),
-                                    selection,
+                                    &picked,
+                                    can_paste,
                                 );
                             });
                             if response.clicked() {
@@ -905,6 +931,7 @@ impl Desktop {
                         if let Some(dragged) = empty.dnd_release_payload::<TreeDrag>() {
                             dropped = Some((dragged.0.clone(), PathBuf::new()));
                         }
+                        empty_clicked = empty.clicked() || empty.secondary_clicked();
                         empty.context_menu(|ui| {
                             for (label, folder) in [("New File", false), ("New Folder", true)] {
                                 if ui.button(label).clicked() {
@@ -917,9 +944,19 @@ impl Desktop {
                                     ui.close();
                                 }
                             }
+                            ui.separator();
+                            if file_copy::paste_button(ui, can_paste) {
+                                row_ask = Some(RowAsk::Paste(PathBuf::new()));
+                                ui.close();
+                            }
                         });
                     });
             });
+        if empty_clicked {
+            self.tree_selection.clear();
+            self.tree_anchor = None;
+            self.tree_keys = true;
+        }
         if let Some((path, held)) = clicked {
             self.select_row(&order, path, held);
         }
@@ -982,6 +1019,13 @@ impl Desktop {
             }
         }
         if let Some(ask) = row_ask {
+            if matches!(
+                ask,
+                RowAsk::Copy(..) | RowAsk::CopyPaths(..) | RowAsk::Paste(..)
+            ) {
+                self.tree_keys = true;
+                ui.memory_mut(|m| m.request_focus(self.search.tree_id()));
+            }
             self.explorer_action(ui.ctx(), &workspace, ask);
         }
         if let Some(explorer) = &mut self.explorer {
@@ -1022,6 +1066,46 @@ impl Desktop {
                     folder,
                     name: String::new(),
                 });
+            }
+            RowAsk::Copy(paths) => {
+                self.error = self.copy_entries(ctx, &paths).err().map(|e| e.to_string());
+            }
+            RowAsk::Paste(folder) => {
+                self.error = self
+                    .paste_entries(ctx, &folder)
+                    .err()
+                    .map(|e| e.to_string());
+            }
+            RowAsk::CopyPaths(paths, relative) => {
+                self.file_copy.clear();
+                let text = paths
+                    .iter()
+                    .map(|path| {
+                        if relative {
+                            path.display().to_string()
+                        } else {
+                            workspace.join(path).display().to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                crate::toast::copy(
+                    ctx,
+                    text,
+                    if paths.len() > 1 {
+                        "paths"
+                    } else if relative {
+                        "relative path"
+                    } else {
+                        "path"
+                    },
+                );
+            }
+            RowAsk::View(path) => {
+                let second = self.active_group(workspace);
+                let preview =
+                    self.search.draft.query.trim().is_empty() && self.settings.preview_tabs;
+                self.open_document_in_group(path, second, preview, false);
             }
             RowAsk::Duplicate(path) => {
                 if let Some(explorer) = &mut self.explorer {

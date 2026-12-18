@@ -1,0 +1,359 @@
+//! The Explorer's clipboard belongs to the window, not to one project. Reads
+//! and writes keep their original workspace even if the user switches panels.
+mod native;
+use super::{Desktop, Icon, Path, PathBuf, RowAsk, Ui, controls, egui};
+use crate::explorer::copy::{Destination, Selection};
+use egui::{Context, Event, Id, Key, Modifiers};
+use std::{
+    io,
+    sync::{Arc, mpsc},
+};
+
+struct Pending {
+    workspace: PathBuf,
+    selection: Vec<PathBuf>,
+    anchor: Option<PathBuf>,
+    answer: mpsc::Receiver<io::Result<Vec<PathBuf>>>,
+}
+
+#[derive(Default)]
+pub(crate) struct FileCopy {
+    source: Option<Arc<Selection>>,
+    native: native::Board,
+    window_only: bool,
+    pending: Option<Pending>,
+}
+
+impl FileCopy {
+    pub(super) fn clear(&mut self) {
+        self.source = None;
+    }
+
+    pub(crate) fn can_paste(&self) -> bool {
+        self.source.is_some() && self.pending.is_none()
+    }
+}
+
+impl Desktop {
+    pub(super) fn copy_entries(&mut self, ctx: &Context, paths: &[PathBuf]) -> io::Result<()> {
+        let Some(explorer) = &self.explorer else {
+            return Ok(());
+        };
+        self.file_copy.source = None;
+        let source = Arc::new(Selection::new(explorer, paths)?);
+        let files = source.files();
+        // arboard uses X11 on Linux. A pure Wayland desktop may not have
+        // an XWayland clipboard at all. Keep copying within this window usable.
+        self.file_copy.window_only = match self.file_copy.native.publish(&files) {
+            Ok(()) => false,
+            Err(_) if egui_winit::clipboard::uses_wayland(ctx) => true,
+            Err(e) => return Err(e),
+        };
+        // A paste racing this scan joins it through Selection's OnceLock.
+        let scan = source.clone();
+        std::thread::Builder::new()
+            .name("explorer-copy".into())
+            .spawn(move || {
+                let _ = scan.prepare();
+            })?;
+        self.file_copy.source = Some(source);
+        crate::toast::info(
+            ctx,
+            if self.file_copy.window_only {
+                "Copied for pasting in this Ruca window".to_owned()
+            } else if files.len() == 1 {
+                "Copied item".into()
+            } else {
+                format!("Copied {} items", files.len())
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn paste_entries(&mut self, ctx: &Context, folder: &Path) -> io::Result<()> {
+        if !self.file_copy.can_paste() {
+            return Ok(());
+        }
+        let (Some(workspace), Some(explorer), Some(source)) = (
+            &self.workspace,
+            &self.explorer,
+            self.file_copy.source.clone(),
+        ) else {
+            return Ok(());
+        };
+        if !self.file_copy.window_only && !self.file_copy.native.current(&source.files()) {
+            self.file_copy.source = None;
+            return Err(io::Error::other(
+                "The clipboard changed. Copy the items again in Explorer.",
+            ));
+        }
+        let dest = Destination::new(explorer, folder)?;
+        let (send, answer) = mpsc::sync_channel(1);
+        let repaint = ctx.clone();
+        std::thread::Builder::new()
+            .name("explorer-paste".into())
+            .spawn(move || {
+                let _ = send.send(source.paste(dest));
+                repaint.request_repaint();
+            })?;
+        self.file_copy.pending = Some(Pending {
+            workspace: workspace.clone(),
+            selection: self.tree_selection.clone(),
+            anchor: self.tree_anchor.clone(),
+            answer,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn poll_file_paste(&mut self, ctx: &Context) {
+        let Some(pending) = &self.file_copy.pending else {
+            return;
+        };
+        let result = match pending.answer.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(io::Error::other("Could not finish pasting the files."))
+            }
+        };
+        let here = self.workspace.as_ref() == Some(&pending.workspace);
+        let unchanged =
+            self.tree_selection == pending.selection && self.tree_anchor == pending.anchor;
+        self.file_copy.pending = None;
+        if here {
+            self.review.invalidate();
+            self.invalidate_explorer_search();
+            if let Some(tree) = &mut self.explorer {
+                let _ = tree.refresh();
+                if let Ok(paths) = &result
+                    && let Some(first) = paths.first()
+                {
+                    // A later user selection or a text field owns the keyboard.
+                    if unchanged && self.search.tree_focused(ctx) {
+                        tree.reveal(first);
+                        self.tree_undo = None;
+                        self.tree_selection.clone_from(paths);
+                        self.tree_anchor = Some(first.clone());
+                        self.tree_scroll = Some(first.clone());
+                    }
+                }
+            }
+        }
+        match result {
+            Ok(paths) if paths.len() == 1 => {
+                crate::toast::info(ctx, format!("Pasted {}", paths[0].display()))
+            }
+            Ok(paths) => crate::toast::info(ctx, format!("Pasted {} items", paths.len())),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+}
+
+fn target(ctx: &Context) -> Id {
+    Id::new(("explorer-paste-target", ctx.viewport_id()))
+}
+
+pub(crate) fn accepts_non_text(ctx: &Context) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    let Some(owner) = ctx.memory(|m| m.focused().filter(|_| m.top_modal_layer().is_none())) else {
+        return false;
+    };
+    let key = target(ctx);
+    ctx.input(|i| i.focused)
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.data(|d| d.get_temp::<(u64, Id)>(key)) == Some((frame, owner))
+}
+
+#[derive(Clone, Copy)]
+enum KeyAction {
+    Copy,
+    Paste,
+    Paths(bool),
+}
+
+fn path_modifiers(relative: bool) -> Modifiers {
+    if relative {
+        Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT
+    } else if cfg!(target_os = "macos") {
+        Modifiers::COMMAND | Modifiers::ALT
+    } else {
+        Modifiers::ALT | Modifiers::SHIFT
+    }
+}
+
+fn action(key: Key, held: Modifiers) -> Option<KeyAction> {
+    match key {
+        Key::C if held.matches_exact(path_modifiers(true)) => Some(KeyAction::Paths(true)),
+        Key::C if held.matches_exact(path_modifiers(false)) => Some(KeyAction::Paths(false)),
+        Key::C if held.matches_exact(Modifiers::COMMAND) => Some(KeyAction::Copy),
+        Key::V if held.matches_exact(Modifiers::COMMAND) => Some(KeyAction::Paste),
+        _ => None,
+    }
+}
+
+fn item(ui: &mut Ui, icon: Icon, label: &str, key: Key, mods: Modifiers, enabled: bool) -> bool {
+    let hint = ui
+        .ctx()
+        .format_shortcut(&egui::KeyboardShortcut::new(mods, key));
+    let button = controls::menu_row(ui, icon, label).shortcut_text(hint);
+    let response = ui.add_enabled(enabled, button);
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(label));
+    response.clicked()
+}
+
+pub(super) fn menu(
+    ui: &mut Ui,
+    selected: &[PathBuf],
+    folder: &Path,
+    can_paste: bool,
+) -> Option<RowAsk> {
+    let mut request = None;
+    if item(ui, Icon::Copy, "Copy", Key::C, Modifiers::COMMAND, true) {
+        request = Some(RowAsk::Copy(selected.to_vec()));
+    }
+    if paste_button(ui, can_paste) {
+        request = Some(RowAsk::Paste(folder.to_owned()));
+    }
+    for relative in [false, true] {
+        let label = match (relative, selected.len() > 1) {
+            (false, false) => "Copy Path",
+            (false, true) => "Copy Paths",
+            (true, false) => "Copy Relative Path",
+            (true, true) => "Copy Relative Paths",
+        };
+        if item(
+            ui,
+            Icon::Copy,
+            label,
+            Key::C,
+            path_modifiers(relative),
+            true,
+        ) {
+            request = Some(RowAsk::CopyPaths(selected.to_vec(), relative));
+        }
+    }
+    request
+}
+
+pub(super) fn paste_button(ui: &mut Ui, enabled: bool) -> bool {
+    item(
+        ui,
+        Icon::named("Clipboard"),
+        "Paste",
+        Key::V,
+        Modifiers::COMMAND,
+        enabled,
+    )
+}
+
+impl Desktop {
+    pub(super) fn file_keys(&mut self, ctx: &Context, order: &[(PathBuf, bool, bool)]) {
+        if !self.tree_keys
+            || !self.search.tree_focused(ctx)
+            || self.explorer_find_blocked(ctx)
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || !ctx.input(|i| i.focused)
+            || self.closing.is_some()
+            || self.plus_target.is_some()
+        {
+            return;
+        }
+        let owner = self.search.tree_id();
+        let mut commands = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Copy => {
+                    commands.push(None);
+                    false
+                }
+                Event::Paste(_) => {
+                    commands.push(Some(KeyAction::Paste));
+                    false
+                }
+                Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    repeat,
+                    ..
+                } if action(*key, *modifiers).is_some() => {
+                    if !repeat {
+                        commands.push(action(*key, *modifiers));
+                    }
+                    false
+                }
+                _ => true,
+            });
+        });
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        for command in commands {
+            let command = match command {
+                Some(command) => command,
+                None => match egui_winit::clipboard::take_copy_cut_key(ctx, owner) {
+                    Some(Event::Key {
+                        key,
+                        modifiers,
+                        repeat: false,
+                        ..
+                    }) => {
+                        let Some(command) = action(key, modifiers) else {
+                            continue;
+                        };
+                        command
+                    }
+                    Some(_) => continue,
+                    None => KeyAction::Copy,
+                },
+            };
+            let request = match command {
+                KeyAction::Paste => {
+                    let folder = match self.tree_anchor.as_ref() {
+                        Some(path) => match order.iter().find(|(p, ..)| p == path) {
+                            Some((path, true, _)) => path.as_path(),
+                            Some((path, false, _)) => path.parent().unwrap_or(Path::new("")),
+                            None => continue,
+                        },
+                        None => Path::new(""),
+                    };
+                    RowAsk::Paste(folder.to_owned())
+                }
+                _ => {
+                    let mut paths: Vec<_> = order
+                        .iter()
+                        .filter(|(p, ..)| self.tree_selection.contains(p))
+                        .map(|(p, ..)| p.clone())
+                        .collect();
+                    if paths.is_empty() {
+                        if let Some(path) = &self.tree_anchor
+                            && order.iter().any(|(p, ..)| p == path)
+                        {
+                            paths.push(path.clone());
+                        } else {
+                            continue;
+                        }
+                    }
+                    if let KeyAction::Paths(relative) = command {
+                        RowAsk::CopyPaths(paths, relative)
+                    } else {
+                        RowAsk::Copy(paths)
+                    }
+                }
+            };
+            self.explorer_action(ctx, &workspace, request);
+        }
+        // Native egui turns Cmd+C into Copy, and drops a paste with no text.
+        // Retain the modifiers and opt just this focused tree into file paste.
+        egui_winit::clipboard::retain_copy_cut_keys(ctx, owner);
+        if self.file_copy.can_paste() {
+            let key = target(ctx);
+            let frame = ctx.cumulative_frame_nr() + 1;
+            ctx.data_mut(|d| d.insert_temp(key, (frame, owner)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
