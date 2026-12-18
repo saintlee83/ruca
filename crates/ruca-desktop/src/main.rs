@@ -3387,6 +3387,8 @@ impl Desktop {
         // it, and the tab strip belongs to the workbench column between them.
         if self.settings.status_bar {
             self.status_bar(ctx);
+        } else {
+            self.usage.hide(ctx);
         }
         self.onboarding_dialog(ctx);
         self.new_bot_dialog(ctx);
