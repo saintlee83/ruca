@@ -2146,6 +2146,22 @@ impl Desktop {
         }
     }
 
+    /// Only wake the sidebar's existing reader when a visible Git project
+    /// has outlived its normal PR cache. Never replace an in-flight scan.
+    pub(crate) fn refresh_stale_pull_badges(&mut self) {
+        if self.listings_job.is_none()
+            && self.projects.iter().any(|project| {
+                project.kind == ProjectKind::Git
+                    && self
+                        .listings
+                        .get(&project.path)
+                        .is_some_and(|row| row.pulls_at.elapsed() >= PULLS_FRESH)
+            })
+        {
+            self.listings_stale = true;
+        }
+    }
+
     /// Reads every project's worktrees off the UI thread, so the list can show them all.
     pub(crate) fn load_listings(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.listings_job

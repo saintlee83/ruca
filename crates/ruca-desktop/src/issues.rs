@@ -307,6 +307,7 @@ mod create;
 mod details;
 
 struct Issues {
+    on_return: crate::github_refresh::OnReturn,
     rows: Vec<Issue>,
     open: Option<details::Details>,
     creation: create::Dialog,
@@ -318,6 +319,7 @@ struct Issues {
 impl Default for Issues {
     fn default() -> Self {
         Self {
+            on_return: Default::default(),
             rows: vec![],
             open: None,
             creation: create::Dialog::default(),
@@ -344,6 +346,7 @@ impl Issues {
     }
 
     fn reload(&mut self, path: &Path, ctx: &egui::Context) {
+        self.on_return.started(ctx);
         if let Some(details) = &mut self.open {
             details.refresh(&self.rows[details.at], path, ctx);
             return;
@@ -360,6 +363,17 @@ impl Issues {
         path: &Path,
         markdown: &mut egui_commonmark::CommonMarkCache,
     ) -> (Option<Start>, Option<String>) {
+        if self.on_return.due(ui.ctx())
+            && self.can_refresh()
+            && self.error.is_none()
+            && self.creation.idle()
+            && self
+                .open
+                .as_ref()
+                .is_none_or(details::Details::can_refresh_automatically)
+        {
+            self.reload(path, ui.ctx());
+        }
         if let Some(details) = &mut self.open {
             let outcome = details.show(ui, path, &mut self.rows[details.at], markdown);
             if outcome.back {
@@ -595,6 +609,7 @@ impl Issues {
                             if start_button.clicked() {
                                 started = Some(start(issue));
                             } else if row.clicked() {
+                                self.on_return.started(ui.ctx());
                                 self.open = Some(details::Details::open(at, issue, path, ui.ctx()));
                             }
                         }

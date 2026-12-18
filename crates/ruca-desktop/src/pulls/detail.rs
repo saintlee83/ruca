@@ -29,6 +29,15 @@ pub(super) struct Detail {
 }
 
 impl Detail {
+    pub(super) fn ready_for_refresh(&mut self, ctx: &egui::Context) -> bool {
+        // An inactive tab can still be holding a completed job. Collect only
+        // its existing requests, never start an unvisited page or retry it.
+        self.conversation.collect(ctx);
+        self.files.collect(ctx);
+        self.runs.collect();
+        self.conversation.settled() && self.files.settled() && self.runs.settled()
+    }
+
     pub fn new(header: Header, tab: Tab) -> Self {
         Self {
             header,
@@ -41,6 +50,24 @@ impl Detail {
 
     pub fn revision(&self) -> &Revision {
         &self.header.revision
+    }
+
+    /// Comments and runs can change even when the patch is identical.
+    /// A new head or base invalidates the patch, never the user's path choice.
+    pub(super) fn on_return(self, header: Header) -> Self {
+        if header.revision.repo != self.header.revision.repo
+            || header.revision.number != self.header.revision.number
+        {
+            return Self::new(header, Tab::default());
+        }
+        let same_revision = self.header.revision == header.revision;
+        let mut updated = Self::new(header, self.tab);
+        updated.files = if same_revision {
+            self.files
+        } else {
+            self.files.for_new_revision()
+        };
+        updated
     }
 
     pub fn show(
@@ -163,6 +190,10 @@ pub(super) struct Pages {
 }
 
 impl Pages {
+    pub(super) fn settled(&self) -> bool {
+        self.pending.is_none() && self.error.is_none()
+    }
+
     fn start(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, kind: Collection) {
         let (path, rev, page) = (path.to_owned(), rev.clone(), self.next.unwrap_or(1));
         self.error = None;
@@ -173,6 +204,10 @@ impl Pages {
         if !self.loaded && self.error.is_none() && self.pending.is_none() {
             self.start(ctx, path, rev, kind);
         }
+        self.collect(ctx, kind);
+    }
+
+    pub(super) fn collect(&mut self, ctx: &egui::Context, kind: Collection) {
         if let Some(result) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
             match result {
@@ -237,6 +272,51 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
 
+    #[test]
+    fn inactive_pages_collect_finished_work_without_triggering_another_read() {
+        let ctx = egui::Context::default();
+        let mut page = Pages::default();
+        page.collect(&ctx, Collection::Files);
+        assert!(page.settled() && !page.loaded);
+        for fail in [false, true] {
+            page.pending = Some(Job::start(&ctx, move || {
+                if fail {
+                    return Err(io::Error::other("keep the failure"));
+                }
+                Ok(Page {
+                    items: vec![json!({"filename":"a.rs"})],
+                    next: Some(2),
+                })
+            }));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while page.pending.is_some() {
+                page.collect(&ctx, Collection::Files);
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            page.collect(&ctx, Collection::Files);
+            assert_eq!(page.settled(), !fail);
+            assert_eq!(page.rows.len(), 1);
+            assert_eq!(page.next, Some(2));
+            assert!(page.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn a_pending_or_failed_page_requires_an_explicit_decision_before_refresh() {
+        let mut page = Pages::default();
+        assert!(page.settled());
+        page.pending = Some(Job::start(&egui::Context::default(), || {
+            Err(io::Error::other("offline"))
+        }));
+        assert!(!page.settled());
+        page.pending = None;
+        page.error = Some(io::Error::other("try again"));
+        assert!(!page.settled());
+        page.error = None;
+        assert!(page.settled());
+    }
+
     struct Fixture {
         detail: Detail,
         viewed: Viewed,
@@ -289,6 +369,20 @@ mod tests {
                     url: None,
                 },
             )
+    }
+
+    #[test]
+    fn returning_to_the_same_revision_preserves_the_selected_file_and_folded_tree() {
+        let mut ui = window();
+        ui.get_by_label("src/b.rs:2").click();
+        ui.run_steps(3);
+        ui.get_by_label("Collapse all").click();
+        ui.run_steps(3);
+        let previous = std::mem::replace(&mut ui.state_mut().detail, sample('d'));
+        ui.state_mut().detail = previous.on_return(sample('a').header);
+        ui.run_steps(3);
+        ui.get_by_label("src/b.rs");
+        ui.get_by_label("Expand all");
     }
 
     #[test]

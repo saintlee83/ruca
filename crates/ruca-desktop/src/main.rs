@@ -19,6 +19,7 @@ mod explorer;
 mod file_icons;
 mod find;
 mod format;
+mod github_refresh;
 mod history;
 mod icons;
 mod image_decode;
@@ -3186,6 +3187,9 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        if github_refresh::observe(ctx) {
+            self.refresh_stale_pull_badges();
+        }
         self.poll_picker(ctx);
         // A toast action is read one frame after the click. Enter before the
         // focus snapshot can be replaced by the now-dismissed action button.
