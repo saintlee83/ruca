@@ -2,9 +2,11 @@
 //! in UTF-8, then map the original displayed span back onto the VT grid.
 use super::{Link, cells::Line};
 use cap_std::fs::Dir;
+use regex::Regex;
 use std::{
     ops::Range,
     path::{Component, Path, PathBuf},
+    sync::LazyLock,
 };
 
 #[derive(Clone, Copy)]
@@ -238,6 +240,67 @@ pub(crate) fn diagnostic(word: &str) -> Option<(&str, Position)> {
     ))
 }
 
+/// Stack traces wrap a path in parentheses, but a spaced path can itself
+/// contain a parenthesized folder. Only a separator after ')' distinguishes
+/// such a folder from the closing wrapper or a suffix like " (deleted)".
+fn spaced_frames(text: &str, clicked: usize) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    if !text.contains(' ') || !(text.contains(")/") || text.contains(")\\")) {
+        return spans;
+    }
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?:[^\s()\[\]{}'",;<>|`]|\([^()\s]*\)[\\/])+"#).unwrap());
+    static ROOTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:~|\.{1,2}|[A-Za-z]:)?[\\/]").unwrap());
+    static FILENAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\.[\p{L}\p{N}][\p{L}\p{N}\p{M}_+-]*(?::[0-9]+){0,2}[.:!?]*$").unwrap()
+    });
+
+    // As in Orca, grow across at most ten single spaces. Never borrow a URL
+    // or a new rooted path, and stop at the first filename in a list.
+    let words: Vec<_> = WORD.find_iter(text).collect();
+    for (i, first) in words.iter().enumerate() {
+        if first.start() > clicked {
+            break;
+        }
+        let base = first.as_str();
+        let rooted = ROOTED.is_match(base);
+        let file = FILENAME.is_match(base);
+        if base.contains("://") || (!rooted && file) {
+            continue;
+        }
+        let mut end = first.end();
+        let mut folder = false;
+        for next in words[i + 1..].iter().take(10) {
+            let word = next.as_str();
+            if &text[end..next.start()] != " " || ROOTED.is_match(word) || word.contains("://") {
+                break;
+            }
+            end = next.end();
+            folder |= word.contains('(');
+            let filename = FILENAME.is_match(word);
+            if folder && (rooted || filename) && !word.ends_with(['/', '\\']) {
+                let path = text[first.start()..end].trim_end_matches(['.', ':']);
+                let span = first.start()..first.start() + path.len();
+                if span.contains(&clicked) {
+                    spans.push(span);
+                }
+            }
+            if filename {
+                break;
+            }
+        }
+        // Do not reinterpret an explicit directory as a shorter path in
+        // the pane's cwd when the full path is inaccessible or outside.
+        if !spans.is_empty() && base.contains(['/', '\\']) && !file {
+            break;
+        }
+    }
+    // The prefix before the next space can itself name a real file.
+    spans.sort_by_key(|span| std::cmp::Reverse(span.len()));
+    spans
+}
+
 fn resolve(word: &str, workspace: Workspace<'_>, cwd: &Path) -> Option<Source> {
     if let Some((file, at)) = diagnostic(word)
         && let Some(source) = workspace.source(cwd, file, Some(at))
@@ -271,6 +334,12 @@ pub(super) fn at(
         return Some((columns.clone(), Link::Url((*word).to_owned())));
     }
     let workspace = files?;
+    // Check the complete path before a coincidental file named "copy".
+    for span in spaced_frames(text, line.byte_at(column)?) {
+        if let Some(source) = resolve(&text[span.clone()], workspace, cwd) {
+            return Some((line.columns(span), Link::File(source)));
+        }
+    }
     // A literal filename, including Go's !capital escapes or -12-, wins
     // over alternate readings of the same word.
     if let Some((columns, word)) = &ordinary

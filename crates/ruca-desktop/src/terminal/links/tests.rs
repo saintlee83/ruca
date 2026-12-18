@@ -48,6 +48,129 @@ fn diagnostics_use_grid_columns_and_the_panes_current_directory() -> io::Result<
 }
 
 #[test]
+fn stack_frames_keep_the_entire_parenthesized_directory_and_location() -> io::Result<()> {
+    let path = "demo (copy)/app.js";
+    workspace(&[path, "copy", "demo", "a.ts"], |w| {
+        for shown in [w.path.join(path).display().to_string(), path.to_owned()] {
+            let printed = format!("{shown}:12:11");
+            let row = sample(&format!("    at fn ({printed})"));
+            let span = row.occurrences(&printed)[0].clone();
+            for col in span.clone() {
+                assert_eq!(
+                    at(&row, col, Some(w), w.path, true),
+                    Some((span.clone(), file(path, 12, 11))),
+                    "grid column {col} in {printed}"
+                );
+            }
+            for col in [span.start - 1, span.end] {
+                assert!(at(&row, col, Some(w), w.path, true).is_none());
+            }
+            assert!(at(&row, span.start, Some(w), w.path, false).is_none());
+            assert!(at(&row, span.start, None, w.path, true).is_none());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(w.path.join("demo (copy)"), w.path.join("alias (copy)"))
+                .unwrap();
+            let row = sample("at fn (alias (copy)/app.js:12:11)");
+            let col = row.occurrences("app.js")[0].start;
+            assert!(at(&row, col, Some(w), w.path, true).is_none());
+        }
+        for invalid in [
+            "../outside demo (copy)/app.js",
+            ".git/private demo (copy)/app.js",
+            "unknown demo (copy)/app.js:0",
+            "demo (copy)/missing.js",
+        ] {
+            let row = sample(&format!("at fn ({invalid})"));
+            let col = row.occurrences(".js")[0].start;
+            assert!(at(&row, col, Some(w), w.path, true).is_none(), "{invalid}");
+        }
+        for (text, span, link) in [
+            ("(a.ts:1:2)", 1..9, file("a.ts", 1, 2)),
+            ("at a.ts (deleted)", 3..7, file("a.ts", 0, 0)),
+            ("demo (copy)/app.js:12:match", 0..21, file(path, 12, 1)),
+        ] {
+            let row = sample(text);
+            let lookup = |col| at(&row, col, Some(w), w.path, true);
+            assert_eq!(lookup(span.end - 1), Some((span.clone(), link)), "{text}");
+            assert!(lookup(span.end).is_none(), "{text}");
+        }
+    })
+}
+
+#[test]
+fn spaced_frames_stay_inside_the_panes_directory_and_their_grid_spans() -> io::Result<()> {
+    let path = "src/한 글 (복사)/새 파일.rs";
+    let other = "src/b (2)/c.ts";
+    workspace(
+        &[path, other, "src/a.ts", "src/한 글 (복사)/새"],
+        |w| {
+            let cwd = w.path.join("src");
+            let row = sample(
+                "참고 a.ts ./한 글 (복사)/새 파일.rs:2:3 b (2)/c.ts, https://example.org/a:1",
+            );
+            for (printed, target) in [
+                ("a.ts", file("src/a.ts", 0, 0)),
+                ("./한 글 (복사)/새 파일.rs:2:3", file(path, 2, 3)),
+                ("b (2)/c.ts", file(other, 0, 0)),
+                (
+                    "https://example.org/a:1",
+                    Link::Url("https://example.org/a:1".into()),
+                ),
+            ] {
+                let span = row.occurrences(printed)[0].clone();
+                for col in span.clone() {
+                    assert_eq!(
+                        at(&row, col, Some(w), &cwd, true),
+                        Some((span.clone(), target.clone())),
+                        "grid column {col} in {printed}"
+                    );
+                }
+                assert!(at(&row, span.end, Some(w), &cwd, true).is_none());
+            }
+            assert!(at(&row, 10, Some(w), w.path, true).is_none());
+        },
+    )
+}
+
+#[test]
+fn spaced_folder_boundaries_follow_stack_frame_syntax_on_both_platforms() {
+    for path in ["/tmp/demo (copy)/app.js", r"C:\Users\me\proj (2)\app.js"] {
+        let text = format!("    at fn ({path}:12:11)");
+        let span = text.find(path).unwrap()..text.len() - 1;
+        assert_eq!(
+            spaced_frames(&text, text.find("app.js").unwrap()),
+            std::slice::from_ref(&span)
+        );
+        assert_eq!(
+            diagnostic(&text[span]),
+            Some((
+                path,
+                Position {
+                    line: 12,
+                    column: 11
+                }
+            ))
+        );
+    }
+    for text in [
+        "(/tmp/a.ts:1:2)",
+        "at /tmp/a.ts (deleted)",
+        "src/a.ts src/b (copy)/c.ts",
+        "src/a.ts ./b (copy)/c.ts",
+        "/tmp/a https://host/b (copy)/c.ts",
+        "https://example.org/demo (copy)/app.js",
+        "/tmp/demo (two words)/app.js",
+        "/tmp/demo ((copy))/app.js",
+        "/tmp/demo  (copy)/app.js",
+        "/tmp/demo a b c d e f g h i j (copy)/app.js",
+    ] {
+        assert!(spaced_frames(text, 1).is_empty(), "{text}");
+    }
+}
+
+#[test]
 fn git_renames_and_copies_cover_only_the_displayed_field_from_the_repository_root() -> io::Result<()>
 {
     workspace(
@@ -237,17 +360,17 @@ fn a_diagnostic_focuses_source_in_the_active_group_and_preserves_edits() -> io::
         .move_to_group(1, true, false, false);
     h.run_steps(2);
     let ctx = h.ctx.clone();
-    let open = |h: &mut egui_kittest::Harness<'_, crate::Desktop>, line: &str| {
+    let open = |h: &mut egui_kittest::Harness<'_, crate::Desktop>, line: &str, col| {
         let explorer = h.state().explorer.as_ref().unwrap();
         let w = Workspace {
             path: &workspace,
             root: &explorer.root,
         };
-        let (_, link) = at(&sample(line), 0, Some(w), &workspace, true).unwrap();
+        let (_, link) = at(&sample(line), col, Some(w), &workspace, true).unwrap();
         h.state_mut().open_link(&ctx, link, LinkClick::Elsewhere);
         h.run_steps(4);
     };
-    open(&mut h, "snippet.md:2:3");
+    open(&mut h, "snippet.md:2:3", 0);
     let tabs = &h.state().benches[&workspace];
     assert!(tabs.in_group(tabs.front));
     assert!(matches!(tabs.front(),Some(crate::Tab::File(file)) if file == path));
@@ -269,7 +392,7 @@ fn a_diagnostic_focuses_source_in_the_active_group_and_preserves_edits() -> io::
         .events
         .push(eframe::egui::Event::Text("X".into()));
     h.run_steps(3);
-    open(&mut h, "snippet.md-3-end");
+    open(&mut h, "snippet.md-3-end", 0);
     assert_eq!(cursor(), 11);
     let explorer = h.state().explorer.as_ref().unwrap();
     assert!(explorer.documents[explorer.active].dirty());
@@ -278,6 +401,19 @@ fn a_diagnostic_focuses_source_in_the_active_group_and_preserves_edits() -> io::
         "start\n한글Xz\nend"
     );
     assert_eq!(fs::read_to_string(workspace.join(path))?, original);
+
+    let nested = Path::new("demo (copy)/next.rs");
+    fs::create_dir(workspace.join("demo (copy)"))?;
+    fs::write(workspace.join(nested), original)?;
+    open(&mut h, "at fn (demo (copy)/next.rs:2:3)", 12);
+    let tabs = &h.state().benches[&workspace];
+    assert!(tabs.in_group(tabs.front));
+    assert!(matches!(tabs.front(),Some(crate::Tab::File(file)) if file == nested));
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(tabs.editor_id(&workspace, nested).with("source"))
+    );
+    assert!(h.state().link_asking.is_none());
     Ok(())
 }
 
@@ -286,16 +422,29 @@ fn navigation_rechecks_the_clicked_file_before_opening_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = crate::tests::window(root.path())?;
     let workspace = h.state().workspace.clone().unwrap();
-    let path = workspace.join("gone.rs");
+    fs::create_dir(workspace.join("demo (copy)"))?;
+    let path = workspace.join("demo (copy)/gone.rs");
     fs::write(&path, "one\ntwo\n")?;
     let ctx = h.ctx.clone();
-    h.state_mut()
-        .open_link(&ctx, file("gone.rs", 2, 1), LinkClick::Open);
+    let links = Workspace {
+        path: &workspace,
+        root: &h.state().explorer.as_ref().unwrap().root,
+    };
+    let row = sample("at fn (demo (copy)/gone.rs:2) https://example.org/help");
+    let (_, source) = at(&row, 12, Some(links), &workspace, true).unwrap();
+    let (_, url) = at(&row, 35, Some(links), &workspace, true).unwrap();
+    assert_eq!(source, file("demo (copy)/gone.rs", 2, 1));
+    assert_eq!(url, Link::Url("https://example.org/help".into()));
+    h.state_mut().open_link(&ctx, source, LinkClick::Open);
     fs::remove_file(&path)?;
     h.run_steps(3);
     assert!(h.state().explorer.as_ref().unwrap().documents.is_empty());
     assert!(h.state().open_failed.is_none());
     assert!(h.state().link_asking.is_none());
+
+    h.state_mut().settings.links_in_ruca = None;
+    h.state_mut().open_link(&ctx, url.clone(), LinkClick::Open);
+    assert_eq!(h.state().link_asking, Some(url));
     Ok(())
 }
 
