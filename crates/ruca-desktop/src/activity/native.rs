@@ -199,8 +199,8 @@ impl Desktop {
             let chats = sessions.chats()?;
             let mut rows = Vec::new();
             for (id, path) in targets {
-                if let Some(snapshot) = chats.activity_snapshot(id)?
-                    && path.canonicalize().is_ok_and(|cwd| cwd == snapshot.cwd)
+                if let Ok(owner) = path.canonicalize()
+                    && let Some(snapshot) = chats.activity_snapshot(id, &owner)?
                 {
                     rows.push((id, path, snapshot));
                 }

@@ -15,7 +15,24 @@ pub struct Snapshot {
 }
 
 impl Chats {
-    pub fn activity_snapshot(&self, id: Uuid) -> io::Result<Option<Snapshot>> {
+    pub fn activity_snapshot(
+        &self,
+        id: Uuid,
+        workspace: &std::path::Path,
+    ) -> io::Result<Option<Snapshot>> {
+        let Some(row) = self.read_activity(id)?.filter(|row| row.cwd == workspace) else {
+            return Ok(None);
+        };
+        if !matches!(row.state.as_str(), "queued" | "running") {
+            return Ok(Some(row));
+        }
+        // Match History's worker-liveness check without loading a turn body.
+        // Restrict it to a native conversation in the requested workspace.
+        self.reconcile(id)?;
+        Ok(self.read_activity(id)?.filter(|row| row.cwd == workspace))
+    }
+
+    fn read_activity(&self, id: Uuid) -> io::Result<Option<Snapshot>> {
         let mut q = self
             .db
             .prepare_cached(
@@ -47,5 +64,42 @@ impl Chats {
             state,
             finished_ms,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Store;
+
+    #[test]
+    fn background_activity_reconciles_lost_workers_only_in_the_owning_workspace() -> io::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().canonicalize()?;
+        let store = Store::at(&folder.join("profile"))?;
+        let chats = store.chats()?;
+        for state in ["queued", "running"] {
+            let id = chats.create(&folder, Provider::Claude)?;
+            assert!(
+                chats
+                    .activity_snapshot(id, &folder)?
+                    .unwrap()
+                    .turn
+                    .is_none()
+            );
+            chats.db.execute("INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,?,'local test',0)",
+                rusqlite::params![id.to_string(),Uuid::new_v4().to_string(),state]).map_err(db_err)?;
+            assert!(
+                chats
+                    .activity_snapshot(id, &folder.join("other"))?
+                    .is_none()
+            );
+            assert_eq!(chats.read_activity(id)?.unwrap().state, state);
+            let after = chats.activity_snapshot(id, &folder)?.unwrap();
+            assert_eq!(after.state, "interrupted");
+            assert_eq!(chats.read_activity(id)?.unwrap(), after);
+        }
+        Ok(())
     }
 }
