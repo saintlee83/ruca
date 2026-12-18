@@ -2609,7 +2609,11 @@ impl Desktop {
                     &root,
                     &dir,
                     &mut self.md_images,
-                    |picture| explorer?.picture(picture).ok(),
+                    |picture| {
+                        let explorer = explorer?;
+                        let revision = crate::image_decode::Revision::read(&explorer.root, picture);
+                        Some((explorer.picture(picture).ok()?, revision))
+                    },
                 );
                 let scroll_to = view.md_scroll_to.take();
                 let cache = &mut self.markdown;

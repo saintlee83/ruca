@@ -403,3 +403,164 @@ fn zoom_keys_follow_the_picture_toolbar_by_mouse_and_keyboard() -> io::Result<()
     assert_eq!(state(&h, name).zoom, 1.);
     Ok(())
 }
+
+fn wait_for_svg(h: &mut Window, name: &str) -> [usize; 2] {
+    let key = h.state().workspace.as_ref().unwrap().join(name);
+    let until = Instant::now() + Duration::from_secs(12);
+    loop {
+        h.step();
+        let view = state(h, name);
+        let area = canvas(h, name).rect;
+        let pixels = view.rect(area, view.fit_scale(area, true)).size() * h.ctx.pixels_per_point();
+        let expected = [pixels.x.round() as usize, pixels.y.round() as usize];
+        let picture = &h.state().pictures[&key];
+        let actual = picture.texture.as_ref().unwrap().size();
+        if actual == expected {
+            return actual;
+        }
+        assert!(
+            Instant::now() < until,
+            "texture {actual:?}, wanted {expected:?}"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn svg_fit_zoom_and_dpi_render_from_the_vector_and_copy_at_natural_size() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    let name = "icon.svg";
+    fs::write(dir.join(name), br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0 L24 24" stroke="red" stroke-width=".5"/></svg>"#)?;
+    open(&mut h, name);
+    let fit = wait_for_svg(&mut h, name);
+    assert!(fit[0] > 240);
+    let tex = h.state().pictures[&dir.join(name)]
+        .texture
+        .as_ref()
+        .unwrap()
+        .id();
+    zoom(&mut h, Key::Plus);
+    let enlarged = wait_for_svg(&mut h, name);
+    assert!(enlarged[0] > fit[0]);
+    h.get_by_label("Actual Size").click();
+    h.run_steps(3);
+    assert_eq!(wait_for_svg(&mut h, name), [24, 24]);
+    // Move to a HiDPI screen without changing application zoom. AccessKit
+    // coordinates are now physical pixels, so activate the buttons by ID.
+    h.input_mut()
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(2.);
+    h.run_steps(3);
+    assert_eq!(h.ctx.pixels_per_point(), 2.);
+    h.get_by_label("Actual Size").click_accesskit();
+    h.run_steps(3);
+    assert_eq!(wait_for_svg(&mut h, name), [48, 48]);
+    h.get_by_label("Fit").click_accesskit();
+    h.run_steps(3);
+    assert_eq!(state(&h, name).zoom, 1.);
+    assert!(wait_for_svg(&mut h, name)[0] > 48);
+    assert_eq!(
+        h.state().pictures[&dir.join(name)]
+            .texture
+            .as_ref()
+            .unwrap()
+            .id(),
+        tex
+    );
+    h.get_by_label("Copy as PNG").click_accesskit();
+    h.step();
+    let output = copied(&h).unwrap();
+    assert_eq!(output.size, [24, 24]);
+    assert!(output.pixels.iter().any(|p| p.r() > 0));
+    Ok(())
+}
+
+#[test]
+fn workspace_changes_only_invalidate_the_affected_picture_in_a_split() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    fs::write(dir.join("one.gif"), fixtures::gif())?;
+    fs::write(dir.join("two.webp"), fixtures::webp(0, 2))?;
+    open(&mut h, "one.gif");
+    open(&mut h, "two.webp");
+    let tabs = h.state_mut().benches.get_mut(&dir).unwrap();
+    tabs.move_to_group(tabs.front, true, false, false);
+    h.run_steps(3);
+    wait(&mut h, "one.gif");
+    let ctx = h.ctx.clone();
+    let texture = |h: &Window, name: &str| {
+        h.state().pictures[&dir.join(name)]
+            .texture
+            .as_ref()
+            .unwrap()
+            .id()
+    };
+    let first = texture(&h, "one.gif");
+    let second = texture(&h, "two.webp");
+    fs::write(dir.join("build.log"), "updated")?;
+    h.state_mut().refresh_pictures(&ctx);
+    h.run_steps(4);
+    assert_eq!(first, texture(&h, "one.gif"));
+    assert_eq!(second, texture(&h, "two.webp"));
+    fs::write(
+        dir.join("one.gif"),
+        fixtures::raster(image::ImageFormat::Gif, 16, 5),
+    )?;
+    h.state_mut().refresh_pictures(&ctx);
+    assert!(!h.state().pictures.contains_key(&dir.join("one.gif")));
+    wait(&mut h, "one.gif");
+    assert_ne!(first, texture(&h, "one.gif"));
+    assert_eq!(state(&h, "one.gif").size, vec2(16., 5.));
+    assert_eq!(second, texture(&h, "two.webp"));
+    fs::remove_file(dir.join("two.webp"))?;
+    h.state_mut().refresh_pictures(&ctx);
+    wait(&mut h, "two.webp");
+    assert!(h.state().pictures[&dir.join("two.webp")].error.is_some());
+    fs::write(dir.join("two.webp"), fixtures::webp(0, 2))?;
+    h.state_mut().refresh_pictures(&ctx);
+    wait(&mut h, "two.webp");
+    assert_ne!(second, texture(&h, "two.webp"));
+    Ok(())
+}
+
+#[test]
+fn markdown_picture_bytes_survive_unrelated_writes_and_leave_with_the_preview() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    fs::write(dir.join("one.gif"), fixtures::gif())?;
+    fs::write(dir.join("two.webp"), fixtures::webp(0, 2))?;
+    fs::write(dir.join("note.md"), "![a](one.gif) ![b](two.webp)")?;
+    h.state_mut().previews.insert("note.md".into());
+    h.state_mut().next = Some(Navigation::File("note.md".into()));
+    h.run_steps(5);
+    assert_eq!(h.state().md_images.len(), 2);
+    let ctx = h.ctx.clone();
+    let uri = |h: &Window, name: &str| {
+        h.state()
+            .md_images
+            .keys()
+            .find(|uri| uri.ends_with(name))
+            .unwrap()
+            .clone()
+    };
+    let first = uri(&h, "one.gif");
+    let second = uri(&h, "two.webp");
+    fs::write(dir.join("build.log"), "updated")?;
+    h.state_mut().refresh_pictures(&ctx);
+    assert_eq!(h.state().md_images.len(), 2);
+    fs::write(dir.join("two.webp"), fixtures::webp(0, 3))?;
+    h.state_mut().refresh_pictures(&ctx);
+    assert!(h.state().md_images.contains_key(&first));
+    assert!(!h.state().md_images.contains_key(&second));
+    h.run_steps(3);
+    assert_eq!(h.state().md_images.len(), 2);
+    h.state_mut().previews.remove(Path::new("note.md"));
+    h.run_steps(3);
+    assert!(h.state().md_images.is_empty());
+    assert!(ctx.try_load_bytes(&first).is_err());
+    assert!(ctx.try_load_bytes(&second).is_err());
+    Ok(())
+}

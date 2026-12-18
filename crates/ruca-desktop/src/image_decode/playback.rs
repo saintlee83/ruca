@@ -1,6 +1,6 @@
 //! A preview owns one texture and at most one decoded frame waiting for
 //! display. Dropping the receiver releases the decoder, even mid-loop.
-use super::{decode, dimensions, limits};
+use super::{decode, dimensions, limits, vector::Vector};
 use crate::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use image::{
     AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat,
@@ -10,16 +10,19 @@ use image::{
 use std::{
     io::{self, Cursor},
     sync::{Arc, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct Frame {
+    vector: Option<Vector>,
     pixels: Arc<ColorImage>,
     delay: Option<Duration>,
     bytes: usize,
 }
 
 pub(crate) struct Playback {
+    pub revision: Option<super::Revision>,
+    vector: Option<Vector>,
     frames: mpsc::Receiver<io::Result<Frame>>,
     advance: Option<mpsc::SyncSender<()>>,
     due: Option<f64>,
@@ -54,9 +57,24 @@ impl Playback {
         let task = std::thread::Builder::new()
             .name("image-preview".into())
             .spawn(move || {
-                let _slot = slot;
                 let result = read().and_then(|data| {
-                    stream(data.as_ref(), vector, |frame| {
+                    let mut opened = Instant::now();
+                    let repeat = |interval: Duration| {
+                        // A closed tab disconnects the presentation channel immediately,
+                        // including while a large container waits to be reopened.
+                        let wait = interval.saturating_sub(opened.elapsed());
+                        let active = matches!(
+                            presented.recv_timeout(wait),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        );
+                        opened = Instant::now();
+                        active
+                    };
+                    stream(data.as_ref(), vector, repeat, |mut frame| {
+                        // Only the standalone viewer needs a retained vector tree.
+                        if slot.is_some() {
+                            frame.vector = None;
+                        }
                         // Wait for presentation before asking the codec for another
                         // full canvas. No Context or texture cache is held here.
                         send.send(Ok(frame)).is_ok() && presented.recv().is_ok()
@@ -68,6 +86,8 @@ impl Playback {
             });
         let error = task.err().map(|e| e.to_string());
         Self {
+            revision: None,
+            vector: None,
             frames,
             poster_only,
             advance: Some(advance),
@@ -77,6 +97,16 @@ impl Playback {
             error,
             bytes: 0,
             seen: 0,
+        }
+    }
+
+    pub fn display_svg(&mut self, ctx: &egui::Context, points: egui::Vec2) {
+        if let (Some(vector), Some(image), Some(texture)) =
+            (&mut self.vector, &self.image, &mut self.texture)
+            && vector.display(ctx, points, image, texture).is_err()
+        {
+            // Keep the last usable texture if a higher-resolution draw failed.
+            self.vector = None;
         }
     }
 
@@ -101,6 +131,7 @@ impl Playback {
                     self.error = Some("Image exceeds this display's texture size limit.".into());
                     return;
                 }
+                self.vector = frame.vector;
                 self.bytes = frame.bytes;
                 if let Some(texture) = &mut self.texture {
                     texture.set(frame.pixels.clone(), options);
@@ -139,55 +170,38 @@ fn pixels(image: DynamicImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba)
 }
 
-fn svg(data: &[u8]) -> io::Result<ColorImage> {
-    use resvg::{tiny_skia, usvg};
-    let options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..Default::default()
-    };
-    let source = std::str::from_utf8(data).map_err(io::Error::other)?;
-    let tree = usvg::Tree::from_str(source, &options).map_err(io::Error::other)?;
-    let size = tree.size().to_int_size();
-    let (w, h) = (size.width(), size.height());
-    dimensions((w, h))?;
-    let mut surface =
-        tiny_skia::Pixmap::new(w, h).ok_or_else(|| io::Error::other("Invalid SVG viewport."))?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::identity(),
-        &mut surface.as_mut(),
-    );
-    Ok(ColorImage::from_rgba_premultiplied(
-        [w as usize, h as usize],
-        surface.data(),
-    ))
-}
-
-fn stream(data: &[u8], vector: bool, mut emit: impl FnMut(Frame) -> bool) -> io::Result<()> {
+fn stream(
+    data: &[u8],
+    vector: bool,
+    repeat: impl FnMut(Duration) -> bool,
+    mut emit: impl FnMut(Frame) -> bool,
+) -> io::Result<()> {
     let bytes = data.len();
     let format = image::guess_format(data).ok();
     match format {
         Some(ImageFormat::Gif) => {
-            return animate(bytes, || GifDecoder::new(Cursor::new(data)), emit);
+            let create = || GifDecoder::new(Cursor::new(data));
+            let first = create().map_err(io::Error::other)?;
+            return animate(bytes, first, create, repeat, emit);
         }
         Some(ImageFormat::WebP) => {
             validate_webp(data)?;
             let create = || WebPDecoder::new(Cursor::new(data));
-            if create().map_err(io::Error::other)?.has_animation() {
-                return animate(bytes, create, emit);
+            let first = create().map_err(io::Error::other)?;
+            if first.has_animation() {
+                return animate(bytes, first, create, repeat, emit);
             }
         }
         _ => {}
     }
-    let pixels = if format.is_none() && vector {
-        svg(data)?
+    let (pixels, vector) = if format.is_none() && vector {
+        let (pixels, tree) = Vector::parse(data)?;
+        (pixels, Some(tree))
     } else {
-        pixels(decode(data)?)
+        (pixels(decode(data)?), None)
     };
     emit(Frame {
+        vector,
         pixels: Arc::new(pixels),
         delay: None,
         bytes,
@@ -211,18 +225,30 @@ fn frame_delay(requested: Duration, pixels: usize) -> Duration {
     delay.max(Duration::from_nanos(nanos))
 }
 
+// Even a tiny animation can carry megabytes of metadata. Budget the whole
+// encoded file each time its decoder is recreated, independent of frame size.
+fn loop_interval(bytes: usize) -> Duration {
+    const BYTES_PER_SECOND: u64 = 32 * 1024 * 1024;
+    let nanos = (bytes as u64)
+        .saturating_mul(1_000_000_000)
+        .div_ceil(BYTES_PER_SECOND);
+    Duration::from_nanos(nanos).max(Duration::from_millis(100))
+}
+
 fn animate<'a, D: AnimationDecoder<'a> + ImageDecoder>(
     bytes: usize,
+    mut decoder: D,
     open: impl Fn() -> image::ImageResult<D>,
+    mut repeat: impl FnMut(Duration) -> bool,
     mut emit: impl FnMut(Frame) -> bool,
 ) -> io::Result<()> {
+    dimensions(decoder.dimensions())?;
+    decoder.set_limits(limits()).map_err(io::Error::other)?;
+    let orientation = decoder.orientation().ok();
+    let loops = decoder.loop_count();
+    let interval = loop_interval(bytes);
     let mut played = 0u64;
     loop {
-        let mut decoder = open().map_err(io::Error::other)?;
-        dimensions(decoder.dimensions())?;
-        decoder.set_limits(limits()).map_err(io::Error::other)?;
-        let orientation = decoder.orientation().ok();
-        let loops = decoder.loop_count();
         let mut count = 0;
         for frame in decoder.into_frames() {
             let frame = frame.map_err(io::Error::other)?;
@@ -235,6 +261,7 @@ fn animate<'a, D: AnimationDecoder<'a> + ImageDecoder>(
             let delay = frame_delay(delay, canvas.pixels.len());
             count += 1;
             if !emit(Frame {
+                vector: None,
                 pixels: Arc::new(canvas),
                 delay: Some(delay),
                 bytes,
@@ -246,9 +273,14 @@ fn animate<'a, D: AnimationDecoder<'a> + ImageDecoder>(
             return Err(io::Error::other("The image contains no frames."));
         }
         played += 1;
-        if count == 1 || matches!(loops, LoopCount::Finite(n) if played >= u64::from(n.get())) {
+        if count == 1
+            || matches!(loops, LoopCount::Finite(n) if played >= u64::from(n.get()))
+            || !repeat(interval)
+        {
             return Ok(());
         }
+        decoder = open().map_err(io::Error::other)?;
+        decoder.set_limits(limits()).map_err(io::Error::other)?;
     }
 }
 
