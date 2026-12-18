@@ -122,6 +122,21 @@ impl Chats {
         provider: Provider,
         replay_only: bool,
     ) -> io::Result<(Uuid, bool)> {
+        self.paired_slot_account(slot, cwd, registration, provider, replay_only, None)
+    }
+
+    pub fn paired_slot_account(
+        &self,
+        slot: Uuid,
+        cwd: &Path,
+        registration: &str,
+        provider: Provider,
+        replay_only: bool,
+        account: Option<&super::accounts::Selection>,
+    ) -> io::Result<(Uuid, bool)> {
+        if account.is_some_and(|s| s.provider() != provider) {
+            return Err(invalid("Account provider mismatch"));
+        }
         let root = cwd.canonicalize()?;
         if slot.is_nil() || registration.is_empty() || root != cwd || !root.is_dir() {
             return Err(invalid("Choose an active chat workspace and creation slot"));
@@ -159,8 +174,9 @@ impl Chats {
             let existing = self.info(chat)?;
             if existing.provider != provider
                 || existing.cwd != root
-                || existing.account.is_some()
+                || existing.account.is_some() != account.is_some()
                 || existing.imported.is_some()
+                || account.is_some_and(|pin| !matches!(pin.bound(self, chat), Ok(true)))
             {
                 return Err(invalid("The conversation bound to this slot has changed"));
             }
@@ -172,6 +188,9 @@ impl Chats {
             return Err(io::ErrorKind::NotFound.into());
         }
         let id = self.insert_chat(&root, provider)?;
+        if let Some(pin) = account {
+            pin.assign(self, id)?;
+        }
         tx.execute(
             "INSERT INTO paired_chat_slots(slot,chat,identity,cwd,provider) VALUES(?,?,?,?,?)",
             params![key, id.to_string(), identity, path, provider.name()],

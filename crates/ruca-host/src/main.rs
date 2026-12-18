@@ -3289,7 +3289,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
-                        if worker.agent_chats.is_some() {
+                        if worker
+                            .agent_chats
+                            .as_ref()
+                            .is_some_and(|grants| grants.has_chats())
+                        {
                             caps.push(json!("ruca.watch.chat.v1"));
                         }
                         if worker.runs.is_some() {

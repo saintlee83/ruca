@@ -56,7 +56,7 @@ fn terminals(host: &Host) -> bool {
 }
 pub(super) fn capabilities(host: &Host) -> Vec<Value> {
     let mut out = Vec::new();
-    if terminals(host) || host.agent_chats.is_some() {
+    if terminals(host) || host.agent_chats.as_ref().is_some_and(|g| g.has_chats()) {
         out.push(json!(agents::READ));
     }
     if host.agent_chats.as_ref().is_some_and(|g| g.can_create()) {
@@ -101,7 +101,7 @@ fn list(
     worktree: Option<String>,
     state: Option<agents::State>,
 ) -> Result<Value, Fault> {
-    if host.agent_chats.is_none() && !terminals(host) {
+    if !host.agent_chats.as_ref().is_some_and(|g| g.has_chats()) && !terminals(host) {
         return Err(DENIED);
     }
     if worktree
@@ -246,6 +246,7 @@ pub(super) fn query(host: &Host, method: &str, params: Value) -> Result<Value, F
                         operation_id,
                         Some((&agent, &target.worktree)),
                         replay,
+                        None,
                     )?;
                     Ok(
                         json!({"orcaSessionId":receipt["sessionId"],"agent":agent,"kind":"chat","operationId":operation_id}),

@@ -2806,3 +2806,34 @@ ID before starting another write. Edits check the observed `updatedAt`
 before sending. A concurrent provider change may still race that check.
 Use `--clear-due-date` and `--clear-estimate` to remove saved fields.
 An edit which already matches the requested values returns `unchanged`.
+
+### Choose a named home for an approved chat
+
+By default, a new chat slot uses the provider's ambient profile. The host
+can restrict a slot to one or more existing private Codex or Claude homes
+with repeated `--allow-chat-account SLOT_UUID NAME` arguments. The slot's
+provider determines the account type. This grant permits agent turns with
+that account. Only grant it to a trusted client. No provider directory,
+access token or sign-in data is returned by the account list.
+
+```sh
+ruca-host --pairing-file "$LINK" --create-agent-chat "$SLOT" codex "$ROOT" \
+  --chat-session-worker "$SESSION_BIN" --allow-chat-account "$SLOT" work
+ruca-remote --pairing-file "$LINK" account list
+ruca-remote --pairing-file "$LINK" account select-codex "$SLOT" "$ACCOUNT_ID"
+```
+
+Selecting an account opens the slot's one conversation without sending a
+prompt. Use `select-claude` for a Claude slot. With a single approved home,
+`chat-create SLOT` also selects it. With multiple choices, explicitly name
+one. Repeat the selection with `--replay-only` to recover an existing chat.
+After a host restart, retrieve fresh account handles. A new registration,
+a different account or a replacement directory cannot take over a chat.
+
+The separate host flags `--share-agent-account PROVIDER NAME`,
+`--rename-agent-account PROVIDER NAME` and `--revoke-agent-account PROVIDER NAME`
+permit listing, renaming or disabling future use of one registration. Use
+`account rename-codex ACCOUNT_ID NEW_NAME` or `account remove-codex ACCOUNT_ID`
+with the relevant grant. Claude has the corresponding commands. Renaming
+retires the original host label. Revocation retains the provider files and
+does not stop an already running process.

@@ -20,6 +20,7 @@ pub mod linear_views;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
+pub mod agent_accounts;
 pub mod agent_chat;
 pub mod agents;
 pub mod bots;
@@ -538,6 +539,7 @@ pub enum RuntimeRequest {
     ClipboardImage(Vec<u8>),
     ReleaseImage(String),
     Agent(Box<agents::Command>),
+    AgentAccounts(Box<agent_accounts::Command>),
     ChatRecovery,
     ChatCreate(Option<uuid::Uuid>),
     Chat(Box<agent_chat::Request>),
@@ -2266,6 +2268,7 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"path":path})),
             ),
             Self::Agent(command) => command.rpc(),
+            Self::AgentAccounts(command) => command.rpc(),
             Self::ChatRecovery => ("agentSession.restartResumable", Some(serde_json::json!({}))),
             Self::ChatCreate(None) => ("agentSession.createSupport", Some(serde_json::json!({}))),
             Self::ChatCreate(Some(slot)) => (
@@ -3473,6 +3476,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Usage(_) => Some((
                 usage::CAPABILITY,
                 "The runtime has not shared workspace usage",
+            )),
+            RuntimeRequest::AgentAccounts(_) => Some((
+                agent_accounts::CAPABILITY,
+                "Host has not shared named provider accounts",
             )),
             RuntimeRequest::ChatRecovery => Some((
                 agent_chat::CONTINUE,

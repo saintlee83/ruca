@@ -556,3 +556,11 @@ array to a new file. There is no automatic synchronization.
 ruca-session quick-import build --index 2 --input /path/to/desktop.json
 ruca-session quick-export build --output build-template.json
 ```
+
+### Rename a provider account
+
+`ruca-session account rename --provider codex work new-label` changes the
+display name while retaining the same local home and existing conversation
+bindings. Use `--provider claude` for Claude. A live host grant bound to the
+old label must be reissued for the new name. Removing a named account
+disables future use and retains the data on disk.

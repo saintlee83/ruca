@@ -1,5 +1,6 @@
 //! Exact conversation grants. An open desktop can dispatch pending prompts, so
 //! even edits to a queue require full send permission.
+mod accounts;
 mod recovery;
 use crate::{
     chat_store::Pinned,
@@ -26,6 +27,8 @@ use uuid::Uuid;
 
 #[derive(clap::Args)]
 pub(super) struct ChatOptions {
+    #[command(flatten)]
+    accounts: accounts::Options,
     /// Read this conversation's prompts, answers, queue and model settings.
     #[arg(long, value_name = "CHAT_UUID")]
     share_agent_chat: Vec<Uuid>,
@@ -46,6 +49,7 @@ struct Slot {
     opened: OnceLock<Uuid>,
 }
 pub(super) struct Grants {
+    accounts: accounts::Accounts,
     slots: BTreeMap<Uuid, Slot>,
     offers: recovery::Offers,
     db: Pinned,
@@ -66,7 +70,14 @@ fn invalid() -> io::Error {
 pub(super) fn handles(method: &str) -> bool {
     matches!(
         method,
-        "agentSession.createSupport"
+        "accounts.list"
+            | "accounts.selectCodex"
+            | "accounts.selectClaude"
+            | "accounts.renameCodex"
+            | "accounts.renameClaude"
+            | "accounts.removeCodex"
+            | "accounts.removeClaude"
+            | "agentSession.createSupport"
             | "agentSession.create"
             | "agentSession.ensure"
             | "agentSession.continueInterrupted"
@@ -111,7 +122,7 @@ impl Grants {
                 || !o.create_agent_chat.is_empty(),
             "Select a chat to control or create with this session worker"
         );
-        if ids.is_empty() && o.create_agent_chat.is_empty() {
+        if ids.is_empty() && o.create_agent_chat.is_empty() && !o.accounts.enabled() {
             return Ok(None);
         }
         ensure!(
@@ -168,8 +179,10 @@ impl Grants {
             credentials,
             true,
         )?;
+        let accounts = accounts::Accounts::open(&o.accounts, db.initial(), &slots)?;
         let offers = recovery::Offers::capture(db.initial(), &o.control_agent_chat)?;
         Ok(Some(Self {
+            accounts,
             offers,
             slots,
             db,
@@ -180,6 +193,9 @@ impl Grants {
         }))
     }
 
+    pub(super) fn has_chats(&self) -> bool {
+        !self.slots.is_empty() || !self.ids.is_empty()
+    }
     pub(super) fn can_create(&self) -> bool {
         !self.slots.is_empty()
     }
@@ -196,6 +212,7 @@ impl Grants {
             return Err(DENIED);
         }
         let chats = self.db.lock(UNAVAILABLE)?;
+        self.require_account(&chats, id)?;
         let info = chats.info(id).map_err(|_| DENIED)?;
         let scope = self
             .scopes
@@ -274,7 +291,13 @@ impl Grants {
     }
 
     pub(super) fn capabilities(&self) -> Vec<Value> {
-        let mut caps = vec![json!(CAPABILITY)];
+        let mut caps = vec![];
+        if self.has_chats() {
+            caps.push(json!(CAPABILITY));
+        }
+        if self.accounts.enabled() {
+            caps.push(json!(ruca_remote::agent_accounts::CAPABILITY));
+        }
         if !self.slots.is_empty() {
             caps.push(json!(ruca_remote::agent_chat::CREATE));
         }
@@ -297,8 +320,15 @@ impl Grants {
             if params != json!({}) {
                 return Err(INVALID);
             }
+            let chats = self.db.lock(UNAVAILABLE)?;
             let mut rows = Vec::new();
             for (key, slot) in &self.slots {
+                if !self
+                    .accounts
+                    .available(&chats, *key, slot.opened.get().copied())
+                {
+                    continue;
+                }
                 if let Some(scope) = self
                     .scopes
                     .iter()
@@ -318,7 +348,7 @@ impl Grants {
             slot: Uuid,
         }
         let choice: Selection = serde_json::from_value(params).map_err(|_| INVALID)?;
-        self.open_slot(store, choice.slot, None, false)
+        self.open_slot(store, choice.slot, None, false, None)
     }
 
     pub(super) fn open_slot(
@@ -327,6 +357,7 @@ impl Grants {
         key: Uuid,
         requested: Option<(&str, &str)>,
         replay_only: bool,
+        account_id: Option<Uuid>,
     ) -> Result<Value, Fault> {
         let slot = self.slots.get(&key).ok_or(DENIED)?;
         self.worker.as_ref().ok_or(DENIED)?.check()?;
@@ -347,14 +378,24 @@ impl Grants {
         {
             return Err(DENIED);
         }
+        let account = self.accounts.select(key, account_id)?;
+        if let Some(pin) = account {
+            pin.active(&chats).map_err(|_| DENIED)?;
+        }
         let sessions = ruca_sessions::Store::at(store.profile_dir()).map_err(|_| UNAVAILABLE)?;
         sessions
             .bind_agent_operation(
                 key,
                 &registration,
-                ruca_sessions::agent_launch::Target::Chat {
-                    cwd: &slot.cwd,
-                    provider: slot.provider,
+                match account {
+                    Some(account) => ruca_sessions::agent_launch::Target::NamedChat {
+                        cwd: &slot.cwd,
+                        account,
+                    },
+                    None => ruca_sessions::agent_launch::Target::Chat {
+                        cwd: &slot.cwd,
+                        provider: slot.provider,
+                    },
                 },
                 replay_only,
             )
@@ -366,7 +407,14 @@ impl Grants {
                 }
             })?;
         let (id, replayed) = chats
-            .paired_slot(key, &slot.cwd, &registration, slot.provider, replay_only)
+            .paired_slot_account(
+                key,
+                &slot.cwd,
+                &registration,
+                slot.provider,
+                replay_only,
+                account,
+            )
             .map_err(|e| match e.kind() {
                 io::ErrorKind::InvalidInput => DENIED,
                 io::ErrorKind::NotFound => crate::agents::MISSING,
@@ -380,11 +428,15 @@ impl Grants {
     }
 
     pub(super) fn observe(&self, store: &Store, selected: Option<Uuid>) -> Result<Value, Fault> {
+        if !self.has_chats() {
+            return Err(DENIED);
+        }
         if let Some(id) = selected {
             if !self.ids.contains(&id) && !self.opened().any(|other| *other == id) {
                 return Err(DENIED);
             }
             let chats = self.db.lock(UNAVAILABLE)?;
+            self.require_account(&chats, id)?;
             let info = chats.info(id).map_err(|_| DENIED)?;
             let scope = self
                 .scopes
@@ -418,6 +470,9 @@ impl Grants {
             .chain(self.opened())
             .collect::<BTreeSet<_>>()
         {
+            if self.require_account(&chats, *id).is_err() {
+                continue;
+            }
             let info = chats.info(*id).map_err(|_| DENIED)?;
             if active.contains(&info.cwd)
                 && let Some(status) = chats
@@ -436,6 +491,9 @@ impl Grants {
         method: &str,
         mut params: Value,
     ) -> Result<Value, Fault> {
+        if method.starts_with("accounts.") {
+            return self.account_query(store, method, params);
+        }
         if method == "agentSession.restartResumable" {
             return self.recovery_list(store, params);
         }
@@ -468,6 +526,7 @@ impl Grants {
             return Err(DENIED);
         }
         let chats = self.db.lock(UNAVAILABLE)?;
+        self.require_account(&chats, id)?;
         let info = chats.info(id).map_err(|_| DENIED)?;
         let grant = self
             .scopes

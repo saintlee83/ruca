@@ -2277,3 +2277,7 @@ mod folder_upload;
 
 #[path = "paired/settings.rs"]
 mod settings;
+
+#[cfg(unix)]
+#[path = "paired/agent_accounts.rs"]
+mod agent_accounts;

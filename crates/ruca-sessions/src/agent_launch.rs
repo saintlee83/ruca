@@ -8,6 +8,10 @@ pub enum Target<'a> {
         cwd: &'a Path,
         provider: chat::Provider,
     },
+    NamedChat {
+        cwd: &'a Path,
+        account: &'a chat::accounts::Selection,
+    },
     Terminal {
         cwd: &'a Path,
         argv: &'a [OsString],
@@ -33,6 +37,12 @@ impl Store {
             Target::Chat { cwd, provider } => {
                 serde_json::to_vec(&("chat", registration, cwd.as_os_str(), provider))?
             }
+            Target::NamedChat { cwd, account } => serde_json::to_vec(&(
+                "named-chat",
+                registration,
+                cwd.as_os_str(),
+                account.binding()?,
+            ))?,
             Target::Terminal {
                 cwd,
                 argv,
