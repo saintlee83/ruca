@@ -772,7 +772,7 @@ struct Desktop {
     /// Orca's Mission Control check: the keys macOS keeps for itself, read since the
     /// shortcuts page opened, and the read under way.
     mission_control: Option<Vec<(egui::Modifiers, egui::Key)>>,
-    mission_control_read: Option<job::Job<Vec<(egui::Modifiers, egui::Key)>>>,
+    mission_control_read: shortcuts::Probe,
     /// The settings page's diagnostics: when they were read, for which workspace.
     diagnostics: Option<(std::time::Instant, Option<PathBuf>, Vec<settings::Check>)>,
     /// The workspaces in the order they were opened, and the one that is open among them.
@@ -1064,7 +1064,7 @@ impl Desktop {
             shortcut_filter: "all",
             taps: Default::default(),
             mission_control: None,
-            mission_control_read: None,
+            mission_control_read: Default::default(),
             diagnostics: None,
             visited: vec![],
             visited_at: 0,

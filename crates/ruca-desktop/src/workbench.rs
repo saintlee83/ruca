@@ -3228,7 +3228,7 @@ impl Desktop {
         if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
             self.rebinding = None;
             // Read again when the page opens next.
-            (self.mission_control, self.mission_control_read) = (None, None);
+            (self.mission_control, self.mission_control_read) = (None, Default::default());
         }
         if self.form.is_some()
             || self.onboarding.is_some()
