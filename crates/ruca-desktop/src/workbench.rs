@@ -2605,6 +2605,16 @@ impl Desktop {
         }
         // Closing the bar gives the editor the keyboard back.
         let mut focus = closed;
+        if self.workspace.as_ref().is_some_and(|workspace| {
+            self.conflict_reviews
+                .get(workspace)
+                .is_some_and(|review| review.includes(&doc.path))
+                || self.review.has_conflict(workspace, &doc.path)
+        }) && let Some(marker) = crate::conflicts::editor_navigation(ui, id, &doc.text)
+        {
+            reveal = Some(marker);
+            focus = true;
+        }
         // A line asked for from a search result, once its file is the one shown.
         if focused
             && self
