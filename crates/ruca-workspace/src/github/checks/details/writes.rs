@@ -10,6 +10,7 @@ mod review;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TargetKind {
     Create,
+    Attachment,
     Issue(u64),
     Pull(u64),
 }
@@ -90,6 +91,33 @@ impl RuntimeBinding {
             api.identify_write(kind).map(|(target, _)| target)
         })
     }
+    /// Upload bytes only to the fixed public service. Browser-facing
+    /// filenames and repository IDs are never taken from client input.
+    pub fn upload_image(
+        &self,
+        target: &WriteTarget,
+        request: uuid::Uuid,
+        bytes: Vec<u8>,
+        guard: impl FnOnce() -> bool,
+    ) -> io::Result<String> {
+        if target.kind != TargetKind::Attachment
+            || self.project_host() != "github.com"
+            || !self.has_project_account()
+            || request.is_nil()
+            || bytes.len() > 2 * 1024 * 1024
+        {
+            return Err(changed());
+        }
+        self.with_api(None, |api| {
+            api.upload(
+                target,
+                request,
+                bytes,
+                "https://uploads.github.com/user-attachments/assets",
+                || self.verify_project_account(api.token, guard()),
+            )
+        })
+    }
     pub fn write_item(
         &self,
         store: &crate::Store,
@@ -121,6 +149,44 @@ impl RuntimeBinding {
     }
 }
 impl Api<'_> {
+    fn upload(
+        &self,
+        target: &WriteTarget,
+        request: uuid::Uuid,
+        bytes: Vec<u8>,
+        endpoint: &str,
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<String> {
+        let (suffix, mime) = match crate::file_metadata::inline_image_mime(&bytes) {
+            Some("image/png") => ("png", "image/png"),
+            Some("image/jpeg") => ("jpg", "image/jpeg"),
+            _ => return Err(invalid("Choose a PNG or JPEG image")),
+        };
+        if self.identify_write(TargetKind::Attachment)?.0 != *target {
+            return Err(changed());
+        }
+        let token = self.require_account()?;
+        check()?;
+        let result = github::attachments::send_selected(
+            target.repository,
+            endpoint,
+            token,
+            &format!("image-{request}.{suffix}"),
+            mime,
+            bytes,
+        )?;
+        let value = text(&result["url"])
+            .and_then(|v| v.strip_prefix("https://github.com/user-attachments/assets/"))
+            .filter(|v| {
+                !v.contains(token)
+                    && (1..=128).contains(&v.len())
+                    && v.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            })
+            .ok_or_else(changed)?;
+        Ok(value.to_owned())
+    }
+
     fn identify_write(&self, kind: TargetKind) -> io::Result<(WriteTarget, Value)> {
         self.require_account()?;
         let (origin, slug) = self.base.rsplit_once("/repos/").ok_or_else(changed)?;
@@ -151,6 +217,7 @@ impl Api<'_> {
             kind,
         };
         let selected = match kind {
+            TargetKind::Attachment => Value::Null,
             TargetKind::Create => {
                 if repo["has_issues"] != true {
                     return Err(changed());
@@ -182,6 +249,7 @@ impl Api<'_> {
     fn verify_item(&self, item: &Value, kind: TargetKind) -> io::Result<u64> {
         let actual = id(&item["number"]).ok_or_else(changed)?;
         match kind {
+            TargetKind::Attachment => return Err(changed()),
             TargetKind::Create | TargetKind::Issue(_) => {
                 if matches!(kind,TargetKind::Issue(n) if actual!=n)
                     || item.get("pull_request").is_some()
@@ -215,6 +283,7 @@ impl Api<'_> {
             return Err(changed());
         }
         let number = match target.kind {
+            TargetKind::Attachment => return Err(changed()),
             TargetKind::Create => 0,
             TargetKind::Issue(n) | TargetKind::Pull(n) => n,
         };

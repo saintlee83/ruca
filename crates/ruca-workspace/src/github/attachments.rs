@@ -98,6 +98,17 @@ fn send(
                 .is_some_and(|v| v.eq_ignore_ascii_case(slug))
         })
         .ok_or_else(|| invalid("GitHub returned a different or invalid repository"))?;
+    send_selected(id, endpoint, credential, name, media_type, bytes)
+}
+
+pub(super) fn send_selected(
+    id: u64,
+    endpoint: &str,
+    credential: &str,
+    name: &str,
+    media_type: &str,
+    bytes: Vec<u8>,
+) -> io::Result<Value> {
     let mut url = Url::parse(endpoint).map_err(io::Error::other)?;
     url.query_pairs_mut()
         .append_pair("name", name)

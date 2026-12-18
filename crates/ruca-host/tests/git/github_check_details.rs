@@ -331,6 +331,7 @@ async fn work_items_require_the_selected_origin_and_do_not_authorize_files_or_qu
     assert!(inspect(Offer::read_file(&link)?, change).await.is_err());
     for credential in [&link, &mobile] {
         for method in [
+            "github.uploadAttachment",
             "github.createIssue",
             "github.updateIssue",
             "github.addIssueComment",

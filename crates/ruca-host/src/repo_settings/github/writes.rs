@@ -23,6 +23,7 @@ const CHANGED: Fault = (
 #[derive(PartialEq, Clone, Copy, Debug, Eq, PartialOrd, Ord)]
 enum Right {
     Create,
+    Upload,
     Issue,
     Comment,
     UpdateComment(u64),
@@ -38,6 +39,7 @@ impl Right {
     fn kind(self, n: u64) -> TargetKind {
         match self {
             Self::Create => TargetKind::Create,
+            Self::Upload => TargetKind::Attachment,
             Self::Issue | Self::Comment | Self::UpdateComment(_) | Self::RemoveComment(_) => {
                 TargetKind::Issue(n)
             }
@@ -67,6 +69,12 @@ impl Writes {
         credentials: &[Option<&Path>],
     ) -> Result<Self> {
         let mut specs = BTreeMap::new();
+        for project in &o.upload_github_images {
+            specs.insert(
+                (ruca_workspace::canonical_path(project)?, Right::Upload, 0),
+                None,
+            );
+        }
         for project in &o.create_github_issues {
             let path = ruca_workspace::canonical_path(project)?;
             specs.insert((path, Right::Create, 0), None);
@@ -151,6 +159,10 @@ impl Writes {
                     pin.has_project_account(),
                     "Select a named account for GitHub writes"
                 );
+                ensure!(
+                    right != Right::Upload || pin.project_host() == "github.com",
+                    "GitHub image uploads require a GitHub.com origin"
+                );
                 let target = pin.write_target(right.kind(n)).map_err(|_| {
                     anyhow::anyhow!(
                         "Could not verify the GitHub repository, author and selected item"
@@ -163,7 +175,89 @@ impl Writes {
         .await?
     }
     pub(crate) fn enabled(&self) -> bool {
-        !self.targets.is_empty()
+        self.targets
+            .keys()
+            .any(|(_, right, _)| *right != Right::Upload)
+    }
+    pub(crate) fn can_upload(&self) -> bool {
+        self.targets
+            .keys()
+            .any(|(_, right, _)| *right == Right::Upload)
+    }
+    fn upload(
+        &self,
+        store: &Store,
+        grant: &super::Grant,
+        request: Uuid,
+        params: Value,
+    ) -> Result<Value, Fault> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use ruca_sessions::gitlab_issues::Upload as Receipt;
+        let key = &grant.project.path;
+        let target = &self
+            .targets
+            .get(&(key.clone(), Right::Upload, 0))
+            .ok_or(DENIED)?
+            .target;
+        let (pin, _, slots) = self.grants.bindings.get(key).ok_or(DENIED)?;
+        let _slot = slots
+            .try_acquire_many(4)
+            .map_err(|_| ("github_busy", "A change is already being processed"))?;
+        let command: Command = serde_json::from_value(json!({"github.uploadAttachment":params}))
+            .map_err(|_| INVALID)?;
+        let Upload { content_base64 } = command else {
+            return Err(INVALID);
+        };
+        if content_base64.len() > 3 * 1024 * 1024 {
+            return Err(INVALID);
+        }
+        let bytes = STANDARD.decode(&content_base64).map_err(|_| INVALID)?;
+        if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+            return Err(INVALID);
+        }
+        ruca_sessions::chat::attachments::temporary_image_suffix(&bytes).map_err(|_| INVALID)?;
+        let current = || binding(grant, store).is_ok_and(|now| now == *pin);
+        if !current()
+            || pin
+                .write_target(TargetKind::Attachment)
+                .map_err(|_| CHANGED)?
+                != *target
+            || !current()
+        {
+            return Err(CHANGED);
+        }
+        let contents = serde_json::to_string(&(
+            pin.project_host(),
+            target.repository,
+            target.actor,
+            content_base64,
+        ))
+        .map_err(|_| INVALID)?;
+        let attempt = Receipt::reserve(store.profile_dir(), &request.to_string(), &contents)
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::InvalidInput => (
+                    "request_conflict",
+                    "This request UUID is bound to another upload or action",
+                ),
+                _ => UNCONFIRMED,
+            })?;
+        let (asset, replayed) = match attempt {
+            Receipt::Unknown => return Err(UNCONFIRMED),
+            Receipt::Confirmed { asset } => (asset, true),
+            Receipt::New(claim) => {
+                let asset = pin
+                    .upload_image(target, request, bytes, current)
+                    .map_err(|_| UNCONFIRMED)?;
+                claim.confirm_upload(&asset).map_err(|_| UNCONFIRMED)?;
+                (asset, false)
+            }
+        };
+        if !current() {
+            return Err(UNCONFIRMED);
+        }
+        Ok(
+            json!({"url":format!("https://github.com/user-attachments/assets/{asset}"),"requestId":request,"replayed":replayed}),
+        )
     }
     pub(crate) fn query(
         &self,
@@ -197,10 +291,17 @@ impl Writes {
             .remove("requestId")
             .and_then(|v| v.as_str()?.parse::<Uuid>().ok())
             .ok_or(INVALID)?;
+        if request.is_nil() {
+            return Err(INVALID);
+        }
+        if method == "github.uploadAttachment" {
+            return self.upload(store, grant, request, params);
+        }
         let contents = params.clone();
         let command: Command =
             serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
         let (right, number, head, change) = match &command {
+            Upload { .. } => return Err(INVALID),
             Create { title, body } => (Right::Create, 0, None, Write::Create { title, body }),
             Comment { number, body } => (Right::Comment, *number, None, Write::Comment { body }),
             EditComment {

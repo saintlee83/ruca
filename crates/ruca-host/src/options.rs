@@ -79,6 +79,9 @@ pub(super) struct ReviewOptions {
     /// Draft issue titles from supplied text with one host-selected loopback Ollama model.
     #[arg(long,num_args=3,value_names=["SITE","PORT","MODEL"])]
     pub(super) allow_jira_summary: Vec<String>,
+    /// Allow PNG and JPEG uploads to this GitHub.com repository using a named account.
+    #[arg(long, value_name = "PROJECT")]
+    pub(super) upload_github_images: Vec<PathBuf>,
     /// Permit creating issues with a named account selected on this project.
     #[arg(long, value_name = "PROJECT")]
     pub(super) create_github_issues: Vec<PathBuf>,

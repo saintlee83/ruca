@@ -2525,6 +2525,7 @@ mobile credential carries none of these grants.
 
 | Host flag | Allowed `github-change` commands |
 | --- | --- |
+| `--upload-github-images PROJECT` | `upload` for an image on GitHub.com |
 | `--create-github-issues PROJECT` | `create` |
 | `--edit-github-issue PROJECT NUMBER` | `edit-issue` for the title, description or open state |
 | `--comment-github-issue PROJECT NUMBER` | `comment` on that issue |
@@ -2536,6 +2537,14 @@ mobile credential carries none of these grants.
 | `--auto-merge-github-pr PROJECT NUMBER HEAD` | `auto-merge` with `--strategy merge`, `squash`, `rebase` or `off` |
 | `--rerun-github-checks PROJECT NUMBER HEAD` | `rerun` for failed jobs or `rerun --all` for all completed checks |
 | `--merge-github-pr PROJECT NUMBER HEAD` | `merge` using a merge commit with that exact SHA |
+
+For a separately authorized GitHub.com repository,
+`github-change --repo ID --request-id UUID upload --input image.png`
+sends one PNG or JPEG of up to 2 MiB. The host verifies the image and uses
+a filename based on the request UUID. The response contains the URL.
+No issue or comment is posted. This upload sends the selected image bytes
+including any embedded metadata. A confirmed retry reconstructs the URL
+from its saved asset ID. Live uploads depend on GitHub service support.
 
 Use a fresh UUID for each intentional change. Keep it if the connection
 breaks. For example, to post one comment on an approved issue, run
@@ -2570,7 +2579,7 @@ ruca-remote --pairing-file "$LINK" github-change --repo slug:github.com/owner/pr
 ```
 
 The host reserves the UUID in its private profile before submitting and saves
-only hashes and numeric identities. Repeating an identical confirmed request
+only hashes and provider-issued IDs. Repeating an identical confirmed request
 returns the stored receipt with `replayed` set to true. The same UUID cannot
 be reused with a different action, target, account or content. An incomplete
 receipt returns `github_change_unconfirmed` without submitting again. Inspect

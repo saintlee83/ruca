@@ -1624,6 +1624,10 @@ impl From<Query> for RuntimeRequest {
 
 impl RuntimeRequest {
     fn query_timeout(&self, default_seconds: u64) -> Duration {
+        if matches!(self,Self::GithubChange(req) if matches!(req.command,github_change::Command::Upload{..}))
+        {
+            return Duration::from_secs(185);
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         if matches!(self, Self::Skills(_) | Self::ClipboardImage(_)) {
             return Duration::from_secs(180);
@@ -3374,8 +3378,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 },
                 "The host did not enable this Jira operation",
             )),
-            RuntimeRequest::GithubChange(_) => Some((
-                github_change::CAPABILITY,
+            RuntimeRequest::GithubChange(request) => Some((
+                if matches!(request.command, github_change::Command::Upload { .. }) {
+                    github_change::IMAGE
+                } else {
+                    github_change::CAPABILITY
+                },
                 "Host did not approve GitHub changes",
             )),
             RuntimeRequest::Github(request) => Some((

@@ -832,7 +832,8 @@ impl Host {
         .any(|(name, granted)| granted && method.is_none_or(|requested| requested == name))
     }
     fn accepts_large_requests(&self) -> bool {
-        self.bots.as_ref().is_some_and(|g| g.accepts_avatar())
+        self.github_writes.can_upload()
+            || self.bots.as_ref().is_some_and(|g| g.accepts_avatar())
             || self.formatters.enabled()
             || self.artifact_publishers.enabled()
             || self.cleanup.enabled()
@@ -1132,6 +1133,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             .to_owned();
         ensure!(
             frame.len() <= ordinary_limit
+                || (device.is_none()
+                    && method == "github.uploadAttachment"
+                    && host.github_writes.can_upload())
                 || (device.is_none()
                     && frame.len() <= EDIT_FRAME
                     && host.scoped_edit_frame(Some(&method)))
@@ -2015,7 +2019,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
-                    "github.createIssue"
+                    "github.uploadAttachment"
+                        | "github.createIssue"
                         | "github.updateIssue"
                         | "github.project.updateIssueBySlug"
                         | "github.project.updatePullRequestBySlug"
@@ -3299,6 +3304,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             if grants.enabled() {
                                 caps.push(json!(name));
                             }
+                        }
+                        if worker.github_writes.can_upload() {
+                            caps.push(json!(ruca_remote::github_change::IMAGE));
                         }
                         if worker.github_writes.enabled() {
                             caps.push(json!(ruca_remote::github_change::CAPABILITY));

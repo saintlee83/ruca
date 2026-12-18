@@ -14,7 +14,7 @@ fn approved(kind: TargetKind) -> WriteTarget {
         kind,
         repository: 31,
         actor: 79,
-        item: (kind != TargetKind::Create).then_some(42),
+        item: matches!(kind, TargetKind::Issue(_) | TargetKind::Pull(_)).then_some(42),
     }
 }
 fn issue(repo: &str) -> Value {
@@ -43,7 +43,7 @@ fn run(
             match target.kind {
                 TargetKind::Issue(_) => steps.push(reply(issue(&repo))),
                 TargetKind::Pull(_) => steps.push(reply(pull())),
-                TargetKind::Create => {}
+                TargetKind::Create | TargetKind::Attachment => {}
             };
             steps.extend(replies(&repo));
             steps
@@ -504,5 +504,52 @@ fn rerun_uses_only_failed_checks_for_the_selected_head_and_rechecks_before_submi
                 "/api/v3/repos/owner/project/check-runs/12/rerequest"
             );
         }
+    }
+}
+
+#[test]
+fn paired_upload_uses_server_repository_id_and_generated_name_and_redacts_private_urls() {
+    let request = uuid::Uuid::new_v4();
+    let image = b"\x89PNG\r\n\x1a\nfixture";
+    for (actor, suffix, ok) in [
+        (79, "image-123", true),
+        (79, "asset?token=unsafe", false),
+        (79, "fixture-only", false),
+        (91, "wrong", false),
+    ] {
+        let (receipt, posts) = serve_at(
+            |_| {
+                let mut rows = vec![
+                    reply(json!({"id":actor,"login":"reviewer"})),
+                    reply(json!({"id":31,"full_name":"owner/project"})),
+                ];
+                if actor == 79 {
+                    rows.push(reply(json!({"url":format!("https://github.com/user-attachments/assets/{suffix}")})));
+                }
+                rows
+            },
+            |host| {
+                let base = format!("{host}/repos/owner/project");
+                let api = Api::open(&base, Some("fixture-only"), Duration::from_secs(4)).unwrap();
+                api.upload(
+                    &approved(TargetKind::Attachment),
+                    request,
+                    image.to_vec(),
+                    &format!("{host}/upload"),
+                    || Ok(()),
+                )
+            },
+        );
+        assert_eq!(receipt.is_ok(), ok);
+        if actor != 79 {
+            assert_eq!(posts.len(), 2);
+            continue;
+        }
+        assert_eq!(posts[2].method, "POST");
+        assert_eq!(
+            posts[2].target,
+            format!("/upload?name=image-{request}.png&content_type=image%2Fpng&repository_id=31")
+        );
+        assert_eq!(posts[2].bytes, image);
     }
 }

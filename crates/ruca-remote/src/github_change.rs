@@ -1,6 +1,7 @@
 //! Explicitly approved writes, with immutable request UUIDs for reply-loss recovery.
 use serde_json::{Value, json};
 use uuid::Uuid;
+pub const IMAGE: &str = "ruca.github.uploadImage.v1";
 pub const CAPABILITY: &str = "ruca.github.write.v1";
 #[derive(clap::Args)]
 pub struct Request {
@@ -31,7 +32,30 @@ pub enum Strategy {
     Squash,
     Rebase,
 }
+fn image_file(path: &str) -> Result<String, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Read;
+    let path = std::path::Path::new(path);
+    if !path.is_file() {
+        return Err("Choose a regular PNG or JPEG file".into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+        .map_err(|_| "Could not read the image")?;
+    if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+        return Err("Choose a nonempty image up to 2 MiB".into());
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    ruca_sessions::chat::attachments::temporary_image_suffix(&bytes)
+        .map_err(|_| "Invalid PNG or JPEG")?;
+    Ok(STANDARD.encode(bytes))
+}
 crate::rpc_commands::rpc_commands! {
+    /// Upload one local PNG or JPEG without exposing its filename or posting an issue.
+    Upload=>"github.uploadAttachment"{
+        #[arg(long="input",value_name="FILE",value_parser=image_file)] content_base64:String,
+    }
     /// Create one issue in an authorized repository.
     Create => "github.createIssue" {
         #[arg(long)]title:String,
