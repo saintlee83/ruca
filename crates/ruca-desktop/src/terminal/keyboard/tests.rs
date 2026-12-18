@@ -266,6 +266,44 @@ fn ime_commits_and_option_text_are_preserved() {
 }
 
 #[test]
+fn clipboard_controls_repeat_until_their_matching_release() {
+    let mut keyboard = Keyboard::default();
+    let events = mode(Flags::EVENT_TYPES);
+    for (logical, physical, code, legacy) in [
+        (Key::C, Key::C, 99, 3),
+        // Copy/Cut carry no physical key. The matching release may have one
+        // in a different position on a non-US layout.
+        (Key::X, Key::Q, 120, 24),
+    ] {
+        for _ in 0..2 {
+            for suffix in ["u", ":2u", ":2u"] {
+                assert_eq!(
+                    keyboard.control(logical, CTRL, events),
+                    format!("\x1b[{code};5{suffix}").as_bytes()
+                );
+            }
+            let mut release = stroke(logical, CTRL, 3);
+            if let Event::Key { physical_key, .. } = &mut release {
+                *physical_key = Some(physical);
+            }
+            assert_eq!(
+                keyboard.key(release, &mut std::iter::empty().peekable(), events),
+                format!("\x1b[{code};5:3u").as_bytes()
+            );
+        }
+        // Legacy mode repeats the original control byte.
+        for _ in 0..2 {
+            assert_eq!(keyboard.control(logical, CTRL, mode(0)), [legacy]);
+        }
+    }
+    // A focus or mode change starts a new press.
+    assert_eq!(keyboard.control(Key::C, CTRL, events), b"\x1b[99;5u");
+    keyboard.clear();
+    assert_eq!(keyboard.control(Key::C, CTRL, events), b"\x1b[99;5u");
+    assert_eq!(keyboard.control(Key::C, CTRL, mode(3)), b"\x1b[99;5u");
+}
+
+#[test]
 fn legacy_and_non_text_clipboard_commands_keep_their_own_paths() {
     assert_eq!(press(Key::Enter, SHIFT, 0), b"\x1b\r");
     assert_eq!(press(Key::Tab, SHIFT, 0), b"\x1b[Z");
@@ -364,6 +402,19 @@ dd bs=1 count="$1" of=captured 2>/dev/null"#;
     assert!(!h.state().focused);
     h.state_mut().grab_focus();
     h.step();
+    // Copy with a selection produces a single clipboard command. Neither its
+    // press nor its matching key release should reach the waiting PTY.
+    h.state_mut().select_all();
+    h.input_mut()
+        .events
+        .extend([Event::Copy, stroke(Key::C, CTRL, 3)]);
+    h.step();
+    assert_eq!(
+        h.output().platform_output.commands.iter().filter(|command|
+            matches!(command, egui::OutputCommand::CopyText(text) if text.contains("ready"))
+        ).count(),
+        1
+    );
     h.input_mut().events.extend([
         stroke(Key::I, CTRL, 1),
         stroke(Key::I, CTRL, 2),

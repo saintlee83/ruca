@@ -37,8 +37,14 @@ impl Mode {
 /// paste, selection copy or IME might have consumed the corresponding press.
 #[derive(Default)]
 pub(super) struct Keyboard {
-    held: Vec<(Key, Code)>,
+    held: Vec<Held>,
     flags: u8,
+}
+
+struct Held {
+    key: Key,
+    physical_key: Option<Key>,
+    code: Code,
 }
 
 #[derive(Clone, Copy)]
@@ -223,12 +229,16 @@ impl Keyboard {
             self.clear();
             self.flags = mode.flags;
         }
-        let slot = physical_key.unwrap_or(key);
+        // A synthesized Copy/Cut press has no physical key. Match its release
+        // by logical key even on a layout where C or X occupies another slot.
         let held = self
             .held
             .iter()
-            .position(|(k, _)| *k == slot)
-            .map(|i| self.held.swap_remove(i).1);
+            .position(|held| match (held.physical_key, physical_key) {
+                (Some(a), Some(b)) => a == b,
+                _ => held.key == key,
+            })
+            .map(|i| self.held.swap_remove(i).code);
         if !pressed {
             return held
                 .map(|code| code.encode(mode, m, 3, None))
@@ -302,19 +312,24 @@ impl Keyboard {
             code
         };
         if events && (all || !matches!(key, Key::Enter | Key::Tab | Key::Backspace)) {
-            self.held.push((slot, code));
+            self.held.push(Held {
+                key,
+                physical_key,
+                code,
+            });
         }
         code.encode(mode, m, kind, text.as_deref())
     }
 
     /// egui turns Ctrl+C/X on non-macOS into Copy/Cut before the app sees the key.
     pub(super) fn control(&mut self, key: Key, modifiers: Modifiers, mode: Mode) -> Vec<u8> {
+        let repeat = self.flags == mode.flags && self.held.iter().any(|held| held.key == key);
         self.key(
             Event::Key {
                 key,
                 physical_key: None,
                 pressed: true,
-                repeat: false,
+                repeat,
                 modifiers: modifiers | Modifiers::CTRL,
             },
             &mut std::iter::empty().peekable(),
