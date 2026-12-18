@@ -115,6 +115,10 @@ pub struct Settings {
     pub markdown_view: String,
     /// Orca's Show Whitespace in the editor.
     pub show_whitespace: bool,
+    /// Show leading/trailing whitespace changes when comparing Git content.
+    pub diff_show_whitespace: bool,
+    /// Start a session with the combined diff's file list open.
+    pub diff_tree_visible: bool,
     /// Orca's Diff word wrap.
     pub diff_word_wrap: bool,
     /// Orca's Inline git blame: who last changed the cursor line, at its end.
@@ -425,6 +429,8 @@ impl Default for Settings {
             autosave_delay_ms: 1000,
             format_on_save: true,
             editor_font_family: String::new(),
+            diff_show_whitespace: false,
+            diff_tree_visible: false,
             diff_word_wrap: false,
             show_whitespace: false,
             markdown_view: "source".to_owned(),
