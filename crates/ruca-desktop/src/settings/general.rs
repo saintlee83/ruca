@@ -1,0 +1,247 @@
+//! General settings, in the same order as the search results. A nested
+//! result can land inside Workspace folder without switching workspaces.
+use super::{
+    Desktop, Margin, Pane, RichText, Ui, WORKSPACE_FOLDER, controls, egui, nav_row, section, theme,
+};
+use crate::updates::Updates;
+
+#[cfg(test)]
+mod tests;
+
+const CHECK: &str = "Check for updates…";
+pub(super) const ENTRIES: &[&str] = &[
+    CHECK,
+    WORKSPACE_FOLDER,
+    "Workspace directory",
+    "Folder per project",
+    "Default search engine",
+    "Open in apps",
+    "Confirmations",
+];
+
+pub(super) fn destination(pane: Pane, setting: &str) -> Option<&'static str> {
+    (pane == Pane::General && matches!(setting, "Workspace directory" | "Folder per project"))
+        .then_some(WORKSPACE_FOLDER)
+}
+
+pub(super) fn matches(setting: &str, wanted: &str) -> bool {
+    let words = match setting {
+        CHECK => "version about ruca software update",
+        "Workspace directory" => "workspace path worktree location worktree directory",
+        "Folder per project" => "per project folders project subfolder",
+        "Default search engine" => "browser address bar google bing duckduckgo kagi",
+        "Open in apps" => "custom editor application add app terminal command",
+        "Confirmations" => "ask again",
+        _ => return false,
+    };
+    words.contains(wanted)
+}
+
+fn group(ui: &mut Ui, title: &str, draw: impl FnOnce(&mut Ui)) {
+    let p = theme::palette(ui.ctx());
+    section(ui, title);
+    ui.push_id(title, |ui| {
+        controls::card(p.card, p.border)
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                draw(ui);
+            });
+    });
+}
+
+fn update_row(ui: &mut Ui, enabled: bool) -> bool {
+    let clicked = ui
+        .horizontal_wrapped(|ui| {
+            ui.label(RichText::new(concat!("Ruca ", env!("CARGO_PKG_VERSION"))).size(14.));
+            ui.add_enabled(enabled, egui::Button::new(CHECK)).clicked()
+        })
+        .inner;
+    if !enabled {
+        ui.weak("This build has no configured update source.");
+    }
+    clicked
+}
+
+fn engine_choice(ui: &mut Ui, current: &'static str, compact: bool) -> Option<&'static str> {
+    let engines = &crate::browser::ENGINES;
+    if !compact {
+        return controls::segmented(ui, current, engines);
+    }
+    let name = engines.iter().find(|(id, _)| *id == current)?.1;
+    let mut next = current;
+    egui::ComboBox::from_id_salt("default-search-engine")
+        .selected_text(name)
+        .show_ui(ui, |ui| {
+            for &(id, label) in engines {
+                ui.selectable_value(&mut next, id, label);
+            }
+        });
+    (next != current).then_some(next)
+}
+
+impl Desktop {
+    pub(super) fn general_settings(&mut self, ui: &mut Ui) {
+        group(ui, "Updates", |ui| {
+            if update_row(ui, Updates::configured()) {
+                self.updates.open(ui.ctx());
+            }
+        });
+        group(ui, "Workspaces", |ui| {
+            let place = match self.settings.workspace_directory.trim() {
+                "" => "Ruca's data directory".to_owned(),
+                place => place.to_owned(),
+            };
+            if nav_row(ui, WORKSPACE_FOLDER, &place).clicked() {
+                self.settings_sub = Some(WORKSPACE_FOLDER);
+            }
+        });
+        group(ui, "Browser", |ui| {
+            let compact = ui.available_width() < 320.;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Default search engine").size(14.0));
+                let current: &'static str = crate::browser::ENGINES
+                    .iter()
+                    .find(|(e, _)| *e == self.settings.search_engine)
+                    .map_or("google", |(e, _)| e);
+                if let Some(engine) = engine_choice(ui, current, compact) {
+                    self.settings.search_engine = engine.to_owned();
+                }
+            });
+            ui.label(
+                RichText::new("Search engine used when typing non-URL text in the address bar.")
+                    .size(12.5)
+                    .weak(),
+            );
+        });
+        group(ui, "Open in apps", |ui| {
+            for (name, _) in crate::sidebar::editors() {
+                let hidden = &mut self.settings.open_in_hidden;
+                let mut shown = !hidden.iter().any(|h| h == name);
+                if controls::switch_row(ui, &mut shown, name).changed() {
+                    hidden.retain(|h| h != name);
+                    if !shown {
+                        hidden.push(name.to_string());
+                    }
+                }
+            }
+            let mut removed = None;
+            for (at, (name, command)) in self.settings.open_in_apps.iter().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::Label::new(RichText::new(name).size(14.0)).truncate())
+                        .on_hover_text(name);
+                    ui.add(
+                        egui::Label::new(RichText::new(command).font(theme::mono(12.0)).weak())
+                            .truncate(),
+                    )
+                    .on_hover_text(command);
+                    if ui.small_button("Remove app").clicked() {
+                        removed = Some(at);
+                    }
+                });
+            }
+            if let Some(at) = removed {
+                self.settings.open_in_apps.remove(at);
+            }
+            // The new app's fields, kept between frames until it is added.
+            let id = egui::Id::new("open-in-new-app");
+            let (mut name, mut command): (String, String) =
+                ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            let width = ui.available_width();
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .id_salt("app-name")
+                        .hint_text("App name")
+                        .desired_width((width - 10.).min(140.0)),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut command)
+                        .id_salt("app-command")
+                        .hint_text("Terminal command")
+                        .desired_width((width - 10.).min(220.0)),
+                );
+                let ready = !name.trim().is_empty() && !command.trim().is_empty();
+                if ui
+                    .add_enabled(ready, egui::Button::new("Add app"))
+                    .clicked()
+                {
+                    let app = (name.trim().to_owned(), command.trim().to_owned());
+                    self.settings.open_in_apps.push(app);
+                    (name, command) = Default::default();
+                }
+            });
+            ui.label(
+                RichText::new("The command you would type in Terminal to open this app.")
+                    .size(12.5)
+                    .weak(),
+            );
+            ui.data_mut(|d| d.insert_temp(id, (name, command)));
+        });
+        group(ui, "Confirmations", |ui| {
+            if self.settings.skipped_confirmations.is_empty() {
+                ui.label(
+                    RichText::new("Every confirmation is asked.")
+                        .size(12.5)
+                        .weak(),
+                );
+            }
+            let mut again = None;
+            for (index, key) in self.settings.skipped_confirmations.iter().enumerate() {
+                let name = match key.as_str() {
+                    crate::automations::DELETE_KEY => "Delete automation",
+                    crate::workbench::CLOSE_PINNED_KEY => "Confirm before closing pinned tabs",
+                    crate::sidebar::DELETE_GROUP_KEY => "Delete group",
+                    other => other,
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(name).size(13.5));
+                    if ui.button("Ask again").clicked() {
+                        again = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = again {
+                self.settings.skipped_confirmations.remove(index);
+            }
+        });
+    }
+    /// Orca's Workspace folder page: where new worktrees go, one shared folder or a folder
+    /// inside each project.
+    pub(super) fn workspace_folder(&mut self, ui: &mut Ui) {
+        group(ui, WORKSPACE_FOLDER, |ui| {
+            let width = ui.available_width();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Workspace directory").size(14.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.workspace_directory)
+                        .hint_text("Ruca's data directory")
+                        .desired_width((width - 12.).clamp(60., 320.)),
+                );
+                if let Some(folder) =
+                    crate::picker::folder(&ui.button("Browse"), "workspace-directory", None)
+                {
+                    self.settings.workspace_directory = folder.display().to_string();
+                }
+            });
+            ui.label(
+            RichText::new(
+                "Root directory where workspace folders are created. Use a relative path (e.g. .ruca/worktrees) for a per-project location, or an absolute path for one shared folder.",
+            )
+            .size(12.5)
+            .weak(),
+        );
+            let relative = std::path::Path::new(self.settings.workspace_directory.trim())
+                .is_relative()
+                && !self.settings.workspace_directory.trim().is_empty();
+            ui.add_enabled_ui(!relative, |ui| {
+                controls::switch_row(
+                    ui,
+                    &mut self.settings.folder_per_project,
+                    "Folder per project",
+                )
+                .on_hover_text("Create workspaces inside a repo-named subfolder.");
+            });
+        });
+    }
+}
