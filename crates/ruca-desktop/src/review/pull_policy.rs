@@ -7,12 +7,12 @@ const OPTIONS: [(&str, &str, &str); 3] = [
     (
         "Merge",
         "Create a merge commit when local and remote both changed.",
-        "git config pull.rebase false",
+        "git config pull.ff true && git config pull.rebase false",
     ),
     (
         "Rebase",
         "Replay local commits on top of the remote branch.",
-        "git config pull.rebase true",
+        "git config pull.ff true && git config pull.rebase true",
     ),
     (
         "Fast-forward only",
@@ -38,7 +38,7 @@ pub(super) fn show(ui: &mut Ui, worktree: &Path) {
                 ui.colored_label(p.destructive, "Diverged");
             });
             ui.label(egui::RichText::new(
-                "This branch has local and remote commits. Ruca only fast-forwards. These commands configure Git for terminal pulls. Reconcile the branches before retrying Pull or Sync."
+                "This branch has local and remote commits. Ruca only fast-forwards. These commands set the repository default for terminal pulls. A branch-specific rebase setting takes priority. Reconcile the branches before retrying Pull or Sync."
             ).size(12.0));
             egui::ScrollArea::vertical()
                 .id_salt(id)

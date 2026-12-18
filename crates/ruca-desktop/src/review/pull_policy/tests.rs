@@ -128,11 +128,11 @@ fn a_refused_sync_shows_the_reason_and_copies_each_command_without_running_it() 
     for (action, command) in [
         (
             "Copy merge pull policy command",
-            "git config pull.rebase false",
+            "git config pull.ff true && git config pull.rebase false",
         ),
         (
             "Copy rebase pull policy command",
-            "git config pull.rebase true",
+            "git config pull.ff true && git config pull.rebase true",
         ),
         (
             "Copy fast-forward only pull policy command",
@@ -159,6 +159,34 @@ fn a_refused_sync_shows_the_reason_and_copies_each_command_without_running_it() 
     settle(&mut h);
     assert!(h.query_by_label("Pull needs a policy").is_none());
     assert!(h.query_by_label("Copy merge pull policy command").is_none());
+    Ok(())
+}
+
+#[test]
+fn copied_policies_reconcile_after_a_previous_fast_forward_only_choice() -> io::Result<()> {
+    for (choice, expected_parents) in [(0, 2), (1, 1)] {
+        let tmp = tempfile::tempdir()?;
+        let (_window, repo, _) = fixture(tmp.path())?;
+        for command in [OPTIONS[2].2, OPTIONS[choice].2] {
+            for step in command.split(" && ") {
+                let args = step
+                    .strip_prefix("git ")
+                    .unwrap()
+                    .split_ascii_whitespace()
+                    .collect::<Vec<_>>();
+                git(&repo, &args);
+            }
+        }
+        git(&repo, &["pull", "--no-edit"]);
+        let parents = git(&repo, &["log", "-1", "--format=%P"]);
+        assert_eq!(parents.split_whitespace().count(), expected_parents);
+        assert!(
+            parents
+                .split_whitespace()
+                .any(|id| id == git(&repo, &["rev-parse", "upstream"]))
+        );
+        assert!(repo.join("local").is_file() && repo.join("remote").is_file());
+    }
     Ok(())
 }
 
