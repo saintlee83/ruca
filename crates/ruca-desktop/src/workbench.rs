@@ -2183,8 +2183,9 @@ impl Desktop {
             Some(Tab::Starting(_)) => controls::empty_state(ui, "Starting terminal…"),
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }
-        if let Some(argv) = resume {
-            self.start_terminal(ui.ctx(), here, argv, None);
+        if let Some(resume) = resume {
+            let second = self.active_group(&here);
+            self.start_terminal_in_group(ui.ctx(), here, resume.argv, None, second, resume.session);
         }
     }
 

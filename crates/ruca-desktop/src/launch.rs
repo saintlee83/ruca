@@ -331,7 +331,7 @@ impl Desktop {
                         if let Some(flow) = &mut launch.handoff {
                             flow.keep();
                         }
-                        self.start_terminal_in_group(ctx, workspace, argv, None, second);
+                        self.start_terminal_in_group(ctx, workspace, argv, None, second, None);
                     }
                     Err(e) => self.error = Some(e.to_string()),
                 }

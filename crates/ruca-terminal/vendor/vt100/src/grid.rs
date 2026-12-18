@@ -194,6 +194,20 @@ impl Grid {
         self.origin_mode = self.saved_origin_mode;
     }
 
+    /// An immutable tail of the retained grid, independent of scrolling.
+    pub(crate) fn retained_rows(
+        &self,
+        history: usize,
+    ) -> impl Iterator<Item = &crate::row::Row> {
+        self.scrollback
+            .as_ref()
+            .into_iter()
+            .flat_map(move |s| {
+                s.rows.iter().skip(s.rows.len().saturating_sub(history))
+            })
+            .chain(&self.rows)
+    }
+
     pub fn visible_rows(&self) -> impl Iterator<Item = &crate::row::Row> {
         self.scrollback
             .as_ref()
@@ -880,23 +894,36 @@ impl Grid {
         let mut prev_pos = self.pos;
         self.pos.col = 0;
         let scrolled = self.row_inc_scroll(1, on_row);
+        let cols = self.size.cols();
+        let padded = width == 2 && prev_pos.col == cols - 1;
         if prev_pos.row == 0 && scrolled > 0 {
-            // we're trying to scroll but we're already at the top of the
-            // grid - this can happen when the grid height is set to 1. in
-            // this case, we want to do the scrolling (via row_inc_scroll)
-            // but don't want to set the wrap state (since it never makes
-            // sense on a 1-height grid).
+            // A one-row grid has already moved the previous row into
+            // history. Only the text capture needs its wrap boundary.
+            if let Some(previous) =
+                self.scrollback.as_mut().and_then(|s| s.rows.back_mut())
+            {
+                previous.capture_wrap = if wrap {
+                    Some((cols, false))
+                } else {
+                    padded.then_some((prev_pos.col, true))
+                };
+            }
             return;
         }
 
         prev_pos.row -= scrolled;
         let new_pos = self.pos;
-        self.drawing_row_mut(prev_pos.row)
+        let previous = self
+            .drawing_row_mut(prev_pos.row)
             // we assume self.pos.row is always valid, and so prev_pos.row
             // must be valid because it is always less than or equal to
             // self.pos.row
-            .unwrap()
-            .wrap(wrap && prev_pos.row + 1 == new_pos.row);
+            .unwrap();
+        let adjacent = prev_pos.row + 1 == new_pos.row;
+        previous.wrap(wrap && adjacent);
+        if padded && adjacent && !wrap {
+            previous.capture_wrap = Some((prev_pos.col, true));
+        }
     }
 
     fn row_clamp_top(&mut self, limit_to_scroll_region: bool) -> u16 {

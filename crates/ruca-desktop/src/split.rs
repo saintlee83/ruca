@@ -1,6 +1,6 @@
 //! A terminal tab: one session, or sessions split into resizable panes.
 
-use crate::controls;
+use crate::controls::{self, menu_row};
 use crate::icons::Icon;
 use crate::shortcuts::{self, Command};
 use crate::state::QuickCommand;
@@ -601,6 +601,7 @@ fn pane_body(
                     ui.close();
                 }
             });
+            copy_context_item(ui, terminal);
             ui.separator();
             for (icon, label, command, down) in [
                 (
@@ -632,9 +633,11 @@ fn pane_body(
 /// Where the window says whether Terminal attention is on.
 pub(crate) const ATTENTION: &str = "ruca-terminal-attention";
 
-fn menu_row(ui: &Ui, icon: Icon, label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
-    let ink = ui.visuals().widgets.inactive.fg_stroke.color;
-    egui::Button::image_and_text(crate::icons::widget(icon, 14.0, ink), label)
+fn copy_context_item(ui: &mut Ui, terminal: &mut Terminal) {
+    if controls::menu_item(ui, Icon::named("ClipboardCopy"), "Copy Context").clicked() {
+        terminal.copy_context(ui.ctx());
+        ui.close();
+    }
 }
 
 /// Shared by a pane's header and its terminal's context menu.
@@ -666,6 +669,14 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
     if terminal.name.is_some() && controls::menu_item(ui, Icon::Close, "Clear Pane Title").clicked()
     {
         terminal.name = None;
+        terminal.grab_focus();
+        ui.close();
+    }
+    if let Some(id) = terminal.provider_session
+        && controls::menu_item(ui, Icon::Copy, "Copy Session ID").clicked()
+    {
+        ctx.copy_text(id.to_string());
+        crate::toast::info(&ctx, "Session ID copied");
         terminal.grab_focus();
         ui.close();
     }
@@ -825,7 +836,11 @@ fn header(
                 if bar.double_clicked() {
                     terminal.naming = Some(title.clone());
                 }
-                bar.context_menu(|ui| pane_menu(ui, terminal, split, action));
+                bar.context_menu(|ui| {
+                    copy_context_item(ui, terminal);
+                    ui.separator();
+                    pane_menu(ui, terminal, split, action);
+                });
             });
         });
     });

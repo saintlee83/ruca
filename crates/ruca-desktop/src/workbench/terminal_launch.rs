@@ -39,7 +39,7 @@ impl Desktop {
         if self.open_external_terminal(ctx, &workspace) {
             return;
         }
-        self.start_terminal_in_group(ctx, workspace, vec![], None, second);
+        self.start_terminal_in_group(ctx, workspace, vec![], None, second, None);
     }
 
     pub(crate) fn start_session(
@@ -68,7 +68,7 @@ impl Desktop {
             self.open_chat_draft_in_group(workspace, second)
                 .start_new(provider);
         } else {
-            self.start_terminal_in_group(ctx, workspace, argv, None, second);
+            self.start_terminal_in_group(ctx, workspace, argv, None, second, None);
         }
     }
 
@@ -81,7 +81,7 @@ impl Desktop {
         beside: Option<(Uuid, bool)>,
     ) {
         let second = self.active_group(&workspace);
-        self.start_terminal_in_group(ctx, workspace, argv, beside, second);
+        self.start_terminal_in_group(ctx, workspace, argv, beside, second, None);
     }
 
     pub(super) fn configured_shell(&self) -> Result<Vec<OsString>, String> {
@@ -100,6 +100,7 @@ impl Desktop {
         argv: Vec<OsString>,
         beside: Option<(Uuid, bool)>,
         second: bool,
+        provider_session: Option<Uuid>,
     ) {
         if let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.initial_shell = false;
@@ -132,7 +133,11 @@ impl Desktop {
             workspace,
             beside,
             second,
-            Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv, rows)),
+            Job::start(ctx, move || {
+                let mut terminal = Terminal::open(&sessions, &cwd, &argv, rows)?;
+                terminal.provider_session = provider_session;
+                Ok(terminal)
+            }),
         );
         ctx.request_repaint();
     }
@@ -858,6 +863,87 @@ mod tests {
             assert_eq!(h.ctx.memory(|m| m.focused()), Some(id));
             assert!(h.query_by_label("Copy Pane ID").is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn copy_context_reads_only_the_clicked_pane_and_keeps_an_empty_clipboard_untouched()
+    -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, [a, b, c]) = split_window(root.path(), true)?;
+        let path = h.state().workspace.clone().unwrap();
+        let mut leaves = h
+            .state_mut()
+            .benches
+            .get_mut(&path)
+            .unwrap()
+            .terminals_mut()
+            .next()
+            .unwrap()
+            .leaves_mut();
+        leaves[0].seed_find_rows("   \r\n");
+        leaves[1].seed_find_rows("작업\x1b[2C\x1b[32mok\x1b[0m");
+        leaves[2].seed_find_rows("unrelated output");
+        let copy = |h: &mut SplitWindow, input, header| {
+            open_pane_menu(h, input, header);
+            h.get_by_label("Copy Context").click();
+            h.step();
+            let output = h
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            h.run_steps(3);
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+            output
+        };
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(c));
+        assert_eq!(copy(&mut h, b, false), ["작업  ok"]);
+        assert_eq!(copy(&mut h, c, true), ["unrelated output"]);
+        assert!(copy(&mut h, a, false).is_empty());
+        h.get_by_label("No terminal context to copy");
+        Ok(())
+    }
+
+    #[test]
+    fn copy_session_id_requires_an_explicit_handoff_to_this_pane() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, [a, b, _]) = split_window(root.path(), true)?;
+        let path = h.state().workspace.clone().unwrap();
+        let mut leaves = h
+            .state_mut()
+            .benches
+            .get_mut(&path)
+            .unwrap()
+            .terminals_mut()
+            .next()
+            .unwrap()
+            .leaves_mut();
+        let provider = Uuid::new_v4();
+        leaves[0].seed_find_rows(&format!("codex resume {provider}"));
+        leaves[1].provider_session = Some(provider);
+        open_pane_menu(&mut h, a, false);
+        assert!(h.query_by_label("Copy Session ID").is_none());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        open_pane_menu(&mut h, b, true);
+        h.get_by_label("Copy Session ID").click();
+        h.step();
+        assert!(
+            h.output()
+                .platform_output
+                .commands
+                .contains(&egui::OutputCommand::CopyText(provider.to_string()))
+        );
+        h.run_steps(3);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(b));
         Ok(())
     }
 
