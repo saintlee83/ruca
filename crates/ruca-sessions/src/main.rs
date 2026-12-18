@@ -10,6 +10,7 @@ mod item_cli;
 mod linear_webhook;
 mod memory_cli;
 mod queue_cli;
+mod quick_cli;
 mod run_cli;
 mod slack_cli;
 mod slack_webhook;
@@ -84,6 +85,12 @@ enum Action {
         #[command(subcommand)]
         command: bot_cli::BotAction,
     },
+    /// Save or inspect terminal commands and agent prompt templates.
+    Quick(quick_cli::Options),
+    /// Import one desktop-format template from a file chosen by the owner.
+    QuickImport(quick_cli::Import),
+    /// Export one selected template to a new desktop-format JSON array.
+    QuickExport(quick_cli::Export),
     /// Aggregate reported token counts for completed native turns by provider.
     Usage {
         #[arg(long, default_value = ".")]
@@ -569,6 +576,9 @@ fn run(cli: Cli) -> io::Result<()> {
         }
         Action::Bot { command } => bot_cli::run(&store, command)?,
         Action::Account { command } => account_cli::run(&store.chats()?, command)?,
+        Action::Quick(opt) => quick_cli::run(&store, opt.repo.as_deref(), opt.command.mutation())?,
+        Action::QuickImport(opt) => quick_cli::import(&store, opt)?,
+        Action::QuickExport(opt) => quick_cli::export(&store, opt)?,
         Action::Usage {
             cwd,
             days,

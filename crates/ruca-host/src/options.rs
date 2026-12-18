@@ -224,6 +224,18 @@ pub(super) struct GitlabOptions {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct SessionOptions {
+    /// Share the profile's global command and prompt templates.
+    #[arg(long)]
+    pub(super) share_quick_commands: bool,
+    /// Also allow saving and deleting reviewed global templates. No execution.
+    #[arg(long)]
+    pub(super) edit_quick_commands: bool,
+    /// Share command and prompt templates on one registered project.
+    #[arg(long, value_name = "PROJECT")]
+    pub(super) share_project_commands: Vec<PathBuf>,
+    /// Permit editing the selected project's templates. No execution.
+    #[arg(long, value_name = "PROJECT")]
+    pub(super) edit_project_commands: Vec<PathBuf>,
     /// Share only the default agent and disabled choices.
     #[arg(long)]
     pub(super) share_agent_preferences: bool,

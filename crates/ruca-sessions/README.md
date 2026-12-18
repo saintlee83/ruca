@@ -536,3 +536,23 @@ reasoning sums are null if a measured turn omitted the counter. Providers
 differ in what they count as input and output, so retain each provider's
 own numbers and avoid adding the optional columns again. This report
 does not estimate cost or account quota.
+
+### Exchange quick commands
+
+Use `ruca-session quick list` for global headless templates or
+`ruca-session quick --repo PROJECT list` for one project registration.
+The `terminal`, `prompt` and `delete` subcommands use the same arguments
+as [paired quick commands](../ruca-host/README.md#terminal-command-and-agent-prompt-templates).
+
+To avoid overwriting a running desktop's saved window state, the local
+owner can import one selected entry from a JSON array or the
+`settings.quick_commands` array in a desktop profile. `--index` starts at
+one. A project-specific entry requires its matching `--repo` path. For an
+agent prompt supply `--agent` because the desktop format stores the action
+type without a provider ID. Export writes a single-entry desktop-format
+array to a new file. There is no automatic synchronization.
+
+```sh
+ruca-session quick-import build --index 2 --input /path/to/desktop.json
+ruca-session quick-export build --output build-template.json
+```

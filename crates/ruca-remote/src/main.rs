@@ -422,6 +422,14 @@ enum Action {
     Status,
     Repositories,
     Worktrees,
+    /// Store or review global or project templates without executing them.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Quick {
+        #[arg(long, allow_hyphen_values = true)]
+        repo: Option<String>,
+        #[command(subcommand)]
+        command: ruca_sessions::chat::quick::Action,
+    },
     /// Read or edit the profile's default and disabled agent choices.
     AgentSettings {
         #[command(subcommand)]
@@ -2653,6 +2661,11 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::CleanupPreview(p) => RuntimeRequest::CleanupPreview {
             params: p.params()?,
             unsaved: p.unsaved,
+        },
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::Quick { repo, command } => RuntimeRequest::Quick {
+            repo,
+            mutation: command.mutation(),
         },
         Action::AgentSettings { change } => RuntimeRequest::AgentSettings(change),
         Action::Usage(query) => RuntimeRequest::Usage(query),

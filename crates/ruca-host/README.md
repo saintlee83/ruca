@@ -2665,3 +2665,34 @@ Choose `auto` for automatic selection or `blank` for an empty terminal.
 Disabling the selected default resets it to automatic. A disabled agent
 cannot be selected as default. This permission does not authorize running
 a command, modifying its arguments or changing provider permission modes.
+
+### Terminal command and agent prompt templates
+
+Global and project-specific quick commands have independent grants. Only
+share a scope if it is safe to disclose all of its saved text. Neither
+reading nor editing a template runs a command, sends a prompt or grants
+terminal control. The saved `appendEnter` preference is metadata.
+
+| Scope | Read | Read and edit |
+| --- | --- | --- |
+| Global | `--share-quick-commands` | `--edit-quick-commands` |
+| One registered project | `--share-project-commands PROJECT` | `--edit-project-commands PROJECT` |
+
+Omit `--repo` for global templates. Use the primary project path or ID
+for project templates. A fresh registration cannot access old templates.
+Each scope holds up to 64 entries totaling 256 KiB. IDs may contain letters,
+numbers, dash, underscore, colon and period. Each entry has its own revision.
+
+```sh
+ruca-remote --pairing-file "$LINK" quick --repo "$ID" list
+ruca-remote --pairing-file "$LINK" quick --repo "$ID" terminal validate \
+  --label "Check the project" --command "cargo check --locked"
+ruca-remote --pairing-file "$LINK" quick --repo "$ID" prompt review \
+  --label "Review the diff" --agent codex --prompt "Check the staged changes"
+ruca-remote --pairing-file "$LINK" quick --repo "$ID" delete validate --revision "$REVISION"
+```
+
+Use `--revision` to edit an existing entry. Creation requires an unused ID.
+After a conflict or lost reply, list the scope again. These headless templates
+live separately from the desktop's saved window state. The [local owner CLI](../ruca-sessions/README.md#exchange-quick-commands)
+can read a selected desktop entry or export a template to a new file.

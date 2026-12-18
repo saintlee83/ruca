@@ -1,5 +1,6 @@
 //! Selected profile settings. Never accept shell fragments, environment
 //! overrides or an agent permission mode as a picker change.
+pub(super) mod quick;
 use crate::shares::{DENIED, Fault, INVALID};
 use ruca_remote::settings::{self, Change};
 use ruca_workspace::Store;

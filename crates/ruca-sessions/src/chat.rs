@@ -21,6 +21,7 @@ mod opencode;
 pub mod options;
 mod paired;
 pub mod queued;
+pub mod quick;
 mod references;
 pub mod reply;
 pub mod webhooks;

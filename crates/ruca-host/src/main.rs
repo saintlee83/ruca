@@ -659,6 +659,7 @@ struct Host {
     worktree_ps: worktree_ps::Grants,
     usage: Option<usage::Grants>,
     agent_settings: settings::AgentAccess,
+    quick: Option<settings::quick::Grants>,
     terminal_limit: Option<terminals::policy::Grant>,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
@@ -732,6 +733,11 @@ type Socket = ruca_relay_client::Socket;
 impl Host {
     // Use the same grants for the initial WebSocket limit and the authenticated method check.
     fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        if self.quick.as_ref().is_some_and(|g| g.writable())
+            && method.is_none_or(|m| m == "settings.updateTerminalQuickCommands")
+        {
+            return true;
+        }
         if self.terminal_files.writable()
             && method.is_none_or(|m| m == "files.writeTerminalArtifact")
         {
@@ -2677,6 +2683,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.agent_settings.query(&worker.store, &method, params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "settings.getTerminalQuickCommands" | "settings.updateTerminalQuickCommands"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.quick.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
                 if method == "usage.call" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3211,6 +3230,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             caps.push(json!("gitlab.rateLimit.v1"));
                         }
                         caps.extend(worker.agent_settings.capabilities());
+                        if let Some(quick) = &worker.quick {
+                            caps.push(json!(ruca_remote::settings::QUICK_READ));
+                            if quick.writable() {
+                                caps.push(json!(ruca_remote::settings::QUICK_EDIT));
+                            }
+                        }
                         if worker.share_activity_stats {
                             caps.push(json!("stats.summary.v1"));
                         }
@@ -4527,6 +4552,7 @@ async fn serve_with_token(
         .transpose()?;
     let linear_context =
         linear_context::Grants::open(&store, &args.share_linear_context, credentials)?;
+    let quick = settings::quick::Grants::open(&store, &args.sessions, credentials)?;
     let usage = usage::Grants::open(&store, &args.sessions.share_workspace_usage, credentials)?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
@@ -4807,6 +4833,7 @@ async fn serve_with_token(
         terminal_files,
         worktree_ps,
         usage,
+        quick,
         agent_settings: settings::AgentAccess::new(
             args.share_host_diagnostics || args.sessions.share_agent_preferences,
             args.sessions.edit_agent_preferences,

@@ -1,4 +1,6 @@
 //! Host picker preferences are independent from command lines and permission modes.
+pub const QUICK_READ: &str = "ruca.terminalQuickCommands.read.v1";
+pub const QUICK_EDIT: &str = "ruca.terminalQuickCommands.edit.v1";
 pub const READ: &str = "settings.getAgentLaunch.picker.v1";
 pub const EDIT: &str = "settings.mutateAgentLaunch.picker.v1";
 #[derive(serde::Serialize, serde::Deserialize, clap::Subcommand)]

@@ -628,6 +628,11 @@ pub enum RuntimeRequest {
         length: u32,
         snapshot: Option<String>,
     },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Quick {
+        repo: Option<String>,
+        mutation: Option<ruca_sessions::chat::quick::Mutation>,
+    },
     AgentSettings(Option<settings::Change>),
     Usage(usage::Query),
     WorktreePs {
@@ -2796,6 +2801,19 @@ impl RuntimeRequest {
             }
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::CleanupPreview { params, .. } => ("workspaceCleanup.preview", Some(params)),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::Quick { repo, mutation } => {
+                let mut p = serde_json::json!({});
+                if let Some(repo) = repo {
+                    p["repo"] = repo.into();
+                }
+                if let Some(change) = mutation {
+                    p["mutation"] = serde_json::json!(change);
+                    ("settings.updateTerminalQuickCommands", Some(p))
+                } else {
+                    ("settings.getTerminalQuickCommands", Some(p))
+                }
+            }
             Self::AgentSettings(None) => ("settings.getAgentLaunch", Some(serde_json::json!({}))),
             Self::AgentSettings(Some(change)) => (
                 "settings.mutateAgentLaunch",
@@ -3400,6 +3418,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Agent(command) => Some((
                 command.capability(),
                 "The runtime has not enabled the selected agent operation",
+            )),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            RuntimeRequest::Quick { mutation, .. } => Some((
+                if mutation.is_some() {
+                    settings::QUICK_EDIT
+                } else {
+                    settings::QUICK_READ
+                },
+                "The runtime has not approved this quick command operation",
             )),
             RuntimeRequest::AgentSettings(change) => Some((
                 if change.is_some() {
