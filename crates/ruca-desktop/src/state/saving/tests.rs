@@ -2,6 +2,22 @@ use super::*;
 use crate::{Page, Store, tests::window};
 use egui_kittest::kittest::Queryable;
 
+#[cfg(unix)]
+#[test]
+fn an_inherited_descriptor_does_not_extend_the_desktop_write_lock() -> io::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let first = lock(profile.path())?;
+    let inherited = first.0.try_clone()?;
+    assert!(matches!(lock(profile.path()), Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+    drop(first);
+    let next = lock(profile.path())?;
+    drop(inherited);
+    assert!(matches!(lock(profile.path()), Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+    drop(next);
+    let _last = lock(profile.path())?;
+    Ok(())
+}
+
 #[test]
 fn a_failed_save_keeps_the_last_snapshot_and_retry_writes_the_latest_tabs() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -12,12 +28,7 @@ fn a_failed_save_keeps_the_last_snapshot_and_retry_writes_the_latest_tabs() -> i
     let bytes = fs::read(profile.join(FILE))?;
     let saved = h.state().saved.clone();
     // A real competing writer. No permission changes in the user's profile.
-    let other = fs::File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(profile.join(LOCK))?;
-    other.try_lock()?;
+    let other = lock(&profile)?;
     h.state_mut().right_sidebar_open = saved.right_sidebar_hidden;
     h.state_mut().save_state(&ctx);
     assert!(h.state().saved == saved);
