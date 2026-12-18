@@ -81,7 +81,12 @@ impl Desktop {
                 ctx.memory_mut(|m| m.request_focus(saved.widget));
             }
         } else if self.form.is_none()
-            && !matches!(self.next, Some(crate::Navigation::ResumeConversation(..)))
+            && !matches!(
+                self.next,
+                Some(
+                    crate::Navigation::ResumeConversation(..) | crate::Navigation::ChatActivity(..)
+                )
+            )
             && self.prompt.is_none()
             && self.palette.is_none()
             && self.quick_open.is_none()

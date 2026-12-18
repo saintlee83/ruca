@@ -3201,6 +3201,7 @@ impl Desktop {
         self.autosave(ctx);
         self.follow_disk(ctx);
         self.poll_sessions(ctx);
+        self.poll_chat_activity(ctx);
         self.finish_creation(ctx);
         self.local_base.poll(
             ctx,
