@@ -222,7 +222,6 @@ fn configure_style(ctx: &egui::Context) {
 }
 
 fn configure_shared_style(ctx: &egui::Context) {
-    #[cfg(target_os = "macos")]
     terminal::install_image_paste(ctx);
     egui_extras::install_image_loaders(ctx);
     image_decode::install(ctx);
@@ -3466,7 +3465,6 @@ impl eframe::App for Desktop {
         #[cfg(target_os = "macos")]
         self.mac_menu_action(ctx);
         self.show(ctx);
-        #[cfg(target_os = "macos")]
         terminal::finish_paste_frame(ctx);
         self.present_picker(ctx, frame);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);

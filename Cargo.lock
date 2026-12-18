@@ -5114,6 +5114,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "cap-tempfile",
+ "clipboard-win",
  "eframe",
  "egui-winit",
  "egui_commonmark",
@@ -5153,8 +5154,12 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "url",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows-sys 0.61.2",
  "wry",
+ "x11rb",
  "xattr",
 ]
 
