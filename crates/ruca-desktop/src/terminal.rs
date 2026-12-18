@@ -1040,16 +1040,20 @@ impl Terminal {
                 let ink = theme::palette(ui.ctx())
                     .muted_foreground
                     .gamma_multiply(left.as_secs_f32().min(1.0));
-                ui.painter().text(
-                    rect.center_top() + egui::vec2(0.0, 10.0),
-                    egui::Align2::CENTER_TOP,
-                    note,
-                    theme::mono(11.5),
-                    ink,
-                );
-                // Only the final second is animated.
-                ui.ctx()
-                    .request_repaint_after(left.saturating_sub(Duration::from_secs(1)));
+                let label = painter.layout_no_wrap(note.to_owned(), theme::mono(11.5), ink);
+                if running
+                    && self.images.is_empty()
+                    && let Some(position) = self.session.with_screen(|screen| {
+                        notice_position(screen, area, cell, label.size(), self.selection)
+                    })
+                {
+                    painter.galley(position, label, ink);
+                    // Animate the fade only while the notice is visible.
+                    ui.ctx()
+                        .request_repaint_after(left.saturating_sub(Duration::from_secs(1)));
+                } else {
+                    ui.ctx().request_repaint_after(left);
+                }
             } else {
                 self.note = None;
             }
@@ -1300,6 +1304,50 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
             final_byte as u8,
         ]
     }
+}
+
+/// A temporary session notice must never paint over a prompt, even
+/// when the shell draws the clock and icons on the right of the first row.
+/// Use a blank band near an edge without reserving space or resizing the PTY.
+fn notice_position(
+    screen: &Screen,
+    area: Rect,
+    cell: Vec2,
+    label: Vec2,
+    selection: Option<(CellPos, CellPos)>,
+) -> Option<Pos2> {
+    if screen.alternate_screen()
+        || screen.scrollback() > 0
+        || label.x + 8.0 > area.width()
+        || cell.y <= 0.0
+    {
+        return None;
+    }
+    let (height, width) = screen.size();
+    let rows = height.get().min((area.height() / cell.y) as u16);
+    let band = ((label.y + 2.0) / cell.y).ceil() as u16;
+    let last = rows.checked_sub(band)?;
+    let cursor = screen.cursor_position().0;
+    // Examine only the first three positions and the bottom edge. Never
+    // search an entire busy terminal or move the user's scroll position.
+    let start = [0, 1, 2, last].into_iter().find(|&start| {
+        start <= last
+            && (start..start + band).all(|row| {
+                row != cursor
+                    && !selection.is_some_and(|(a, b)| a.0 <= row && row <= b.0)
+                    && (0..width.get()).all(|column| {
+                        screen.cell(row, column).is_some_and(|c| {
+                            !c.has_contents()
+                                && !c.is_wide_continuation()
+                                && !c.inverse()
+                                && !c.underline()
+                                && c.bgcolor() == Color::Default
+                        })
+                    })
+            })
+    })?;
+    let y = area.top() + f32::from(start) * cell.y + (f32::from(band) * cell.y - label.y) / 2.0;
+    Some(egui::pos2(area.center().x - label.x / 2.0, y))
 }
 
 /// What is highlighted on the screen: the selected cells and the find text.
@@ -1588,6 +1636,53 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restoration_notice_respects_both_prompt_edges_cursor_and_selection() {
+        use std::num::NonZeroU16;
+        let n = |value| NonZeroU16::new(value).unwrap();
+        let mut parser = ruca_terminal::Parser::new(n(5), n(40), 5);
+        parser.process("\u{f179} ~/project\x1b[32G12:42 \u{f017}\r\n".as_bytes());
+        let area = Rect::from_min_size(egui::pos2(4., 4.), egui::vec2(360., 90.));
+        let cell = egui::vec2(9., 18.);
+        let label = egui::vec2(160., 14.);
+        let first = notice_position(parser.screen(), area, cell, label, None).unwrap();
+        assert_eq!(first.y, area.top() + 2. * cell.y + 2.);
+        let selected = Some(((2, 2), (2, 8)));
+        let last = notice_position(parser.screen(), area, cell, label, selected).unwrap();
+        assert_eq!(last.y, area.top() + 4. * cell.y + 2.);
+        assert!(
+            notice_position(parser.screen(), area.with_max_x(99.), cell, label, None).is_none()
+        );
+        parser.process(b"\x1b[3;1Houtput\x1b[5;1Hmore");
+        assert!(
+            notice_position(parser.screen(), area, cell, egui::vec2(160., 24.), None).is_none()
+        );
+    }
+
+    #[test]
+    fn restoration_notice_stays_out_of_scrollback_and_full_screen_programs() {
+        use std::num::NonZeroU16;
+        let n = |value| NonZeroU16::new(value).unwrap();
+        let mut parser = ruca_terminal::Parser::new(n(6), n(24), 8);
+        let position = |s: &Screen| {
+            notice_position(
+                s,
+                Rect::from_min_size(Pos2::ZERO, egui::vec2(240., 120.)),
+                egui::vec2(10., 20.),
+                egui::vec2(100., 15.),
+                None,
+            )
+        };
+        parser.process(b"one\r\n\r\n\r\n\r\n\r\n\r\ntwo");
+        assert!(position(parser.screen()).is_some());
+        parser.screen_mut().set_scrollback(1);
+        assert!(position(parser.screen()).is_none());
+        assert_eq!(parser.screen().scrollback(), 1);
+        parser.screen_mut().set_scrollback(0);
+        parser.process(b"\x1b[?1049h");
+        assert!(position(parser.screen()).is_none());
+    }
 
     #[test]
     fn quiet_panes_back_off_and_a_streaming_pane_keeps_the_window_responsive() {
