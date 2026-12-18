@@ -2300,3 +2300,6 @@ mod bot_tools;
 
 #[path = "paired/discard.rs"]
 mod discard;
+
+#[path = "paired/commit_actions.rs"]
+mod commit_actions;

@@ -151,7 +151,27 @@ impl Plan {
         }
         Ok(())
     }
-    pub(super) fn check_graph(&self, repo: &Repository) -> Result<(), Fault> {
+}
+
+impl super::Update for Plan {
+    fn old(&self) -> Oid {
+        self.old
+    }
+    fn new_tip(&self) -> Oid {
+        self.new
+    }
+    fn tracking_ref(&self) -> Option<String> {
+        Some(format!("refs/remotes/origin/{}", self.branch))
+    }
+    fn verify(&self, _pin: &Pinned, repo: &Repository, common: &Dir) -> Result<(), Fault> {
+        self.verify(repo, common)
+    }
+    fn snapshot(
+        &self,
+        pin: &Pinned,
+        repo: &Repository,
+        profile: &Path,
+    ) -> Result<super::CheckoutObjects, Fault> {
         if !repo
             .graph_descendant_of(self.new, self.old)
             .map_err(|_| CHANGED)?
@@ -161,9 +181,10 @@ impl Plan {
                 "The reviewed target is not a descendant of the current branch",
             ));
         }
-        Ok(())
+        super::CheckoutObjects::open(pin.hook_source(repo)?, profile, [self.old, self.new])
+            .map_err(|_| super::LOCAL)
     }
-    pub(super) fn reflog(&self) -> Result<String, Fault> {
+    fn reflog(&self) -> Result<String, Fault> {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| BAD)?

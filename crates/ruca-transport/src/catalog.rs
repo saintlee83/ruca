@@ -225,6 +225,7 @@ pub const APPROVED_SSH_LABEL: &str = "ssh.update.label.v1";
 pub const APPROVED_LEGACY_RESTORE: &str = "terminal.create.legacyRestore.approved.v1";
 pub const TERMINAL_TEXT_EDIT: &str = "files.writeTerminalArtifact.sha256.v1";
 pub const APPROVED_TERMINAL_LINKS: &str = "files.resolveTerminalPath.approved.v1";
+pub const APPROVED_COMMIT_ACTION: &str = "ruca.git.commitAction.v1";
 pub const APPROVED_TERMINAL_SET_STOP: &str = "ruca.terminal.stopSet.v1";
 pub const APPROVED_TERMINAL_CREATE: &str = "terminal.create.approved.v1";
 

@@ -11,6 +11,28 @@ use std::{
 };
 
 #[derive(clap::Args)]
+struct CommitActionArgs {
+    #[arg(long)]
+    worktree: String,
+    /// Full selected single-parent commit ID.
+    #[arg(long)]
+    commit_id: String,
+    /// Apply only the candidate matching this preview UUID. Omit for a preview.
+    #[arg(long)]
+    approval: Option<uuid::Uuid>,
+}
+impl CommitActionArgs {
+    fn request(self, revert: bool) -> RuntimeRequest {
+        RuntimeRequest::GitCommitAction {
+            worktree: self.worktree,
+            commit_id: self.commit_id,
+            approval: self.approval,
+            revert,
+        }
+    }
+}
+
+#[derive(clap::Args)]
 struct AdvanceArgs {
     #[arg(long)]
     worktree: String,
@@ -873,6 +895,10 @@ enum Action {
     },
     /// Advance a clean branch to the reviewed local origin tracking commit.
     GitFastForward(AdvanceArgs),
+    /// Preview or apply a single approved cherry-pick on a clean checkout.
+    GitCherryPick(CommitActionArgs),
+    /// Preview or revert a single approved commit with a new commit.
+    GitRevert(CommitActionArgs),
     /// Fetch the reviewed origin branch and fast-forward only to the exact approved commit.
     GitPull(AdvanceArgs),
     /// Switch the approved worktree to an existing local branch.
@@ -2799,6 +2825,8 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             operation: GitOperation::Checkout { branch },
         },
+        Action::GitCherryPick(args) => args.request(false),
+        Action::GitRevert(args) => args.request(true),
         Action::GitFastForward(args) => args.request(false),
         Action::GitPull(args) => args.request(true),
         Action::GitSwitchBranch { worktree, name } => RuntimeRequest::Git {

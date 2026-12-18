@@ -1,6 +1,6 @@
 //! Supply native Git with only the two verified local snapshots needed for an approved checkout.
 use super::{LocalGit, ObjectType, Oid, Path, io, objects::Objects, unsafe_storage};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct CheckoutObjects {
     objects: Objects,
@@ -13,21 +13,47 @@ impl CheckoutObjects {
     }
 
     pub fn open(git: LocalGit, profile: &Path, commits: [Oid; 2]) -> io::Result<Self> {
-        Self::build(git, profile, &commits, false)
+        Self::build(git, profile, &commits, false, None)
+    }
+    /// Validate a private candidate against the real checkout without
+    /// adding any objects to the original repository. Only explicitly
+    /// selected loose objects may come from the private directory.
+    pub fn with_staged(
+        git: LocalGit,
+        profile: &Path,
+        commits: [Oid; 2],
+        directory: cap_std::fs::Dir,
+        ids: &[Oid],
+    ) -> io::Result<Self> {
+        if ids.is_empty() || ids.len() > 2048 || !ids.contains(&commits[1]) {
+            return Err(unsafe_storage());
+        }
+        Self::build(
+            git,
+            profile,
+            &commits,
+            false,
+            Some((directory, ids.iter().copied().collect())),
+        )
     }
     /// Bound expanded checkout bytes, including repeated references to the same blob.
     pub fn for_new_worktree(git: LocalGit, profile: &Path, commit: Oid) -> io::Result<Self> {
-        Self::build(git, profile, &[commit], true)
+        Self::build(git, profile, &[commit], true, None)
     }
     fn build(
         git: LocalGit,
         profile: &Path,
         commits: &[Oid],
         bound_checkout: bool,
+        staged: Option<(cap_std::fs::Dir, BTreeSet<Oid>)>,
     ) -> io::Result<Self> {
         let mut objects = Objects::open(git.objects, git.format, profile)?;
+        objects.staged = staged;
         let mut paths = BTreeMap::new();
-        let mut verified = HashSet::new();
+        // Use Git's OID comparison for both sets. With SHA-256 enabled,
+        // identical SHA-1 IDs from an ODB walk and a parsed commit can have
+        // different unused tail bytes in their fixed-width representation.
+        let mut verified = BTreeSet::new();
         let mut budget = 128 * 1024 * 1024usize;
         let mut visits = 0;
         let mut expanded = 0u64;

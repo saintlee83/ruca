@@ -23,12 +23,12 @@ const HOOKS: &[&str] = &[
     "pre-auto-gc",
 ];
 const KEYS: &str = r"^(user\.(name|email)|author\.(name|email)|committer\.(name|email)|core\.(hookspath|logallrefupdates|sharedrepository)|hook\..*\.event|commit\.(gpgsign|cleanup)|i18n\.commitencoding|extensions\.refstorage)$";
-pub(super) struct Git {
+pub(in crate::git_inspection) struct Git {
     path: PathBuf,
     pin: Handle,
 }
 #[derive(PartialEq)]
-pub(super) struct Policy {
+pub(in crate::git_inspection) struct Policy {
     pub name: String,
     pub email: String,
     pub log: bool,

@@ -797,6 +797,12 @@ pub enum RuntimeRequest {
         archived: bool,
         limit: u16,
     },
+    GitCommitAction {
+        worktree: String,
+        commit_id: String,
+        revert: bool,
+        approval: Option<uuid::Uuid>,
+    },
     GitAdvance {
         worktree: String,
         branch: String,
@@ -1681,7 +1687,8 @@ impl RuntimeRequest {
         }
         if matches!(
             self,
-            Self::GitAdvance { .. }
+            Self::GitCommitAction { .. }
+                | Self::GitAdvance { .. }
                 | Self::Git {
                     operation: GitOperation::Checkout { .. }
                         | GitOperation::SwitchBranch { .. }
@@ -1891,6 +1898,29 @@ impl RuntimeRequest {
             ),
             Self::Projects => ("project.list", None),
             Self::ProjectSetups => ("projectHostSetup.list", None),
+            Self::GitCommitAction {
+                worktree,
+                commit_id,
+                revert,
+                approval,
+            } => match approval {
+                None => (
+                    "ruca.git.commitActionPreview",
+                    Some(
+                        serde_json::json!({"worktree":worktree,"commitId":commit_id,"operation":if revert {"revert"}else{"cherry-pick"}}),
+                    ),
+                ),
+                Some(approval) => (
+                    if revert {
+                        "git.revert"
+                    } else {
+                        "git.cherryPick"
+                    },
+                    Some(
+                        serde_json::json!({"worktree":worktree,"commitId":commit_id,"approval":approval}),
+                    ),
+                ),
+            },
             Self::GitAdvance {
                 worktree,
                 branch,
@@ -3504,6 +3534,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             } => Some((
                 "ruca.git.discard.v1",
                 "This host has not approved any working file resets",
+            )),
+            RuntimeRequest::GitCommitAction { .. } => Some((
+                ruca_transport::catalog::APPROVED_COMMIT_ACTION,
+                "Host did not approve a reviewed cherry-pick or revert",
             )),
             RuntimeRequest::GitAdvance { .. } => Some((
                 "ruca.git.advance.v1",

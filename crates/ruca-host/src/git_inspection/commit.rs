@@ -1,5 +1,5 @@
 //! Commit a single approved staged tree on its original branch without checking out working files.
-mod policy;
+pub(super) mod policy;
 use self::policy::{Git, Policy};
 use super::{
     Answer, BAD, DENIED, Fault, INVALID, Pinned,

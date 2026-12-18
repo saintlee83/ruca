@@ -664,6 +664,7 @@ struct Host {
     branch_creates: git_inspection::BranchWrites,
     branch_switches: git_inspection::BranchWrites,
     branch_advances: git_inspection::BranchAdvances,
+    commit_action: Option<git_inspection::CommitAction>,
     git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
     edit_permissions: files::EditPermissions,
@@ -2651,6 +2652,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .git_links
                         .source_link(&worker.store, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "ruca.git.commitActionPreview" | "git.cherryPick" | "git.revert"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.commit_action.as_ref().ok_or(shares::DENIED)?.call(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
                 if method == "git.commit" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3458,6 +3472,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.discard.enabled() {
                             caps.push(json!("ruca.git.discard.v1"));
+                        }
+                        if worker.commit_action.is_some() {
+                            caps.push(json!(ruca_transport::catalog::APPROVED_COMMIT_ACTION));
                         }
                         if worker.branch_advances.enabled() {
                             caps.push(json!("ruca.git.advance.v1"));
@@ -4363,12 +4380,19 @@ async fn serve_with_token(
         .chain(args.allow_delete_directory.chunks_exact(2))
         .map(|p| PathBuf::from(&p[0]))
         .collect();
-    let advance_roots = args
+    let advance_roots: Vec<_> = args
         .repository
         .allow_git_fast_forward
         .chunks_exact(4)
         .map(|v| PathBuf::from(&v[0]))
         .collect();
+    let mut update_roots = advance_roots.clone();
+    update_roots.extend(
+        args.repository
+            .allow_git_commit_action
+            .chunks_exact(5)
+            .map(|v| PathBuf::from(&v[0])),
+    );
     let writable_roots = [
         &args.edit_files,
         &args.create_files,
@@ -4378,7 +4402,7 @@ async fn serve_with_token(
         &args.resumable_upload_files,
         &args.replace_upload_files,
         &args.repository.switch_git_branches,
-        &advance_roots,
+        &update_roots,
         &args.repository.edit_git_index,
         &discard_roots,
         &conflict_roots,
@@ -4808,6 +4832,11 @@ async fn serve_with_token(
         &args.repository.allow_git_fast_forward,
         credentials,
     )?;
+    let commit_action = git_inspection::CommitAction::open(
+        &store,
+        &args.repository.allow_git_commit_action,
+        credentials,
+    )?;
     let commits = git_inspection::commit::Grants::open(
         &store,
         &args.repository.allow_git_commit,
@@ -5140,6 +5169,7 @@ async fn serve_with_token(
         branch_creates,
         branch_switches,
         branch_advances,
+        commit_action,
         git_index_protected,
         edits,
         edit_permissions,

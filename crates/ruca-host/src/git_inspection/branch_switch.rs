@@ -22,6 +22,7 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+pub(super) mod action;
 pub(super) mod advance;
 pub(super) mod view;
 use unicode_normalization::UnicodeNormalization;
@@ -261,6 +262,25 @@ fn add_file(path: &Path, to: &mut GitLock<'_>, limit: u64) -> Result<(), Fault> 
     }
     to.file.sync_all().map_err(|_| CHECK)
 }
+/// The source branch and checkout locks, clean checks, private checkout
+/// and reflog publication are shared by origin and local commit advances.
+trait Update {
+    fn old(&self) -> Oid;
+    fn new_tip(&self) -> Oid;
+    fn tracking_ref(&self) -> Option<String>;
+    fn verify(&self, pin: &Pinned, repo: &Repository, common: &Dir) -> Result<(), Fault>;
+    fn snapshot(
+        &self,
+        pin: &Pinned,
+        repo: &Repository,
+        profile: &Path,
+    ) -> Result<CheckoutObjects, Fault>;
+    fn publish_objects(&self, _repo: &Repository) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn reflog(&self) -> Result<String, Fault>;
+}
+
 impl BranchWrites {
     pub(crate) fn switch_branch(&self, store: &Store, params: &Value) -> Answer {
         let selector = params["worktree"].as_str().ok_or(INVALID)?;
@@ -299,7 +319,7 @@ impl BranchWrites {
         store: &Store,
         selector: &str,
         name: &str,
-        advance: Option<&advance::Plan>,
+        advance: Option<&dyn Update>,
     ) -> Answer {
         let (pin, project, epoch) = self.get(store, selector)?;
         pin.share.active(store)?;
@@ -308,17 +328,19 @@ impl BranchWrites {
         let common = pin.common_dir()?;
         let admin = pin.admin_dir()?;
         let from = current(&admin)?;
-        let dst = if advance.is_some() {
-            format!("refs/remotes/origin/{name}")
-        } else {
-            format!("refs/heads/{name}")
+        let dst = match advance {
+            Some(plan) => plan.tracking_ref(),
+            None => Some(format!("refs/heads/{name}")),
         };
         let src = format!("refs/heads/{from}");
-        let new = pointer(&repo, &common, &dst)?;
+        let new = match &dst {
+            Some(target) => pointer(&repo, &common, target)?,
+            None => advance.ok_or(INVALID)?.new_tip(),
+        };
         let result = || json!({"ok":true,"branch":name,"head":new.to_string()});
         if let Some(plan) = advance {
-            plan.verify(&repo, &common)?;
-            if from != name || new != plan.new {
+            plan.verify(pin, &repo, &common)?;
+            if from != name || new != plan.new_tip() {
                 return Err(advance::CHANGED);
             }
             let old = pointer(&repo, &common, &src)?;
@@ -327,10 +349,9 @@ impl BranchWrites {
                     json!({"ok":true,"branch":name,"head":new.to_string(),"advanced":false}),
                 );
             }
-            if old != plan.old {
+            if old != plan.old() {
                 return Err(advance::CHANGED);
             }
-            plan.check_graph(&repo)?;
         } else if from == name {
             return Ok(result());
         }
@@ -340,18 +361,18 @@ impl BranchWrites {
         let check = || {
             guard(store, pin, project, epoch, &self.protected)?;
             if let Some(plan) = advance {
-                plan.verify(&pin.repository()?, &common)?;
+                plan.verify(pin, &pin.repository()?, &common)?;
             }
             Ok::<(), Fault>(())
         };
         check()?;
         let old = pointer(&repo, &common, &src)?;
-        if advance.is_some_and(|plan| old != plan.old) {
+        if advance.is_some_and(|plan| old != plan.old()) {
             return Err(advance::CHANGED);
         }
         // Also serialize Ruca switchers from distinct worktrees targeting the same branch.
         let mut ref_dirs = Vec::new();
-        for full in [&src, &dst] {
+        for full in std::iter::once(&src).chain(dst.as_ref()) {
             let (parent, leaf) = full.rsplit_once('/').ok_or(INVALID)?;
             let parts = parent.split('/').collect::<Vec<_>>();
             let dir = directory(&common, &parts, true, &self.protected)?;
@@ -370,12 +391,16 @@ impl BranchWrites {
         let stable = || {
             if current(&admin)? != from
                 || pointer(&repo, &common, &src)? != old
-                || pointer(&repo, &common, &dst)? != new
+                || dst
+                    .as_ref()
+                    .map(|d| pointer(&repo, &common, d))
+                    .transpose()?
+                    .is_some_and(|tip| tip != new)
                 || tips.iter().any(|l| !l.owns_name().unwrap_or(false))
             {
                 return Err(BUSY);
             }
-            for (full, (dir, _)) in [&src, &dst].into_iter().zip(&ref_dirs) {
+            for (full, (dir, _)) in std::iter::once(&src).chain(dst.as_ref()).zip(&ref_dirs) {
                 let parts = full
                     .rsplit_once('/')
                     .ok_or(INVALID)?
@@ -388,12 +413,18 @@ impl BranchWrites {
             }
             Ok(())
         };
-        let reserved = if advance.is_some() { &src } else { &dst };
+        let reserved = if advance.is_some() {
+            &src
+        } else {
+            dst.as_ref().ok_or(INVALID)?
+        };
         free(&common, pin, reserved)?;
         stable()?;
-        let objects =
-            CheckoutObjects::open(pin.hook_source(&repo)?, store.profile_dir(), [old, new])
-                .map_err(|_| LOCAL)?;
+        let objects = match advance {
+            Some(plan) => plan.snapshot(pin, &repo, store.profile_dir())?,
+            None => CheckoutObjects::open(pin.hook_source(&repo)?, store.profile_dir(), [old, new])
+                .map_err(|_| LOCAL)?,
+        };
         let scoped = crate::files::IndexFiles::open(store, &pin.share, &self.protected)?;
         let mut spellings = HashMap::new();
         for (relative, [was_tracked, will_be_tracked]) in &objects.paths {
@@ -526,7 +557,7 @@ impl BranchWrites {
                         .permissions(),
                 )
                 .map_err(|_| BAD)?;
-            writeln!(head.file, "ref: {dst}").map_err(|_| BAD)?;
+            writeln!(head.file, "ref: {}", dst.as_ref().ok_or(INVALID)?).map_err(|_| BAD)?;
             head.file.sync_all().map_err(|_| BAD)?;
         }
         let ready = || {
@@ -560,6 +591,12 @@ impl BranchWrites {
         free(&common, pin, reserved)?;
         scoped.recheck(store)?;
         ready()?;
+        if let Some(plan) = advance {
+            plan.publish_objects(&repo)?;
+            check()?;
+            scoped.recheck(store)?;
+            ready()?;
+        }
         let completed = run(
             git(),
             &[

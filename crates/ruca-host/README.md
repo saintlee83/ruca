@@ -2639,6 +2639,45 @@ advertised tip is rejected before replacing the tracking ref. If Git cannot
 verify the final checkout, inspect the worktree, branch and reflogs locally.
 No merge commit, force update, rebase or push is performed.
 
+### Review a cherry-pick or revert on a paired checkout
+
+The owner chooses one registered checkout, its checked-out local branch, the
+full current HEAD, the operation and a full single-parent commit ID. Choose
+one action per host. Use an absolute path for the registered worktree.
+A runtime pairing with this grant can preview and confirm that change.
+It cannot supply a replacement message or a different ref.
+
+```sh
+ruca-host --pairing-file "$LINK" --allow-git-commit-action "$WORKTREE" main "$HEAD_ID" cherry-pick "$COMMIT_ID"
+ruca-remote --pairing-file "$LINK" git-cherry-pick --worktree "$WORKTREE" --commit-id "$COMMIT_ID"
+# Review the expected HEAD, subject, paths, tree and candidate commit ID.
+ruca-remote --pairing-file "$LINK" git-cherry-pick --worktree "$WORKTREE" --commit-id "$COMMIT_ID" --approval "$APPROVAL"
+```
+
+For a revert, select `revert` on the host and use `git-revert` on the client.
+The new revert commit has the current HEAD as its parent. The existing
+history stays in place. A cherry-pick keeps the original author and uses
+the repository owner's configured committer. Commit timestamps are fixed
+at preview time. Both commands check `ruca.git.commitAction.v1`.
+
+Preview uses a private object store and leaves the real worktree, index,
+refs and object database untouched. A merge conflict, an empty change or
+an unsupported policy produces no candidate. Confirming a candidate requires
+the original registration, checked-out branch, parent ID, commit policy
+and a clean, idle checkout. The host applies the result through the same
+private checkout and locked index, branch and reflog publication used for
+fast-forward. On success a repeated request for the same approval returns
+the receipt at the applied tip. A restart invalidates the approval.
+For an unverified final checkout, inspect the branch, index and files locally
+before trying a new operation.
+
+The current scope is an ordinary files-based repository with complete
+history, an unsigned commit policy, no applicable commit hooks, no custom
+attributes and regular tracked files. Use local Git for a root or merge
+commit, signature requirements, conflicts or a sequencer already in progress.
+A preview covers up to 256 changed paths and 2,048 generated objects totaling
+up to 64 MiB. Checkout snapshot limits also apply.
+
 ### Temporary image transfers
 
 The host flag `--receive-clipboard-images` allows runtime credentials to
