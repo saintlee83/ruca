@@ -1,6 +1,30 @@
 use super::*;
 use crate::right_sidebar::RowAsk;
 
+#[test]
+fn an_inherited_directory_is_checked_when_the_worker_starts() -> io::Result<()> {
+    use std::fs;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let startup = root.join("initial");
+    let reported = root.join("reported");
+    fs::create_dir(&startup)?;
+    fs::create_dir(&reported)?;
+    let candidate = || StartDirectory::Inherit {
+        startup: startup.clone(),
+        reported: Some(reported.clone()),
+    };
+    let workspace = ruca_workspace::canonical_path(&root)?;
+    assert_eq!(candidate().resolve(&workspace)?, reported);
+    let launch = candidate();
+    fs::remove_dir(&reported)?;
+    assert_eq!(launch.resolve(&root)?, startup);
+    let launch = candidate();
+    fs::remove_dir(&startup)?;
+    assert_eq!(launch.resolve(&workspace)?, root);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn explorer_uses_the_configured_arguments_in_the_literal_folder_and_active_strip() -> io::Result<()>

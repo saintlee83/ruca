@@ -8,7 +8,9 @@ use std::io;
 pub(super) fn reopen_cwd(workspace: &Path, startup: &Path) -> io::Result<PathBuf> {
     // Session records use std's canonical form, including the Windows verbatim prefix.
     let root = workspace.canonicalize()?;
-    if ruca_workspace::canonical_path(&root)? != workspace || !root.is_dir() {
+    if ruca_workspace::simplified_path(&root) != ruca_workspace::simplified_path(workspace)
+        || !root.is_dir()
+    {
         return Err(io::Error::other(
             "The original workspace is no longer available.",
         ));

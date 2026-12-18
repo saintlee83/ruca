@@ -14,9 +14,31 @@ pub(crate) enum LaunchTarget {
 
 struct Placement {
     workspace: PathBuf,
-    cwd: PathBuf,
+    directory: StartDirectory,
     beside: Option<(Uuid, bool)>,
     second: bool,
+}
+
+enum StartDirectory {
+    Exact(PathBuf),
+    Inherit {
+        startup: PathBuf,
+        reported: Option<PathBuf>,
+    },
+}
+
+impl StartDirectory {
+    /// Run on the launch worker. A reported folder or workspace can be on
+    /// a disconnected volume and the pane may have moved in the meantime.
+    fn resolve(self, workspace: &Path) -> io::Result<PathBuf> {
+        match self {
+            Self::Exact(cwd) => Ok(cwd),
+            Self::Inherit { startup, reported } => match reported {
+                Some(dir) if dir.is_dir() => Ok(dir),
+                _ => super::terminal_reopen::reopen_cwd(workspace, &startup),
+            },
+        }
+    }
 }
 
 impl LaunchTarget {
@@ -63,7 +85,7 @@ impl Desktop {
             ctx,
             Placement {
                 workspace,
-                cwd,
+                directory: StartDirectory::Exact(cwd),
                 beside: None,
                 second,
             },
@@ -141,19 +163,17 @@ impl Desktop {
                 .terminals()
                 .flat_map(|s| s.leaves())
                 .find(|t| t.id() == pane)?;
-            terminal
-                .reported_dir()
-                .filter(|dir| dir.is_dir())
-                .or_else(|| {
-                    super::terminal_reopen::reopen_cwd(&workspace, terminal.startup_cwd()).ok()
-                })
+            Some(StartDirectory::Inherit {
+                startup: terminal.startup_cwd().to_owned(),
+                reported: terminal.reported_dir(),
+            })
         });
-        let cwd = inherited.unwrap_or_else(|| workspace.clone());
+        let directory = inherited.unwrap_or_else(|| StartDirectory::Exact(workspace.clone()));
         self.launch_terminal(
             ctx,
             Placement {
                 workspace,
-                cwd,
+                directory,
                 beside,
                 second,
             },
@@ -171,7 +191,7 @@ impl Desktop {
     ) {
         let Placement {
             workspace,
-            cwd,
+            directory,
             beside,
             second,
         } = place;
@@ -206,6 +226,7 @@ impl Desktop {
                 if let Some(id) = fixture {
                     return Terminal::attach(sessions.open(id)?);
                 }
+                let cwd = directory.resolve(&owner)?;
                 if let Some(source) = source {
                     let session =
                         sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;
