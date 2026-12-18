@@ -281,13 +281,12 @@ impl Pulls {
     }
     fn refresh_on_return(&mut self, ctx: &egui::Context) -> bool {
         // A new header replaces every tab, including any not currently on screen.
-        self.on_return.due(ctx)
-            && self.can_refresh()
-            && self.error.is_none()
-            && self
-                .detail
-                .as_ref()
-                .is_none_or(detail::Detail::can_refresh_automatically)
+        if !self.on_return.due(ctx) || !self.can_refresh() || self.error.is_some() {
+            return false;
+        }
+        self.detail
+            .as_mut()
+            .is_none_or(|detail| detail.ready_for_refresh(ctx))
     }
 
     /// Draws the pane. Reports a page to open in the browser.

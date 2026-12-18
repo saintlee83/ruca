@@ -29,7 +29,12 @@ pub(super) struct Detail {
 }
 
 impl Detail {
-    pub(super) fn can_refresh_automatically(&self) -> bool {
+    pub(super) fn ready_for_refresh(&mut self, ctx: &egui::Context) -> bool {
+        // An inactive tab can still be holding a completed job. Collect only
+        // its existing requests, never start an unvisited page or retry it.
+        self.conversation.collect(ctx);
+        self.files.collect(ctx);
+        self.runs.collect();
         self.conversation.settled() && self.files.settled() && self.runs.settled()
     }
 
@@ -199,6 +204,10 @@ impl Pages {
         if !self.loaded && self.error.is_none() && self.pending.is_none() {
             self.start(ctx, path, rev, kind);
         }
+        self.collect(ctx, kind);
+    }
+
+    pub(super) fn collect(&mut self, ctx: &egui::Context, kind: Collection) {
         if let Some(result) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
             match result {
@@ -262,6 +271,36 @@ mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
+
+    #[test]
+    fn inactive_pages_collect_finished_work_without_triggering_another_read() {
+        let ctx = egui::Context::default();
+        let mut page = Pages::default();
+        page.collect(&ctx, Collection::Files);
+        assert!(page.settled() && !page.loaded);
+        for fail in [false, true] {
+            page.pending = Some(Job::start(&ctx, move || {
+                if fail {
+                    return Err(io::Error::other("keep the failure"));
+                }
+                Ok(Page {
+                    items: vec![json!({"filename":"a.rs"})],
+                    next: Some(2),
+                })
+            }));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while page.pending.is_some() {
+                page.collect(&ctx, Collection::Files);
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            page.collect(&ctx, Collection::Files);
+            assert_eq!(page.settled(), !fail);
+            assert_eq!(page.rows.len(), 1);
+            assert_eq!(page.next, Some(2));
+            assert!(page.pending.is_none());
+        }
+    }
 
     #[test]
     fn a_pending_or_failed_page_requires_an_explicit_decision_before_refresh() {

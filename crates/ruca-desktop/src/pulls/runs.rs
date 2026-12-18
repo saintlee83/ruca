@@ -67,6 +67,15 @@ fn fetch(ctx: &egui::Context, path: &Path, rev: &Revision, row: &Check) -> Optio
 }
 
 impl Runs {
+    pub(super) fn collect(&mut self) {
+        if let Some(load) = &mut self.report {
+            let _ = load.get();
+        }
+        if let Some((_, load)) = &mut self.details {
+            let _ = load.get();
+        }
+    }
+
     pub(super) fn settled(&self) -> bool {
         matches!(self.report, None | Some(Load::Ready(Ok(_))))
             && matches!(self.details, None | Some((_, Load::Ready(Ok(_)))))

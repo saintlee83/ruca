@@ -71,6 +71,15 @@ fn tree(rows: &[Value]) -> Vec<Node> {
 }
 
 impl Files {
+    pub(super) fn collect(&mut self, ctx: &egui::Context) {
+        let old = self.data.rows.len();
+        self.data.collect(ctx, Collection::Files);
+        if self.data.rows.len() != old {
+            // Rebuild lazily when this tab is next displayed.
+            self.tree.clear();
+        }
+    }
+
     pub(super) fn for_new_revision(self) -> Self {
         let focus = self.focus.or_else(|| {
             self.data
