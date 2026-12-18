@@ -246,7 +246,7 @@ fn a_missing_launch_directory_does_not_claim_a_detached_legacy_pane() -> io::Res
 
 #[test]
 fn closing_a_legacy_split_never_gives_its_child_to_a_stale_saved_copy() -> io::Result<()> {
-    for reopen in [false, true] {
+    for (other_first, reopen) in [(false, false), (true, false), (true, true), (false, true)] {
         let temp = tempfile::tempdir()?;
         let root = ruca_workspace::canonical_path(temp.path())?;
         let a = root.join("original");
@@ -266,6 +266,9 @@ fn closing_a_legacy_split_never_gives_its_child_to_a_stale_saved_copy() -> io::R
                     ..Default::default()
                 },
             );
+        }
+        if other_first {
+            app.restore_sessions(&b)?;
         }
         app.restore_sessions(&a)?;
         assert_eq!(ids(&app, &a), [first.id, child.id]);
@@ -287,7 +290,45 @@ fn closing_a_legacy_split_never_gives_its_child_to_a_stale_saved_copy() -> io::R
                 .in_workspace(&app.sessions, &b)?
                 .is_empty()
         );
+        assert!(
+            app.terminal_owners()
+                .in_workspace(&app.sessions, &a)?
+                .iter()
+                .any(|row| row.id == child.id)
+        );
     }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn saving_the_catalog_strip_keeps_an_independent_verbatim_layout() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let key = ruca_workspace::canonical_path(&root)?;
+    if key == root {
+        return Ok(());
+    }
+    let mut app = Desktop::new(Store::new(root.join("profile")))?;
+    let catalog = SavedTabs {
+        tabs: vec![SavedTab::Chat],
+        ..Default::default()
+    };
+    let alternate = SavedTabs {
+        tabs: vec![SavedTab::File("kept.rs".into()), SavedTab::Browser],
+        front: 1,
+        ..Default::default()
+    };
+    app.saved
+        .workspaces
+        .insert(key.to_str().unwrap().into(), catalog);
+    app.saved
+        .workspaces
+        .insert(root.to_str().unwrap().into(), alternate.clone());
+    app.restore_sessions(&key)?;
+    let snapshot = app.snapshot(&eframe::egui::Context::default());
+    assert_eq!(snapshot.workspaces.len(), 2);
+    assert!(snapshot.workspace_tabs(&root) == Some(&alternate));
     Ok(())
 }
 

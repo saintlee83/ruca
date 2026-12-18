@@ -1,6 +1,6 @@
 //! What the window remembers between runs, kept in the profile as `desktop.json`.
 
-use crate::split::Split;
+use crate::split::{Ratio, Split};
 use eframe::egui;
 use ruca_sessions::Uuid;
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,7 @@ pub struct Saved {
     /// Tab strips by workspace path.
     // shortcut: strips of removed workspaces stay in the file, prune once every project's worktrees are loaded.
     pub workspaces: BTreeMap<String, SavedTabs>,
-    /// Resolved ownership of panes duplicated in pre-ownership layouts.
+    /// Resolved ownership of cross-directory panes in older layouts.
     /// A closed pane must not return in a workspace we have not opened yet.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub legacy_pane_owners: BTreeMap<Uuid, String>,
@@ -563,6 +563,8 @@ pub struct SavedTabs {
     /// The tab shown beside the front one.
     #[serde(default)]
     pub side: Option<usize>,
+    #[serde(default, skip_serializing_if = "Ratio::is_auto")]
+    pub side_ratio: Ratio,
     /// How many tabs at the strip's start are pinned.
     #[serde(default)]
     pub pinned: usize,
@@ -585,6 +587,9 @@ pub struct SavedTabs {
     pub group_down: bool,
     #[serde(default)]
     pub group_before: bool,
+    /// Share of the workspace occupied by its second tab group.
+    #[serde(default, skip_serializing_if = "Ratio::is_auto")]
+    pub group_ratio: Ratio,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -612,17 +617,34 @@ pub enum SavedTab {
 
 impl Saved {
     pub(crate) fn workspace_tabs(&self, workspace: &Path) -> Option<&SavedTabs> {
-        if let Some(tabs) = self.workspaces.get(workspace.to_str()?) {
-            return Some(tabs);
+        self.workspaces.get(self.workspace_key(workspace)?)
+    }
+
+    pub(crate) fn workspace_key(&self, workspace: &Path) -> Option<&str> {
+        let key = workspace.to_str()?;
+        if let Some((exact, _)) = self.workspaces.get_key_value(key) {
+            return Some(exact);
         }
         #[cfg(windows)]
         {
-            // An unregistered folder opened from Agents may have been saved
-            // under its verbatim Windows name before it entered the catalog.
-            let path = ruca_workspace::simplified_path(workspace);
-            self.workspaces.iter().find_map(|(key, tabs)| {
-                (ruca_workspace::simplified_path(Path::new(key)) == path).then_some(tabs)
-            })
+            // A folder opened from Agents can retain its verbatim prefix.
+            // Probe at most one alternative in the existing BTreeMap. Do
+            // not scan the catalog for every unopened sidebar row.
+            use ruca_workspace::simplified_path;
+            let plain = simplified_path(workspace);
+            let counterpart;
+            let alternate = if plain != workspace {
+                plain.to_str()?
+            } else {
+                counterpart = format!(r"\\?\{key}");
+                if simplified_path(Path::new(&counterpart)) != workspace {
+                    return None;
+                }
+                &counterpart
+            };
+            self.workspaces
+                .get_key_value(alternate)
+                .map(|(key, _)| key.as_str())
         }
         #[cfg(not(windows))]
         None
@@ -804,6 +826,7 @@ mod tests {
                 SavedTabs {
                     tabs: vec![
                         SavedTab::Terminal(Split::Branch {
+                            ratio: Default::default(),
                             down: true,
                             first: Box::new(Split::Leaf(pane)),
                             second: Box::new(Split::Leaf(Uuid::new_v4())),
@@ -822,6 +845,8 @@ mod tests {
                     group_shown: Some(pane.to_string()),
                     group_down: true,
                     group_before: false,
+                    group_ratio: Ratio::default(),
+                    side_ratio: Ratio::default(),
                 },
             )]),
             pane_names: BTreeMap::from([(pane, "server".to_owned())]),

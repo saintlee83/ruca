@@ -235,6 +235,7 @@ fn a_hidden_split_tab_switches_only_its_active_leaf_and_sends_to_its_live_input(
     second.last_active = true;
     second.session.feed_find_fixture("\x1b[?2004h");
     let split = Split::Branch {
+        ratio: Default::default(),
         down: false,
         first: Box::new(Split::Leaf(first)),
         second: Box::new(Split::Leaf(second)),
@@ -641,6 +642,7 @@ fn window_title_prioritizes_agent_bells_in_hidden_splits_and_skips_plain_shells(
     agent.title = "codex".into();
     agent.working = true;
     let split = Split::Branch {
+        ratio: Default::default(),
         first: Box::new(Split::Leaf(plain)),
         second: Box::new(Split::Leaf(agent)),
         down: true,

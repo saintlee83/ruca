@@ -388,6 +388,7 @@ fn the_inventory_keeps_split_panes_distinct_and_end_only_targets_the_confirmed_i
     let (first, db1, _guard1) = fake(&path, "Build")?;
     let (second, db2, _guard2) = fake(&path.join("sub"), "Logs")?;
     let split = Tab::Terminal(Split::Branch {
+        ratio: Default::default(),
         down: true,
         first: Box::new(Split::Leaf(first)),
         second: Box::new(Split::Leaf(second)),

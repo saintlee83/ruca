@@ -397,6 +397,7 @@ impl Desktop {
 mod tests {
     mod agent_rows;
     mod close_focus;
+    mod divider_state;
     mod explorer_shell;
     mod preview;
     mod shortcut_notices;
@@ -455,6 +456,35 @@ mod tests {
     }
 
     #[test]
+    fn attaching_from_history_reveals_the_requested_child_under_an_expanded_sibling()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let mut active = terminal(&app, &path)?;
+        active.expanded = true;
+        active.last_active = true;
+        let other = root.path().join("other");
+        std::fs::create_dir(&other)?;
+        let mut child = terminal(&app, &other)?;
+        child.defer_focus();
+        let id = child.id();
+        let (split, _) = Split::Leaf(active).insert(&|_| true, false, child);
+        app.benches.insert(
+            path.clone(),
+            Tabs::new(vec![Tab::Chat, Tab::Terminal(split)], 0),
+        );
+        app.attach_session(path.clone(), id, false);
+        let tabs = &app.benches[&path];
+        assert_eq!(tabs.list.len(), 2);
+        let Some(Tab::Terminal(split)) = tabs.front() else {
+            panic!("inactive tab")
+        };
+        assert_eq!(split.focused().id(), id);
+        assert!(split.leaves().iter().all(|t| !t.expanded));
+        Ok(())
+    }
+
+    #[test]
     fn review_note_ranges_wait_until_the_requested_terminal_is_installed() -> io::Result<()> {
         use crate::{diff::Note, review::Delivery};
         let tmp = tempfile::tempdir()?;
@@ -502,6 +532,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let (mut app, path) = window(root.path())?;
         let pair = Tab::Terminal(Split::Branch {
+            ratio: Default::default(),
             down: true,
             first: Box::new(Split::Leaf(terminal(&app, &path)?)),
             second: Box::new(Split::Leaf(terminal(&app, &path)?)),
@@ -593,6 +624,7 @@ mod tests {
         app.sidebar_open = false;
         let pair = |first, second| {
             Tab::Terminal(Split::Branch {
+                ratio: Default::default(),
                 down: true,
                 first: Box::new(Split::Leaf(first)),
                 second: Box::new(Split::Leaf(second)),
@@ -681,9 +713,11 @@ mod tests {
         let gone = Uuid::new_v4();
         let mut saved = SavedTabs {
             tabs: vec![SavedTab::Terminal(Split::Branch {
+                ratio: Default::default(),
                 down: false,
                 first: Box::new(Split::Leaf(first)),
                 second: Box::new(Split::Branch {
+                    ratio: Default::default(),
                     down: true,
                     first: Box::new(Split::Leaf(gone)),
                     second: Box::new(Split::Leaf(second)),
@@ -741,6 +775,7 @@ mod tests {
                 tabs: vec![
                     SavedTab::Terminal(Split::Leaf(left.id())),
                     SavedTab::Terminal(Split::Branch {
+                        ratio: Default::default(),
                         down: !down,
                         first: Box::new(Split::Leaf(gone)),
                         second: Box::new(Split::Leaf(survivor.id())),
@@ -1027,8 +1062,10 @@ mod tests {
         b.defer_focus();
         let ids = [a.input_id(), b.input_id(), c.input_id()];
         let split = Split::Branch {
+            ratio: Default::default(),
             down: false,
             first: Box::new(Split::Branch {
+                ratio: Default::default(),
                 down,
                 first: Box::new(Split::Leaf(a)),
                 second: Box::new(Split::Leaf(b)),

@@ -66,6 +66,7 @@ fn a_closed_split_reopens_as_one_fresh_configured_shell_without_replaying_its_co
     tabs.reveal(Tab::new_chat());
     tabs.move_to_group(tabs.front, true, true, false);
     let split = Split::Branch {
+        ratio: Default::default(),
         down: false,
         first: Box::new(Split::Leaf(first)),
         second: Box::new(Split::Leaf(active)),
