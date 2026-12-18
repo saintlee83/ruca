@@ -52,6 +52,7 @@ fn divergent_pull_reports_policy_without_merging_rebasing_or_changing_config() -
     fs::write(path.join("local"), "local\n")?;
     git(path, &["add", "."]);
     git(path, &["commit", "-qm", "local"]);
+    let checked_out = fs::read(path.join("file"))?;
     let snapshot = || {
         (
             git(path, &["rev-parse", "HEAD"]),
@@ -68,7 +69,7 @@ fn divergent_pull_reports_policy_without_merging_rebasing_or_changing_config() -
         let error = transfer(path, PULL, None, None).err().unwrap();
         assert_eq!(error.to_string(), PULL_DIVERGED);
         assert_eq!(snapshot(), before);
-        assert_eq!(fs::read_to_string(path.join("file"))?, "base\n");
+        assert_eq!(fs::read(path.join("file"))?, checked_out);
         assert!(!path.join(".git/MERGE_HEAD").exists());
         assert!(!path.join(".git/rebase-merge").exists());
     }
@@ -84,7 +85,10 @@ fn a_dirty_fast_forward_reports_a_regular_failure_and_a_clean_one_advances() -> 
     assert_ne!(error, PULL_DIVERGED);
     assert!(!error.contains("file\n") && !error.contains("editing"));
     assert_eq!(fs::read_to_string(path.join("file"))?, "editing\n");
-    fs::write(path.join("file"), "base\n")?;
+    // Restore the exact checkout and index stat data, including Git's
+    // configured line-ending conversion, before testing the clean pull.
+    git(path, &["restore", "--worktree", "--", "file"]);
+    assert_eq!(git(path, &["status", "--porcelain"]), "");
     transfer(path, PULL, None, None)?;
     assert_eq!(
         git(path, &["rev-parse", "HEAD"]),
