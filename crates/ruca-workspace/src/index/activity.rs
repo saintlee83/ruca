@@ -38,7 +38,16 @@ fn marker(dir: &Dir, name: &str, create: bool) -> io::Result<File> {
         use cap_std::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NONBLOCK);
     }
-    let file = dir.open_with(name, &options)?.into_std();
+    let file = match dir.open_with(name, &options) {
+        // On macOS concurrent first opens with O_CREAT can return ENOENT
+        // to a writer even though its peer created the marker. Join that
+        // inode without creating a replacement or following a link.
+        Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+            dir.open_with(name, options.create(false))?
+        }
+        other => other?,
+    }
+    .into_std();
     if !file.metadata()?.is_file() {
         return Err(invalid("Expected a regular Git activity record"));
     }
@@ -152,5 +161,44 @@ pub fn conflict_operation(worktree: &Path) -> io::Result<&'static str> {
         Ok("cherry-pick")
     } else {
         Ok("unknown")
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::Barrier;
+
+    #[test]
+    fn first_writers_share_one_activity_record() -> io::Result<()> {
+        const WRITERS: usize = 4;
+        let temp = tempfile::tempdir()?;
+        let dir = records(temp.path(), true)?;
+        let ready = Barrier::new(WRITERS);
+        let run = || {
+            (0..32)
+                .map(|i| {
+                    let key = format!("writer-{i}");
+                    ready.wait();
+                    let file = marker(&dir, &key, true)?;
+                    let metadata = file.metadata()?;
+                    Ok::<_, io::Error>((metadata.dev(), metadata.ino()))
+                })
+                // Finish every barrier even when a writer reports an error.
+                .collect::<Vec<_>>()
+        };
+        let writers = std::thread::scope(|scope| {
+            let handles: [_; WRITERS] = std::array::from_fn(|_| scope.spawn(run));
+            handles.map(|handle| handle.join().unwrap())
+        });
+        for results in writers {
+            for (i, result) in results.into_iter().enumerate() {
+                let file = marker(&dir, &format!("writer-{i}"), false)?;
+                let metadata = file.metadata()?;
+                assert_eq!(result?, (metadata.dev(), metadata.ino()));
+            }
+        }
+        Ok(())
     }
 }
