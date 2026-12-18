@@ -1,6 +1,8 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
 pub(crate) mod agent_drop;
+mod agent_fork;
+pub(crate) use agent_fork::AgentFork;
 mod create_menu;
 mod disk_change;
 pub(crate) use disk_change::DiskChange;
@@ -1966,6 +1968,12 @@ impl Desktop {
             .is_some_and(|tabs| tabs.front == index);
         let quick = self.quick_commands_here();
         let details = self.composer_details(&path);
+        let fork_agents = (self.is_git()
+            && self
+                .workspaces
+                .iter()
+                .any(|w| w.path == path && w.branch.is_some() && w.head.is_some()))
+        .then_some(self.installed_agents.as_slice());
         // Show Beside allows a secondary terminal to receive input without
         // selecting its tab. Only an actual split has separate active groups.
         let inactive_group = !focused
@@ -1996,7 +2004,15 @@ impl Desktop {
                 root: &explorer.root,
             });
         match front {
-            Some(Tab::Terminal(split)) => match split.show(ui, &quick, groups, links) {
+            Some(Tab::Terminal(split)) => match split.show(
+                ui,
+                &quick,
+                groups,
+                crate::split::PaneContext { links, fork_agents },
+            ) {
+                Some((pane, Action::ForkAgent)) => {
+                    self.prepare_agent_fork(ui.ctx(), &path, index, pane)
+                }
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
@@ -3116,6 +3132,7 @@ impl Desktop {
             (self.mission_control, self.mission_control_read) = (None, None);
         }
         if self.form.is_some()
+            || self.agent_fork.is_some()
             || self.prompt.is_some()
             || self.markdown_dialog.is_some()
             || self.disk_change.comparing()
