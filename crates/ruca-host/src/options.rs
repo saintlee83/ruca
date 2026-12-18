@@ -100,6 +100,15 @@ pub(super) struct ReviewOptions {
     /// Permit review notes and replies on this exact PR revision.
     #[arg(long,num_args=3,value_names=["PROJECT","NUMBER","HEAD"],action=clap::ArgAction::Append)]
     pub(super) review_github_pr: Vec<String>,
+    /// Permit changing draft status, reviewers, review threads, reactions and viewed files at this head.
+    #[arg(long,num_args=3,value_names=["PROJECT","NUMBER","HEAD"],action=clap::ArgAction::Append)]
+    pub(super) manage_github_pr: Vec<String>,
+    /// Permit changing automatic merge settings at this PR head.
+    #[arg(long,num_args=3,value_names=["PROJECT","NUMBER","HEAD"],action=clap::ArgAction::Append)]
+    pub(super) auto_merge_github_pr: Vec<String>,
+    /// Permit requesting reruns for the selected PR and head.
+    #[arg(long,num_args=3,value_names=["PROJECT","NUMBER","HEAD"],action=clap::ArgAction::Append)]
+    pub(super) rerun_github_checks: Vec<String>,
     /// Permit a merge commit on this exact PR revision.
     #[arg(long,num_args=3,value_names=["PROJECT","NUMBER","HEAD"],action=clap::ArgAction::Append)]
     pub(super) merge_github_pr: Vec<String>,

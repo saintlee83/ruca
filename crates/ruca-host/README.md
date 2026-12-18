@@ -2532,6 +2532,9 @@ mobile credential carries none of these grants.
 | `--delete-github-comment PROJECT ISSUE COMMENT_ID` | `delete-comment` for that author's comment only |
 | `--edit-github-pr PROJECT NUMBER` | `edit-pr`, `title`, `state` |
 | `--review-github-pr PROJECT NUMBER HEAD` | `review` and `reply` at the approved 40-digit commit |
+| `--manage-github-pr PROJECT NUMBER HEAD` | `draft`, `ready`, `request-reviewers`, `remove-reviewers`, `thread`, `reaction`, `viewed` |
+| `--auto-merge-github-pr PROJECT NUMBER HEAD` | `auto-merge` with `--strategy merge`, `squash`, `rebase` or `off` |
+| `--rerun-github-checks PROJECT NUMBER HEAD` | `rerun` for failed jobs or `rerun --all` for all completed checks |
 | `--merge-github-pr PROJECT NUMBER HEAD` | `merge` using a merge commit with that exact SHA |
 
 Use a fresh UUID for each intentional change. Keep it if the connection
@@ -2546,7 +2549,12 @@ ruca-remote --pairing-file "$LINK" github-change --repo "$ID" \
 An edit needs `--updated-at` from a recent `github details` result. The host
 compares the value before submitting. A concurrent provider edit can still
 race that check. Review actions and merges take `--head`. GitHub also checks
-the SHA in the merge request.
+the SHA in the merge request. Review management, auto-merge and check
+reruns require separate approval of the exact head. Review thread and
+reaction targets use GraphQL node IDs and must belong to this PR. The
+host maps GitHub Actions checks to workflow runs on the selected repository
+and commit. A batch of rerun requests can succeed partially. Inspect its
+current state before retrying with another UUID.
 
 For issue and PR details, issue edits, PR text or state edits and issue
 comments, `--repo slug:HOST/OWNER/REPO` selects a registered project by its

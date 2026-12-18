@@ -23,6 +23,14 @@ impl Request {
         (method, params)
     }
 }
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Strategy {
+    Off,
+    Merge,
+    Squash,
+    Rebase,
+}
 crate::rpc_commands::rpc_commands! {
     /// Create one issue in an authorized repository.
     Create => "github.createIssue" {
@@ -62,6 +70,40 @@ crate::rpc_commands::rpc_commands! {
     Reply => "github.addPRReviewCommentReply"{
         number:u64,parent:u64,#[arg(long)]head:String,#[arg(long)]body:String,
     }
+    /// Convert this open pull request to a draft.
+    Draft=>"github.markPRDraft"{number:u64,#[arg(long)]head:String}
+    /// Mark this pull request ready for review.
+    Ready=>"github.markPRReadyForReview"{number:u64,#[arg(long)]head:String}
+    /// Request reviews from selected users or teams.
+    RequestReviewers=>"github.requestPRReviewers"{
+        number:u64,#[arg(long)]head:String,#[arg(long="user")]#[serde(default)]users:Vec<String>,
+        #[arg(long="team")]#[serde(default)]teams:Vec<String>,
+    }
+    /// Remove selected reviewers while retaining other requests.
+    RemoveReviewers=>"github.removePRReviewers"{
+        number:u64,#[arg(long)]head:String,#[arg(long="user")]#[serde(default)]users:Vec<String>,
+        #[arg(long="team")]#[serde(default)]teams:Vec<String>,
+    }
+    /// Resolve or reopen a review thread belonging to this PR.
+    Thread=>"github.resolveReviewThread"{
+        number:u64,node:String,#[arg(long)]head:String,
+        #[arg(long,action=clap::ArgAction::Set,required=true)]resolved:bool,
+    }
+    /// Add or remove one reaction to an existing PR comment.
+    Reaction=>"github.setPRCommentReaction"{
+        number:u64,node:String,#[arg(long)]head:String,
+        #[arg(long,value_parser=["THUMBS_UP","THUMBS_DOWN","LAUGH","HOORAY","CONFUSED","HEART","ROCKET","EYES"])]content:String,
+        #[arg(long,action=clap::ArgAction::Set,required=true)]add:bool,
+    }
+    /// Mark a changed file viewed or unviewed for the host account.
+    Viewed=>"github.setPRFileViewed"{
+        number:u64,path:String,#[arg(long)]head:String,
+        #[arg(long,action=clap::ArgAction::Set,required=true)]viewed:bool,
+    }
+    /// Enable a specific auto-merge strategy or turn it off.
+    AutoMerge=>"github.setPRAutoMerge"{number:u64,#[arg(long)]head:String,#[arg(long)]strategy:Strategy}
+    /// Request failed checks again, or all completed checks with --all.
+    Rerun=>"github.rerunPRChecks"{number:u64,#[arg(long)]head:String,#[arg(long)]#[serde(default)]all:bool}
     /// Merge only the exact PR revision selected by the host operator.
     Merge => "github.mergePR"{number:u64,#[arg(long)]head:String}
 }

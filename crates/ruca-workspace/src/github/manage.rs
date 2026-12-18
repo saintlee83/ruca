@@ -36,6 +36,24 @@ fn reviewers_at(
     if matches!(action, Reviewers::List) {
         return read();
     }
+    validate_reviewers(users, teams)?;
+    let add = matches!(action, Reviewers::Add);
+    let method = if add { Method::POST } else { Method::DELETE };
+    request(
+        method,
+        base,
+        &path,
+        ACCEPT,
+        Some(json!({"reviewers":users,"team_reviewers":teams})),
+        token,
+    )
+    .map_err(write_error)?;
+    let state = read().map_err(write_error)?;
+    confirm_reviewers(&state, users, teams, add)?;
+    Ok(state)
+}
+
+pub(super) fn validate_reviewers(users: &[String], teams: &[String]) -> io::Result<()> {
     for names in [users, teams] {
         let mut unique = HashSet::new();
         for name in names {
@@ -53,20 +71,18 @@ fn reviewers_at(
     if users.is_empty() && teams.is_empty() {
         return Err(invalid("Select at least one user or team"));
     }
-    let add = matches!(action, Reviewers::Add);
-    let method = if add { Method::POST } else { Method::DELETE };
-    request(
-        method,
-        base,
-        &path,
-        ACCEPT,
-        Some(json!({"reviewers":users,"team_reviewers":teams})),
-        token,
-    )
-    .map_err(write_error)?;
-    let state = read().map_err(write_error)?;
+    Ok(())
+}
+pub(super) fn confirm_reviewers(
+    state: &Value,
+    users: &[String],
+    teams: &[String],
+    add: bool,
+) -> io::Result<()> {
     for (requested, collection, field) in [(users, "users", "login"), (teams, "teams", "slug")] {
-        let rows = state[collection].as_array().unwrap();
+        let rows = state[collection]
+            .as_array()
+            .ok_or_else(|| write_error("missing reviewer list"))?;
         if rows.iter().any(|r| r[field].as_str().is_none())
             || requested.iter().any(|name| {
                 rows.iter().any(|r| {
@@ -81,7 +97,7 @@ fn reviewers_at(
             ));
         }
     }
-    Ok(state)
+    Ok(())
 }
 pub fn reviewers(
     path: &Path,
@@ -234,11 +250,10 @@ pub(super) fn node_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'+' | b'/'))
 }
 fn scoped_node(
-    base: &str,
     pr: &str,
     node: &str,
     thread: bool,
-    token: Option<&str>,
+    graph: &mut impl FnMut(&str, Value) -> io::Result<Value>,
 ) -> io::Result<()> {
     if !node_id(node) {
         return Err(invalid("Invalid GitHub node ID"));
@@ -248,7 +263,7 @@ fn scoped_node(
     } else {
         "query($id:ID!){node(id:$id){... on PullRequestReviewComment{id pullRequest{id}} ... on IssueComment{id commentPull:pullRequest{id}} ... on PullRequestReview{id pullRequest{id}}}}"
     };
-    let data = graphql(base, query, json!({"id":node}), token)?;
+    let data = graph(query, json!({"id":node}))?;
     let selected = &data["node"];
     let owner = selected
         .get("pullRequest")
@@ -275,6 +290,16 @@ fn change_at(
     token: Option<&str>,
 ) -> io::Result<Value> {
     let pull = PullAction::Show(number).send(&format!("{base}/pulls"), token)?;
+    change_selected(&pull, change, |query, vars| {
+        graphql(base, query, vars, token)
+    })
+}
+
+pub(super) fn change_selected(
+    pull: &Value,
+    change: Change<'_>,
+    mut graph: impl FnMut(&str, Value) -> io::Result<Value>,
+) -> io::Result<Value> {
     let pr = pull["node_id"]
         .as_str()
         .filter(|id| node_id(id))
@@ -325,7 +350,7 @@ fn change_at(
             "mutation($id:ID!){result:disablePullRequestAutoMerge(input:{pullRequestId:$id}){pullRequest{id autoMergeRequest{enabledAt}}}}"
         }
         Change::Thread { node, resolved } => {
-            scoped_node(base, pr, node, true, token)?;
+            scoped_node(pr, node, true, &mut graph)?;
             vars["id"] = node.into();
             if resolved {
                 "mutation($id:ID!){result:resolveReviewThread(input:{threadId:$id}){thread{id isResolved}}}"
@@ -347,7 +372,7 @@ fn change_at(
             ) {
                 return Err(invalid("Unknown GitHub reaction content"));
             }
-            scoped_node(base, pr, node, false, token)?;
+            scoped_node(pr, node, false, &mut graph)?;
             vars = json!({"id":node,"content":content});
             if add {
                 "mutation($id:ID!,$content:ReactionContent!){result:addReaction(input:{subjectId:$id,content:$content}){subject{id} reactionGroups{content viewerHasReacted}}}"
@@ -356,7 +381,7 @@ fn change_at(
             }
         }
     };
-    let data = graphql(base, query, vars, token).map_err(write_error)?;
+    let data = graph(query, vars).map_err(write_error)?;
     let result = &data["result"];
     let returned = &result["pullRequest"];
     let confirmed = match change {

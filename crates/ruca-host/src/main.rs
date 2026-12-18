@@ -2030,6 +2030,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         | "github.updatePRTitle"
                         | "github.addPRReviewComment"
                         | "github.addPRReviewCommentReply"
+                        | "github.markPRDraft"
+                        | "github.markPRReadyForReview"
+                        | "github.requestPRReviewers"
+                        | "github.removePRReviewers"
+                        | "github.resolveReviewThread"
+                        | "github.setPRCommentReaction"
+                        | "github.setPRFileViewed"
+                        | "github.setPRAutoMerge"
+                        | "github.rerunPRChecks"
                         | "github.mergePR"
                 ) {
                     if caller.is_some() {

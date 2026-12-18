@@ -3,8 +3,10 @@
 use super::{CheckGrants, DENIED, Fault, INVALID, Path, PathBuf, Store, Value, binding};
 use anyhow::{Context, Result, ensure};
 use ruca_remote::github_change::Command::{self, *};
+use ruca_remote::github_change::Strategy;
 use ruca_sessions::gitlab_issues::Attempt;
 use ruca_workspace::github::checks::details::{TargetKind, Write, WriteTarget};
+use ruca_workspace::github::{MergeStrategy, manage::Change};
 use serde_json::json;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -27,6 +29,9 @@ enum Right {
     RemoveComment(u64),
     Pull,
     Review,
+    Manage,
+    Automatic,
+    Checks,
     Merge,
 }
 impl Right {
@@ -36,7 +41,12 @@ impl Right {
             Self::Issue | Self::Comment | Self::UpdateComment(_) | Self::RemoveComment(_) => {
                 TargetKind::Issue(n)
             }
-            Self::Pull | Self::Review | Self::Merge => TargetKind::Pull(n),
+            Self::Pull
+            | Self::Review
+            | Self::Merge
+            | Self::Manage
+            | Self::Automatic
+            | Self::Checks => TargetKind::Pull(n),
         }
     }
 }
@@ -92,6 +102,9 @@ impl Writes {
             (Right::Pull, &o.edit_github_pr, 2),
             (Right::Review, &o.review_github_pr, 3),
             (Right::Merge, &o.merge_github_pr, 3),
+            (Right::Manage, &o.manage_github_pr, 3),
+            (Right::Automatic, &o.auto_merge_github_pr, 3),
+            (Right::Checks, &o.rerun_github_checks, 3),
         ] {
             for fields in values.chunks_exact(width) {
                 let number = fields[1].parse::<u64>()?;
@@ -315,6 +328,126 @@ impl Writes {
                     body,
                 },
             ),
+            Draft { number, head } | Ready { number, head } => (
+                Right::Manage,
+                *number,
+                Some(head),
+                Write::Manage {
+                    head,
+                    change: Change::Draft(matches!(&command, Draft { .. })),
+                },
+            ),
+            RequestReviewers {
+                number,
+                head,
+                users,
+                teams,
+            }
+            | RemoveReviewers {
+                number,
+                head,
+                users,
+                teams,
+            } => (
+                Right::Manage,
+                *number,
+                Some(head),
+                Write::Reviewers {
+                    head,
+                    users,
+                    teams,
+                    add: matches!(&command, RequestReviewers { .. }),
+                },
+            ),
+            Thread {
+                number,
+                node,
+                head,
+                resolved,
+            } => (
+                Right::Manage,
+                *number,
+                Some(head),
+                Write::Manage {
+                    head,
+                    change: Change::Thread {
+                        node,
+                        resolved: *resolved,
+                    },
+                },
+            ),
+            Reaction {
+                number,
+                node,
+                head,
+                content,
+                add,
+            } => (
+                Right::Manage,
+                *number,
+                Some(head),
+                Write::Manage {
+                    head,
+                    change: Change::Reaction {
+                        node,
+                        content,
+                        add: *add,
+                    },
+                },
+            ),
+            Viewed {
+                number,
+                path,
+                head,
+                viewed,
+            } => (
+                Right::Manage,
+                *number,
+                Some(head),
+                Write::Manage {
+                    head,
+                    change: Change::Viewed {
+                        file: path,
+                        viewed: *viewed,
+                    },
+                },
+            ),
+            AutoMerge {
+                number,
+                head,
+                strategy,
+            } => {
+                let change = match strategy {
+                    Strategy::Off => Change::DisableAutoMerge,
+                    Strategy::Merge => Change::AutoMerge {
+                        commit: head,
+                        method: MergeStrategy::Merge,
+                    },
+                    Strategy::Rebase => Change::AutoMerge {
+                        commit: head,
+                        method: MergeStrategy::Rebase,
+                    },
+                    Strategy::Squash => Change::AutoMerge {
+                        commit: head,
+                        method: MergeStrategy::Squash,
+                    },
+                };
+                (
+                    Right::Automatic,
+                    *number,
+                    Some(head),
+                    Write::Manage { head, change },
+                )
+            }
+            Rerun { number, head, all } => (
+                Right::Checks,
+                *number,
+                Some(head),
+                Write::Rerun {
+                    head,
+                    failed_only: !*all,
+                },
+            ),
             Merge { number, head } => (Right::Merge, *number, Some(head), Write::Merge { head }),
         };
         let key = &grant.project.path;
@@ -362,8 +495,9 @@ impl Writes {
                 let mut attempted = false;
                 let result = pin
                     .write_item(store, target, change, || {
-                        attempted = current();
-                        attempted
+                        let active = current();
+                        attempted |= active;
+                        active
                     })
                     .map_err(|_| if attempted { UNCONFIRMED } else { CHANGED })?;
                 claim

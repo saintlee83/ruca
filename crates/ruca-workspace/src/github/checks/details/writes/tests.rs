@@ -22,7 +22,7 @@ fn issue(repo: &str) -> Value {
         "user":{"id":79},"title":"Issue title","body":"Text"})
 }
 fn pull() -> Value {
-    json!({"id":42,"number":7,"head":{"sha":HEAD},"merged":false,
+    json!({"id":42,"number":7,"node_id":"PR_42","head":{"sha":HEAD},"merged":false,
         "base":{"repo":{"id":31,"full_name":"Owner/Project"}},
         "state":"open","updated_at":UPDATED,"title":"Review","body":"Text"})
 }
@@ -373,4 +373,136 @@ fn comment_changes_require_the_original_owner_issue_and_reviewed_timestamp() {
     assert_eq!(result.unwrap().object, 19);
     assert_eq!(requests[4].method, "DELETE");
     assert!(requests[4].bytes.is_empty());
+}
+
+#[test]
+fn reviewer_edits_verify_membership_and_graph_writes_stay_on_the_matching_pull() {
+    use crate::github::{MergeStrategy, manage::Change};
+    let selection = || approved(TargetKind::Pull(7));
+    let names = vec!["reviewer".into()];
+    let action = || Write::Reviewers {
+        head: HEAD,
+        users: &names,
+        teams: &[],
+        add: true,
+    };
+    let (result, requests) = run(selection(), action(), true, |_| {
+        vec![
+            reply(pull()),
+            reply(json!({})),
+            reply(json!({"users":[{"login":"REVIEWER"}],"teams":[]})),
+        ]
+    });
+    assert_eq!(result.unwrap().object, 42);
+    assert_eq!(requests[4].method, "POST");
+    assert_eq!(
+        requests[4].target,
+        "/api/v3/repos/owner/project/pulls/7/requested_reviewers"
+    );
+    assert_eq!(
+        requests[4].payload,
+        json!({"reviewers":["reviewer"],"team_reviewers":[]})
+    );
+    let (result, requests) = run(selection(), action(), true, |_| {
+        let mut changed = pull();
+        changed["head"]["sha"] = json!("a".repeat(40));
+        vec![reply(changed)]
+    });
+    assert!(result.is_err());
+    assert!(requests.iter().all(|r| r.method == "GET"));
+    let (result, requests) = run(
+        selection(),
+        Write::Manage {
+            head: HEAD,
+            change: Change::Thread {
+                node: "THREAD",
+                resolved: true,
+            },
+        },
+        true,
+        |_| {
+            vec![reply(
+                json!({"data":{"node":{"id":"THREAD","pullRequest":{"id":"PR_43"}}}}),
+            )]
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(requests[3].target, "/api/graphql");
+    assert!(
+        requests[3].payload["query"]
+            .as_str()
+            .unwrap()
+            .starts_with("query(")
+    );
+    let (result, requests) = run(
+        selection(),
+        Write::Manage {
+            head: HEAD,
+            change: Change::AutoMerge {
+                commit: HEAD,
+                method: MergeStrategy::Squash,
+            },
+        },
+        true,
+        |_| {
+            vec![
+                reply(pull()),
+                reply(
+                    json!({"data":{"result":{"pullRequest":{"id":"PR_42","autoMergeRequest":{"enabledAt":"today"}}}}}),
+                ),
+            ]
+        },
+    );
+    assert_eq!(result.unwrap().object, 42);
+    assert_eq!(requests[4].target, "/api/graphql");
+    assert_eq!(
+        requests[4].payload["variables"],
+        json!({"id":"PR_42","sha":HEAD,"method":"SQUASH"})
+    );
+}
+
+#[test]
+fn rerun_uses_only_failed_checks_for_the_selected_head_and_rechecks_before_submission() {
+    let change = || Write::Rerun {
+        head: HEAD,
+        failed_only: true,
+    };
+    for moved in [false, true] {
+        let (result, requests) = run(approved(TargetKind::Pull(7)), change(), true, |_| {
+            let mut latest = pull();
+            if moved {
+                latest["head"]["sha"] = json!("b".repeat(40));
+            }
+            let mut replies = vec![
+                reply(pull()),
+                reply(json!({"total_count":2,"check_runs":[
+                    {"id":12,"head_sha":HEAD,"name":"build","status":"completed","conclusion":"failure","app":{"slug":"external-ci"}},
+                    {"id":13,"head_sha":HEAD,"name":"other","status":"completed","conclusion":"success","app":{"slug":"external-ci"}}
+                ]})),
+                reply(json!({"total_count":0,"statuses":[],"sha":HEAD})),
+                reply(json!({"total_count":0,"check_suites":[]})),
+                reply(pull()),
+                reply(pull()),
+                reply(latest),
+            ];
+            if !moved {
+                replies.push((201, vec![], vec![]));
+            }
+            replies
+        });
+        assert_eq!(result.is_ok(), !moved);
+        let sent = requests
+            .iter()
+            .filter(|r| r.method == "POST")
+            .collect::<Vec<_>>();
+        if moved {
+            assert!(sent.is_empty());
+        } else {
+            assert_eq!(sent.len(), 1);
+            assert_eq!(
+                sent[0].target,
+                "/api/v3/repos/owner/project/check-runs/12/rerequest"
+            );
+        }
+    }
 }

@@ -5,6 +5,7 @@ use super::{
 };
 use super::{api_request, json_response};
 use crate::github::{self, ReviewAction};
+mod review;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TargetKind {
@@ -50,6 +51,20 @@ pub enum Write<'a> {
         parent: u64,
         body: &'a str,
     },
+    Manage {
+        head: &'a str,
+        change: github::manage::Change<'a>,
+    },
+    Reviewers {
+        head: &'a str,
+        users: &'a [String],
+        teams: &'a [String],
+        add: bool,
+    },
+    Rerun {
+        head: &'a str,
+        failed_only: bool,
+    },
     Merge {
         head: &'a str,
     },
@@ -80,7 +95,7 @@ impl RuntimeBinding {
         store: &crate::Store,
         target: &WriteTarget,
         operation: Write<'_>,
-        guard: impl FnOnce() -> bool,
+        mut guard: impl FnMut() -> bool,
     ) -> io::Result<WriteReceipt> {
         if !self.has_project_account() {
             return Err(changed());
@@ -94,8 +109,9 @@ impl RuntimeBinding {
                     return Err(changed());
                 }
                 store.invalidate_github_checks()?;
-                submitted = guard();
-                Ok(submitted)
+                let allowed = guard();
+                submitted |= allowed;
+                Ok(allowed)
             });
             if submitted {
                 store.invalidate_github_checks()?;
@@ -192,7 +208,7 @@ impl Api<'_> {
         &self,
         target: &WriteTarget,
         change: Write<'_>,
-        guard: impl FnOnce() -> io::Result<bool>,
+        mut guard: impl FnMut() -> io::Result<bool>,
     ) -> io::Result<WriteReceipt> {
         let (now, item) = self.identify_write(target.kind)?;
         if &now != target {
@@ -209,6 +225,16 @@ impl Api<'_> {
             }
             Ok(())
         };
+        if let Write::Manage { head, .. }
+        | Write::Reviewers { head, .. }
+        | Write::Rerun { head, .. } = &change
+        {
+            if !matches!(target.kind, TargetKind::Pull(_)) {
+                return Err(changed());
+            }
+            check_head(head)?;
+            return self.change_review(target, number, &item, change, guard);
+        }
         let verify_comment = |comment: &Value, expected: u64| {
             id(&comment["id"]) == Some(expected)
                 && id(&comment["user"]["id"]) == Some(target.actor)
