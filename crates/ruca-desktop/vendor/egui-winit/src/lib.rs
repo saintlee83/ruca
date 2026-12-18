@@ -1785,6 +1785,21 @@ fn to_winit_icon(icon: &egui::IconData) -> Option<winit::window::Icon> {
     }
 }
 
+// Ruca: eframe creates the first window hidden, before the application
+// receives a CreationContext. This opt-in initializer can inspect live
+// monitors at that point without retaining the Window or any native handle.
+type WindowInitializer = (&'static str, Box<dyn FnOnce(&Window)>);
+
+thread_local! {
+    static NEXT_WINDOW: std::cell::RefCell<Option<WindowInitializer>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run once on this thread, after the matching window's normal initialization.
+#[doc(hidden)]
+pub fn on_next_window(app_id: &'static str, initialize: impl FnOnce(&Window) + 'static) {
+    NEXT_WINDOW.set(Some((app_id, Box::new(initialize))));
+}
+
 /// Applies what `create_winit_window_builder` couldn't
 pub fn apply_viewport_builder_to_window(
     egui_ctx: &egui::Context,
@@ -1834,6 +1849,19 @@ pub fn apply_viewport_builder_to_window(
         }
         if let Some(maximized) = builder.maximized {
             window.set_maximized(maximized);
+        }
+    }
+
+    if let Some(app_id) = builder.app_id.as_deref() {
+        let pending = NEXT_WINDOW.with_borrow_mut(|slot| {
+            if slot.as_ref().is_some_and(|(id, _)| *id == app_id) {
+                slot.take()
+            } else {
+                None
+            }
+        });
+        if let Some((_, initialize)) = pending {
+            initialize(window);
         }
     }
 }
