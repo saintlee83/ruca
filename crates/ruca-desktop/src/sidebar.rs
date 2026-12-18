@@ -1,9 +1,13 @@
 //! The left sidebar: app header, navigation, projects with their worktree cards, and the toolbar.
 
 mod agents;
+#[cfg(test)]
+mod child_tests;
+mod lineage;
 pub(crate) mod project_badges;
 mod recent_tabs;
 pub(crate) mod sleeping;
+use lineage::nest;
 use project_badges::{mark, monogram};
 pub(crate) use recent_tabs::{RecentTabs, TabTarget};
 
@@ -333,51 +337,6 @@ fn landing(rows: &[Rect], from: usize, y: f32) -> Option<(usize, f32)> {
     (to != from).then_some((to, line))
 }
 
-/// Pinned cards lead; the rest keep the listed order, or go by name when asked.
-/// Puts each card after its parent, depth first, keeping the given order among siblings. A
-/// card whose parent is not listed, or a cycle, stays where it was as a root.
-fn nest<'a, T>(
-    cards: Vec<(T, Card<'a>)>,
-    path: impl Fn(&T) -> PathBuf,
-    parents: &BTreeMap<&Path, &Path>,
-) -> Vec<(T, Card<'a>)> {
-    let listed: Vec<PathBuf> = cards.iter().map(|(w, _)| path(w)).collect();
-    let parent_of = |at: usize| -> Option<usize> {
-        let parent = parents.get(listed[at].as_path())?;
-        listed.iter().position(|p| p == parent).filter(|&p| p != at)
-    };
-    let mut slots: Vec<Option<(T, Card<'a>)>> = cards.into_iter().map(Some).collect();
-    let mut out = Vec::with_capacity(slots.len());
-    fn visit<'a, T>(
-        at: usize,
-        depth: usize,
-        slots: &mut [Option<(T, Card<'a>)>],
-        parent_of: &dyn Fn(usize) -> Option<usize>,
-        out: &mut Vec<(T, Card<'a>)>,
-    ) {
-        let Some((w, mut card)) = slots[at].take() else {
-            return;
-        };
-        card.depth = depth;
-        out.push((w, card));
-        for child in 0..slots.len() {
-            if parent_of(child) == Some(at) {
-                visit(child, depth + 1, slots, parent_of, out);
-            }
-        }
-    }
-    // Roots first: cards without a listed parent; then whatever a cycle left behind.
-    for at in 0..slots.len() {
-        if parent_of(at).is_none() {
-            visit(at, 0, &mut slots, &parent_of, &mut out);
-        }
-    }
-    for at in 0..slots.len() {
-        visit(at, 0, &mut slots, &parent_of, &mut out);
-    }
-    out
-}
-
 /// Pinned cards first, then by name, by agent activity (cards that want attention, then those
 /// at work), or in the listed order. The sort is stable, so ties keep the listed order.
 fn arrange<T>(cards: &mut [(T, Card)], by_name: bool, by_activity: bool) {
@@ -416,7 +375,7 @@ struct Card<'a> {
     /// Its notifications are muted: Orca marks the card with a crossed bell.
     muted: bool,
     /// How many child workspaces sit right under it, and whether they are folded away.
-    children: usize,
+    children: lineage::Children,
     folded: bool,
     /// Its worktree can be deleted, which Orca offers on the card while Alt is held.
     deletable: bool,
@@ -444,27 +403,6 @@ enum CardHit {
     Dismiss,
     /// The summary that folds its agents.
     Agents,
-}
-
-/// For cards in nested order, given their depths and which are folded: each card's direct
-/// children, and whether it shows, which it does unless a folded parent is above it.
-fn lineage_rows(depths: &[usize], folded: &[bool]) -> Vec<(usize, bool)> {
-    let mut hidden_below: Option<usize> = None;
-    (0..depths.len())
-        .map(|at| {
-            let depth = depths[at];
-            let children = depths[at + 1..]
-                .iter()
-                .take_while(|d| **d > depth)
-                .filter(|d| **d == depth + 1)
-                .count();
-            if hidden_below.is_some_and(|below| depth > below) {
-                return (children, false);
-            }
-            hidden_below = (folded[at] && children > 0).then_some(depth);
-            (children, true)
-        })
-        .collect()
 }
 
 /// Puts each run of project rows between group headers in order of `rank`, lowest first,
@@ -567,7 +505,9 @@ fn agents_key(path: &Path, compact: bool) -> PathBuf {
 
 /// Where the fold of a workspace's children is kept among the folded rows.
 fn children_key(path: &Path) -> PathBuf {
-    PathBuf::from(format!("children:{}", path.display()))
+    let mut key = std::ffi::OsString::from("children:");
+    key.push(path.as_os_str());
+    PathBuf::from(key)
 }
 
 /// An agent session listed under its workspace's card, as Orca's inline agents are.
@@ -597,8 +537,11 @@ fn agent_lines(card: &Card) -> usize {
 
 /// Orca's summary of a card's agents: all in one state, or how many are in each.
 fn agents_summary(statuses: impl Iterator<Item = &'static str>) -> String {
+    describe_agents(agent_counts(statuses))
+}
+
+fn agent_counts(statuses: impl Iterator<Item = &'static str>) -> [usize; 4] {
     let mut counts = [0usize; 4];
-    let labels = ["need attention", "working", "done", "idle"];
     for status in statuses {
         counts[match status {
             "Needs attention" => 0,
@@ -607,8 +550,21 @@ fn agents_summary(statuses: impl Iterator<Item = &'static str>) -> String {
             _ => 3,
         }] += 1;
     }
+    counts
+}
+
+fn describe_agents(counts: [usize; 4]) -> String {
+    let labels = ["need attention", "working", "done", "idle"];
     let total: usize = counts.iter().sum();
     if let Some(at) = counts.iter().position(|&count| count == total) {
+        if total == 1 {
+            let status = if at == 0 {
+                "needs attention"
+            } else {
+                labels[at]
+            };
+            return format!("1 agent {status}");
+        }
         return format!("All {total} agents {}", labels[at]);
     }
     let parts: Vec<_> = counts
@@ -924,7 +880,7 @@ impl<'a> Card<'a> {
             agents: vec![],
             depth: 0,
             muted: false,
-            children: 0,
+            children: Default::default(),
             folded: false,
             deletable: false,
             notice: None,
@@ -962,7 +918,7 @@ fn worktree_card(
     let (whole, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     // A child sits under its parent, indented, with Orca's guide at its leading edge.
-    let indent = 14.0 * card.depth as f32;
+    let indent = lineage::indent(whole, card.depth);
     let rect = whole.with_min_x(whole.left() + indent);
     if card.depth > 0 && ui.is_rect_visible(whole) {
         let x = rect.left() - 7.0;
@@ -1121,38 +1077,25 @@ fn worktree_card(
     }
     // Orca's trailing controls, on top of the card: Delete workspace while Alt is held over
     // it, and a parent's toggle of its children.
-    let first_line = rect.top() + 16.0;
     let mut trailing = rect.right() - 10.0;
     let over = ui
         .ctx()
         .pointer_hover_pos()
         .is_some_and(|pos| rect.contains(pos));
-    let mut control = |width: f32, name: &str, salt: &str| {
-        let at = Rect::from_min_max(
-            pos2(trailing - width, first_line - 9.0),
-            pos2(trailing, first_line + 9.0),
-        );
-        trailing -= width + 4.0;
+    let delete = (card.deletable && over && ui.input(|i| i.modifiers.alt)).then(|| {
+        let at = Rect::from_min_size(pos2(trailing - 18., rect.top() + 7.), vec2(18., 18.));
+        trailing -= 22.;
         let hit = ui
-            .interact(at, response.id.with(salt), Sense::click())
-            .on_hover_text(name);
-        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+            .interact(at, response.id.with("delete"), Sense::click())
+            .on_hover_text("Delete workspace");
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Delete workspace"));
         (at, hit)
-    };
-    let delete = (card.deletable && over && ui.input(|i| i.modifiers.alt))
-        .then(|| control(18.0, "Delete workspace", "delete"));
-    let fold = (card.children > 0).then(|| {
-        let name = if card.folded {
-            "Show child workspaces"
-        } else {
-            "Hide child workspaces"
-        };
-        control(30.0, name, "children")
     });
+    let fold = lineage::Toggle::show(ui, workspace, card, rect, &mut trailing);
     if delete.as_ref().is_some_and(|(_, hit)| hit.clicked()) {
         chosen = Some(CardHit::Delete);
     }
-    if fold.as_ref().is_some_and(|(_, hit)| hit.clicked()) {
+    if fold.as_ref().is_some_and(|toggle| toggle.hit.clicked()) {
         chosen = Some(CardHit::Children);
     }
     // Orca's notice line under the text: what failed, then Retry and Dismiss at its end.
@@ -1184,7 +1127,7 @@ fn worktree_card(
         }
     }
     let painter = ui.painter();
-    if card.current {
+    if card.current || (card.folded && card.children.contains_current()) {
         painter.rect(
             rect,
             8,
@@ -1206,24 +1149,8 @@ fn worktree_card(
         };
         icons::paint(painter, at.shrink(3.0), Icon::Trash2, ink);
     }
-    if let Some((at, hit)) = &fold {
-        if hit.hovered() {
-            painter.rect_filled(*at, 4, p.hover(p.worktree_sidebar_accent));
-        }
-        let arrow = if card.folded {
-            Icon::ChevronRight
-        } else {
-            Icon::ChevronDown
-        };
-        let mark = Rect::from_center_size(pos2(at.left() + 8.0, at.center().y), vec2(12.0, 12.0));
-        icons::paint(painter, mark, arrow, p.muted_foreground);
-        painter.text(
-            pos2(at.left() + 16.0, at.center().y),
-            Align2::LEFT_CENTER,
-            card.children.to_string(),
-            theme::sans(11.0),
-            p.muted_foreground,
-        );
+    if let Some(toggle) = fold {
+        toggle.paint(ui, p);
     }
 
     let dot = pos2(rect.left() + 14.0, y);
@@ -2366,6 +2293,9 @@ impl Desktop {
 
     fn project_list(&mut self, ui: &mut Ui, p: &Palette, fill: RowFill) {
         let scroll_to_current = std::mem::take(&mut self.scroll_to_current);
+        if scroll_to_current {
+            self.reveal_card_ancestors();
+        }
         if self.projects.is_empty() {
             controls::empty_state(ui, "No projects yet.");
             ui.add_space(10.0);
@@ -2609,7 +2539,7 @@ impl Desktop {
                 .iter()
                 .filter_map(|(child, m)| Some((child.as_path(), m.parent.as_deref()?)))
                 .collect();
-            let cards = nest(cards, |w| w.path.clone(), &parents);
+            let mut cards = nest(cards, |w| w.path.clone(), &parents);
             if cards.is_empty()
                 && (!self.filter.trim().is_empty()
                     || (self.settings.hide_sleeping_workspaces && !workspaces.is_empty()))
@@ -2736,18 +2666,22 @@ impl Desktop {
                 && self.ordering.is_none();
             let mut rows = Vec::new();
             let mut dragged = None;
-            let depths: Vec<usize> = cards.iter().map(|(_, c)| c.depth).collect();
-            let folds: Vec<bool> = cards
-                .iter()
-                .map(|(w, _)| self.collapsed.contains(&children_key(&w.path)))
-                .collect();
-            let lineage = lineage_rows(&depths, &folds);
-            for ((w, mut card), (children, shown)) in cards.into_iter().zip(lineage) {
-                if !shown {
+            // Populate each card once, including folded descendants. These are
+            // the same cached rows drawn below, never another session read.
+            let lineage = lineage::rows(cards.iter_mut().map(|(w, card)| {
+                card.agents = self.card_agents(&w.path);
+                card.current = self.workspace.as_ref() == Some(&w.path);
+                (
+                    card.depth,
+                    self.collapsed.contains(&children_key(&w.path)),
+                    lineage::Signal::of(card),
+                )
+            }));
+            for ((w, mut card), row) in cards.into_iter().zip(lineage) {
+                if !row.visible {
                     continue;
                 }
-                card.children = children;
-                card.folded = children > 0 && self.collapsed.contains(&children_key(&w.path));
+                row.apply(&mut card);
                 card.deletable = git && !w.is_main;
                 card.notice = self.card_notices.get(&w.path).map(String::as_str);
                 let compact = self.settings.compact_cards;
@@ -2756,15 +2690,13 @@ impl Desktop {
                 card.ports = self.ports.live(&w.path).len();
                 let meta = metadata.get(&w.path);
                 order.push((project.clone(), w.path.clone()));
-                let selected = self.workspace.as_ref() == Some(&w.path);
+                let selected = card.current;
                 card.live = self.has_sessions(&w.path);
-                card.current = selected;
                 let pull = pull_for(pulls.unwrap_or_default(), w.branch.as_deref());
                 card.pull = pull.map(|pull| match pull.is_draft {
                     true => format!("Draft #{}", pull.number),
                     false => format!("#{}", pull.number),
                 });
-                card.agents = self.card_agents(&w.path);
                 card.live |= card
                     .agents
                     .iter()
@@ -2784,6 +2716,7 @@ impl Desktop {
                         CardHit::MarkAgent(..)
                             | CardHit::CopyAgent(..)
                             | CardHit::AgentMenuDismissed
+                            | CardHit::Children
                             | CardHit::Agents
                     )
                 );
@@ -2819,7 +2752,7 @@ impl Desktop {
                 if let Some((path, text)) = &mut renaming
                     && *path == w.path
                 {
-                    let indent = 14.0 * depth as f32;
+                    let indent = lineage::indent(card.rect, depth);
                     let at = Rect::from_min_max(
                         pos2(card.rect.left() + indent + 20.0, card.rect.top() + 5.0),
                         pos2(card.rect.right() - 8.0, card.rect.top() + 27.0),
@@ -3575,7 +3508,14 @@ impl Desktop {
             .iter()
             .all(|p| self.collapsed.contains(&p.path))
         {
-            self.collapsed.clear();
+            // Expand project headers without losing nested workspace or
+            // agent disclosures, which share the same set of keys.
+            for path in all {
+                self.collapsed.remove(&path);
+            }
+            for group in &self.groups {
+                self.collapsed.remove(&group_key(&group.id));
+            }
         } else {
             self.collapsed.extend(all);
         }
@@ -3662,11 +3602,7 @@ impl Desktop {
     /// Opens the workspace before or after the open one, in the order the sidebar lists them.
     pub(crate) fn step_workspace(&mut self, forward: bool) {
         let count = self.card_order.len();
-        let Some(at) = self
-            .card_order
-            .iter()
-            .position(|(_, path)| Some(path) == self.workspace.as_ref())
-        else {
+        let Some(at) = self.visible_workspace_position() else {
             return;
         };
         if count > 1 {
@@ -4599,7 +4535,17 @@ mod tests {
         );
         // A folded parent hides its whole line of descendants and nothing after it.
         let depths = [0, 1, 2, 1, 0];
-        let shown = |folded: [bool; 5]| lineage_rows(&depths, &folded);
+        let shown = |folded: [bool; 5]| {
+            lineage::rows(
+                depths
+                    .into_iter()
+                    .zip(folded)
+                    .map(|(depth, folded)| (depth, folded, Default::default())),
+            )
+            .into_iter()
+            .map(|r| (r.children.count, r.visible))
+            .collect::<Vec<_>>()
+        };
         assert_eq!(
             shown([false; 5]),
             [(2, true), (1, true), (0, true), (0, true), (0, true)]
@@ -4636,7 +4582,7 @@ mod tests {
             agents: vec![],
             depth: 0,
             muted: false,
-            children: 0,
+            children: Default::default(),
             folded: false,
             deletable: false,
             notice: None,
@@ -4754,7 +4700,7 @@ mod tests {
             agents: vec![],
             depth: 0,
             muted: false,
-            children: 0,
+            children: Default::default(),
             folded: false,
             deletable: false,
             notice: None,
