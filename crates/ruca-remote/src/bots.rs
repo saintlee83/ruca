@@ -37,6 +37,46 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long)] after: Option<String>,
         #[arg(long, default_value_t=page())] #[serde(default="page")] limit: u16,
     }
+    /// Browse bot threads and tasks, with versioned reading state.
+    Activity => "bots.activity" {
+        #[arg(long="bot")] bot_id:Uuid,
+        #[arg(long)] after:Option<Uuid>,
+        #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
+    /// List this bot's named threads, excluding worker tasks.
+    OwnChats => "bots.chats.own" {
+        #[arg(long="bot")] bot_id:Uuid,
+        #[arg(long)] after:Option<Uuid>,
+        #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
+    /// Search conversation and task titles without reading their messages.
+    Search => "bots.chats.search" {
+        #[arg(long="bot")] bot_id:Uuid, query:String,
+        #[arg(long)] after:Option<Uuid>,
+        #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
+    /// List activity which has not been acknowledged by its owner.
+    Unseen => "bots.chats.unseen" {
+        #[arg(long="bot")] bot_id:Uuid,
+        #[arg(long)] after:Option<Uuid>,
+        #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
+    /// Mark just the displayed revision of a conversation or task as seen.
+    Seen => "bots.chats.seen" {
+        #[arg(long="bot")] bot_id:Uuid, session_id:Uuid, #[arg(long)] version:String,
+    }
+    /// Generate up to 20 review suggestions from this bot's active board.
+    LookNow => "bots.lookAround.lookNow" { #[arg(long="bot")] bot_id:Uuid }
+    /// List active suggestions including those already seen.
+    UpNext => "ruca.bots.upNext.list" { #[arg(long="bot")] bot_id:Uuid }
+    /// Count active suggestions the owner has not yet acknowledged.
+    NewSuggestions => "bots.upNext.unseen" { #[arg(long="bot")] bot_id:Uuid }
+    /// Acknowledge visible suggestions up to and including the last displayed ID.
+    SeenThrough => "bots.upNext.seen" { #[arg(long="bot")] bot_id:Uuid, through:u64 }
+    /// Resolve a suggestion and return the unsent draft. No worker runs.
+    Draft => "bots.suggestions.start" { #[arg(long="bot")] bot_id:Uuid, suggestion_id:u64 }
+    /// Dismiss a suggestion at its current board item revision.
+    Dismiss => "bots.suggestions.dismiss" { #[arg(long="bot")] bot_id:Uuid, suggestion_id:u64 }
     /// Open or find a named conversation without starting an agent.
     Open => "bots.chat.open" {
         #[arg(long="bot")] bot_id: Uuid,

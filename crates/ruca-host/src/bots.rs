@@ -9,7 +9,9 @@ use ruca_remote::bots::{
     Link as Reference, Status,
 };
 use ruca_sessions::chat::{
-    Chats as ChatStore, groups,
+    Chats as ChatStore,
+    bots::inbox::Filter,
+    groups,
     items::{self, Change, LinkKind},
 };
 use serde_json::{Value, json};
@@ -52,6 +54,17 @@ pub(super) fn handles(method: &str) -> bool {
         method,
         "bots.list"
             | "bots.chats"
+            | "bots.activity"
+            | "bots.chats.own"
+            | "bots.chats.search"
+            | "bots.chats.seen"
+            | "bots.chats.unseen"
+            | "bots.lookAround.lookNow"
+            | "ruca.bots.upNext.list"
+            | "bots.upNext.unseen"
+            | "bots.upNext.seen"
+            | "bots.suggestions.start"
+            | "bots.suggestions.dismiss"
             | "bots.chat.open"
             | "bots.work.list"
             | "bots.items.list"
@@ -145,13 +158,24 @@ impl Grants {
         let o = &self.options;
         match cmd {
             List {} => !self.bots.is_empty(),
-            Chats { bot_id, .. }
+            Activity { bot_id, .. }
+            | OwnChats { bot_id, .. }
+            | Search { bot_id, .. }
+            | Unseen { bot_id, .. }
+            | UpNext { bot_id }
+            | NewSuggestions { bot_id }
+            | Chats { bot_id, .. }
             | Work { bot_id, .. }
             | Items { bot_id, .. }
             | Show { bot_id, .. } => {
                 o.share_bot_board.contains(bot_id) || o.edit_bot_board.contains(bot_id)
             }
-            Open { bot_id, .. }
+            Seen { bot_id, .. }
+            | LookNow { bot_id }
+            | SeenThrough { bot_id, .. }
+            | Draft { bot_id, .. }
+            | Dismiss { bot_id, .. }
+            | Open { bot_id, .. }
             | Add { bot_id, .. }
             | Set { bot_id, .. }
             | Comment { bot_id, .. }
@@ -215,6 +239,54 @@ impl Grants {
                 after,
                 limit,
             } => json!({"chats":chats.bot_threads(bot_id,after.as_deref(),limit)?}),
+            Activity {
+                bot_id,
+                after,
+                limit,
+            } => json!(chats.bot_activity(bot_id, Filter::All, after, limit)?),
+            OwnChats {
+                bot_id,
+                after,
+                limit,
+            } => json!(chats.bot_activity(bot_id, Filter::Threads, after, limit)?),
+            Search {
+                bot_id,
+                query,
+                after,
+                limit,
+            } => json!(chats.bot_activity(bot_id, Filter::Search(&query), after, limit)?),
+            Unseen {
+                bot_id,
+                after,
+                limit,
+            } => json!(chats.bot_activity(bot_id, Filter::Unseen, after, limit)?),
+            Seen {
+                bot_id,
+                session_id,
+                version,
+            } => {
+                chats.mark_bot_chat_seen(bot_id, session_id, &version)?;
+                json!({"seen":true})
+            }
+            LookNow { bot_id } => json!({"suggestions":chats.suggest_board_items(bot_id)?}),
+            UpNext { bot_id } => json!({"suggestions":chats.bot_suggestions(bot_id)?}),
+            NewSuggestions { bot_id } => {
+                json!({"unseen":chats.bot_suggestions(bot_id)?.iter().filter(|s|s.unseen).count()})
+            }
+            SeenThrough { bot_id, through } => {
+                json!({"marked":chats.mark_suggestions_seen(bot_id,through)?})
+            }
+            Draft {
+                bot_id,
+                suggestion_id,
+            } => json!({"ask":chats.resolve_suggestion(bot_id,suggestion_id,true)?}),
+            Dismiss {
+                bot_id,
+                suggestion_id,
+            } => {
+                chats.resolve_suggestion(bot_id, suggestion_id, false)?;
+                json!({"dismissed":true})
+            }
             Open { bot_id, name } => json!({"chat":chats.open_bot_thread(bot_id,&name)?}),
             Work { bot_id, limit } => {
                 if !(1..=100).contains(&limit) {

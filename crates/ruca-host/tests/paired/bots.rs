@@ -310,3 +310,173 @@ async fn facts_and_discussions_have_independent_grants_and_do_not_dispatch() -> 
     assert!(chats.work(bot, 20)?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn inbox_scopes_search_acknowledgements_and_unsent_suggestions() -> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let bot = register(&chats, temp.path(), "editor")?;
+    let read = register(&chats, temp.path(), "reader")?;
+    let other = register(&chats, temp.path(), "unshared")?;
+    chats.open_bot_thread(other, "private launch")?;
+    let own = chats.open_bot_thread(bot, "Launch")?;
+    let sibling = chats.open_bot_thread(read, "unrelated")?;
+    chats.queue_add(own, "secret prompt".into())?;
+    let runtime = profile.join("runtime");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &runtime,
+        None,
+        false,
+        &[
+            ("--share-bot-board", Path::new(&read.to_string())),
+            ("--edit-bot-board", Path::new(&bot.to_string())),
+        ],
+    )?;
+    let mut peer = Peer::open(&runtime).await?;
+    let base = json!({"botId":bot});
+    let activity = result(
+        &mut peer,
+        "bots.chats.search",
+        json!({"botId":bot,"query":"LAUNCH"}),
+    )
+    .await?;
+    assert_eq!(activity["entries"].as_array().unwrap().len(), 1);
+    let row = &activity["entries"][0];
+    assert_eq!(row["sessionId"], json!(own));
+    assert_eq!(row["unseen"], true);
+    assert!(!activity.to_string().contains("secret"));
+    assert_eq!(
+        result(
+            &mut peer,
+            "bots.chats.search",
+            json!({"botId":bot,"query":"secret"})
+        )
+        .await?["entries"],
+        json!([])
+    );
+    let seen = "bots.chats.seen";
+    assert_eq!(
+        peer.call(
+            seen,
+            json!({"botId":read,"sessionId":sibling,"version":row["version"]})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(
+            seen,
+            json!({"botId":bot,"sessionId":sibling,"version":row["version"]})
+        )
+        .await?["ok"],
+        false
+    );
+    let ack = json!({"botId":bot,"sessionId":own,"version":row["version"]});
+    result(&mut peer, seen, ack.clone()).await?;
+    assert_eq!(
+        result(&mut peer, "bots.chats.unseen", base.clone()).await?["entries"],
+        json!([])
+    );
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    db.execute("INSERT INTO turns(chat,session,prompt,state,answer,created,finished) VALUES(?,?,'hidden prompt','complete','hidden result',100,101)",
+        rusqlite::params![own.to_string(),Uuid::new_v4().to_string()])?;
+    assert_eq!(peer.call(seen, ack).await?["ok"], false);
+    let fresh = result(&mut peer, "bots.chats.unseen", base.clone()).await?;
+    assert_eq!(fresh["entries"][0]["state"], "complete");
+    assert!(!fresh.to_string().contains("hidden"));
+    assert_eq!(
+        peer.call("bots.activity", json!({"botId":other})).await?["error"]["code"],
+        "permission_denied"
+    );
+
+    let look = "bots.lookAround.lookNow";
+    assert_eq!(
+        peer.call(look, json!({"botId":read})).await?["error"]["code"],
+        "permission_denied"
+    );
+    let receipt=result(&mut peer,"bots.items.add",json!({"botId":bot,"title":"Check release","description":"Review changes","requestId":Uuid::new_v4()})).await?;
+    let first = result(&mut peer, look, base.clone()).await?;
+    assert_eq!(result(&mut peer, look, base.clone()).await?, first);
+    let initial = first["suggestions"][0]["suggestionId"].clone();
+    result(
+        &mut peer,
+        "bots.items.add",
+        json!({"botId":bot,"title":"Second","requestId":Uuid::new_v4()}),
+    )
+    .await?;
+    let next = result(&mut peer, look, base.clone()).await?;
+    assert_eq!(next["suggestions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        result(
+            &mut peer,
+            "bots.upNext.seen",
+            json!({"botId":bot,"through":initial})
+        )
+        .await?["marked"],
+        1
+    );
+    assert_eq!(
+        result(&mut peer, "bots.upNext.unseen", base.clone()).await?["unseen"],
+        1
+    );
+    let choose = json!({"botId":bot,"suggestionId":initial});
+    let start = "bots.suggestions.start";
+    let draft = result(&mut peer, start, choose.clone()).await?;
+    assert_eq!(draft["ask"], "Check release\n\nReview changes");
+    assert_eq!(result(&mut peer, start, choose.clone()).await?, draft);
+    assert_eq!(
+        peer.call("bots.suggestions.dismiss", choose).await?["ok"],
+        false
+    );
+    let second = next["suggestions"][1]["suggestionId"].clone();
+    result(
+        &mut peer,
+        "bots.suggestions.dismiss",
+        json!({"botId":bot,"suggestionId":second}),
+    )
+    .await?;
+    assert_eq!(
+        result(&mut peer, look, base.clone()).await?["suggestions"],
+        json!([])
+    );
+    let item = receipt["number"].clone();
+    result(
+        &mut peer,
+        "bots.items.comment",
+        json!({"botId":bot,"item":item,"revision":1,"requestId":Uuid::new_v4(),"text":"recheck"}),
+    )
+    .await?;
+    let revised = result(&mut peer, look, base.clone()).await?;
+    let third = &revised["suggestions"][0];
+    assert_eq!(third["revision"], 2);
+    result(&mut peer,"bots.items.owner.snooze",json!({"botId":bot,"item":item,"revision":2,"until":4102444800000u64,"requestId":Uuid::new_v4()})).await?;
+    assert_eq!(
+        peer.call(
+            start,
+            json!({"botId":bot,"suggestionId":third["suggestionId"]})
+        )
+        .await?["ok"],
+        false
+    );
+    assert_eq!(
+        result(&mut peer, look, base.clone()).await?["suggestions"],
+        json!([])
+    );
+    assert!(chats.work(bot, 10)?.is_empty());
+    let page = result(&mut peer, "bots.chats.own", json!({"botId":bot,"limit":1})).await?;
+    let other_page = result(
+        &mut peer,
+        "bots.chats.own",
+        json!({"botId":bot,"limit":1,"after":page["nextAfter"]}),
+    )
+    .await?;
+    assert_ne!(
+        page["entries"][0]["sessionId"],
+        other_page["entries"][0]["sessionId"]
+    );
+    assert!(other_page["nextAfter"].is_null());
+    Ok(())
+}

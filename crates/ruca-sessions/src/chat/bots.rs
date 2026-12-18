@@ -1,5 +1,7 @@
 //! Workspace-bound bots and reusable, explicitly started tasks.
 use super::*;
+pub mod inbox;
+pub mod suggestions;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Role {

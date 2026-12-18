@@ -2005,6 +2005,32 @@ A new thread has no retry key. Check `bot threads` before repeating a creation.
 To change a fact pass its current `--fact` text and `--version`. To undo a
 change use the `seq` from `bot history` with `bot undo --sequence`.
 
+### Bot activity and suggestions
+
+A board reader can list task and conversation titles with `bot activity`, filter
+to named chats with `bot own-chats`, search titles with `bot search` and review
+unacknowledged activity with `bot unseen`. These commands accept `--bot ID`,
+`--limit 1..100` and `--after SESSION_ID` from the previous page's `nextAfter`.
+Message text is excluded. Board editors acknowledge the displayed version.
+If the turn finishes first, its result stays unread.
+
+```sh
+ruca-remote --pairing-file "$LINK" bot search --bot "$BOT" release
+ruca-remote --pairing-file "$LINK" bot seen --bot "$BOT" "$SESSION" --version "$VERSION"
+ruca-remote --pairing-file "$LINK" bot look-now --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot up-next --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot seen-through --bot "$BOT" "$LAST_SUGGESTION"
+ruca-remote --pairing-file "$LINK" bot draft --bot "$BOT" "$SUGGESTION"
+```
+
+A board editor can use `look-now` to suggest up to 20 open, unsnoozed items,
+prioritizing items which need owner input. This uses the existing board and
+does not contact a model. `up-next` and `new-suggestions` are read-only.
+`seen-through` acknowledges through a displayed ID, preserving later results.
+`draft` returns the board item's unsent request. `dismiss` hides that revision
+of the item. Neither action runs a worker. A changed item requires a new review.
+The local owner can also use `ruca-session bot inbox --bot ID --help`.
+
 ### Terminal capacity, exit waits and input recovery
 
 `--share-terminal-limit` permits aggregate counts across the profile. It does

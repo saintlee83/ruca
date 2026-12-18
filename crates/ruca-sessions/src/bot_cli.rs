@@ -1,4 +1,5 @@
 use super::{check_turn, read_prompt, wait_turn};
+mod inbox;
 use clap::Subcommand;
 use ruca_sessions::{
     Store, Uuid,
@@ -45,6 +46,13 @@ pub enum BotAction {
         bot: Uuid,
         #[command(subcommand)]
         command: super::memory_cli::MemoryCommand,
+    },
+    /// List bot activity, acknowledge updates and review unsent suggestions.
+    Inbox {
+        #[arg(long)]
+        bot: Uuid,
+        #[command(subcommand)]
+        command: inbox::Command,
     },
     /// Open a bot's home or named conversation, or list its conversations.
     Thread {
@@ -314,6 +322,7 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             println!("{}", serde_json::to_string_pretty(&tools)?);
         }
         BotAction::Memory { bot, command } => super::memory_cli::run(&chats, bot, command)?,
+        BotAction::Inbox { bot, command } => command.run(&chats, bot)?,
         BotAction::Thread { bot, command } => super::item_cli::thread(&chats, bot, command)?,
         BotAction::Item { bot, command } => super::item_cli::item(&chats, bot, command)?,
         BotAction::AllowHandoff { from, to } => chats.allow_handoff(from, to)?,
