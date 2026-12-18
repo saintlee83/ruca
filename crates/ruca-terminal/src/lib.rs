@@ -15,7 +15,10 @@ mod pty;
 #[cfg(feature = "pty")]
 pub use pty::{PtySession, reset_input_modes};
 #[cfg(feature = "pty")]
-pub use vt100::{Callbacks, Color, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen};
+pub use vt100::{
+    Callbacks, Color, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen,
+    normalize_osc_terminators,
+};
 
 /// Run a command (or the system shell for empty argv) on the caller's terminal.
 /// On Unix a successful launch replaces the calling process, preserving job control.
