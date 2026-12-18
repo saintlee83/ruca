@@ -206,7 +206,9 @@ impl Link {
                 egui::Align::LEFT,
             );
         }
-        if cache.link_hooks().contains_key(&destination) {
+        if let Some(render) = cache.render_link {
+            render(ui, &destination, layout_job);
+        } else if cache.link_hooks().contains_key(&destination) {
             let ui_link = ui.link(layout_job);
             if ui_link.clicked() || ui_link.middle_clicked() {
                 cache.link_hooks_mut().insert(destination, true);
@@ -269,6 +271,10 @@ impl CodeBlock {
         options: &CommonMarkOptions,
         max_width: f32,
     ) {
+        if let Some(render) = cache.render_code_block {
+            render(ui, self.lang.as_deref(), &self.content, max_width);
+            return;
+        }
         ui.scope(|ui| {
             Self::pre_syntax_highlighting(cache, options, ui);
 
@@ -413,6 +419,11 @@ pub struct CommonMarkCache {
     #[cfg(feature = "better_syntax_highlighting")]
     ts: ThemeSet,
 
+    /// Optional replacement for the default link widget and click handling.
+    pub render_link: Option<fn(&mut Ui, &str, LayoutJob)>,
+    /// Optional replacement for a complete code block before it is laid out.
+    pub render_code_block: Option<fn(&mut Ui, Option<&str>, &str, f32)>,
+
     link_hooks: HashMap<String, bool>,
 
     scroll: HashMap<egui::Id, ScrollableCache>,
@@ -427,6 +438,8 @@ impl Default for CommonMarkCache {
             ps: SyntaxSet::load_defaults_newlines(),
             #[cfg(feature = "better_syntax_highlighting")]
             ts: ThemeSet::load_defaults(),
+            render_link: None,
+            render_code_block: None,
             link_hooks: HashMap::new(),
             scroll: Default::default(),
             has_installed_loaders: false,
