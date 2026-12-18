@@ -1,5 +1,23 @@
 use super::*;
 use crate::review::file::{Mode, Request, Source, View};
+use crate::tabs::Tabs;
+
+/// Keep the original tab. When it occupies a group by itself, swap the
+/// two strips to prevent the vacated group from collapsing.
+fn place_on_right(tabs: &mut Tabs, at: usize) {
+    let current = tabs.in_group(at);
+    let right = tabs.group.as_ref().is_none_or(|group| !group.before);
+    if current == right || tabs.list.len() < 2 {
+        tabs.focus(at);
+    } else if tabs.group_indices(current).len() == 1
+        && let Some(group) = &mut tabs.group
+    {
+        group.before = !current;
+        tabs.focus(at);
+    } else {
+        tabs.move_to_group(at, right, false, false);
+    }
+}
 
 impl Desktop {
     /// A normal request follows an existing tab to its group. A fresh preview
@@ -32,8 +50,8 @@ impl Desktop {
             if let Some(tabs) = self.benches.get_mut(workspace)
                 && matches!(tabs.front(), Some(Tab::File(open)) if open == &path)
             {
-                if right && tabs.group.is_none() {
-                    tabs.move_to_group(tabs.front, true, false, false);
+                if right {
+                    place_on_right(tabs, tabs.front);
                 }
                 self.focus_opened_file(ctx, workspace, &path);
             }
@@ -52,7 +70,11 @@ impl Desktop {
                     existing.reload();
                 }
             }
-            tabs.focus(at);
+            if right {
+                place_on_right(tabs, at);
+            } else {
+                tabs.focus(at);
+            }
             ctx.request_repaint();
             return;
         }
@@ -79,8 +101,8 @@ impl Desktop {
             }
         }
         let at = tabs.insert_in_group(Tab::Diff(file), second, None);
-        if right && tabs.group.is_none() {
-            tabs.move_to_group(at, true, false, false);
+        if right {
+            place_on_right(tabs, at);
         }
         ctx.request_repaint();
     }

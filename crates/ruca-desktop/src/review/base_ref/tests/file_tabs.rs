@@ -414,3 +414,115 @@ fn returning_to_a_hidden_workspace_rereads_its_file_without_opening_the_panel() 
     assert!(h.query_by_label_contains("+working").is_none());
     Ok(())
 }
+
+#[test]
+fn open_to_the_side_moves_an_existing_diff_before_following_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    click(&mut h, "file");
+    patch(&mut h, "+working");
+    let key = active(&h).key().to_owned();
+    assert!(active(&h).preview);
+    h.get_by_label("file").click_modifiers(Modifiers::ALT);
+    h.run_steps(4);
+    assert_eq!(tabs(&h).group_fronts(), Some((0, 1)));
+    assert_eq!(tabs(&h).front, 1);
+    assert_eq!(active(&h).key(), key);
+    assert!(!active(&h).preview);
+    assert_eq!(tabs(&h).list.len(), 2);
+    h.state_mut().benches.get_mut(&path).unwrap().focus(0);
+    h.run_steps(3);
+    click(&mut h, "untracked.txt");
+    patch(&mut h, "+new file");
+    let other = active(&h).key().to_owned();
+    assert!(!tabs(&h).in_group(tabs(&h).front));
+    h.get_by_label("untracked.txt").click_secondary();
+    h.run_steps(3);
+    click(&mut h, "Open to the Side");
+    assert_eq!(tabs(&h).group_indices(false), [0]);
+    assert_eq!(tabs(&h).group_indices(true), [1, 2]);
+    assert_eq!(tabs(&h).front, 2);
+    assert_eq!(active(&h).key(), other);
+    assert!(!active(&h).preview);
+    h.get_by_label("file").click_modifiers(Modifiers::ALT);
+    h.run_steps(4);
+    assert_eq!(tabs(&h).group_indices(true), [1, 2]);
+    assert_eq!(tabs(&h).front, 1);
+    assert_eq!(active(&h).key(), key);
+    finish_reads(&mut h);
+    Ok(())
+}
+
+#[test]
+fn moving_the_only_left_diff_preserves_the_sibling_and_a_lone_diff_has_no_empty_group()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    click(&mut h, "file");
+    patch(&mut h, "+working");
+    let key = active(&h).key().to_owned();
+    let strip = h.state_mut().benches.get_mut(&path).unwrap();
+    strip.move_to_group(0, true, false, false);
+    h.run_steps(3);
+    h.get_by_label("file").click_modifiers(Modifiers::ALT);
+    h.run_steps(4);
+    assert_eq!(active(&h).key(), key);
+    let (a, b) = tabs(&h).group_fronts().unwrap();
+    let (left, right) = if tabs(&h).group.as_ref().unwrap().before {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    assert!(matches!(tabs(&h).list[left], Tab::Chat));
+    assert_eq!(tabs(&h).front, right);
+    h.state_mut().benches.get_mut(&path).unwrap().close(left);
+    h.run_steps(3);
+    h.get_by_label("file").click_modifiers(Modifiers::ALT);
+    h.run_steps(4);
+    assert_eq!(tabs(&h).list.len(), 1);
+    assert!(tabs(&h).group.is_none());
+    assert_eq!(active(&h).key(), key);
+    finish_reads(&mut h);
+    Ok(())
+}
+
+#[test]
+fn a_submodule_row_opens_its_gitlink_when_the_users_format_is_diff_or_log() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    let local = root.path().join("library");
+    fs::create_dir(&local)?;
+    git(&local, &["init", "-q", "-b", "main"]);
+    fs::write(local.join("feature"), "base\n")?;
+    git(&local, &["add", "feature"]);
+    git(&local, &["commit", "-qm", "base"]);
+    git(
+        &path,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            local.to_str().unwrap(),
+            "deps/library",
+        ],
+    );
+    git(&path, &["commit", "-qm", "add dependency"]);
+    let module = path.join("deps/library");
+    fs::write(module.join("feature"), "internal change\n")?;
+    git(&module, &["commit", "-qam", "update dependency"]);
+    let head = git(&module, &["rev-parse", "HEAD"]);
+    git(&path, &["config", "diff.submodule", "diff"]);
+    refresh(&mut h);
+    click(&mut h, "deps/library");
+    patch(&mut h, &format!("+Subproject commit {head}"));
+    assert_eq!(active(&h).target.source, Source::Unstaged);
+    assert!(h.query_by_label_contains("internal change").is_none());
+    git(&path, &["config", "diff.submodule", "log"]);
+    click(&mut h, "Refresh file diff");
+    finish_reads(&mut h);
+    patch(&mut h, &format!("+Subproject commit {head}"));
+    assert_eq!(git(&path, &["config", "diff.submodule"]), "log");
+    Ok(())
+}

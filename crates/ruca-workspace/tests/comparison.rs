@@ -346,3 +346,51 @@ fn invalid_saved_diff_targets_and_directory_or_glob_pathspecs_never_expand() -> 
     }
     Ok(())
 }
+
+#[test]
+fn submodule_patches_ignore_user_log_and_inline_diff_formats() -> io::Result<()> {
+    let parent = repo()?;
+    let remote = repo()?;
+    let path = parent.path();
+    git(
+        path,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            remote.path().to_str().unwrap(),
+            "deps/library",
+        ],
+    );
+    git(path, &["commit", "-qm", "track library"]);
+    git(path, &["branch", "before-update"]);
+    let module = path.join("deps/library");
+    let old = git(&module, &["rev-parse", "HEAD"]);
+    git(&module, &["switch", "-q", "--detach", "HEAD^"]);
+    let new = git(&module, &["rev-parse", "HEAD"]);
+    let check = |source: Source| -> io::Result<()> {
+        for format in ["log", "diff"] {
+            git(path, &["config", "diff.submodule", format]);
+            let patch = target("deps/library", source.clone()).read(path)?.text;
+            assert!(patch.starts_with("diff --git a/deps/library b/deps/library"));
+            assert!(patch.contains(&format!("-Subproject commit {old}")));
+            assert!(patch.contains(&format!("+Subproject commit {new}")));
+            assert!(!patch.contains("+committed"));
+            assert_eq!(git(path, &["config", "diff.submodule"]), format);
+        }
+        Ok(())
+    };
+    check(Source::Unstaged)?;
+    git(path, &["add", "deps/library"]);
+    check(Source::Staged)?;
+    git(path, &["commit", "-qm", "update library"]);
+    let (revision, _) = comparison::snapshot(
+        path,
+        &Base::Branch("refs/heads/before-update".into()),
+        Scope::CommittedFiles,
+    )?;
+    check(Source::Committed(revision))?;
+    Ok(())
+}

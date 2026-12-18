@@ -74,6 +74,9 @@ impl Target {
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
+            // The viewer expects a gitlink patch with a diff --git header,
+            // even when the user's usual format is a submodule log or diff.
+            "--submodule=short",
             "--raw",
             "--patch",
             "-z",
