@@ -26,6 +26,7 @@ mod linear_context;
 mod linear_views;
 mod memory;
 mod nested_worktrees;
+mod options;
 mod orchestration;
 mod peer_box;
 mod peer_desktops;
@@ -249,183 +250,12 @@ struct Args {
     /// Include terminal CPU and resident bytes from this registered worktree in paired host-memory.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_memory: Vec<PathBuf>,
-    /// Let runtime pairings scan active and archived local checkouts of this registered primary project.
-    #[arg(long, value_name = "PROJECT")]
-    share_detected_worktrees: Vec<PathBuf>,
-    /// Share generated managed worktree names already reserved in this project.
-    #[arg(long, value_name = "PROJECT")]
-    share_retired_worktree_names: Vec<PathBuf>,
-    /// Share verified parent-child links only when both active Git checkouts are selected.
-    #[arg(long, value_name = "WORKTREE")]
-    share_worktree_lineage: Vec<PathBuf>,
-    /// Let a paired desktop order this particular active local Git checkout.
-    #[arg(long, value_name = "WORKTREE")]
-    allow_order_worktree: Vec<PathBuf>,
-    /// Let a desktop edit the selected Git checkout's label, note, pinned and unread flags.
-    #[arg(long, value_name = "WORKTREE")]
-    edit_worktree_metadata: Vec<PathBuf>,
-    /// Publish this active Git checkout as a possible parent for paired runtime callers.
-    #[arg(long, value_name = "WORKTREE")]
-    resolve_worktree_parent: Vec<PathBuf>,
-    /// Permit a runtime pairing to create this one named local branch and managed checkout at the exact commit.
-    #[arg(long, num_args=3,value_names=["PRIMARY_GIT_PROJECT","NAME","FULL_BASE_COMMIT"])]
-    allow_create_worktree: Vec<String>,
-    /// Allow physical archive of this exact clean attached checkout at its reviewed commit.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,num_args=4,value_names=["PROJECT","MANAGED_WORKTREE","ARCHIVE_HEAD","ORIGINAL_INSTANCE_UUID"])]
-    allow_archive_worktree: Vec<String>,
-    /// Allow the original archived checkout to return at this exact retained branch commit.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,num_args=4,value_names=["PROJECT","MANAGED_WORKTREE","RESTORE_HEAD","ORIGINAL_INSTANCE_UUID"])]
-    allow_restore_worktree: Vec<String>,
-    /// Permit clean detachment of this exact managed Git checkout while retaining its branch and files for recovery.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,num_args=3,value_names=["MANAGED_WORKTREE","FULL_HEAD","INSTANCE_UUID"])]
-    allow_remove_worktree: Vec<String>,
-    /// Permit listing the physically nested Git checkouts under this linked worktree.
-    #[arg(long, value_name = "WORKTREE")]
-    share_worktree_removal_preview: Vec<PathBuf>,
-    /// Permit runtime credentials to inspect setup suggestions, default Git base and sparse presets for this registered primary project.
-    #[arg(long, value_name = "PROJECT")]
-    share_repo_settings: Vec<PathBuf>,
-    /// Share the selected group metadata and its folder hook preview with paired desktops.
-    #[arg(long, value_name = "GROUP_ID")]
-    share_project_group: Vec<String>,
-    /// Allow paired desktops to edit the selected group display and hook policy.
-    #[arg(long, value_name = "GROUP_ID")]
-    edit_project_group: Vec<String>,
-    /// Allow paired desktops to manage this project group's subtree and register child groups.
-    #[arg(long, value_name = "GROUP_ID")]
-    manage_project_group_tree: Vec<String>,
-    /// Allow paired desktops to move this registered project between editable groups and the root.
-    #[arg(long, value_name = "PROJECT")]
-    move_group_project: Vec<PathBuf>,
-    /// Share nested checkout names below this exact directory.
-    #[arg(long, value_name = "DIRECTORY")]
-    scan_project_root: Vec<PathBuf>,
-    /// Allow paired runtime clients to scan and register selected checkouts below this directory.
-    #[arg(long, value_name = "DIRECTORY")]
-    import_project_root: Vec<PathBuf>,
-    /// Allow runtime credentials to inspect only the shared setup/archive configuration in this primary checkout.
-    #[arg(long, value_name = "PROJECT")]
-    share_repo_hooks: Vec<PathBuf>,
-    /// Allow runtime clients to inspect setup/archive hooks at local commits in this registered Git project.
-    #[arg(long, value_name = "PROJECT")]
-    share_repo_hook_sources: Vec<PathBuf>,
-    /// Allow runtime clients to search this registered project’s local and remote-tracking branch names.
-    #[arg(long, value_name = "PROJECT")]
-    share_repo_refs: Vec<PathBuf>,
-    /// Permit desktop runtime credentials to read GitHub check details and job log excerpts for this project's selected origin and account.
-    #[arg(long, value_name = "PROJECT")]
-    share_github_check_details: Vec<PathBuf>,
-    /// Share GitHub CLI account metadata for this registered project's origin host.
-    #[arg(long,num_args=3,value_names=["PROJECT","HOST","GH_EXECUTABLE"])]
-    share_github_accounts: Vec<String>,
-    /// Allow runtime peers to choose a preconfigured GitHub CLI account for this primary project (repeat per profile).
-    #[arg(long,num_args=2,value_names=["PROJECT","ACCOUNT_PROFILE"])]
-    edit_github_login: Vec<String>,
-    /// Permit desktop runtime credentials to list checks, commit statuses and approval blockers for this GitHub project.
-    #[arg(long, value_name = "PROJECT")]
-    share_github_checks: Vec<PathBuf>,
-    /// Permit desktop clients to add a published child PR to an existing GitHub.com parent for this exact registered checkout and selected account.
-    #[arg(long, value_name = "WORKTREE")]
-    create_hosted_review_stacks: Vec<PathBuf>,
-    /// Permit a desktop runtime to create a pull or merge request for this registered checkout.
-    #[arg(long, value_name = "WORKTREE")]
-    create_hosted_reviews: Vec<PathBuf>,
-    /// Share review creation eligibility for this checkout with desktop runtime clients.
-    #[arg(long, value_name = "WORKTREE")]
-    share_hosted_review_eligibility: Vec<PathBuf>,
-    /// Share hosted branch review details for branches in this primary Git project.
-    #[arg(long, value_name = "PROJECT")]
-    share_hosted_review_branches: Vec<PathBuf>,
-    /// Maximum age of a reused branch review (0 always rechecks, 60s found, up to 900s absent).
-    #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u64).range(0..=900))]
-    hosted_review_branch_cache_seconds: u64,
-    /// Share the selected named account's visible personal and organization GitHub project titles and links.
-    #[arg(long, value_name = "CHECKOUT")]
-    share_github_project_discovery: Vec<PathBuf>,
-    /// Allow desktop peers to change item fields in one named GitHub Project.
-    #[arg(long,num_args=4,value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
-    edit_github_project_fields: Vec<PathBuf>,
-    /// Read item rows and configuration from one named GitHub Project, including content across repositories.
-    #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
-    share_github_project_table: Vec<PathBuf>,
-    /// Share the identity and view summaries of one GitHub Project v2 through this checkout and account.
-    #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
-    share_github_project_views: Vec<PathBuf>,
-    /// Allow runtime clients to list issue types for this registered repository and GitHub account.
-    #[arg(long, value_name = "PROJECT")]
-    share_github_issue_types: Vec<PathBuf>,
-    /// Allow desktop peers to assign and clear issue types in this registered GitHub project.
-    #[arg(long, value_name = "PROJECT")]
-    edit_github_issue_types: Vec<PathBuf>,
-    /// Share only the account-wide REST quota of this selected GitLab profile account.
-    #[arg(long, value_name = "ACCOUNT")]
-    share_gitlab_rate_limit: Option<String>,
-    /// Read issue and MR cards for one selected GitLab project and account.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_work_items: Vec<PathBuf>,
-    /// Read item bodies, discussions, MR diffs, reviews and same-project CI for this GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_work_item_details: Vec<PathBuf>,
-    /// Allow runtime clients to resolve and reopen merge request discussions on this GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    resolve_gitlab_discussions: Vec<PathBuf>,
-    /// Allow desktop peers to merge reviewed source revisions within this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    merge_gitlab_mrs: Vec<PathBuf>,
-    /// Allow one registered source fork in a previously approved GitLab merge target. Repeat per pair.
-    #[arg(long, num_args = 2, value_names = ["TARGET", "SOURCE"])]
-    allow_gitlab_mr_fork: Vec<PathBuf>,
-    /// Allow desktop peers to edit merge request metadata and mark drafts ready in this project.
-    #[arg(long, value_name = "PROJECT")]
-    update_gitlab_mrs: Vec<PathBuf>,
-    /// Allow desktop peers to create issues as the selected GitLab user in this registered project.
-    #[arg(long, value_name = "PROJECT")]
-    create_gitlab_issues: Vec<PathBuf>,
-    /// Allow desktop peers to edit issue fields and apply label changes in this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    update_gitlab_issues: Vec<PathBuf>,
-    /// Allow desktop peers to close or reopen merge requests in this registered project.
-    #[arg(long, value_name = "PROJECT")]
-    update_gitlab_mr_state: Vec<PathBuf>,
-    /// Allow desktop peers to replace or clear the reviewers of merge requests in this project.
-    #[arg(long, value_name = "PROJECT")]
-    update_gitlab_mr_reviewers: Vec<PathBuf>,
-    /// Share the issue list for this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_issue_list: Vec<PathBuf>,
-    /// Share the merge request list for this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_mr_list: Vec<PathBuf>,
-    /// Share the combined work item list for this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_work_item_list: Vec<PathBuf>,
-    /// Allow desktop peers to post text comments on GitLab issues in this project.
-    #[arg(long, value_name = "PROJECT")]
-    comment_gitlab_issues: Vec<PathBuf>,
-    /// Allow desktop peers to post text comments on GitLab merge requests in this project.
-    #[arg(long, value_name = "PROJECT")]
-    comment_gitlab_mrs: Vec<PathBuf>,
-    /// Permit desktop peers to create discussions on verified added lines of this project's MRs.
-    #[arg(long, value_name = "PROJECT")]
-    comment_gitlab_mr_diffs: Vec<PathBuf>,
-    /// Share issue and MR to-dos for the selected GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_todos: Vec<PathBuf>,
-    /// Share CI log text for jobs in this GitLab project. Logs may contain sensitive data.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_job_traces: Vec<PathBuf>,
-    /// Allow one retry of this exact failed or canceled GitLab job.
-    #[arg(long,num_args=3,value_names=["PROJECT","JOB_ID","PIPELINE_ID"],action=clap::ArgAction::Append)]
-    retry_gitlab_job: Vec<String>,
-    /// Share the label names of a selected GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_labels: Vec<PathBuf>,
-    /// Share a selected GitLab project's assignable users, including inherited members.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_assignable_users: Vec<PathBuf>,
+    #[command(flatten)]
+    projects: options::WorktreeOptions,
+    #[command(flatten)]
+    reviews: options::ReviewOptions,
+    #[command(flatten)]
+    gitlab: options::GitlabOptions,
     /// Share GitHub label and assignable-user suggestions for this registered project.
     #[arg(long, value_name = "PROJECT")]
     share_github_field_options: Vec<PathBuf>,
@@ -445,60 +275,8 @@ struct Args {
     /// Allow the paired runtime to save the private issue command text for this primary project.
     #[arg(long, value_name = "PROJECT")]
     edit_issue_command: Vec<PathBuf>,
-    /// Require a chat introduction or a previous server approval for new requests addressed to this local bot.
-    #[arg(long, value_name = "BOT_ID")]
-    require_server_introductions: Vec<uuid::Uuid>,
-    /// Share the list of allowed peer servers for this local bot.
-    #[arg(long, value_name = "BOT_ID")]
-    share_server_allowances: Vec<uuid::Uuid>,
-    /// Let a paired runtime preapprove or revoke this one peer for this one bot.
-    #[arg(long, num_args = 2, value_names = ["BOT_ID", "ENVIRONMENT"], action=clap::ArgAction::Append)]
-    edit_server_allowance: Vec<String>,
-    /// Share incoming requests waiting for a decision for this local bot.
-    #[arg(long, value_name = "BOT_ID")]
-    share_server_asks: Vec<uuid::Uuid>,
-    /// Let runtime clients decide pending requests for this bot, including future approval of the sending host.
-    #[arg(long, value_name = "BOT_ID")]
-    decide_server_asks: Vec<uuid::Uuid>,
-    /// Accept validated PNG/JPEG uploads into private temporary files on this runtime.
-    #[arg(long)]
-    receive_clipboard_images: bool,
-    /// Receive runtime attachment uploads into this local chat without starting a turn.
-    #[arg(long, value_name = "CHAT_ID")]
-    receive_chat_attachments: Vec<uuid::Uuid>,
-    /// Share full-text search across saved conversations and aggregate index status with paired runtimes.
-    #[arg(long)]
-    share_session_search: bool,
-    /// Allow paired runtimes to enable or disable indexing of the profile's stored history.
-    #[arg(long)]
-    manage_session_search: bool,
-    /// Let paired runtimes prepare a full local handoff snapshot and prompts for this saved chat.
-    #[arg(long, value_name = "CHAT_ID")]
-    prepare_session_handoff: Vec<uuid::Uuid>,
-    /// Share this saved chat's history row, including its workspace, title and recent messages.
-    #[arg(long, value_name = "CHAT_ID")]
-    share_session_history: Vec<uuid::Uuid>,
-    /// Share the title of one recorded Claude or Codex chat with paired runtime clients.
-    #[arg(long, value_name = "CHAT_ID")]
-    share_session_title: Vec<uuid::Uuid>,
-    /// Share the card and recent call states of this exact registered local webhook.
-    #[arg(long, value_name = "HOOK_ID")]
-    share_webhook: Vec<String>,
-    /// Permit reading retained call envelopes and previewing filters on this exact retention generation.
-    #[arg(long, value_name = "HOOK_ID")]
-    inspect_webhook_bodies: Vec<String>,
-    /// Allow runtime clients to pause and resume this exact webhook’s existing saved automation.
-    #[arg(long, value_name = "HOOK_ID")]
-    allow_pause_webhook: Vec<String>,
-    /// Allow one real saved-task sample per operation ID on this exact live local hook.
-    #[arg(long, value_name = "HOOK_ID")]
-    allow_sample_webhook: Vec<String>,
-    /// Allow a paired runtime to remove this exact local webhook and its event trigger.
-    #[arg(long, value_name = "HOOK_ID")]
-    allow_delete_webhook: Vec<String>,
-    /// Share committed attachment previews and byte ranges in this exact chat.
-    #[arg(long, value_name = "CHAT_ID")]
-    share_chat_attachments: Vec<uuid::Uuid>,
+    #[command(flatten)]
+    sessions: options::SessionOptions,
     /// Permit paired runtime clients to save and remove sparse presets on this Git project.
     #[arg(long, value_name = "PROJECT")]
     edit_sparse_presets: Vec<PathBuf>,
@@ -541,39 +319,8 @@ struct Args {
     /// Permit bounded byte-range reads in this registered worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_binary_files: Vec<PathBuf>,
-    /// Fetch one branch from the exact configured origin, fast-forwarding its tracking ref only.
-    #[arg(long,num_args=3,value_names=["PROJECT","ORIGIN","BRANCH"],action=clap::ArgAction::Append)]
-    allow_fetch_branch: Vec<String>,
-    /// Fetch one GitHub PR or GitLab MR head into an isolated review ref.
-    #[arg(long,num_args=4,value_names=["PROJECT","ORIGIN","KIND","NUMBER"],action=clap::ArgAction::Append)]
-    allow_fetch_review: Vec<String>,
-    /// Let clients send staged and branch diffs from this worktree to one local Ollama model.
-    #[arg(long,num_args=3,value_names=["WORKTREE","PORT","MODEL"],action=clap::ArgAction::Append)]
-    allow_git_draft: Vec<String>,
-    /// Share worktree status and this entire repository's Git history with runtime clients.
-    #[arg(long, value_name = "WORKTREE")]
-    share_git: Vec<PathBuf>,
-    /// Expose public forge commit and file links for this registered Git worktree to paired desktops.
-    #[arg(long, value_name = "WORKTREE")]
-    share_git_links: Vec<PathBuf>,
-    /// Allow status inspection of this exact initialized submodule under a --share-git parent.
-    #[arg(long)]
-    share_git_submodule: Vec<PathBuf>,
-    /// Allow authenticated desktops to create new local branches in this worktree's shared repository.
-    #[arg(long, value_name = "WORKTREE")]
-    create_git_branches: Vec<PathBuf>,
-    /// Permit switching to an existing local branch in this registered worktree.
-    #[arg(long, value_name = "WORKTREE")]
-    switch_git_branches: Vec<PathBuf>,
-    /// Allow a runtime credential to stage or unstage named files in this registered Git worktree.
-    #[arg(long, value_name = "WORKTREE")]
-    edit_git_index: Vec<PathBuf>,
-    /// Approve one current conflict version and resolution for a runtime client.
-    #[arg(long, num_args=3, value_names=["WORKTREE","FILE","RESOLUTION"], action=clap::ArgAction::Append)]
-    resolve_git_conflict: Vec<String>,
-    /// Approve one commit of this worktree's current staged tree, branch and parent.
-    #[arg(long, value_name = "WORKTREE")]
-    allow_git_commit: Vec<PathBuf>,
+    #[command(flatten)]
+    repository: options::GitOptions,
     /// Permit reading and guarded replacement of existing project text files. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     edit_files: Vec<PathBuf>,
@@ -4077,12 +3824,12 @@ async fn serve_with_token(
         &store,
         &args.allow_move_ssh_target,
         &output_paths,
-        args.share_files.iter().chain(&args.share_git),
+        args.share_files.iter().chain(&args.repository.share_git),
     )?;
     let pending_ssh = ssh_targets::add::Pending::open(
         &args.allow_add_ssh_target,
         &output_paths,
-        args.share_files.iter().chain(&args.share_git),
+        args.share_files.iter().chain(&args.repository.share_git),
     )?;
     #[cfg(unix)]
     let agent_teams = agent_teams::Team::open(&args, &store).await?;
@@ -4101,13 +3848,14 @@ async fn serve_with_token(
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let artifact_publishers = artifacts::publish::Grants::open(&store, &args.manage_artifact)?;
-    let git_links = git_inspection::Grants::open(&store, &args.share_git_links)?;
-    let mut git = git_inspection::Grants::open(&store, &args.share_git)?;
+    let git_links = git_inspection::Grants::open(&store, &args.repository.share_git_links)?;
+    let mut git = git_inspection::Grants::open(&store, &args.repository.share_git)?;
     let edits = shares::Shares::open(&store, &args.edit_files)?;
     let uploads = shares::Shares::open(&store, &args.upload_files)?;
     let transfers = shares::Shares::open(&store, &args.transfer_files)?;
     let creates = shares::Shares::open(&store, &args.create_files)?;
     let conflict_roots = args
+        .repository
         .resolve_git_conflict
         .chunks_exact(3)
         .map(|v| PathBuf::from(&v[0]))
@@ -4131,10 +3879,10 @@ async fn serve_with_token(
             &args.upload_files,
             &args.resumable_upload_files,
             &args.replace_upload_files,
-            &args.switch_git_branches,
-            &args.edit_git_index,
+            &args.repository.switch_git_branches,
+            &args.repository.edit_git_index,
             &conflict_roots,
-            &args.allow_git_commit,
+            &args.repository.allow_git_commit,
         ],
     )?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
@@ -4144,11 +3892,15 @@ async fn serve_with_token(
     let credentials = credentials.as_slice();
     let fetches = git_inspection::fetch::Grants::open(
         &store,
-        &args.allow_fetch_branch,
-        &args.allow_fetch_review,
+        &args.repository.allow_fetch_branch,
+        &args.repository.allow_fetch_review,
         credentials,
     )?;
-    let drafts = git_inspection::drafts::Grants::open(&store, &args.allow_git_draft, credentials)?;
+    let drafts = git_inspection::drafts::Grants::open(
+        &store,
+        &args.repository.allow_git_draft,
+        credentials,
+    )?;
     let cleanup =
         git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
     if !args.share_clone_parent.is_empty() {
@@ -4180,7 +3932,7 @@ async fn serve_with_token(
         args.allow_relink_folder,
         credentials,
     )?;
-    git.allow_submodules(&store, &args.share_git_submodule, credentials)?;
+    git.allow_submodules(&store, &args.repository.share_git_submodule, credentials)?;
     let formatters = files::format::Grants::open(
         &store,
         &args.format_files,
@@ -4203,75 +3955,85 @@ async fn serve_with_token(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let remove_worktree = git_inspection::retire_worktree::Grant::open(
         &store,
-        &args.allow_remove_worktree,
+        &args.projects.allow_remove_worktree,
         credentials,
     )?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let archive_worktree = git_inspection::archive_worktree::Grant::open(
         &store,
-        &args.allow_archive_worktree,
+        &args.projects.allow_archive_worktree,
         ruca_workspace::lineage::archive::Action::Archive,
         credentials,
     )?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let restore_worktree = git_inspection::archive_worktree::Grant::open(
         &store,
-        &args.allow_restore_worktree,
+        &args.projects.allow_restore_worktree,
         ruca_workspace::lineage::archive::Action::Restore,
         credentials,
     )?;
     let create_worktree = git_inspection::new_worktree::Grant::open(
         &store,
-        &args.allow_create_worktree,
+        &args.projects.allow_create_worktree,
         credentials,
     )?;
-    let caller_parents =
-        worktree_lineage::Grants::open_caller(&store, &args.resolve_worktree_parent, credentials)?;
+    let caller_parents = worktree_lineage::Grants::open_caller(
+        &store,
+        &args.projects.resolve_worktree_parent,
+        credentials,
+    )?;
     let worktree_annotations =
-        worktree_edits::Grants::open(&store, &args.edit_worktree_metadata, credentials)?;
+        worktree_edits::Grants::open(&store, &args.projects.edit_worktree_metadata, credentials)?;
     let worktree_order =
-        worktree_edits::Grants::open(&store, &args.allow_order_worktree, credentials)?;
+        worktree_edits::Grants::open(&store, &args.projects.allow_order_worktree, credentials)?;
     let worktree_lineage =
-        worktree_lineage::Grants::open(&store, &args.share_worktree_lineage, credentials)?;
-    let retired_worktrees =
-        repo_settings::Grants::open(&store, &args.share_retired_worktree_names, credentials)?;
+        worktree_lineage::Grants::open(&store, &args.projects.share_worktree_lineage, credentials)?;
+    let retired_worktrees = repo_settings::Grants::open(
+        &store,
+        &args.projects.share_retired_worktree_names,
+        credentials,
+    )?;
     let detected_worktrees =
-        repo_settings::Grants::open(&store, &args.share_detected_worktrees, credentials)?;
+        repo_settings::Grants::open(&store, &args.projects.share_detected_worktrees, credentials)?;
     let removal_previews =
-        nested_worktrees::Previews::open(&store, &args.share_worktree_removal_preview)?;
+        nested_worktrees::Previews::open(&store, &args.projects.share_worktree_removal_preview)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
-    let mut hook_paths = args.share_repo_hooks;
-    hook_paths.extend_from_slice(&args.share_repo_hook_sources);
+    let mut hook_paths = args.projects.share_repo_hooks;
+    hook_paths.extend_from_slice(&args.projects.share_repo_hook_sources);
     let repo_hooks = repo_settings::Grants::open(&store, &hook_paths, credentials)?;
     let hook_sources =
-        repo_settings::Grants::open(&store, &args.share_repo_hook_sources, credentials)?;
+        repo_settings::Grants::open(&store, &args.projects.share_repo_hook_sources, credentials)?;
     anyhow::ensure!(
         hook_sources.only_git(),
         "Choose a registered primary Git checkout to share hook sources"
     );
     let hosted_reviews = hosted_stacks::Grants::open_with(
         &store,
-        &args.create_hosted_reviews,
+        &args.reviews.create_hosted_reviews,
         credentials,
         hosted_stacks::Access::Create,
     )
     .await?;
     let hosted_branches = hosted_stacks::Grants::open_with(
         &store,
-        &args.share_hosted_review_branches,
+        &args.reviews.share_hosted_review_branches,
         credentials,
         hosted_stacks::Access::Branch,
     )
     .await?;
     let hosted_eligibility = hosted_stacks::Grants::open_with(
         &store,
-        &args.share_hosted_review_eligibility,
+        &args.reviews.share_hosted_review_eligibility,
         credentials,
         hosted_stacks::Access::Preview,
     )
     .await?;
-    let hosted_stacks =
-        hosted_stacks::Grants::open(&store, &args.create_hosted_review_stacks, credentials).await?;
+    let hosted_stacks = hosted_stacks::Grants::open(
+        &store,
+        &args.reviews.create_hosted_review_stacks,
+        credentials,
+    )
+    .await?;
     let github_merge_queue = repo_settings::github::CheckGrants::open(
         &store,
         &args.share_github_merge_queue,
@@ -4284,40 +4046,41 @@ async fn serve_with_token(
     )?;
     let github_project_discovery = repo_settings::github_discovery::Accounts::open(
         &store,
-        &args.share_github_project_discovery,
+        &args.reviews.share_github_project_discovery,
         credentials,
     )
     .await?;
     let github_project_field_edits = repo_settings::github_views::Projects::for_edits(
         &store,
-        &args.edit_github_project_fields,
+        &args.reviews.edit_github_project_fields,
         credentials,
     )
     .await?;
     let github_project_tables = repo_settings::github_views::Projects::open(
         &store,
-        &args.share_github_project_table,
+        &args.reviews.share_github_project_table,
         credentials,
     )
     .await?;
     let github_project_views = repo_settings::github_views::Projects::open(
         &store,
-        &args.share_github_project_views,
+        &args.reviews.share_github_project_views,
         credentials,
     )
     .await?;
     let github_type_edits = repo_settings::github::CheckGrants::for_type_edits(
         &store,
-        &args.edit_github_issue_types,
+        &args.reviews.edit_github_issue_types,
         credentials,
     )
     .await?;
     let github_issue_types = repo_settings::github::CheckGrants::open(
         &store,
-        &args.share_github_issue_types,
+        &args.reviews.share_github_issue_types,
         credentials,
     )?;
     let gitlab_quota = args
+        .gitlab
         .share_gitlab_rate_limit
         .as_deref()
         .map(|name| ruca_workspace::gitlab::quota::Grant::open(&store, name))
@@ -4325,184 +4088,206 @@ async fn serve_with_token(
         .context("Select the named GitLab profile account to share its quota")?;
     let gitlab_issue_list = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_issue_list,
+        &args.gitlab.share_gitlab_issue_list,
         credentials,
         4,
     )
     .await?;
     let gitlab_mr_list = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_mr_list,
+        &args.gitlab.share_gitlab_mr_list,
         credentials,
         4,
     )
     .await?;
     let gitlab_work_item_list = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_work_item_list,
+        &args.gitlab.share_gitlab_work_item_list,
         credentials,
         4,
     )
     .await?;
     let gitlab_issue_notes = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.comment_gitlab_issues,
+        &args.gitlab.comment_gitlab_issues,
         credentials,
         1,
     )
     .await?;
     let gitlab_inline_notes = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.comment_gitlab_mr_diffs,
+        &args.gitlab.comment_gitlab_mr_diffs,
         credentials,
         1,
     )
     .await?;
     let gitlab_mr_notes = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.comment_gitlab_mrs,
+        &args.gitlab.comment_gitlab_mrs,
         credentials,
         1,
     )
     .await?;
     let gitlab_todos = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_todos,
+        &args.gitlab.share_gitlab_todos,
         credentials,
         2,
     )
     .await?;
     let gitlab_traces = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_job_traces,
+        &args.gitlab.share_gitlab_job_traces,
         credentials,
         2,
     )
     .await?;
-    let gitlab_retries =
-        repo_settings::gitlab_items::Retries::open(&store, &args.retry_gitlab_job, credentials)
-            .await?;
+    let gitlab_retries = repo_settings::gitlab_items::Retries::open(
+        &store,
+        &args.gitlab.retry_gitlab_job,
+        credentials,
+    )
+    .await?;
     let gitlab_labels = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_labels,
+        &args.gitlab.share_gitlab_labels,
         credentials,
         4,
     )
     .await?;
     let gitlab_assignable_users = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_assignable_users,
+        &args.gitlab.share_gitlab_assignable_users,
         credentials,
         4,
     )
     .await?;
     let gitlab_merges = repo_settings::gitlab_items::Projects::for_merges(
         &store,
-        &args.merge_gitlab_mrs,
-        &args.allow_gitlab_mr_fork,
+        &args.gitlab.merge_gitlab_mrs,
+        &args.gitlab.allow_gitlab_mr_fork,
         credentials,
     )
     .await?;
     let gitlab_mr_updates = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.update_gitlab_mrs,
+        &args.gitlab.update_gitlab_mrs,
         credentials,
         1,
     )
     .await?;
     let gitlab_issue_creation = repo_settings::gitlab_items::Projects::for_creation(
         &store,
-        &args.create_gitlab_issues,
+        &args.gitlab.create_gitlab_issues,
         credentials,
     )
     .await?;
     let gitlab_issue_updates = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.update_gitlab_issues,
+        &args.gitlab.update_gitlab_issues,
         credentials,
         1,
     )
     .await?;
     let gitlab_mr_state = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.update_gitlab_mr_state,
+        &args.gitlab.update_gitlab_mr_state,
         credentials,
         1,
     )
     .await?;
     let gitlab_reviewers = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.update_gitlab_mr_reviewers,
+        &args.gitlab.update_gitlab_mr_reviewers,
         credentials,
         1,
     )
     .await?;
     let gitlab_discussions = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.resolve_gitlab_discussions,
+        &args.gitlab.resolve_gitlab_discussions,
         credentials,
         1,
     )
     .await?;
     let gitlab_item_details = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_work_item_details,
+        &args.gitlab.share_gitlab_work_item_details,
         credentials,
         4,
     )
     .await?;
     let gitlab_items = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_work_items,
+        &args.gitlab.share_gitlab_work_items,
         credentials,
         4,
     )
     .await?;
-    let github_login =
-        repo_settings::github_login::Projects::open(&store, &args.edit_github_login, credentials)?;
+    let github_login = repo_settings::github_login::Projects::open(
+        &store,
+        &args.reviews.edit_github_login,
+        credentials,
+    )?;
     let github_accounts = repo_settings::github_accounts::Accounts::open(
         &store,
-        &args.share_github_accounts,
+        &args.reviews.share_github_accounts,
         credentials,
     )?;
-    let github_checks =
-        repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?
-            .with_cadence(args.github_check_refresh);
+    let github_checks = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.reviews.share_github_checks,
+        credentials,
+    )?
+    .with_cadence(args.github_check_refresh);
     let github_check_details = repo_settings::github::CheckGrants::open(
         &store,
-        &args.share_github_check_details,
+        &args.reviews.share_github_check_details,
         credentials,
     )?;
-    let repo_refs = repo_settings::Grants::open(&store, &args.share_repo_refs, credentials)?;
+    let repo_refs =
+        repo_settings::Grants::open(&store, &args.projects.share_repo_refs, credentials)?;
     let project_groups = project_groups::Groups::open(
         &store,
-        &args.share_project_group,
-        &args.edit_project_group,
-        &args.manage_project_group_tree,
-        &args.move_group_project,
+        &args.projects.share_project_group,
+        &args.projects.edit_project_group,
+        &args.projects.manage_project_group_tree,
+        &args.projects.move_group_project,
     )?;
     let nested_projects = files::nested_projects::Grants::open(
         &store,
-        &args.scan_project_root,
-        &args.import_project_root,
+        &args.projects.scan_project_root,
+        &args.projects.import_project_root,
         credentials,
     )?;
     let repo_settings =
-        repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
+        repo_settings::Grants::open(&store, &args.projects.share_repo_settings, credentials)?;
     let base_edits = repo_settings::Grants::open(&store, &args.edit_repo_base, credentials)?;
     let sparse_edits = repo_settings::Grants::open(&store, &args.edit_sparse_presets, credentials)?;
     let issue_edits = repo_settings::Grants::open(&store, &args.edit_issue_command, credentials)?;
     let issue_commands =
         repo_settings::Grants::open(&store, &args.share_issue_command, credentials)?;
-    let branch_creates =
-        git_inspection::BranchWrites::open(&store, &args.create_git_branches, credentials)?;
-    let branch_switches =
-        git_inspection::BranchWrites::open(&store, &args.switch_git_branches, credentials)?;
-    let commits =
-        git_inspection::commit::Grants::open(&store, &args.allow_git_commit, credentials)?;
-    let conflicts =
-        git_inspection::conflict::Grants::open(&store, &args.resolve_git_conflict, credentials)?;
-    let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
+    let branch_creates = git_inspection::BranchWrites::open(
+        &store,
+        &args.repository.create_git_branches,
+        credentials,
+    )?;
+    let branch_switches = git_inspection::BranchWrites::open(
+        &store,
+        &args.repository.switch_git_branches,
+        credentials,
+    )?;
+    let commits = git_inspection::commit::Grants::open(
+        &store,
+        &args.repository.allow_git_commit,
+        credentials,
+    )?;
+    let conflicts = git_inspection::conflict::Grants::open(
+        &store,
+        &args.repository.resolve_git_conflict,
+        credentials,
+    )?;
+    let index_shares = shares::Shares::open(&store, &args.repository.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
     let edit_permissions = files::EditPermissions::open(&store, &edits, &creates, credentials)?;
@@ -4570,47 +4355,48 @@ async fn serve_with_token(
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
     let server_allowance_edits = introductions::allowances::Edit::open(
         &store,
-        &args.edit_server_allowance,
+        &args.sessions.edit_server_allowance,
         &key.public_key,
     )?;
-    if !args.require_server_introductions.is_empty()
-        || !args.share_server_allowances.is_empty()
-        || !args.share_server_asks.is_empty()
-        || !args.decide_server_asks.is_empty()
+    if !args.sessions.require_server_introductions.is_empty()
+        || !args.sessions.share_server_allowances.is_empty()
+        || !args.sessions.share_server_asks.is_empty()
+        || !args.sessions.decide_server_asks.is_empty()
     {
         ensure!(
-            args.require_server_introductions.len()
-                + args.share_server_allowances.len()
-                + args.share_server_asks.len()
-                + args.decide_server_asks.len()
+            args.sessions.require_server_introductions.len()
+                + args.sessions.share_server_allowances.len()
+                + args.sessions.share_server_asks.len()
+                + args.sessions.decide_server_asks.len()
                 <= 128,
             "Select at most 128 bot grants for incoming server requests"
         );
         let chats = ruca_sessions::Store::at(store.profile_dir())?.chats()?;
         for id in args
+            .sessions
             .require_server_introductions
             .iter()
-            .chain(&args.share_server_allowances)
-            .chain(&args.share_server_asks)
-            .chain(&args.decide_server_asks)
+            .chain(&args.sessions.share_server_allowances)
+            .chain(&args.sessions.share_server_asks)
+            .chain(&args.sessions.decide_server_asks)
         {
             chats
                 .bot(*id)
                 .context("Choose a registered local bot for incoming requests")?;
         }
     }
-    if !args.receive_chat_attachments.is_empty()
-        || !args.share_chat_attachments.is_empty()
-        || !args.share_session_title.is_empty()
-        || !args.share_session_history.is_empty()
-        || !args.prepare_session_handoff.is_empty()
+    if !args.sessions.receive_chat_attachments.is_empty()
+        || !args.sessions.share_chat_attachments.is_empty()
+        || !args.sessions.share_session_title.is_empty()
+        || !args.sessions.share_session_history.is_empty()
+        || !args.sessions.prepare_session_handoff.is_empty()
     {
         let chats = ruca_sessions::Store::at(store.profile_dir())?.chats()?;
         ensure!(
-            args.share_session_title.len() <= 64,
+            args.sessions.share_session_title.len() <= 64,
             "Share at most 64 session titles"
         );
-        for &id in &args.share_session_title {
+        for &id in &args.sessions.share_session_title {
             use ruca_sessions::chat::Provider;
             ensure!(
                 matches!(chats.info(id)?.provider, Provider::Claude | Provider::Codex),
@@ -4618,22 +4404,23 @@ async fn serve_with_token(
             );
         }
         ensure!(
-            args.share_session_history.len() <= 64,
+            args.sessions.share_session_history.len() <= 64,
             "Share at most 64 history rows"
         );
         ensure!(
-            args.prepare_session_handoff.len() <= 64,
+            args.sessions.prepare_session_handoff.len() <= 64,
             "Select at most 64 chats for history handoff"
         );
         for &id in args
+            .sessions
             .share_chat_attachments
             .iter()
-            .chain(&args.share_session_history)
-            .chain(&args.prepare_session_handoff)
+            .chain(&args.sessions.share_session_history)
+            .chain(&args.sessions.prepare_session_handoff)
         {
             chats.info(id)?;
         }
-        for &id in &args.receive_chat_attachments {
+        for &id in &args.sessions.receive_chat_attachments {
             anyhow::ensure!(
                 chats.info(id)?.imported.is_none(),
                 "Select a writable local chat"
@@ -4671,13 +4458,14 @@ async fn serve_with_token(
     let bots = bots::Grants::open(store.profile_dir(), args.bots)?;
     let webhooks = user_webhooks::Grants::open(
         store.profile_dir(),
-        &args.share_webhook,
-        &args.allow_pause_webhook,
-        &args.inspect_webhook_bodies,
-        &args.allow_sample_webhook,
-        &args.allow_delete_webhook,
+        &args.sessions.share_webhook,
+        &args.sessions.allow_pause_webhook,
+        &args.sessions.inspect_webhook_bodies,
+        &args.sessions.allow_sample_webhook,
+        &args.sessions.allow_delete_webhook,
     )?;
     let clipboard = args
+        .sessions
         .receive_clipboard_images
         .then(|| clipboard::Images::open(store.profile_dir()))
         .transpose()?;
@@ -4726,7 +4514,7 @@ async fn serve_with_token(
         hosted_reviews,
         hosted_eligibility,
         hosted_branches,
-        hosted_branch_ttl: args.hosted_review_branch_cache_seconds,
+        hosted_branch_ttl: args.reviews.hosted_review_branch_cache_seconds,
         github_issue_types,
         github_type_edits,
         github_project_views,
@@ -4760,18 +4548,18 @@ async fn serve_with_token(
         github_login,
         issue_commands,
         issue_edits,
-        require_server_introductions: args.require_server_introductions,
-        share_server_allowances: args.share_server_allowances,
+        require_server_introductions: args.sessions.require_server_introductions,
+        share_server_allowances: args.sessions.share_server_allowances,
         server_allowance_edits,
-        share_server_asks: args.share_server_asks,
-        decide_server_asks: args.decide_server_asks,
-        receive_chat_attachments: args.receive_chat_attachments,
-        share_session_search: args.share_session_search,
-        manage_session_search: args.manage_session_search,
-        share_session_titles: args.share_session_title,
-        share_session_history: args.share_session_history,
-        prepare_session_handoff: args.prepare_session_handoff,
-        share_chat_attachments: args.share_chat_attachments,
+        share_server_asks: args.sessions.share_server_asks,
+        decide_server_asks: args.sessions.decide_server_asks,
+        receive_chat_attachments: args.sessions.receive_chat_attachments,
+        share_session_search: args.sessions.share_session_search,
+        manage_session_search: args.sessions.manage_session_search,
+        share_session_titles: args.sessions.share_session_title,
+        share_session_history: args.sessions.share_session_history,
+        prepare_session_handoff: args.sessions.prepare_session_handoff,
+        share_chat_attachments: args.sessions.share_chat_attachments,
         sparse_edits,
         base_edits,
         key,

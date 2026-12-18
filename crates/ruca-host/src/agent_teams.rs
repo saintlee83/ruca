@@ -142,7 +142,7 @@ impl Team {
                 .chain(&args.upload_files)
                 .chain(&args.resumable_upload_files)
                 .chain(&args.replace_upload_files)
-                .chain(&args.switch_git_branches),
+                .chain(&args.repository.switch_git_branches),
         );
         let runner = std::env::current_exe()?.canonicalize()?;
         for path in excluded {
