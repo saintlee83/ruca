@@ -1,8 +1,9 @@
 //! Hiding sleeping workspaces is a view filter. Never stop sessions or
 //! infer that a live terminal is asleep merely because it has been quiet.
-use super::{Desktop, Job, PathBuf, Project, ProjectKind, Tab, Uuid, Workspace, egui};
+use super::{Desktop, Job, PathBuf, Project, ProjectKind, Tab, Workspace, egui};
 use crate::state::SavedTab;
 use ruca_sessions::State;
+use ruca_sessions::Uuid;
 use std::{
     collections::HashSet,
     time::{Duration, Instant},
