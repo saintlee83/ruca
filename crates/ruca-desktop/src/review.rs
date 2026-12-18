@@ -821,7 +821,17 @@ fn to_send(notes: &[Note]) -> Vec<Note> {
 
 /// The notes as one message for an agent's prompt.
 fn message(notes: &[Note]) -> String {
-    let mut text = String::from("Review notes on the current changes:\n");
+    let historical = notes.iter().any(|note| {
+        matches!(
+            note.source,
+            Some(file::Source::Commit(_) | file::Source::Committed(_))
+        )
+    });
+    let mut text = String::from(if historical {
+        "Review notes:\n"
+    } else {
+        "Review notes on the current changes:\n"
+    });
     for note in notes {
         text += &format!("- {}\n", note.formatted());
     }

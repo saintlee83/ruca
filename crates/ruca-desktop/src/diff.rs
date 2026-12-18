@@ -71,7 +71,15 @@ impl Note {
             .replace('\\', "\\\\")
             .replace('\n', "\\n")
             .replace('\r', "\\r");
-        format!("{}: {body}", self.location())
+        use ruca_workspace::comparison::{file::Source, history::valid_id};
+        let place = self.location();
+        match &self.source {
+            Some(Source::Commit(id)) if valid_id(id) => format!("[commit {id}] {place}: {body}"),
+            Some(Source::Committed(rev)) if valid_id(&rev.merge_base) && valid_id(&rev.head) => {
+                format!("[{}..{}] {place}: {body}", rev.merge_base, rev.head)
+            }
+            _ => format!("{place}: {body}"),
+        }
     }
 }
 

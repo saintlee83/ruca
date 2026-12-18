@@ -215,3 +215,51 @@ fn a_background_refresh_resumes_a_draft_only_for_the_identical_patch() -> io::Re
     }
     Ok(())
 }
+
+#[test]
+fn graph_file_ranges_keep_the_historical_revision_in_copies_and_the_agent_prompt() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = fixture(root.path())?;
+    fs::write(path.join("file"), "first\nsecond\nthird\n")?;
+    git(&path, &["add", "file"]);
+    git(&path, &["commit", "-qm", "range snapshot"]);
+    let id = git(&path, &["rev-parse", "HEAD"]);
+    fs::write(path.join("file"), "new working copy\n")?;
+    h.state_mut().settings.split_diff = true;
+    h.state_mut().right_sidebar_open = false;
+    h.state_mut()
+        .benches
+        .get_mut(&path)
+        .unwrap()
+        .reveal(Tab::Graph);
+    let row = format!("{} Test range snapshot", &id[..8]);
+    wait(&mut h, "graph commit", |h| h.query_by_label(&row).is_some());
+    click(&mut h, &row);
+    wait(&mut h, "historical file", |h| {
+        h.query_by_label("file M").is_some()
+    });
+    click(&mut h, "file M");
+    wait(&mut h, "historical modified lines", |h| {
+        h.query_by_label("Add note on file:3").is_some()
+    });
+    select(&mut h, 1, 3);
+    text(&mut h, "compare the snapshot");
+    click(&mut h, "Add note");
+    assert_eq!(
+        h.state().review.notes[&path][0].source,
+        Some(Source::Commit(id.clone()))
+    );
+    let formatted = format!("[commit {id}] file:1-3: compare the snapshot");
+    copy(&mut h, "Copy note 1", &formatted);
+    click(&mut h, "Send to new agent");
+    let prompt = h.state().agent_launch_prompt().unwrap();
+    assert!(prompt.contains(&formatted));
+    assert!(!prompt.contains("new working copy"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().review.notes[&path][0].sent);
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), id);
+    assert_eq!(fs::read_to_string(path.join("file"))?, "new working copy\n");
+    Ok(())
+}
