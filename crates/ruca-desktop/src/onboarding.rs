@@ -1,5 +1,7 @@
 //! Orca's first-launch onboarding: where agents open, the default agent, the look, GitHub
-//! tasks and notifications, a step at a time; and the Getting started row that reopens it.
+//! tasks and notifications. The separate Getting started checklist can revisit setup.
+
+mod checklist;
 
 use crate::Desktop;
 use crate::controls;
@@ -46,6 +48,7 @@ enum GitHub {
 
 /// The onboarding while it is open: its step, and the GitHub check.
 pub struct Onboarding {
+    guide: Option<checklist::Guide>,
     step: usize,
     github: Option<GitHub>,
     checking: Option<Job<GitHub>>,
@@ -55,6 +58,7 @@ impl Onboarding {
     pub fn new() -> Self {
         Self {
             step: 0,
+            guide: None,
             github: None,
             checking: None,
         }
@@ -93,6 +97,10 @@ impl Desktop {
         let Some(onboarding) = &mut self.onboarding else {
             return;
         };
+        if let Some(guide) = onboarding.guide {
+            self.setup_checklist(ctx, guide);
+            return;
+        }
         if let Some(found) = onboarding.checking.as_ref().and_then(Job::poll) {
             onboarding.checking = None;
             onboarding.github = found.ok();
@@ -282,57 +290,12 @@ impl Desktop {
             Some(None) => {
                 self.onboarding = None;
                 self.settings.onboarded = true;
+                if self.page != crate::Page::Settings {
+                    self.settings_visit.restore_after_modal();
+                }
             }
             None => {}
         }
-    }
-
-    /// Orca's Getting started row: what is left to set up, and the onboarding again.
-    pub(crate) fn getting_started(&mut self, ui: &mut egui::Ui) {
-        if self.settings.checklist_hidden {
-            return;
-        }
-        let done = [
-            !self.projects.is_empty(),
-            self.agent_preferences.default_tui_agent.is_some(),
-            self.settings.notifications,
-        ];
-        let count = done.iter().filter(|d| **d).count();
-        if count == done.len() {
-            return;
-        }
-        let p = crate::theme::palette(ui.ctx());
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            let row = ui.add(
-                egui::Label::new(
-                    RichText::new(format!("Getting started · {count} of {}", done.len()))
-                        .size(12.5)
-                        .color(p.foreground),
-                )
-                .sense(egui::Sense::click()),
-            );
-            let row = row.on_hover_ui(|ui| {
-                for (item, done) in [
-                    "Add your first project",
-                    "Pick your default agent",
-                    "Set up notifications",
-                ]
-                .into_iter()
-                .zip(done)
-                {
-                    ui.label(format!("{} {item}", if done { "✓" } else { "○" }));
-                }
-            });
-            if row.clicked() {
-                self.onboarding = Some(Onboarding::new());
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if controls::small_icon_button(ui, icons::Icon::Close, "Hide checklist").clicked() {
-                    self.settings.checklist_hidden = true;
-                }
-            });
-        });
     }
 }
 

@@ -11,6 +11,7 @@ mod tests;
 const CHECK: &str = "Check for updates…";
 pub(super) const ENTRIES: &[&str] = &[
     CHECK,
+    "Getting started",
     WORKSPACE_FOLDER,
     "Workspace directory",
     "Folder per project",
@@ -27,6 +28,7 @@ pub(super) fn destination(pane: Pane, setting: &str) -> Option<&'static str> {
 pub(super) fn matches(setting: &str, wanted: &str) -> bool {
     let words = match setting {
         CHECK => "version about ruca software update",
+        "Getting started" => "checklist onboarding setup guide",
         "Workspace directory" => "workspace path worktree location worktree directory",
         "Folder per project" => "per project folders project subfolder",
         "Default search engine" => "browser address bar google bing duckduckgo kagi",
@@ -88,6 +90,9 @@ impl Desktop {
             }
         });
         group(ui, "Workspaces", |ui| {
+            if nav_row(ui, "Getting started", "Open the setup checklist").clicked() {
+                self.open_checklist(ui.ctx());
+            }
             let place = match self.settings.workspace_directory.trim() {
                 "" => "Ruca's data directory".to_owned(),
                 place => place.to_owned(),
