@@ -34,7 +34,8 @@ impl WindowWrites {
         let mut writes = Self::default();
         match fs::read(profile.join(FILE)) {
             Ok(bytes) => {
-                if let Ok(state) = serde_json::from_slice(&bytes) {
+                if let Ok(mut state) = serde_json::from_slice::<Saved>(&bytes) {
+                    state.window = state.window.sanitized();
                     writes.last = Some(bytes);
                     return (state, false, writes);
                 }

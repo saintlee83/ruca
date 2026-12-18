@@ -54,7 +54,7 @@ rustybuzz = "0.20.1"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.4"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Media_Audio"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Media_Audio", "Win32_Graphics_Gdi"] }
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -76,7 +76,7 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Already built for wry; named for the one switch WebKit keeps out of its public settings.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSCell"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSCell", "NSScreen"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSData", "NSArray", "NSValue", "NSDictionary", "NSUserDefaults"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]

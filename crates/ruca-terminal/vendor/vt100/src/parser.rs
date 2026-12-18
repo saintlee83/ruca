@@ -2,6 +2,7 @@
 /// the terminal contents.
 pub struct Parser<CB: crate::Callbacks = ()> {
     parser: vte::Parser,
+    osc: crate::osc::Boundaries,
     screen: crate::screen::WrappedScreen<CB>,
     after_question: bool,
 }
@@ -56,6 +57,7 @@ impl<CB: crate::Callbacks> Parser<CB> {
         );
         Self {
             parser: vte::Parser::new(),
+            osc: crate::osc::Boundaries::default(),
             screen: crate::screen::WrappedScreen {
                 screen,
                 callbacks,
@@ -67,7 +69,9 @@ impl<CB: crate::Callbacks> Parser<CB> {
 
     /// Processes the contents of the given byte string, and updates the
     /// in-memory terminal state.
-    pub fn process(&mut self, mut bytes: &[u8]) {
+    pub fn process(&mut self, bytes: &[u8]) {
+        let normalized = self.osc.feed(bytes);
+        let mut bytes = normalized.as_ref();
         while !bytes.is_empty() {
             let n = self
                 .parser
