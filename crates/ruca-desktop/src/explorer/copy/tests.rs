@@ -103,18 +103,51 @@ fn folders_cannot_go_into_themselves_or_a_nested_workspace() -> io::Result<()> {
 }
 
 #[test]
-fn a_replaced_target_and_an_open_missing_document_stay_protected() -> io::Result<()> {
+fn a_replaced_target_never_receives_the_paste() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let base = root.path();
+    fs::write(base.join("x"), "source")?;
+    fs::create_dir(base.join("into"))?;
+    let explorer = Explorer::open(base)?;
+    let selection = picked(&explorer, &["x"])?;
+    let target = Destination::new(&explorer, Path::new("into"))?;
+    let target = match fs::rename(base.join("into"), base.join("moved")) {
+        Ok(()) => {
+            fs::create_dir(base.join("into"))?;
+            target
+        }
+        #[cfg(windows)]
+        Err(error)
+            if error.raw_os_error()
+                == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32) =>
+        {
+            // cap-std pins a Windows directory without FILE_SHARE_DELETE.
+            // Confirm the move was blocked, then exercise the same identity
+            // mismatch with a different path and the original open handle.
+            target.check()?;
+            assert!(!base.join("moved").try_exists()?);
+            fs::create_dir(base.join("moved"))?;
+            Destination {
+                path: "moved".into(),
+                ..target
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    assert!(selection.paste(target).is_err());
+    assert_eq!(fs::read_dir(base.join("moved"))?.count(), 0);
+    assert_eq!(fs::read_dir(base.join("into"))?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn an_open_missing_document_reserves_its_name_during_paste() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let base = root.path();
     fs::write(base.join("x"), "source")?;
     fs::create_dir(base.join("into"))?;
     let mut explorer = Explorer::open(base)?;
     let selection = picked(&explorer, &["x"])?;
-    let target = Destination::new(&explorer, Path::new("into"))?;
-    fs::rename(base.join("into"), base.join("moved"))?;
-    fs::create_dir(base.join("into"))?;
-    assert!(selection.paste(target).is_err());
-    assert!(!base.join("moved/x").exists());
     fs::write(base.join("into/x"), "draft")?;
     explorer.preview("into/x".into())?;
     explorer.documents[0].text.push('!');

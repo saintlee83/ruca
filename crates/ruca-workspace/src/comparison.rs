@@ -1,6 +1,7 @@
 //! Read-only branch comparisons. Only fully qualified local and remote-tracking
 //! branch names from the picker can become overrides. Resolve to immutable
 //! object IDs before diffing so abbreviated names cannot select a same-named tag.
+pub mod editor;
 pub mod file;
 pub mod history;
 
@@ -49,6 +50,37 @@ fn command(path: &Path) -> Command {
             "core.quotePath=false",
         ]);
     cmd
+}
+
+pub(crate) fn current_head(path: &Path) -> io::Result<Option<String>> {
+    let current = command(path)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .output()?;
+    if current.status.success() {
+        let id = crate::git::git_line(&current.stdout)?;
+        if history::valid_id(id) {
+            return Ok(Some(id.into()));
+        }
+    } else {
+        // Only a missing branch ref can mean "no commits". A broken HEAD
+        // or missing object must not make every line look newly written.
+        let branch = command(path)
+            .args(["symbolic-ref", "--quiet", "HEAD"])
+            .output()?;
+        let name = crate::git::git_line(&branch.stdout)?;
+        if branch.status.success()
+            && name.starts_with("refs/heads/")
+            && command(path)
+                .args(["show-ref", "--quiet", "--verify", "--", name])
+                .status()?
+                .code()
+                == Some(1)
+        {
+            return Ok(None);
+        }
+    }
+    Err(invalid("Could not resolve the current Git commit."))
 }
 
 fn name(branch: &str) -> Option<&str> {

@@ -141,7 +141,7 @@ fn denied() -> io::Error {
 
 /// Resolve every directory and the final file without following links. The
 /// immutable capability is cloned by the UI before dispatch to the worker.
-pub(super) fn read(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+pub(in crate::chat) fn regular(root: &Dir, path: &Path) -> io::Result<cap_std::fs::File> {
     let mut parent = root.try_clone()?;
     let mut parts = path.components().peekable();
     let leaf = loop {
@@ -168,6 +168,11 @@ pub(super) fn read(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>>
     if !metadata.is_file() || metadata.nlink() != 1 {
         return Err(denied());
     }
+    Ok(file)
+}
+
+pub(in crate::chat) fn read(root: &Dir, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let file = regular(root, path)?;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     Ok(bytes)

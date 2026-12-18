@@ -3621,6 +3621,7 @@ impl Desktop {
         {
             self.recent_tabs.visit(workspace, tab);
         }
+        let changes_available = self.palette.is_some() && self.changes_file().is_some();
         let Some(query) = &mut self.palette else {
             return;
         };
@@ -3794,6 +3795,7 @@ impl Desktop {
                         // Keys the system acts on, and a board this profile lacks, run nothing.
                         let runs = match command {
                             Command::SwitchInputSource => false,
+                            Command::ToggleChangesView => changes_available,
                             Command::ToggleBoard => self.settings.workspace_board,
                             _ => true,
                         };

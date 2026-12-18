@@ -3,7 +3,7 @@
 
 mod data;
 mod mark;
-mod media;
+pub(super) mod media;
 mod paste;
 pub(super) use media::Scope;
 mod viewer;
@@ -168,6 +168,7 @@ impl Pictures {
         scope: Option<Scope<'_>>,
         turns: &[ruca_sessions::chat::Turn],
         can_copy: bool,
+        documents: Option<&mut super::documents::Documents>,
     ) -> bool {
         if self.media.enter(ui.ctx(), scope.map(|s| s.owner)) {
             self.saved.clear();
@@ -182,7 +183,10 @@ impl Pictures {
             cached.data.poll();
             matches!(cached.data, Load::Reading(_)) || frame.saturating_sub(cached.frame) <= 1
         });
-        if self.media.show_text(ui, scope, turns) {
+        if self
+            .media
+            .show_text(ui, scope, turns, documents.filter(|_| can_copy))
+        {
             return true;
         }
         let Some(mut viewer) = self.viewer.take() else {
