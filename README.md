@@ -1,4 +1,4 @@
-<h1 align="center"><img src="crates/ruca-desktop/assets/ruca.png" alt="" width="64" valign="middle" /> Ruca</h1>
+<h1 align="center"><img src="docs/assets/readme/ruca-macos.png" alt="" width="64" valign="middle" /> Ruca</h1>
 
 <p align="center">
   <a href="BUILD.md"><img src="docs/assets/readme/rust.svg" alt="Rust 1.95.0" /></a>

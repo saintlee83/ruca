@@ -4,7 +4,7 @@ use crate::split::Split;
 use eframe::egui;
 use ruca_sessions::Uuid;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
@@ -161,6 +161,8 @@ pub struct Settings {
     /// Orca's right sidebar tabs: the order the user gave them and those hidden, by key.
     pub activity_order: Vec<String>,
     pub activity_hidden: Vec<String>,
+    /// Show the activity icons to the right of the panel instead of above it.
+    pub activity_bar_side: bool,
     /// Display preferences for the sidebar inbox. Search terms stay in memory.
     pub activity_threads: crate::activity::View,
     /// Orca's Shortcuts in terminal: Terminal first leaves a focused terminal the keys of the
@@ -435,6 +437,7 @@ impl Default for Settings {
             claude_diff_panel_notice_seen: false,
             activity_order: vec![],
             activity_hidden: vec![],
+            activity_bar_side: false,
             activity_threads: Default::default(),
             compare_upstream: false,
             action_recipes: BTreeMap::new(),
@@ -536,6 +539,9 @@ pub struct SavedTabs {
     /// User-entered tab names, independent of the active terminal pane.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub titles: BTreeMap<String, String>,
+    /// Open Markdown tabs whose metadata is hidden in the rendered view.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden_front_matter: BTreeSet<String>,
     /// The second tab group of a split workbench: its tabs by who they are, and its side.
     #[serde(default)]
     pub group: Vec<String>,
@@ -731,6 +737,7 @@ mod tests {
                     pinned: 1,
                     colors: BTreeMap::from([(pane.to_string(), "#3b82f6".to_owned())]),
                     titles: BTreeMap::from([(pane.to_string(), "작업".to_owned())]),
+                    hidden_front_matter: BTreeSet::from(["notes/한글.md".to_owned()]),
                     group: vec!["file:src/한글.rs".to_owned()],
                     group_shown: Some(pane.to_string()),
                     group_down: true,

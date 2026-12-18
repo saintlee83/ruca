@@ -694,6 +694,8 @@ struct Launch {
     source: Option<ruca_sessions::TerminalChat>,
     /// The name the pane goes by instead of its program's.
     title: Option<String>,
+    /// Only a claimed, fresh tab may receive the saved command.
+    quick: Option<state::QuickCommand>,
     result: job::Job<Terminal>,
 }
 
@@ -823,6 +825,7 @@ struct Desktop {
     palette: Option<String>,
     /// The jump palette shows every workspace match, after its See more.
     palette_more: bool,
+    recent_tabs: sidebar::RecentTabs,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
     switcher: Option<workbench::TabSwitcher>,
     /// Orca's workspace board drawer, what its search holds, and the cards selected on it.
@@ -1097,6 +1100,7 @@ impl Desktop {
             card_notices: BTreeMap::new(),
             manual_switch: None,
             palette_more: false,
+            recent_tabs: Default::default(),
             switcher: None,
             board_open: false,
             board_search: String::new(),
@@ -1507,6 +1511,13 @@ impl Desktop {
         strip.pinned = pinned;
         strip.colors = colors;
         for tab in &strip.list {
+            if let Tab::File(path) = tab
+                && path
+                    .to_str()
+                    .is_some_and(|p| saved.hidden_front_matter.contains(p))
+            {
+                strip.hidden_front_matter.insert(path.clone());
+            }
             if tab.accepts_title()
                 && let Some(title) = titles.remove(&tab.key())
             {
@@ -1750,7 +1761,12 @@ impl Desktop {
                     Tab::CommitDiff(view) => Some(SavedTab::CommitDiff(view.id.clone())),
                     Tab::Graph => Some(SavedTab::Graph),
                     Tab::Conflicts => Some(SavedTab::Conflicts),
-                    Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
+                    Tab::File(path) => path.to_str().map(|p| {
+                        if tabs.hidden_front_matter.contains(path) {
+                            saved.hidden_front_matter.insert(p.to_owned());
+                        }
+                        SavedTab::File(p.to_owned())
+                    }),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
             }
@@ -7127,7 +7143,7 @@ mod tests {
         let mut harness = window(root.path())?;
         let command = |harness: &egui_kittest::Harness<'_, Desktop>| {
             harness
-                .query_by_role_and_label(egui::accesskit::Role::Button, "Command")
+                .query_by_role_and_label(egui::accesskit::Role::Button, "More quick commands")
                 .is_some()
         };
         // None saved: Orca's Pane Actions holds the slot and offers to add one.
@@ -9027,7 +9043,7 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.state().quick_edit.is_none());
         assert_eq!(harness.state().settings.quick_commands[0].name(), "Say hi");
-        harness.get_by_label("Command").click();
+        harness.get_by_label("More quick commands").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");
         Ok(())

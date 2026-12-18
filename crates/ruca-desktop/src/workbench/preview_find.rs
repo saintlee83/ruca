@@ -31,7 +31,7 @@ struct Search {
     owned: Option<Id>,
 }
 
-fn field(id: Id) -> Id {
+pub(super) fn field(id: Id) -> Id {
     id.with("preview-find-input")
 }
 pub(super) fn body(id: Id) -> Id {
@@ -172,7 +172,14 @@ impl Search {
 }
 
 impl Content<'_> {
-    pub(super) fn show(&self, ui: &mut Ui, id: Id, focused: bool, cache: &mut CommonMarkCache) {
+    /// Returns whether the metadata header was clicked to hide it.
+    pub(super) fn show(
+        &self,
+        ui: &mut Ui,
+        id: Id,
+        focused: bool,
+        cache: &mut CommonMarkCache,
+    ) -> bool {
         let key = id.with("preview-find");
         let scroll = id.with("preview-scroll");
         let rect = ui.available_rect_before_wrap();
@@ -200,7 +207,7 @@ impl Content<'_> {
             search = None;
             ui.ctx().request_repaint();
         }
-        editor_view::scroll(
+        let hide_front = editor_view::scroll(
             ui,
             scroll,
             egui::ScrollArea::vertical().animated(false),
@@ -229,7 +236,9 @@ impl Content<'_> {
                         if let Some(search) = &mut search {
                             search.highlight(ui, id, cache, self, bounds, &geometry);
                         }
-                    });
+                        geometry.hide_front
+                    })
+                    .inner
             },
         );
         if let Some(mut search) = search {
@@ -240,5 +249,6 @@ impl Content<'_> {
             };
             ui.data_mut(|d| d.insert_temp(key, search));
         }
+        hide_front
     }
 }

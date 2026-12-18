@@ -22,6 +22,7 @@ pub enum Navigation {
     ),
     Activity(PathBuf, Option<ruca_sessions::Uuid>),
     ChatActivity(PathBuf, ruca_sessions::Uuid),
+    OpenTab(crate::sidebar::TabTarget),
     /// A workspace of any project.
     Open(Project, PathBuf),
     Directory(PathBuf),
@@ -179,6 +180,10 @@ impl Desktop {
             });
         let opened = e.open_in_slot(path.clone(), slot.map(|(_, old)| old.as_path()), read_only);
         let replaced = matches!(opened, Ok(true));
+        // Reusing a preview slot opens a different file, unlike a rename.
+        if replaced && let Some((_, old)) = slot {
+            tabs.hidden_front_matter.remove(old);
+        }
         let slot = slot.map(|(index, _)| index);
         self.error = opened.err().map(|error| error.to_string());
         // Orca's choices for a file the editor refuses to show as text.
@@ -283,6 +288,7 @@ impl Desktop {
                 Navigation::CloseFile { .. }
                     | Navigation::ResumeConversation(..)
                     | Navigation::ChatActivity(..)
+                    | Navigation::OpenTab(..)
             ) {
                 self.explorer.as_mut().unwrap().active = i;
                 self.front_active_document();
@@ -322,7 +328,11 @@ impl Desktop {
             if modal.should_close() {
                 if matches!(
                     self.next,
-                    Some(Navigation::ResumeConversation(..) | Navigation::ChatActivity(..))
+                    Some(
+                        Navigation::ResumeConversation(..)
+                            | Navigation::ChatActivity(..)
+                            | Navigation::OpenTab(..)
+                    )
                 ) {
                     self.settings_visit.restore_after_modal();
                     ctx.request_repaint();
@@ -339,6 +349,7 @@ impl Desktop {
             Navigation::Refresh => self.refresh(None),
             Navigation::Activity(path, pane) => self.visit_activity(path, pane),
             Navigation::ChatActivity(path, id) => self.visit_chat_thread(path, id),
+            Navigation::OpenTab(target) => self.visit_open_tab(target),
             Navigation::ResumeConversation(path, chat, target) => {
                 self.visit_agent_session(path, chat, target)
             }

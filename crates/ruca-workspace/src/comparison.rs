@@ -247,11 +247,13 @@ pub fn read(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(String, C
     snapshot(worktree, base, scope).map(|(revision, changes)| (revision.reference, changes))
 }
 
-pub fn snapshot(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(Revision, Changes)> {
-    let path = root(worktree)?;
-    let target = comparison(&path, base)?;
-    let mut git = command(&path);
+fn diff(path: &Path) -> Command {
+    let mut git = command(path);
     git.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
+    git
+}
+
+fn range(git: &mut Command, target: &Revision, scope: Scope) {
     if scope == Scope::CommittedFiles {
         git.args(["--numstat", "-z", "--find-renames"]);
     }
@@ -259,6 +261,52 @@ pub fn snapshot(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(Revis
     if scope != Scope::WorkingTree {
         git.arg(&target.head);
     }
+}
+
+pub fn snapshot(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(Revision, Changes)> {
+    let path = root(worktree)?;
+    let target = comparison(&path, base)?;
+    let mut git = diff(&path);
+    range(&mut git, &target, scope);
     git.arg("--");
     Ok((target, bounded_output(git)?))
+}
+
+/// The Changes viewer retains checks only for identical sections. Include
+/// complete blob IDs and stable file boundaries regardless of a user's
+/// abbreviated IDs, display prefixes or submodule log format. The CLI and
+/// commit-message generation keep their usual patch format.
+pub fn review_patch(
+    worktree: &Path,
+    view: crate::ChangeView,
+    base: &Base,
+    scope: Scope,
+) -> io::Result<(Option<Revision>, Changes)> {
+    use crate::ChangeView;
+    if view == ChangeView::Summary {
+        return file::status(worktree).map(|changes| (None, changes));
+    }
+    if view == ChangeView::Branch && scope == Scope::CommittedFiles {
+        return snapshot(worktree, base, scope).map(|(revision, list)| (Some(revision), list));
+    }
+    let path = root(worktree)?;
+    let mut git = diff(&path);
+    git.args([
+        "--full-index",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--submodule=short",
+    ]);
+    let revision = if view == ChangeView::Branch {
+        let target = comparison(&path, base)?;
+        range(&mut git, &target, scope);
+        Some(target)
+    } else {
+        if view == ChangeView::Staged {
+            git.arg("--cached");
+        }
+        None
+    };
+    git.arg("--");
+    Ok((revision, bounded_output(git)?))
 }
