@@ -22,6 +22,7 @@ pub(crate) mod model_choice;
 mod pictures;
 mod reply;
 mod tabs;
+mod transcript;
 use ruca_sessions::chat::reply::Quote;
 
 /// `--chat-content-max-width`.
@@ -82,6 +83,7 @@ pub(super) struct Chat {
     updated: Option<Instant>,
     loaded: bool,
     before: Option<u64>,
+    transcript: transcript::Transcript,
     error: Option<String>,
     markdown: egui_commonmark::CommonMarkCache,
     pub(crate) file_action: Option<FileAction>,
@@ -317,6 +319,7 @@ impl Default for Chat {
             updated: None,
             loaded: false,
             before: None,
+            transcript: Default::default(),
             error: None,
             markdown: Default::default(),
             file_action: None,
@@ -373,6 +376,7 @@ impl Chat {
     }
 
     fn switch_draft(&mut self, previous: Option<Uuid>) {
+        self.transcript.reset();
         if previous == self.current {
             return;
         }
@@ -430,13 +434,25 @@ impl Chat {
             self.current = self.list.first().map(|c| c.id);
             self.loaded = true;
         }
-        (self.turns, self.queued) = match self.current {
-            Some(id) => (
-                chats.history(id, self.before, HISTORY_PAGE)?,
-                chats.queue_list(id)?,
-            ),
-            None => (vec![], vec![]),
-        };
+        if let Some(id) = self.current {
+            let fresh = chats.history(id, self.before, HISTORY_PAGE + 1)?;
+            let recent = if self.before.is_some() {
+                Some(chats.history(id, None, HISTORY_PAGE)?)
+            } else {
+                None
+            };
+            let latest = recent.as_deref().unwrap_or(&fresh);
+            self.find.refresh(&chats, id, latest.last())?;
+            self.older_active = Some(latest.last().is_some_and(is_active));
+            self.transcript.observe(id, latest);
+            self.transcript
+                .refresh(id, self.before, &mut self.turns, fresh);
+            self.queued = chats.queue_list(id)?;
+        } else {
+            self.turns.clear();
+            self.queued.clear();
+            self.transcript.reset();
+        }
         if self
             .editing
             .as_ref()
@@ -445,17 +461,6 @@ impl Chat {
             self.editing = None;
         }
         if let Some(id) = self.current {
-            let newest;
-            let latest = if self.before.is_none() {
-                self.turns.last()
-            } else if self.replies.selected(self.current) {
-                newest = chats.history(id, None, 1)?.pop();
-                self.older_active = Some(newest.as_ref().is_some_and(is_active));
-                newest.as_ref()
-            } else {
-                None
-            };
-            self.find.refresh(&chats, id, latest)?;
             let options = chats.options(id, None, None)?;
             self.model = options.model;
             self.reasoning = model_choice::Reasoning {
@@ -496,6 +501,13 @@ impl Chat {
         }
     }
 
+    fn go_latest(&mut self) {
+        self.before = None;
+        self.updated = None;
+        self.transcript.reset();
+        self.jump_latest = true;
+    }
+
     /// Keeps the composer's prompt for after the turn that is running.
     fn enqueue(&mut self, sessions: &Store) -> io::Result<()> {
         let chat = self
@@ -507,9 +519,8 @@ impl Chat {
         self.queued.push(queued);
         self.replies.sent(token);
         self.prompt.clear();
-        if self.before.take().is_some() {
-            self.jump_latest = true;
-            self.updated = None;
+        if self.before.is_some() || !self.transcript.follows() {
+            self.go_latest();
         }
         self.stalled = false;
         Ok(())
@@ -551,8 +562,8 @@ impl Chat {
                             self.prompt.clear();
                         }
                         self.error = None;
-                        if self.before.take().is_some() {
-                            self.jump_latest = true;
+                        if self.before.is_some() || (sent.typed && !self.transcript.follows()) {
+                            self.go_latest();
                         }
                     } else if sent.typed {
                         self.drafts.remove(&sent.conversation);
@@ -584,6 +595,9 @@ impl Chat {
             _ => CONTENT_WIDTH,
         };
         self.poll_send();
+        if self.transcript.begin(ui, self.current) {
+            self.updated = None;
+        }
         if self
             .updated
             .is_none_or(|t| t.elapsed() >= Duration::from_millis(700))
@@ -594,7 +608,7 @@ impl Chat {
             }
         }
         let replying_on_older_page = self.before.is_some() && self.replies.selected(self.current);
-        let active = if replying_on_older_page {
+        let active = if replying_on_older_page || self.transcript.off_tail() {
             self.older_active.unwrap_or(false)
         } else {
             self.turns.last().is_some_and(is_active)
@@ -1162,9 +1176,13 @@ impl Chat {
                                 picker: !picks.is_empty(),
                                 command: !self.find.open && self.editing.is_none(),
                             };
+                            let before_edit=self.transcript.marker(self.current).map(|_|self.prompt.clone());
                             let submit = composer::show(
                                 ui, field_id, &mut self.prompt, editable, field, composing,
                             );
+                            if before_edit.is_some_and(|text|text!=self.prompt) {
+                                self.transcript.dismiss(self.current);
+                            }
                             let has_text = !self.prompt.trim().is_empty();
                             let notes_only = self.pictures.has_notes()
                                 && !self.replies.selected(self.current) && !self.goal_mode;
@@ -1385,6 +1403,7 @@ impl Chat {
             && !self.turns.iter().any(|t| t.number == number)
         {
             self.before = Some(number.saturating_add(1));
+            self.transcript.reset();
             self.updated = None;
             ui.ctx().request_repaint();
         }
@@ -1393,9 +1412,10 @@ impl Chat {
             self.find.bar(ui, sessions, self.current, anchor, field_id);
             if let Some((number, before)) = self.find.destination()
                 && !self.turns.iter().any(|turn| turn.number == number)
-                && self.before != before
+                && (self.before != before || self.transcript.off_tail())
             {
                 self.before = before;
+                self.transcript.reset();
                 self.updated = None;
                 ui.ctx().request_repaint();
             }
@@ -1446,30 +1466,42 @@ impl Chat {
                 let jump = std::mem::take(&mut self.jump_latest);
                 // An explicit Find jump must win over following new output.
                 let finding = self.find.destination().is_some() || self.replies.jumping();
+                let blocked =
+                    self.find.open || finding || self.updated.is_none() || scroll_target.is_some();
+                let resuming = self.transcript.off_tail();
+                let mut geometry = self.transcript.prepare(&mut self.turns, jump, blocked);
+                if resuming && !self.transcript.off_tail() {
+                    // The newest turns and queued prompts can both have
+                    // changed while this view held a historical window.
+                    self.updated = None;
+                    ui.ctx().request_repaint();
+                }
+                let mut latest = false;
+                let salt = ("conversation-history", self.current, self.before);
                 let mut area = egui::ScrollArea::vertical()
-                    .id_salt(("conversation-history", self.current, self.before))
+                    .id_salt(salt)
                     .auto_shrink([false, false])
                     .animated(!finding)
-                    .stick_to_bottom(!finding);
+                    .stick_to_bottom(!finding && self.transcript.follows());
                 if jump {
                     area = area.vertical_scroll_offset(f32::MAX);
+                } else if let Some(y) = self
+                    .transcript
+                    .moved_offset(ui.make_persistent_id(egui::Id::new(salt)))
+                {
+                    area = area.vertical_scroll_offset(y);
                 }
                 let mut scroll_to_turn = None;
                 let shown = area.show(ui, |ui| {
+                    let origin = ui.max_rect().top();
                     Frame::new().inner_margin(16).show(ui, |ui| {
                         controls::column(ui, content_width, |ui| {
                             ui.spacing_mut().item_spacing.y = 12.0;
-                            if self.turns.len() == usize::from(HISTORY_PAGE)
-                                && controls::ghost_button(ui, true, "Earlier turns").clicked()
-                            {
-                                self.before = self.turns.first().map(|t| t.number);
-                                self.updated = None;
-                            }
+                            self.transcript.earlier(ui, &mut geometry);
                             if self.before.is_some()
                                 && controls::ghost_button(ui, true, "Latest turns").clicked()
                             {
-                                self.before = None;
-                                self.updated = None;
+                                latest = true;
                             }
                             if self.turns.is_empty() {
                                 // Orca's states: still reading, or nothing said yet.
@@ -1483,10 +1515,17 @@ impl Chat {
                             let now_ms = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map_or(0, |d| d.as_millis() as u64);
+                            let local_now = jiff::Zoned::now();
                             let bubble = ui.available_width() * 0.8;
-                            let last = self.turns.last().map(|t| t.number);
+                            let last = self
+                                .turns
+                                .last()
+                                .filter(|_| self.before.is_none() && !self.transcript.off_tail())
+                                .map(|t| t.number);
+                            let new = self.transcript.marker(self.current);
                             for t in &self.turns {
                                 let top = ui.cursor().top();
+                                geometry.turn(t.number, top, origin);
                                 if scroll_target == Some(t.number) {
                                     ui.scroll_to_rect(
                                         egui::Rect::from_x_y_ranges(
@@ -1566,11 +1605,6 @@ impl Chat {
                                                     toggle_prompt = ui.link(label).clicked();
                                                 }
                                                 // Orca's time, or Sending… while it waits.
-                                                let when = if t.state == "queued" {
-                                                    "Sending…".to_owned()
-                                                } else {
-                                                    clock(t.created_ms)
-                                                };
                                                 // Keep the hover affordance reachable even for a one-letter prompt.
                                                 let area = message
                                                     .rect
@@ -1582,7 +1616,19 @@ impl Chat {
                                                 let show = last == Some(t.number)
                                                     || ui.rect_contains_pointer(area);
                                                 ui.horizontal(|ui| {
-                                                    ui.label(RichText::new(when).size(11.0).weak());
+                                                    if t.state == "queued" {
+                                                        ui.label(
+                                                            RichText::new("Sending…")
+                                                                .size(11.0)
+                                                                .weak(),
+                                                        );
+                                                    } else {
+                                                        transcript::timestamp(
+                                                            ui,
+                                                            t.created_ms,
+                                                            &local_now,
+                                                        );
+                                                    }
                                                     if can_reply && !show {
                                                         ui.allocate_space(egui::vec2(20.0, 20.0));
                                                     }
@@ -1604,6 +1650,9 @@ impl Chat {
                                 });
                                 if toggle_prompt && !self.long_prompts.remove(&t.number) {
                                     self.long_prompts.insert(t.number);
+                                }
+                                if new == Some(t.number) {
+                                    transcript::marker(ui);
                                 }
                                 let running = t.state == "running" || t.state == "queued";
                                 if !t.steps.is_empty() || t.finished_ms.is_some() {
@@ -1758,31 +1807,25 @@ impl Chat {
                                     _ => {}
                                 }
                             }
-                            if self.before.is_some() {
-                                // Keep the oldest page's last line above Jump to latest.
-                                ui.add_space(32.0);
+                            self.transcript.later(ui, &mut geometry);
+                            if self.before.is_some() || self.transcript.off_tail() {
+                                ui.add_space(40.0);
                             }
                         });
                     });
+                    geometry
                 });
-                // Orca's Jump to latest, while the conversation is scrolled up.
-                let bottom = shown.state.offset.y + shown.inner_rect.height();
-                if self.before.is_some() || bottom + 80.0 < shown.content_size.y {
-                    let at = egui::pos2(
-                        shown.inner_rect.center().x,
-                        shown.inner_rect.bottom() - 24.0,
-                    );
-                    egui::Area::new(ui.id().with("jump-latest"))
-                        .fixed_pos(at - egui::vec2(60.0, 12.0))
-                        .order(egui::Order::Foreground)
-                        .show(ui.ctx(), |ui| {
-                            if ui.button("Jump to latest").clicked() {
-                                if self.before.take().is_some() {
-                                    self.updated = None;
-                                }
-                                self.jump_latest = true;
-                            }
-                        });
+                if self.transcript.finish(
+                    ui,
+                    sessions,
+                    &mut self.turns,
+                    shown,
+                    blocked || jump,
+                    self.before.is_some(),
+                ) || latest
+                {
+                    self.go_latest();
+                    ui.ctx().request_repaint();
                 }
                 // A turn is scrolled to once.
                 self.scroll_target = scroll_to_turn;
@@ -1807,10 +1850,7 @@ impl Chat {
         // so the refreshed queue can send its first prompt.
         if send_now && let Some(id) = self.current {
             match sessions.chats().and_then(|c| c.cancel(id)) {
-                Ok(()) if self.before.take().is_some() => {
-                    self.updated = None;
-                    self.jump_latest = true;
-                }
+                Ok(()) if self.before.is_some() || !self.transcript.follows() => self.go_latest(),
                 Ok(()) => {}
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -1884,6 +1924,9 @@ impl Chat {
             && let Err(e) = self.unqueue(sessions, index)
         {
             self.error = Some(e.to_string());
+        }
+        if send {
+            self.transcript.dismiss(self.current);
         }
         if send && queues && self.pictures.is_empty() {
             self.error = self.enqueue(sessions).err().map(|e| e.to_string());
@@ -2368,13 +2411,6 @@ pub(crate) fn quote(text: &str) -> String {
 /// What Orca's Continue sends after an interrupted turn.
 const CONTINUE_MESSAGE: &str = "Continue where you left off.";
 
-/// A turn's time of day, `14:05`, in UTC.
-// shortcut: UTC, show local time once the app reads the time zone.
-fn clock(ms: u64) -> String {
-    let minutes = ms / 60_000;
-    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
-}
-
 /// A length of time as Orca writes it: `4s`, `1m 12s`, `2h 3m`.
 fn span(ms: u64) -> String {
     let seconds = ms / 1000;
@@ -2486,7 +2522,6 @@ mod tests {
         assert_eq!(span(4_400), "4s");
         assert_eq!(span(72_000), "1m 12s");
         assert_eq!(span(7_380_000), "2h 3m");
-        assert_eq!(clock((13 * 60 + 5) * 60_000), "13:05");
     }
 
     #[test]
