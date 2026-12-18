@@ -211,7 +211,9 @@ pub fn item(chats: &Chats, bot: Uuid, cmd: ItemCommand) -> io::Result<()> {
             reason,
             request_id,
         } => {
-            return show(chats.change_item_statuses(bot, request_id, &items, status, note, reason)?);
+            return show(
+                chats.change_item_statuses(bot, request_id, &items, status, note, reason)?,
+            );
         }
         ItemCommand::Link {
             number,
