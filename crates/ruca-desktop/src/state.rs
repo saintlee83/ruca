@@ -1,6 +1,6 @@
 //! What the window remembers between runs, kept in the profile as `desktop.json`.
 
-use crate::split::Split;
+use crate::split::{Ratio, Split};
 use eframe::egui;
 use ruca_sessions::Uuid;
 use serde::{Deserialize, Serialize};
@@ -559,6 +559,8 @@ pub struct SavedTabs {
     /// The tab shown beside the front one.
     #[serde(default)]
     pub side: Option<usize>,
+    #[serde(default, skip_serializing_if = "Ratio::is_auto")]
+    pub side_ratio: Ratio,
     /// How many tabs at the strip's start are pinned.
     #[serde(default)]
     pub pinned: usize,
@@ -581,6 +583,9 @@ pub struct SavedTabs {
     pub group_down: bool,
     #[serde(default)]
     pub group_before: bool,
+    /// Share of the workspace occupied by its second tab group.
+    #[serde(default, skip_serializing_if = "Ratio::is_auto")]
+    pub group_ratio: Ratio,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -783,6 +788,7 @@ mod tests {
                 SavedTabs {
                     tabs: vec![
                         SavedTab::Terminal(Split::Branch {
+                            ratio: Default::default(),
                             down: true,
                             first: Box::new(Split::Leaf(pane)),
                             second: Box::new(Split::Leaf(Uuid::new_v4())),
@@ -801,6 +807,8 @@ mod tests {
                     group_shown: Some(pane.to_string()),
                     group_down: true,
                     group_before: false,
+                    group_ratio: Ratio::default(),
+                    side_ratio: Ratio::default(),
                 },
             )]),
             pane_names: BTreeMap::from([(pane, "server".to_owned())]),

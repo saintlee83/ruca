@@ -314,6 +314,7 @@ impl Desktop {
 mod tests {
     mod agent_rows;
     mod close_focus;
+    mod divider_state;
     mod preview;
     mod shortcut_notices;
     use super::*;
@@ -418,6 +419,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let (mut app, path) = window(root.path())?;
         let pair = Tab::Terminal(Split::Branch {
+            ratio: Default::default(),
             down: true,
             first: Box::new(Split::Leaf(terminal(&app, &path)?)),
             second: Box::new(Split::Leaf(terminal(&app, &path)?)),
@@ -509,6 +511,7 @@ mod tests {
         app.sidebar_open = false;
         let pair = |first, second| {
             Tab::Terminal(Split::Branch {
+                ratio: Default::default(),
                 down: true,
                 first: Box::new(Split::Leaf(first)),
                 second: Box::new(Split::Leaf(second)),
@@ -597,9 +600,11 @@ mod tests {
         let gone = Uuid::new_v4();
         let mut saved = SavedTabs {
             tabs: vec![SavedTab::Terminal(Split::Branch {
+                ratio: Default::default(),
                 down: false,
                 first: Box::new(Split::Leaf(first)),
                 second: Box::new(Split::Branch {
+                    ratio: Default::default(),
                     down: true,
                     first: Box::new(Split::Leaf(gone)),
                     second: Box::new(Split::Leaf(second)),
@@ -657,6 +662,7 @@ mod tests {
                 tabs: vec![
                     SavedTab::Terminal(Split::Leaf(left.id())),
                     SavedTab::Terminal(Split::Branch {
+                        ratio: Default::default(),
                         down: !down,
                         first: Box::new(Split::Leaf(gone)),
                         second: Box::new(Split::Leaf(survivor.id())),
@@ -943,8 +949,10 @@ mod tests {
         b.defer_focus();
         let ids = [a.input_id(), b.input_id(), c.input_id()];
         let split = Split::Branch {
+            ratio: Default::default(),
             down: false,
             first: Box::new(Split::Branch {
+                ratio: Default::default(),
                 down,
                 first: Box::new(Split::Leaf(a)),
                 second: Box::new(Split::Leaf(b)),

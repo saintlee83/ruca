@@ -264,6 +264,7 @@ fn only_the_clicked_installed_agent_can_fork_and_unsaved_files_keep_the_source_o
     right.session.feed_find_fixture("private text from sibling");
     right.defer_focus();
     let split = Split::Branch {
+        ratio: Default::default(),
         down: false,
         first: Box::new(Split::Leaf(left)),
         second: Box::new(Split::Leaf(right)),

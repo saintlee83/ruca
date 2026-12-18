@@ -1,6 +1,6 @@
 //! The tabs of one workspace, in strip order.
 
-use crate::split::Split;
+use crate::split::{Ratio, Split};
 use crate::terminal::Terminal;
 use ruca_sessions::Uuid;
 use std::collections::{HashMap, HashSet};
@@ -136,6 +136,8 @@ pub struct Tabs {
     pub front: usize,
     /// A tab shown beside the front one, on the right.
     pub side: Option<usize>,
+    /// Show Beside is bound to two specific tabs rather than a persistent group.
+    pub(crate) beside_size: Option<(crate::egui::Id, Ratio)>,
     /// One workspace's close order across tools, documents and fresh shell requests.
     pub closed: ClosedTabs,
     /// Drafts can be reopened in this window. Only their tab IDs reach the state file.
@@ -274,6 +276,7 @@ pub struct Group {
     /// Where it sits: below rather than beside, and before the first group rather than after.
     pub down: bool,
     pub before: bool,
+    pub ratio: Ratio,
 }
 
 impl Tabs {
@@ -559,6 +562,25 @@ impl Tabs {
     pub fn beside(&self) -> Option<usize> {
         self.side
             .filter(|side| *side != self.front && *side < self.list.len())
+    }
+
+    pub(crate) fn beside_layout(
+        &self,
+        workspace: &std::path::Path,
+    ) -> Option<(usize, crate::egui::Id, Ratio)> {
+        let side = self.beside()?;
+        let id = crate::egui::Id::new((
+            "tab-beside",
+            workspace,
+            self.front()?.key(),
+            self.list[side].key(),
+        ));
+        let ratio = self
+            .beside_size
+            .filter(|&(pair, _)| pair == id)
+            .map(|(_, ratio)| ratio)
+            .unwrap_or_default();
+        Some((side, id, ratio))
     }
 
     pub fn show_beside(&mut self, index: usize) {

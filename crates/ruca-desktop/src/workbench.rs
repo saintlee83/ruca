@@ -39,7 +39,7 @@ use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
 use crate::right_sidebar::Activity;
 use crate::shortcuts::{self, Command};
-use crate::split::Action;
+use crate::split::{Action, Divider, Ratio};
 use crate::tabs::Tab;
 use crate::terminal::{Link, Terminal};
 use crate::theme::{self, HEADER_HEIGHT};
@@ -1527,33 +1527,28 @@ impl Desktop {
         let split = shown.and_then(|tabs| {
             tabs.group_fronts()?;
             let group = tabs.group.as_ref()?;
-            Some((group.down, group.before))
+            Some((group.down, group.before, group.ratio))
         });
-        if let Some((down, before)) = split {
-            self.split_contents(ui, path, down, before);
+        if let Some((down, before, ratio)) = split {
+            self.split_contents(ui, path, down, before, ratio);
             return;
         }
-        let (front, beside) = shown.map_or((0, None), |tabs| (tabs.front, tabs.beside()));
-        let Some(beside) = beside else {
+        let (front, beside) =
+            shown.map_or((0, None), |tabs| (tabs.front, tabs.beside_layout(&path)));
+        let Some((beside, id, mut ratio)) = beside else {
             self.tab_contents(ui, path, front, false, false);
             return;
         };
         // The front tab keeps the left; the tab shown beside it takes the right, past a gutter
         // with the handle Orca's groups have.
-        let space = ui.available_width();
-        let id = egui::Id::new("tab-beside");
-        controls::panel_edge(ui, Stroke::NONE, Stroke::NONE, |ui, own| {
-            egui::SidePanel::right(id)
-                .frame(egui::Frame::NONE)
-                .show_separator_line(false)
-                .resizable(true)
-                .default_width(space / 2.0)
-                .width_range(200.0..=(space - 200.0).max(200.0))
-                .show_inside(ui, |ui| {
-                    own(ui);
-                    self.tab_contents(ui, path.clone(), beside, true, false)
-                })
+        Divider::beside(id).show(ui, Frame::NONE, &mut ratio, |ui| {
+            self.tab_contents(ui, path.clone(), beside, true, false)
         });
+        if !ratio.is_auto()
+            && let Some(tabs) = self.benches.get_mut(&path)
+        {
+            tabs.beside_size = Some((id, ratio));
+        }
         let front = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
@@ -1737,10 +1732,17 @@ impl Desktop {
     }
 
     /// Each half owns its strip, popup and content. Pressing a body activates that group.
-    fn split_contents(&mut self, ui: &mut Ui, path: PathBuf, down: bool, before: bool) {
+    fn split_contents(
+        &mut self,
+        ui: &mut Ui,
+        path: PathBuf,
+        down: bool,
+        before: bool,
+        mut ratio: Ratio,
+    ) {
         let p = theme::palette(ui.ctx());
-        let id = egui::Id::new("tab-group");
-        let mut second_half = |ui: &mut Ui| {
+        let divider = Divider::group(&path, down, before);
+        let other = divider.show(ui, Frame::NONE, &mut ratio, |ui| {
             let rect = ui.max_rect();
             // A nested CentralPanel does not allocate space in its parent. The
             // resizable panel must measure its body as well as its header.
@@ -1754,47 +1756,13 @@ impl Desktop {
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| self.group_body(ui, &path, true, down && before));
             rect
-        };
-        // Orca's gutter between groups draws its own handle: egui's line stays off.
-        let other = controls::panel_edge(ui, Stroke::NONE, Stroke::NONE, |ui, own| {
-            if down {
-                let space = ui.available_height();
-                let panel = if before {
-                    egui::TopBottomPanel::top(id)
-                } else {
-                    egui::TopBottomPanel::bottom(id)
-                };
-                panel
-                    .frame(egui::Frame::NONE)
-                    .show_separator_line(false)
-                    .resizable(true)
-                    .default_height(space / 2.0)
-                    .height_range(120.0..=(space - 120.0).max(120.0))
-                    .show_inside(ui, |ui| {
-                        own(ui);
-                        second_half(ui)
-                    })
-                    .inner
-            } else {
-                let space = ui.available_width();
-                let panel = if before {
-                    egui::SidePanel::left(id)
-                } else {
-                    egui::SidePanel::right(id)
-                };
-                panel
-                    .frame(egui::Frame::NONE)
-                    .show_separator_line(false)
-                    .resizable(true)
-                    .default_width(space / 2.0)
-                    .width_range(200.0..=(space - 200.0).max(200.0))
-                    .show_inside(ui, |ui| {
-                        own(ui);
-                        second_half(ui)
-                    })
-                    .inner
-            }
         });
+        if let Some(group) = self.benches.get_mut(&path).and_then(|t| t.group.as_mut())
+            && group.down == down
+            && group.before == before
+        {
+            group.ratio = ratio;
+        }
         let main = ui.available_rect_before_wrap();
         egui::TopBottomPanel::top("main-group-strip")
             .frame(controls::surface(p.frame()))
@@ -1813,7 +1781,7 @@ impl Desktop {
         } else {
             earlier.with_min_x(earlier.right() - theme::GUTTER)
         };
-        if let Some(handle) = controls::panel_handle(ui.ctx(), id) {
+        if let Some(handle) = controls::panel_handle(ui.ctx(), divider.id) {
             controls::gutter_handle(ui, &handle, gutter, down);
         }
     }
