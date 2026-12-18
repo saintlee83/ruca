@@ -4,6 +4,8 @@ pub mod activity;
 pub mod attachments;
 pub mod bots;
 pub mod codex;
+mod completion;
+pub use completion::CompletionReader;
 pub mod config;
 mod continuation;
 pub use continuation::InterruptedTurn;
@@ -133,9 +135,11 @@ pub struct Chats {
     scheduler_run: std::cell::RefCell<Option<schedule::guard::Lease>>,
 }
 
+const DATABASE: &str = "chats.sqlite3";
+
 impl Store {
     pub fn chats(&self) -> io::Result<Chats> {
-        let mut db = connect(&self.root.join("chats.sqlite3"), true)?;
+        let mut db = connect(&self.root.join(DATABASE), true)?;
         if !current_wal_schema(&db)? {
             // A second first-time opener must wait outside SQLite while the first migrates.
             let gate = private::ownership_file(&self.root.join("chat-schema.lock"), true)?;
