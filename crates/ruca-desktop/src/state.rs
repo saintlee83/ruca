@@ -10,7 +10,7 @@ use std::io;
 use std::path::Path;
 
 mod saving;
-pub(crate) use saving::WindowWrites;
+pub(crate) use saving::{Repair, WindowWrites};
 
 const FILE: &str = "desktop.json";
 

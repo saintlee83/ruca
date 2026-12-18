@@ -18,6 +18,7 @@ pub(super) const ENTRIES: &[&str] = &[
     "Default search engine",
     "Open in apps",
     "Confirmations",
+    "Desktop recovery",
 ];
 
 pub(super) fn destination(pane: Pane, setting: &str) -> Option<&'static str> {
@@ -34,6 +35,7 @@ pub(super) fn matches(setting: &str, wanted: &str) -> bool {
         "Default search engine" => "browser address bar google bing duckduckgo kagi",
         "Open in apps" => "custom editor application add app terminal command",
         "Confirmations" => "ask again",
+        "Desktop recovery" => "repair profile restore backup recovery copy desktop state",
         _ => return false,
     };
     words.contains(wanted)
@@ -210,6 +212,7 @@ impl Desktop {
                 self.settings.skipped_confirmations.remove(index);
             }
         });
+        group(ui, "Desktop recovery", |ui| self.recovery_settings(ui));
     }
     /// Orca's Workspace folder page: where new worktrees go, one shared folder or a folder
     /// inside each project.

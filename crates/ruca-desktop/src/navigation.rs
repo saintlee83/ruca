@@ -50,6 +50,7 @@ pub enum Navigation {
     },
     Close,
     Restart,
+    Recover(crate::state::Repair),
 }
 
 impl Desktop {
@@ -267,11 +268,17 @@ impl Desktop {
         if self.file_copy.pasting() {
             if requested {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if !matches!(self.next, Some(Navigation::Restart)) {
+                if !matches!(
+                    self.next,
+                    Some(Navigation::Restart | Navigation::Recover(_))
+                ) {
                     self.next = Some(Navigation::Close);
                 }
             }
-            if matches!(self.next, Some(Navigation::Close | Navigation::Restart)) {
+            if matches!(
+                self.next,
+                Some(Navigation::Close | Navigation::Restart | Navigation::Recover(_))
+            ) {
                 return;
             }
         }
@@ -358,6 +365,9 @@ impl Desktop {
                     );
                 });
             if modal.should_close() {
+                if matches!(self.next, Some(Navigation::Recover(_))) {
+                    self.restore_notice = true;
+                }
                 if matches!(
                     self.next,
                     Some(
@@ -479,6 +489,12 @@ impl Desktop {
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Navigation::Recover(choice) => {
+                if let Err(error) = self.repair_desktop(choice).and_then(|_| self.restart(ctx)) {
+                    self.error = Some(error.to_string());
+                    self.restore_notice = true;
+                }
+            }
             Navigation::Restart => {
                 if let Err(err) = self.restart(ctx) {
                     self.error = Some(err.to_string());
