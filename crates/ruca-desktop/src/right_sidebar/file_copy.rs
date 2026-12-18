@@ -25,7 +25,7 @@ pub(crate) struct FileCopy {
     preparing: Option<Preparing>,
     source: Option<Arc<Selection>>,
     native: native::Board,
-    window_only: bool,
+    window_only: Option<Arc<egui_winit::clipboard::TextFingerprint>>,
     pending: Option<Pending>,
 }
 
@@ -34,7 +34,7 @@ impl FileCopy {
         // A superseded scan only reads metadata. Its result is never published.
         self.preparing = None;
         self.source = None;
-        self.window_only = false;
+        self.window_only = None;
     }
 
     pub(crate) fn pasting(&self) -> bool {
@@ -50,7 +50,7 @@ impl FileCopy {
     }
 
     pub(crate) fn finish_frame(&mut self, ctx: &Context) {
-        if (self.window_only || self.preparing.is_some())
+        if (self.window_only.is_some() || self.preparing.is_some())
             && ctx.output(|o| {
                 o.commands.iter().any(|cmd| {
                     matches!(
@@ -103,14 +103,16 @@ impl Desktop {
         // arboard uses X11 on Linux. A pure Wayland desktop may not have
         // an XWayland clipboard at all. Keep copying within this window usable.
         self.file_copy.window_only = match self.file_copy.native.publish(&files) {
-            Ok(()) => false,
-            Err(_) if egui_winit::clipboard::uses_wayland(ctx) => true,
+            Ok(()) => None,
+            Err(_) if egui_winit::clipboard::uses_wayland(ctx) => {
+                Some(egui_winit::clipboard::TextFingerprint::request(ctx))
+            }
             Err(e) => return Err(e),
         };
         self.file_copy.source = Some(Arc::new(source));
         crate::toast::info(
             ctx,
-            if self.file_copy.window_only {
+            if self.file_copy.window_only.is_some() {
                 "Copied for pasting in this Ruca window".to_owned()
             } else if files.len() == 1 {
                 "Copied item".into()
@@ -132,7 +134,7 @@ impl Desktop {
         ) else {
             return Ok(());
         };
-        if !self.file_copy.window_only && !self.file_copy.native.current(&source.files()) {
+        if self.file_copy.window_only.is_none() && !self.file_copy.native.current(&source.files()) {
             self.file_copy.source = None;
             return Err(io::Error::other(
                 "The clipboard changed. Copy the items again in Explorer.",
@@ -153,12 +155,16 @@ impl Desktop {
     }
 
     pub(crate) fn poll_file_paste(&mut self, ctx: &Context) {
-        if (self.file_copy.window_only || self.file_copy.preparing.is_some())
+        if (self.file_copy.window_only.is_some() || self.file_copy.preparing.is_some())
             && ctx.input(|input| {
                 !input.focused
                     || input.events.iter().any(|event| match event {
                         Event::Copy | Event::Cut | Event::WindowFocused(false) => true,
-                        Event::Paste(text) => self.file_copy.window_only && !text.is_empty(),
+                        Event::Paste(text) => self
+                            .file_copy
+                            .window_only
+                            .as_ref()
+                            .is_some_and(|stamp| !stamp.matches(text)),
                         _ => false,
                     })
             })
@@ -325,16 +331,61 @@ pub(super) fn paste_button(ui: &mut Ui, enabled: bool) -> bool {
     )
 }
 
+fn paste_target(
+    anchor: Option<&Path>,
+    folder: impl FnOnce(&Path) -> Option<bool>,
+) -> Option<PathBuf> {
+    let Some(path) = anchor else {
+        return Some(PathBuf::new());
+    };
+    Some(if folder(path)? { path } else { path.parent()? }.to_owned())
+}
+
 impl Desktop {
+    fn tree_owns_clipboard(&self, ctx: &Context) -> bool {
+        self.page == crate::Page::Workbench
+            && self.right_sidebar_open
+            && self.activity == super::Activity::Explorer
+            && self.workspace.is_some()
+            && self.explorer.is_some()
+            && self.tree_keys
+            && self.search.draft.query.trim().is_empty()
+            && self.search.tree_focused(ctx)
+            && !self.explorer_find_blocked(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+            && ctx.input(|i| i.focused)
+            && self.closing.is_none()
+            && self.plus_target.is_none()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn tree_paste_enabled(&self, ctx: &Context) -> bool {
+        self.file_copy.can_paste() && self.tree_owns_clipboard(ctx)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn paste_from_tree_menu(&mut self, ctx: &Context) {
+        if !self.tree_paste_enabled(ctx) {
+            return;
+        }
+        let Some(folder) = paste_target(self.tree_anchor.as_deref(), |path| {
+            self.explorer
+                .as_ref()?
+                .rows()
+                .into_iter()
+                .find(|r| r.path == path)
+                .map(|r| r.entry.is_dir)
+        }) else {
+            return;
+        };
+        self.error = self
+            .paste_entries(ctx, &folder)
+            .err()
+            .map(|e| e.to_string());
+    }
+
     pub(super) fn file_keys(&mut self, ctx: &Context, order: &[(PathBuf, bool, bool)]) {
-        if !self.tree_keys
-            || !self.search.tree_focused(ctx)
-            || self.explorer_find_blocked(ctx)
-            || ctx.memory(|m| m.top_modal_layer().is_some())
-            || !ctx.input(|i| i.focused)
-            || self.closing.is_some()
-            || self.plus_target.is_some()
-        {
+        if !self.tree_owns_clipboard(ctx) {
             return;
         }
         let owner = self.search.tree_id();
@@ -345,7 +396,8 @@ impl Desktop {
                     commands.push(None);
                     false
                 }
-                Event::Paste(text) if text.is_empty() || !self.file_copy.window_only => {
+                // poll_file_paste already invalidated any replaced file selection.
+                Event::Paste(_) if self.file_copy.can_paste() => {
                     commands.push(Some(KeyAction::Paste));
                     false
                 }
@@ -388,15 +440,15 @@ impl Desktop {
             };
             let request = match command {
                 KeyAction::Paste => {
-                    let folder = match self.tree_anchor.as_ref() {
-                        Some(path) => match order.iter().find(|(p, ..)| p == path) {
-                            Some((path, true, _)) => path.as_path(),
-                            Some((path, false, _)) => path.parent().unwrap_or(Path::new("")),
-                            None => continue,
-                        },
-                        None => Path::new(""),
+                    let Some(folder) = paste_target(self.tree_anchor.as_deref(), |path| {
+                        order
+                            .iter()
+                            .find(|(p, ..)| p == path)
+                            .map(|(_, folder, _)| *folder)
+                    }) else {
+                        continue;
                     };
-                    RowAsk::Paste(folder.to_owned())
+                    RowAsk::Paste(folder)
                 }
                 _ => {
                     let mut paths: Vec<_> = order

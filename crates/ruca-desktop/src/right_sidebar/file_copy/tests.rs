@@ -316,13 +316,15 @@ fn explorer_pending_paste_cannot_displace_a_new_selection_or_another_workspace()
 fn explorer_handles_pure_wayland_without_publishing_a_fake_text_path() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let (mut h, dir) = window(tmp.path())?;
+    let ctx = h.ctx.clone();
     let display = Id::new(("wayland-clipboard", h.ctx.viewport_id()));
     h.ctx.data_mut(|data| data.insert_temp(display, true));
     h.state_mut().file_copy.native.unavailable = true;
     select(&mut h, "alpha.rs");
     h.input_mut().events.push(Event::Copy);
     h.run_steps(2);
-    assert!(h.state().file_copy.window_only);
+    assert!(h.state().file_copy.window_only.is_some());
+    egui_winit::clipboard::capture_requested_text(&ctx, || None);
     assert!(h.state().file_copy.native.files.is_empty());
     assert_eq!(copied(&h), None);
     paste(&mut h);
@@ -361,7 +363,8 @@ fn explorer_window_only_paste_rejects_text_and_expires_on_focus_loss() -> io::Re
         Event::Cut,
     ] {
         h.state_mut().copy_entries(&ctx, &["alpha.rs".into()])?;
-        assert!(h.state().file_copy.window_only);
+        assert!(h.state().file_copy.window_only.is_some());
+        egui_winit::clipboard::capture_requested_text(&ctx, || None);
         h.input_mut().events.push(event);
         finish(&mut h);
         assert!(!dir.join("alpha copy.rs").exists());
@@ -510,9 +513,56 @@ fn explorer_application_text_copy_supersedes_the_window_only_fallback() -> io::R
     ctx.data_mut(|data| data.insert_temp(display, true));
     h.state_mut().file_copy.native.unavailable = true;
     h.state_mut().copy_entries(&ctx, &["alpha.rs".into()])?;
-    assert!(h.state().file_copy.window_only);
+    assert!(h.state().file_copy.window_only.is_some());
+    egui_winit::clipboard::capture_requested_text(&ctx, || None);
     ctx.copy_text("a copied selection".to_owned());
     h.state_mut().file_copy.finish_frame(&ctx);
     assert!(!h.state().file_copy.can_paste());
     Ok(())
+}
+
+#[test]
+fn explorer_wayland_existing_text_survives_copy_but_later_text_supersedes_it() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut h, dir) = window(tmp.path())?;
+    let ctx = h.ctx.clone();
+    let display = Id::new(("wayland-clipboard", ctx.viewport_id()));
+    ctx.data_mut(|data| data.insert_temp(display, true));
+    h.state_mut().file_copy.native.unavailable = true;
+    select(&mut h, "alpha.rs");
+    h.input_mut().events.push(Event::Copy);
+    h.run_steps(2);
+    // Simulate the native clipboard's pre-existing synthetic text.
+    egui_winit::clipboard::capture_requested_text(&ctx, || Some("unchanged\r\n테스트".to_owned()));
+    egui_winit::clipboard::capture_requested_text(&ctx, || panic!("unexpected second read"));
+    for (old, expected) in [(true, true), (true, true), (false, false)] {
+        let text = if old {
+            "unchanged\r\n테스트"
+        } else {
+            "different"
+        };
+        let event = egui_winit::clipboard::paste_event(&ctx, Some(text.to_owned()), false).unwrap();
+        h.input_mut().events.push(event);
+        finish(&mut h);
+        assert_eq!(h.state().file_copy.can_paste(), expected);
+    }
+    assert_eq!(fs::read_to_string(dir.join("alpha copy.rs"))?, "alpha");
+    assert_eq!(fs::read_to_string(dir.join("alpha copy 2.rs"))?, "alpha");
+    assert!(!dir.join("alpha copy 3.rs").exists());
+    Ok(())
+}
+
+#[test]
+fn explorer_wayland_cancelled_fingerprint_never_reads_the_clipboard() {
+    use egui_winit::clipboard::{TextFingerprint, capture_requested_text};
+    let ctx = Context::default();
+    let stale = TextFingerprint::request(&ctx);
+    let active = TextFingerprint::request(&ctx);
+    capture_requested_text(&ctx, || Some("short".to_owned()));
+    assert!(!stale.matches("short"));
+    assert!(active.matches("short"));
+    assert!(!active.matches("other"));
+    assert!(!active.matches(""));
+    drop(TextFingerprint::request(&ctx));
+    capture_requested_text(&ctx, || panic!("cancelled read"));
 }
