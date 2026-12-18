@@ -95,8 +95,12 @@ fn main() -> eframe::Result {
 }
 
 fn run_desktop() -> eframe::Result {
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ruca.png"))
-        .expect("embedded ruca icon must be a PNG");
+    #[cfg(target_os = "macos")]
+    let icon_png = include_bytes!("../assets/ruca-macos.png");
+    #[cfg(not(target_os = "macos"))]
+    let icon_png = include_bytes!("../assets/ruca.png");
+    let icon =
+        eframe::icon_data::from_png_bytes(icon_png).expect("embedded ruca icon must be a PNG");
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("ruca")

@@ -18,6 +18,14 @@ pkgutil --expand-full "$prefix.pkg" "$tmp/pkg"
 ditto -xk "$prefix.zip" "$tmp/zip"
 app='ruca.app'
 reference="$tmp/mount/$app/Contents/MacOS"
+# Check both Finder's icon and the 256px icon the desktop loads at runtime.
+iconutil -c iconset "$tmp/mount/$app/Contents/Resources/ruca.icns" -o "$tmp/ruca.iconset"
+for size in 16 32 128 256 512; do
+    for scale in '' @2x; do
+        test -s "$tmp/ruca.iconset/icon_${size}x${size}${scale}.png"
+    done
+done
+cmp "$(dirname "$0")/../crates/ruca-desktop/assets/ruca-macos.png" "$tmp/ruca.iconset/icon_256x256.png"
 python3 - "$tmp/pkg/PackageInfo" <<'PYMETA'
 import sys, xml.etree.ElementTree as ET
 
@@ -25,10 +33,11 @@ assert ET.parse(sys.argv[1]).getroot().get("identifier") == "app.ruca.desktop.pk
 PYMETA
 for directory in "$tmp/mount" "$tmp/zip" "$tmp/pkg/Payload/Applications"; do
     codesign --verify --deep --strict "$directory/$app"
-    for file in Geist-OFL.txt JetBrainsMono-OFL.txt SymbolsNerdFontMono-OFL.txt FONT-NOTICES.txt; do
+    for file in ruca.icns Geist-OFL.txt JetBrainsMono-OFL.txt SymbolsNerdFontMono-OFL.txt FONT-NOTICES.txt; do
         cmp "$tmp/mount/$app/Contents/Resources/$file" "$directory/$app/Contents/Resources/$file"
     done
     plist="$directory/$app/Contents/Info.plist"
+    [ "$(plutil -extract CFBundleIconFile raw -o - "$plist")" = ruca.icns ]
     [ "$(plutil -extract CFBundleName raw -o - "$plist")" = ruca ]
     [ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = app.ruca.desktop ]
     [ "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = ruca-desktop ]
