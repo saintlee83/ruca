@@ -1,4 +1,4 @@
-//! Keep the original locked until ReplaceFileW has published the new file.
+//! Keep the original locked through ordinary rename or ReplaceFileW.
 //! The replacement must not have a data handle open during that call. Keep
 //! an attribute-only identity pin and a private backup for partial failures.
 //! [ReplaceFileW](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-replacefilew)
@@ -15,6 +15,7 @@ use std::{
     path::PathBuf,
     ptr,
 };
+use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
@@ -146,19 +147,7 @@ impl<'a> Stage<'a> {
         if !valid_edit_name(name) || !self.current() {
             return Err(DENIED);
         }
-        let parent = path(self.parent)?;
-        let directory = path(self.dir())?;
-        if directory.parent() != Some(&parent) {
-            return Err(DENIED);
-        }
-        let dest = wide(&parent, name);
-        let source = wide(&directory, NEW);
-        let backup = wide(&directory, BACKUP);
         let expected = self.identity.as_ref().ok_or(DENIED)?;
-        if !matches!(self.dir().symlink_metadata(BACKUP),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-        {
-            return Err(DENIED);
-        }
         let digest = super::bytes::digest(
             &self
                 .as_file()
@@ -167,12 +156,50 @@ impl<'a> Stage<'a> {
                 .into_std(),
         )?;
         drop(self.file.take());
-        recheck()?;
-        if !self.current()
-            || !matches(self.dir(), NEW, expected)
-            || !matches(self.parent, name, &original)
-            || path(self.parent)? != parent
+        let check_stage = || {
+            recheck()?;
+            if !self.current()
+                || !matches(self.dir(), NEW, expected)
+                || !matches(self.parent, name, &original)
+                || !matches!(self.dir().symlink_metadata(BACKUP),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+            {
+                return Err(DENIED);
+            }
+            Ok::<(), Fault>(())
+        };
+        let published = || {
+            self.current()
+                && recheck().is_ok()
+                && matches(self.parent, name, expected)
+                && single_regular(self.parent, name, false)
+                    .and_then(|file| super::bytes::digest(&file.into_std()))
+                    == Ok(digest)
+        };
+        check_stage()?;
+        // Keep normal same-volume rename where the filesystem permits a
+        // locked destination. A sharing violation or other I/O error is final.
+        match self.dir().rename(NEW, self.parent, name) {
+            Ok(()) => return if published() { Ok(()) } else { Err(REVIEW) },
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {}
+            Err(_) => return Err(UNREADABLE),
+        }
+        // Some Windows-compatible filesystems reject replacing an open
+        // destination by rename even with FILE_SHARE_DELETE. Recheck both
+        // names before using the backup-preserving alternative.
+        let parent = path(self.parent)?;
+        let directory = path(self.dir())?;
+        if directory.parent() != Some(&parent) {
+            return Err(DENIED);
+        }
+        let dest = wide(&parent, name);
+        let source = wide(&directory, NEW);
+        let backup = wide(&directory, BACKUP);
+        check_stage()?;
+        if path(self.parent)? != parent
             || path(self.dir())? != directory
+            || single_regular(self.dir(), NEW, false)
+                .and_then(|file| super::bytes::digest(&file.into_std()))
+                != Ok(digest)
         {
             return Err(DENIED);
         }
@@ -195,16 +222,9 @@ impl<'a> Stage<'a> {
         {
             return Err(UNREADABLE);
         }
+        let verified = ok != 0 && published() && matches(self.dir(), BACKUP, &original);
         self.retain = true;
-        if ok == 0
-            || !self.current()
-            || recheck().is_err()
-            || !matches(self.parent, name, expected)
-            || !matches(self.dir(), BACKUP, &original)
-            || single_regular(self.parent, name, false)
-                .and_then(|file| super::bytes::digest(&file.into_std()))
-                != Ok(digest)
-        {
+        if !verified {
             eprintln!("Inspect the Windows save backup in {}", self.name);
             return Err(REVIEW);
         }

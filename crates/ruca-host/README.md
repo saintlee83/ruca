@@ -270,10 +270,11 @@ An editor using the original `files.write` method can send `files.read` and then
 
 If another edit changed the content, the CLI exits with status 1 and returns `result.diskConflict` equal to `changed`. Read the latest text before merging and retrying. An identical save succeeds without replacing the file. A missing file normally returns `missing`. Hard links, special files, unsupported metadata, Git administrative directories and alternate device filenames are excluded. The host rechecks the grant, directory and file identities, takes an OS file lock and syncs the replacement before publishing it. Cooperating writers serialize. Other local processes can ignore advisory locks and change the namespace during the final rename.
 
-Windows hosts keep the original locked, pin the staged file by its identity
-and use [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
+Windows hosts keep the original locked and pin the staged file by identity.
+If a regular rename returns access denied, the host rechecks both paths
+and uses [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
 with a backup in a reserved `.orca-create-stage-*` directory. A successful
-save verifies the new contents, the replacement identity and the backup
+save verifies the new contents, the replacement identity and any backup
 before cleanup. After `file_save_unverified`, inspect the destination and
 the retained staging directory locally before retrying. The backup, when
 present, is named `original`.
@@ -296,7 +297,7 @@ The client negotiates the original `files.write.staged.v1` capability and sends 
 
 A changed Windows save holds the original file handle and lock through the final rename. It checks the original bytes, file identity, owner, group, DACL, link count and available streams before publishing the staged file. On a volume that explicitly lacks named streams, an unsupported stream query can pass this check.
 
-On Wine 11.0 with its Linux-backed C: drive, metadata verification passed for an ordinary file. The host returned `file_unavailable` because Wine rejects replacing a destination with an open handle, including for the extended POSIX rename that Rust 1.95 tries. The original bytes and signature survived. Reads, identical saves and stale-signature rejection worked. Wine implements `ReplaceFileW` by moving the original aside before publishing, which leaves an interval without the original name. The Windows CI smoke requires successful changed saves and stale rejection. Native NTFS results should be checked for the specific release. [Wine rename implementation](https://github.com/wine-mirror/wine/blob/wine-11.0/server/fd.c#L2917-L2927) · [Wine ReplaceFileW](https://github.com/wine-mirror/wine/blob/wine-11.0/dlls/kernelbase/file.c#L2776-L2806) · [Rust 1.95 Windows rename](https://github.com/rust-lang/rust/blob/1.95.0/library/std/src/sys/fs/windows.rs#L1239-L1294) · [Packaged smoke test](../../packaging/smoke-backend.py)
+The former rename-only implementation failed on some Wine filesystems when the target was still open. Wine can move the old name to the backup before publishing a replacement. Programs watching the directory can briefly see the original name absent. An interrupted replacement may require local recovery. Native NTFS behavior should also be tested on Windows. [Wine replacement behavior](https://github.com/wine-mirror/wine/blob/wine-11.0/dlls/kernelbase/file.c#L2776-L2806) · [Packaged smoke test](../../packaging/smoke-backend.py)
 
 ## Read worktree PTY and agent summaries
 
@@ -1546,7 +1547,7 @@ To replace an existing binary, grant `--replace-upload-files /work/demo` on the 
 ruca-remote --pairing-file /private/runtime.link upload-file --resumable --worktree /work/demo --path builds/report.bin --input ./new-report.bin --replace-sha256 "$ORIGINAL_SHA256"
 ```
 
-The original replacement temporary name is `builds/.report.bin.orca-save-NONCE`. The runtime RPC `files.replaceWithUpload` requires `bytesPrecondition.expectedSha256`. The host pins the original file at the first chunk and checks its identity, bytes and version during the guarded save. A changed or missing destination yields `diskConflict`. To restore a missing destination, the host must also grant `--resumable-upload-files` on that checkout and the client must specify `--allow-missing`. Regular-file, metadata-preservation and exclusive-creation checks apply to the final publication. A platform error during guarded replacement leaves the original in place.
+The original replacement temporary name is `builds/.report.bin.orca-save-NONCE`. The runtime RPC `files.replaceWithUpload` requires `bytesPrecondition.expectedSha256`. The host pins the original file at the first chunk and checks its identity, bytes and version during the guarded save. A changed or missing destination yields `diskConflict`. To restore a missing destination, the host must also grant `--resumable-upload-files` on that checkout and the client must specify `--allow-missing`. Regular-file, metadata-preservation and exclusive-creation checks apply to the final publication. On a Windows publication error, check the destination and any retained `.orca-create-stage-*` recovery directory before retrying.
 
 ## Project groups
 
