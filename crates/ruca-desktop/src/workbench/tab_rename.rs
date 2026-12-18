@@ -113,6 +113,17 @@ impl Tabs {
             return;
         }
         self.finish_title_edit();
+        // Closing Find or selecting another tab may have queued a terminal
+        // focus request earlier this frame. The inline editor is newer.
+        let beside = self.beside();
+        for at in [Some(self.front), beside].into_iter().flatten() {
+            if let Some(Tab::Terminal(split)) = self.list.get_mut(at) {
+                for pane in split.leaves_mut() {
+                    pane.defer_focus();
+                    pane.find_focus = false;
+                }
+            }
+        }
         // Context-menu Rename is an explicit decision to keep this file,
         // even when the user later cancels the text edit.
         if file

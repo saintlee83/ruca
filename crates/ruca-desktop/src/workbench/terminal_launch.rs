@@ -1106,6 +1106,41 @@ mod tests {
     }
 
     #[test]
+    fn rename_owns_input_even_when_the_find_bar_just_returned_focus() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, ids) = split_window(root.path(), true)?;
+        let path = h.state().workspace.clone().unwrap();
+        let ctx = h.ctx.clone();
+        h.state_mut().run_command(&ctx, Command::Find);
+        h.run_steps(3);
+        let title = h.state().benches[&path].title(0);
+        let pane = h
+            .state_mut()
+            .benches
+            .get_mut(&path)
+            .unwrap()
+            .terminals_mut()
+            .next()
+            .unwrap()
+            .focused_mut();
+        pane.close_find();
+        // A later command in the same frame takes priority.
+        h.state_mut().run_command(&ctx, Command::RenameTab);
+        h.run_steps(4);
+        assert!(h.get_by_label(&format!("Rename tab {title}")).is_focused());
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("New title".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().benches[&path].title(0), "New title");
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(ids[2]));
+        Ok(())
+    }
+
+    #[test]
     fn find_visits_every_hit_and_only_its_own_split_consumes_navigation() -> io::Result<()> {
         use egui::{Key, Modifiers};
         use egui_kittest::kittest::Queryable;
