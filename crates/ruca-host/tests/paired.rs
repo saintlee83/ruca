@@ -1494,10 +1494,10 @@ mod ports;
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;
 
-#[path = "paired/skills.rs"]
-mod skills;
 #[path = "paired/preflight.rs"]
 mod preflight;
+#[path = "paired/skills.rs"]
+mod skills;
 
 #[path = "paired/agent_chat.rs"]
 mod agent_chat;
