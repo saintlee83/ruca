@@ -123,6 +123,7 @@ impl Row {
 
 #[derive(Default)]
 pub(super) struct Pulls {
+    on_return: crate::github_refresh::OnReturn,
     pub path: PathBuf,
     rows: Vec<Row>,
     /// Changes keeps its existing open-pull list, without the Tasks search controls.
@@ -168,6 +169,7 @@ impl Pulls {
         pane
     }
     fn load(&mut self, read: Read, ctx: &egui::Context) {
+        self.on_return.started(ctx);
         self.error = None;
         self.read = Some(read);
         let path = self.path.clone();
@@ -274,8 +276,15 @@ impl Pulls {
             .map_or(Read::List, |detail| Read::Pull(detail.revision().number));
         self.load(read, ctx);
     }
+    fn refresh_on_return(&mut self, ctx: &egui::Context) -> bool {
+        self.on_return.due(ctx) && self.can_refresh() && self.error.is_none()
+    }
+
     /// Draws the pane. Reports a page to open in the browser.
     pub fn show(&mut self, ui: &mut egui::Ui, split: bool) -> Option<String> {
+        if self.refresh_on_return(ui.ctx()) {
+            self.reload(ui.ctx());
+        }
         let p = theme::palette(ui.ctx());
         if let Some(job) = &self.pending {
             let Some(reply) = job.poll() else {
@@ -512,6 +521,37 @@ impl Pulls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_return_during_pr_creation_is_consumed_without_replaying_the_write() {
+        let ctx = egui::Context::default();
+        let frame = |time, focused| {
+            let input = egui::RawInput {
+                time: Some(time),
+                focused,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                crate::github_refresh::observe(ctx);
+            });
+        };
+        let mut pane = Pulls::default();
+        frame(0., true);
+        pane.on_return.started(&ctx);
+        pane.draft = Some(Draft {
+            title: "Keep me".into(),
+            ..Default::default()
+        });
+        frame(20., false);
+        frame(30., true);
+        assert!(!pane.refresh_on_return(&ctx));
+        assert_eq!(pane.draft.take().unwrap().title, "Keep me");
+        assert!(!pane.refresh_on_return(&ctx));
+        frame(40., false);
+        frame(60., true);
+        assert!(pane.refresh_on_return(&ctx));
+        assert!(!pane.refresh_on_return(&ctx));
+    }
 
     #[test]
     fn task_pr_rows_show_the_branch_pair_or_the_search_status_and_author() {

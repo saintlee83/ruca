@@ -19,6 +19,7 @@ mod explorer;
 mod file_icons;
 mod find;
 mod format;
+mod github_refresh;
 mod history;
 mod icons;
 mod image_decode;
@@ -3155,6 +3156,9 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        if github_refresh::observe(ctx) {
+            self.refresh_stale_pull_badges();
+        }
         self.poll_picker(ctx);
         self.settings_frame(ctx);
         // Before anything takes a key from this frame: a key in it ends a double-tap.
