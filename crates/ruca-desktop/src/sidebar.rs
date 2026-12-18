@@ -1,11 +1,17 @@
 //! The left sidebar: app header, navigation, projects with their worktree cards, and the toolbar.
 
+mod agents;
+#[cfg(test)]
+mod child_tests;
+mod lineage;
 pub(crate) mod project_badges;
 mod recent_tabs;
 pub(crate) mod sleeping;
+use lineage::nest;
 use project_badges::{mark, monogram};
 pub(crate) use recent_tabs::{RecentTabs, TabTarget};
 
+use crate::activity::ThreadKey;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::job::Job;
@@ -19,7 +25,6 @@ use eframe::egui::{
     self, Align, Align2, Color32, Frame, Key, Label, Layout, Margin, Rect, Response, RichText,
     Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use ruca_sessions::Uuid;
 use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
@@ -332,51 +337,6 @@ fn landing(rows: &[Rect], from: usize, y: f32) -> Option<(usize, f32)> {
     (to != from).then_some((to, line))
 }
 
-/// Pinned cards lead; the rest keep the listed order, or go by name when asked.
-/// Puts each card after its parent, depth first, keeping the given order among siblings. A
-/// card whose parent is not listed, or a cycle, stays where it was as a root.
-fn nest<'a, T>(
-    cards: Vec<(T, Card<'a>)>,
-    path: impl Fn(&T) -> PathBuf,
-    parents: &BTreeMap<&Path, &Path>,
-) -> Vec<(T, Card<'a>)> {
-    let listed: Vec<PathBuf> = cards.iter().map(|(w, _)| path(w)).collect();
-    let parent_of = |at: usize| -> Option<usize> {
-        let parent = parents.get(listed[at].as_path())?;
-        listed.iter().position(|p| p == parent).filter(|&p| p != at)
-    };
-    let mut slots: Vec<Option<(T, Card<'a>)>> = cards.into_iter().map(Some).collect();
-    let mut out = Vec::with_capacity(slots.len());
-    fn visit<'a, T>(
-        at: usize,
-        depth: usize,
-        slots: &mut [Option<(T, Card<'a>)>],
-        parent_of: &dyn Fn(usize) -> Option<usize>,
-        out: &mut Vec<(T, Card<'a>)>,
-    ) {
-        let Some((w, mut card)) = slots[at].take() else {
-            return;
-        };
-        card.depth = depth;
-        out.push((w, card));
-        for child in 0..slots.len() {
-            if parent_of(child) == Some(at) {
-                visit(child, depth + 1, slots, parent_of, out);
-            }
-        }
-    }
-    // Roots first: cards without a listed parent; then whatever a cycle left behind.
-    for at in 0..slots.len() {
-        if parent_of(at).is_none() {
-            visit(at, 0, &mut slots, &parent_of, &mut out);
-        }
-    }
-    for at in 0..slots.len() {
-        visit(at, 0, &mut slots, &parent_of, &mut out);
-    }
-    out
-}
-
 /// Pinned cards first, then by name, by agent activity (cards that want attention, then those
 /// at work), or in the listed order. The sort is stable, so ties keep the listed order.
 fn arrange<T>(cards: &mut [(T, Card)], by_name: bool, by_activity: bool) {
@@ -408,14 +368,14 @@ struct Card<'a> {
     current: bool,
     /// The open pull request of the branch, as `#12` or `Draft #12`.
     pull: Option<String>,
-    /// The agents running in the workspace's terminals, listed under the card.
+    /// Open terminal agents and native conversations in this workspace.
     agents: Vec<AgentLine>,
     /// How many parents up the card's lineage goes, so it sits indented under its parent.
     depth: usize,
     /// Its notifications are muted: Orca marks the card with a crossed bell.
     muted: bool,
     /// How many child workspaces sit right under it, and whether they are folded away.
-    children: usize,
+    children: lineage::Children,
     folded: bool,
     /// Its worktree can be deleted, which Orca offers on the card while Alt is held.
     deletable: bool,
@@ -430,8 +390,11 @@ struct Card<'a> {
 /// What a click on one of a card's own controls asked for.
 enum CardHit {
     Project,
-    Agent(Uuid),
-    MarkAgent(Uuid, bool),
+    Agent(ThreadKey),
+    MarkAgent(ThreadKey, bool),
+    CopyAgent(ThreadKey),
+    ContinueAgent(ruca_sessions::TerminalChat),
+    AgentMenuDismissed,
     /// The fold toggle of its child workspaces.
     Children,
     Delete,
@@ -440,27 +403,6 @@ enum CardHit {
     Dismiss,
     /// The summary that folds its agents.
     Agents,
-}
-
-/// For cards in nested order, given their depths and which are folded: each card's direct
-/// children, and whether it shows, which it does unless a folded parent is above it.
-fn lineage_rows(depths: &[usize], folded: &[bool]) -> Vec<(usize, bool)> {
-    let mut hidden_below: Option<usize> = None;
-    (0..depths.len())
-        .map(|at| {
-            let depth = depths[at];
-            let children = depths[at + 1..]
-                .iter()
-                .take_while(|d| **d > depth)
-                .filter(|d| **d == depth + 1)
-                .count();
-            if hidden_below.is_some_and(|below| depth > below) {
-                return (children, false);
-            }
-            hidden_below = (folded[at] && children > 0).then_some(depth);
-            (children, true)
-        })
-        .collect()
 }
 
 /// Puts each run of project rows between group headers in order of `rank`, lowest first,
@@ -551,13 +493,21 @@ fn group_depth(
 }
 
 /// Where the fold of a workspace's agent rows is kept among the folded rows.
-fn agents_key(path: &Path) -> PathBuf {
-    PathBuf::from(format!("agents:{}", path.display()))
+fn agents_key(path: &Path, compact: bool) -> PathBuf {
+    // Full cards start expanded; the one-line card has a separate disclosure.
+    let prefix = if compact {
+        "compact-agents-expanded"
+    } else {
+        "agents"
+    };
+    PathBuf::from(format!("{prefix}:{}", path.display()))
 }
 
 /// Where the fold of a workspace's children is kept among the folded rows.
 fn children_key(path: &Path) -> PathBuf {
-    PathBuf::from(format!("children:{}", path.display()))
+    let mut key = std::ffi::OsString::from("children:");
+    key.push(path.as_os_str());
+    PathBuf::from(key)
 }
 
 /// An agent session listed under its workspace's card, as Orca's inline agents are.
@@ -566,7 +516,9 @@ struct AgentLine {
     label: String,
     status: &'static str,
     unread: bool,
-    pane: Uuid,
+    key: ThreadKey,
+    markable: bool,
+    terminal: Option<ruca_sessions::TerminalChat>,
     /// Orca's prompt cache timer: how long a quiet Claude agent's cache has left.
     cache_left: Option<std::time::Duration>,
 }
@@ -575,18 +527,21 @@ const AGENT_LINE: f32 = 22.0;
 
 /// The lines a card's agents take: their rows unless folded, and a summary when several.
 fn agent_lines(card: &Card) -> usize {
-    let rows = if card.agents_folded {
-        0
-    } else {
-        card.agents.len()
-    };
-    rows + usize::from(card.agents.len() >= 2)
+    match card.agents.len() {
+        0 => 0,
+        1 => 1,
+        _ if card.agents_folded => 1,
+        count => count + 1,
+    }
 }
 
 /// Orca's summary of a card's agents: all in one state, or how many are in each.
 fn agents_summary(statuses: impl Iterator<Item = &'static str>) -> String {
+    describe_agents(agent_counts(statuses))
+}
+
+fn agent_counts(statuses: impl Iterator<Item = &'static str>) -> [usize; 4] {
     let mut counts = [0usize; 4];
-    let labels = ["need attention", "working", "done", "idle"];
     for status in statuses {
         counts[match status {
             "Needs attention" => 0,
@@ -595,8 +550,21 @@ fn agents_summary(statuses: impl Iterator<Item = &'static str>) -> String {
             _ => 3,
         }] += 1;
     }
+    counts
+}
+
+fn describe_agents(counts: [usize; 4]) -> String {
+    let labels = ["need attention", "working", "done", "idle"];
     let total: usize = counts.iter().sum();
     if let Some(at) = counts.iter().position(|&count| count == total) {
+        if total == 1 {
+            let status = if at == 0 {
+                "needs attention"
+            } else {
+                labels[at]
+            };
+            return format!("1 agent {status}");
+        }
         return format!("All {total} agents {}", labels[at]);
     }
     let parts: Vec<_> = counts
@@ -912,7 +880,7 @@ impl<'a> Card<'a> {
             agents: vec![],
             depth: 0,
             muted: false,
-            children: 0,
+            children: Default::default(),
             folded: false,
             deletable: false,
             notice: None,
@@ -930,6 +898,7 @@ fn worktree_card(
     ui: &mut Ui,
     p: &Palette,
     card: &Card,
+    workspace: &Path,
     project: Option<(&str, &(String, Color32))>,
 ) -> (Response, Option<CardHit>) {
     // Orca's Compact cards keep the title line and leave out the lines under it.
@@ -949,7 +918,7 @@ fn worktree_card(
     let (whole, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     // A child sits under its parent, indented, with Orca's guide at its leading edge.
-    let indent = 14.0 * card.depth as f32;
+    let indent = lineage::indent(whole, card.depth);
     let rect = whole.with_min_x(whole.left() + indent);
     if card.depth > 0 && ui.is_rect_visible(whole) {
         let x = rect.left() - 7.0;
@@ -968,8 +937,10 @@ fn worktree_card(
     let mut chosen = None;
     let lines_top = rect.bottom() - 4.0 - AGENT_LINE * agent_lines(card) as f32;
     // Orca's summary of several agents, which folds their rows, leads them.
-    let summary =
-        (card.agents.len() >= 2).then(|| agents_summary(card.agents.iter().map(|a| a.status)));
+    let folded = card.agents.len() > 1 && card.agents_folded;
+    let one_line = compact && folded;
+    let summary = (card.agents.len() >= 2 && !one_line)
+        .then(|| agents_summary(card.agents.iter().map(|a| a.status)));
     let summary_hit = summary.as_ref().map(|text| {
         let row = Rect::from_min_max(
             pos2(rect.left() + 18.0, lines_top),
@@ -977,6 +948,8 @@ fn worktree_card(
         );
         let hit = ui.interact(row, response.id.with("agents"), Sense::click());
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, text));
+        ui.ctx()
+            .accesskit_node_builder(hit.id, |node| node.set_expanded(!folded));
         if hit.hovered() {
             ui.painter()
                 .rect_filled(row, 4, p.hover(p.worktree_sidebar_accent));
@@ -987,7 +960,37 @@ fn worktree_card(
         hit
     });
     let rows_top = lines_top + if summary.is_some() { AGENT_LINE } else { 0.0 };
-    let shown = if card.agents_folded {
+    let more = one_line.then(|| {
+        let count = card.agents.len() - 1;
+        let area = Rect::from_min_max(
+            pos2(rect.right() - 44., rows_top),
+            pos2(rect.right() - 4., rows_top + AGENT_LINE),
+        );
+        let hit = ui.interact(
+            area,
+            egui::Id::new(("more-agents", workspace)),
+            Sense::click(),
+        );
+        let label = if count == 1 {
+            "1 more agent".into()
+        } else {
+            format!("{count} more agents")
+        };
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+        if hit.clicked() {
+            chosen = Some(CardHit::Agents);
+        }
+        let summary = agents_summary(card.agents.iter().map(|a| a.status));
+        ui.ctx().accesskit_node_builder(hit.id, |node| {
+            node.set_expanded(false);
+            node.set_description(summary.clone());
+        });
+        hit.on_hover_text(summary)
+    });
+    let rows_end = more.as_ref().map_or(rect.right() - 4., |m| m.rect.left());
+    let shown = if one_line {
+        1
+    } else if folded {
         0
     } else {
         card.agents.len()
@@ -996,20 +999,29 @@ fn worktree_card(
         let top = rows_top + AGENT_LINE * index as f32;
         let row = Rect::from_min_max(
             pos2(rect.left() + 18.0, top),
-            pos2(rect.right() - 4.0, top + AGENT_LINE),
+            pos2(rows_end, top + AGENT_LINE),
         );
-        let hit = ui.interact(row, response.id.with(("agent", line.pane)), Sense::click());
+        let hit = ui.interact(
+            row,
+            egui::Id::new(("workspace-agent", workspace, line.key)),
+            Sense::click(),
+        );
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &line.label));
         if hit.hovered() {
             ui.painter()
                 .rect_filled(row, 4, p.hover(p.worktree_sidebar_accent));
         }
         if hit.clicked() {
-            chosen = Some(CardHit::Agent(line.pane));
+            chosen = Some(CardHit::Agent(line.key));
         }
-        hit.context_menu(|ui| {
-            if ui.button("Open session").clicked() {
-                chosen = Some(CardHit::Agent(line.pane));
+        let menu = hit.context_menu(|ui| {
+            let open = if matches!(line.key, ThreadKey::Chat(_)) {
+                "Open"
+            } else {
+                "Open session"
+            };
+            if controls::menu_item(ui, Icon::ExternalLink, open).clicked() {
+                chosen = Some(CardHit::Agent(line.key));
                 ui.close();
             }
             let label = if line.unread {
@@ -1017,47 +1029,73 @@ fn worktree_card(
             } else {
                 "Mark Unread"
             };
-            if ui.button(label).clicked() {
-                chosen = Some(CardHit::MarkAgent(line.pane, line.unread));
+            let bell = if line.unread {
+                Icon::BellOff
+            } else {
+                Icon::Bell
+            };
+            if line.markable && controls::menu_item(ui, bell, label).clicked() {
+                chosen = Some(CardHit::MarkAgent(line.key, line.unread));
                 ui.close();
             }
+            if controls::menu_item(ui, Icon::Copy, "Copy ID").clicked() {
+                chosen = Some(CardHit::CopyAgent(line.key));
+                ui.close();
+            }
+            if let Some(source) = line.terminal
+                && controls::menu_item(ui, Icon::Terminal, "Continue in terminal").clicked()
+            {
+                chosen = Some(CardHit::ContinueAgent(source));
+                ui.close();
+            }
+            ui.separator();
+            let location = ui.menu_button("Workspace", |ui| {
+                location_menu(ui, workspace);
+                if ui.should_close() {
+                    chosen = Some(CardHit::AgentMenuDismissed);
+                }
+            });
+            ui.ctx()
+                .accesskit_node_builder(location.response.id, |node| node.set_label("Workspace"));
         });
-        hit.on_hover_text(format!("{} · {}\n{}", line.agent, line.status, line.label));
+        if menu.is_some_and(|reply| reply.response.should_close())
+            && chosen.is_none()
+            && ui.input(|i| i.key_pressed(Key::Escape))
+        {
+            chosen = Some(CardHit::AgentMenuDismissed);
+        }
+        let kind = if matches!(line.key, ThreadKey::Chat(_)) {
+            "Chat"
+        } else {
+            "Terminal"
+        };
+        let unread = if line.unread { " · Unread" } else { "" };
+        let description = format!("{kind} · {} · {}{unread}", line.agent, line.status);
+        ui.ctx()
+            .accesskit_node_builder(hit.id, |node| node.set_description(description.clone()));
+        hit.on_hover_text(format!("{description}\n{}", line.label));
     }
     // Orca's trailing controls, on top of the card: Delete workspace while Alt is held over
     // it, and a parent's toggle of its children.
-    let first_line = rect.top() + 16.0;
     let mut trailing = rect.right() - 10.0;
     let over = ui
         .ctx()
         .pointer_hover_pos()
         .is_some_and(|pos| rect.contains(pos));
-    let mut control = |width: f32, name: &str, salt: &str| {
-        let at = Rect::from_min_max(
-            pos2(trailing - width, first_line - 9.0),
-            pos2(trailing, first_line + 9.0),
-        );
-        trailing -= width + 4.0;
+    let delete = (card.deletable && over && ui.input(|i| i.modifiers.alt)).then(|| {
+        let at = Rect::from_min_size(pos2(trailing - 18., rect.top() + 7.), vec2(18., 18.));
+        trailing -= 22.;
         let hit = ui
-            .interact(at, response.id.with(salt), Sense::click())
-            .on_hover_text(name);
-        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+            .interact(at, response.id.with("delete"), Sense::click())
+            .on_hover_text("Delete workspace");
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Delete workspace"));
         (at, hit)
-    };
-    let delete = (card.deletable && over && ui.input(|i| i.modifiers.alt))
-        .then(|| control(18.0, "Delete workspace", "delete"));
-    let fold = (card.children > 0).then(|| {
-        let name = if card.folded {
-            "Show child workspaces"
-        } else {
-            "Hide child workspaces"
-        };
-        control(30.0, name, "children")
     });
+    let fold = lineage::Toggle::show(ui, workspace, card, rect, &mut trailing);
     if delete.as_ref().is_some_and(|(_, hit)| hit.clicked()) {
         chosen = Some(CardHit::Delete);
     }
-    if fold.as_ref().is_some_and(|(_, hit)| hit.clicked()) {
+    if fold.as_ref().is_some_and(|toggle| toggle.hit.clicked()) {
         chosen = Some(CardHit::Children);
     }
     // Orca's notice line under the text: what failed, then Retry and Dismiss at its end.
@@ -1089,7 +1127,7 @@ fn worktree_card(
         }
     }
     let painter = ui.painter();
-    if card.current {
+    if card.current || (card.folded && card.children.contains_current()) {
         painter.rect(
             rect,
             8,
@@ -1111,24 +1149,8 @@ fn worktree_card(
         };
         icons::paint(painter, at.shrink(3.0), Icon::Trash2, ink);
     }
-    if let Some((at, hit)) = &fold {
-        if hit.hovered() {
-            painter.rect_filled(*at, 4, p.hover(p.worktree_sidebar_accent));
-        }
-        let arrow = if card.folded {
-            Icon::ChevronRight
-        } else {
-            Icon::ChevronDown
-        };
-        let mark = Rect::from_center_size(pos2(at.left() + 8.0, at.center().y), vec2(12.0, 12.0));
-        icons::paint(painter, mark, arrow, p.muted_foreground);
-        painter.text(
-            pos2(at.left() + 16.0, at.center().y),
-            Align2::LEFT_CENTER,
-            card.children.to_string(),
-            theme::sans(11.0),
-            p.muted_foreground,
-        );
+    if let Some(toggle) = fold {
+        toggle.paint(ui, p);
     }
 
     let dot = pos2(rect.left() + 14.0, y);
@@ -1316,6 +1338,26 @@ fn worktree_card(
             p.muted_foreground,
         );
     }
+    if let Some(more) = more {
+        let hidden = &card.agents[1..];
+        let color = if hidden.iter().any(|a| a.status == "Needs attention") {
+            p.status_warning
+        } else if hidden.iter().any(|a| a.unread) {
+            p.unread
+        } else {
+            p.muted_foreground
+        };
+        if more.hovered() {
+            painter.rect_filled(more.rect, 4, p.hover(p.worktree_sidebar_accent));
+        }
+        painter.text(
+            more.rect.center(),
+            Align2::CENTER_CENTER,
+            format!("+{}", hidden.len()),
+            theme::sans(12.),
+            color,
+        );
+    }
     for (index, line) in card.agents.iter().take(shown).enumerate() {
         let middle = rows_top + AGENT_LINE * (index as f32 + 0.5);
         let status = Rect::from_center_size(pos2(left + 2.0, middle), vec2(10.0, 10.0));
@@ -1340,14 +1382,14 @@ fn worktree_card(
         let mark = Rect::from_center_size(pos2(left + 18.0, middle), vec2(14.0, 14.0));
         icons::paint_agent(painter, mark, line.agent, p.foreground);
         // Orca's cache timer, at the line's end.
-        let mut room = rect.right() - 10.0 - left - 30.0;
+        let mut room = rows_end - 6.0 - left - 30.0;
         if line.unread {
             painter.circle_filled(pos2(left + 23., middle - 5.), 3., p.unread);
         }
         if let Some(left_now) = line.cache_left {
             let secs = left_now.as_secs();
             let clock = format!("{}:{:02}", secs / 60, secs % 60);
-            let at = pos2(rect.right() - 10.0, middle);
+            let at = pos2(rows_end - 6.0, middle);
             let shown = painter.text(
                 at,
                 egui::Align2::RIGHT_CENTER,
@@ -2251,6 +2293,9 @@ impl Desktop {
 
     fn project_list(&mut self, ui: &mut Ui, p: &Palette, fill: RowFill) {
         let scroll_to_current = std::mem::take(&mut self.scroll_to_current);
+        if scroll_to_current {
+            self.reveal_card_ancestors();
+        }
         if self.projects.is_empty() {
             controls::empty_state(ui, "No projects yet.");
             ui.add_space(10.0);
@@ -2275,7 +2320,9 @@ impl Desktop {
         let mut moved = None;
         let mut open_workspace = None;
         let mut agent_line = None;
+        let mut continue_agent = None;
         let mut mark_agent = None;
+        let mut return_to_input = false;
         let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
         let mut child_of: Option<Workspace> = None;
         let mut sleep: Option<PathBuf> = None;
@@ -2492,7 +2539,7 @@ impl Desktop {
                 .iter()
                 .filter_map(|(child, m)| Some((child.as_path(), m.parent.as_deref()?)))
                 .collect();
-            let cards = nest(cards, |w| w.path.clone(), &parents);
+            let mut cards = nest(cards, |w| w.path.clone(), &parents);
             if cards.is_empty()
                 && (!self.filter.trim().is_empty()
                     || (self.settings.hide_sleeping_workspaces && !workspaces.is_empty()))
@@ -2619,64 +2666,41 @@ impl Desktop {
                 && self.ordering.is_none();
             let mut rows = Vec::new();
             let mut dragged = None;
-            let depths: Vec<usize> = cards.iter().map(|(_, c)| c.depth).collect();
-            let folds: Vec<bool> = cards
-                .iter()
-                .map(|(w, _)| self.collapsed.contains(&children_key(&w.path)))
-                .collect();
-            let lineage = lineage_rows(&depths, &folds);
-            for ((w, mut card), (children, shown)) in cards.into_iter().zip(lineage) {
-                if !shown {
+            // Populate each card once, including folded descendants. These are
+            // the same cached rows drawn below, never another session read.
+            let lineage = lineage::rows(cards.iter_mut().map(|(w, card)| {
+                card.agents = self.card_agents(&w.path);
+                card.current = self.workspace.as_ref() == Some(&w.path);
+                (
+                    card.depth,
+                    self.collapsed.contains(&children_key(&w.path)),
+                    lineage::Signal::of(card),
+                )
+            }));
+            for ((w, mut card), row) in cards.into_iter().zip(lineage) {
+                if !row.visible {
                     continue;
                 }
-                card.children = children;
-                card.folded = children > 0 && self.collapsed.contains(&children_key(&w.path));
+                row.apply(&mut card);
                 card.deletable = git && !w.is_main;
                 card.notice = self.card_notices.get(&w.path).map(String::as_str);
-                card.agents_folded = self.collapsed.contains(&agents_key(&w.path));
+                let compact = self.settings.compact_cards;
+                card.agents_folded =
+                    self.collapsed.contains(&agents_key(&w.path, compact)) != compact;
                 card.ports = self.ports.live(&w.path).len();
                 let meta = metadata.get(&w.path);
                 order.push((project.clone(), w.path.clone()));
-                let selected = self.workspace.as_ref() == Some(&w.path);
+                let selected = card.current;
                 card.live = self.has_sessions(&w.path);
-                card.current = selected;
                 let pull = pull_for(pulls.unwrap_or_default(), w.branch.as_deref());
                 card.pull = pull.map(|pull| match pull.is_draft {
                     true => format!("Draft #{}", pull.number),
                     false => format!("#{}", pull.number),
                 });
-                card.agents = self
-                    .benches
-                    .get(&w.path)
-                    .into_iter()
-                    .flat_map(|tabs| tabs.list.iter())
-                    .flat_map(|kind| match kind {
-                        Tab::Terminal(split) => split
-                            .leaves()
-                            .into_iter()
-                            .filter(|terminal| !terminal.ended)
-                            .filter_map(|terminal| {
-                                let agent = terminal.agent()?;
-                                let ttl =
-                                    std::time::Duration::from_millis(self.settings.cache_ttl_ms);
-                                let cache_left = terminal
-                                    .idle_since
-                                    .filter(|_| self.settings.cache_timer && agent == "claude")
-                                    .map(|at| ttl.saturating_sub(at.elapsed()))
-                                    .filter(|left| !left.is_zero());
-                                Some(AgentLine {
-                                    agent,
-                                    label: terminal.label().to_owned(),
-                                    status: crate::activity::status(terminal),
-                                    unread: self.inbox.unread(terminal),
-                                    pane: terminal.id(),
-                                    cache_left,
-                                })
-                            })
-                            .collect(),
-                        _ => vec![],
-                    })
-                    .collect();
+                card.live |= card
+                    .agents
+                    .iter()
+                    .any(|a| matches!(a.key, ThreadKey::Chat(_)));
                 let depth = card.depth;
                 // Project headers already identify their grouped rows. Only a pinned
                 // workspace gets its own project mark in this list.
@@ -2684,14 +2708,31 @@ impl Desktop {
                     && card.pinned
                     && renaming.as_ref().is_none_or(|(path, _)| *path != w.path))
                 .then_some((project.name.as_str(), &marks[index]));
-                let (card, hit) = worktree_card(ui, p, &card, badge);
-                let project_clicked = matches!(hit, Some(CardHit::Project));
+                let (card, hit) = worktree_card(ui, p, &card, &w.path, badge);
+                let control_clicked = hit.is_some();
+                return_to_input |= matches!(
+                    hit,
+                    Some(
+                        CardHit::MarkAgent(..)
+                            | CardHit::CopyAgent(..)
+                            | CardHit::AgentMenuDismissed
+                            | CardHit::Children
+                            | CardHit::Agents
+                    )
+                );
                 match hit {
+                    Some(CardHit::AgentMenuDismissed) => {}
                     Some(CardHit::Project) => request = Some(Request::Settings(project.clone())),
-                    Some(CardHit::Agent(pane)) => {
-                        agent_line = Some((w.path.clone(), pane));
+                    Some(CardHit::Agent(key)) => {
+                        agent_line = Some((w.path.clone(), key));
                     }
-                    Some(CardHit::MarkAgent(pane, read)) => mark_agent = Some((pane, read)),
+                    Some(CardHit::ContinueAgent(source)) => {
+                        continue_agent = Some((w.path.clone(), source))
+                    }
+                    Some(CardHit::MarkAgent(key, read)) => mark_agent = Some((key, read)),
+                    Some(CardHit::CopyAgent(key)) => {
+                        self.copy_agent_reference(ui.ctx(), &w.path, key)
+                    }
                     Some(CardHit::Children) => fold_children = Some(children_key(&w.path)),
                     Some(CardHit::Delete) => request = Some(Request::Delete(w.path.clone())),
                     // Retry asks again through the dialog, which checks the worktree afresh.
@@ -2700,18 +2741,18 @@ impl Desktop {
                         dismissed = Some(w.path.clone());
                     }
                     Some(CardHit::Dismiss) => dismissed = Some(w.path.clone()),
-                    Some(CardHit::Agents) => fold_children = Some(agents_key(&w.path)),
+                    Some(CardHit::Agents) => fold_children = Some(agents_key(&w.path, compact)),
                     None => {}
                 }
                 // Orca's rename in place: a double-click on the open project's card edits its
                 // title; Enter or leaving the field saves, Escape keeps the old name.
-                if current && !project_clicked && card.double_clicked() {
+                if current && !control_clicked && card.double_clicked() {
                     renaming = Some((w.path.clone(), card_title(w, meta).to_owned()));
                 }
                 if let Some((path, text)) = &mut renaming
                     && *path == w.path
                 {
-                    let indent = 14.0 * depth as f32;
+                    let indent = lineage::indent(card.rect, depth);
                     let at = Rect::from_min_max(
                         pos2(card.rect.left() + indent + 20.0, card.rect.top() + 5.0),
                         pos2(card.rect.right() - 8.0, card.rect.top() + 27.0),
@@ -2827,11 +2868,11 @@ impl Desktop {
                     rows.push((w.path.clone(), card.rect));
                 }
                 // A card leads back to the workbench, as in Orca.
-                if card.clicked() && !project_clicked {
+                if card.clicked() && !control_clicked {
                     leave_page = true;
                 }
                 // Reopening the current workspace would drop its open editor tabs.
-                if card.clicked() && !project_clicked && !selected {
+                if card.clicked() && !control_clicked && !selected {
                     if current {
                         open_workspace = Some(w.path.clone());
                     } else {
@@ -3319,8 +3360,14 @@ impl Desktop {
         if leave_page {
             self.page = crate::Page::Workbench;
         }
-        if let Some((pane, read)) = mark_agent {
-            self.mark_threads(&[pane], read);
+        if let Some((key, read)) = mark_agent {
+            self.mark_items(&[key], read);
+        }
+        if return_to_input {
+            // Sidebar controls can surrender the composer on pointer down.
+            // The saved input is scoped to the original page, workspace and tab.
+            self.settings_visit.restore_after_modal();
+            ui.ctx().request_repaint();
         }
         if let Some((key, mute)) = mute_change {
             let muted = &mut self.settings.muted_workspaces;
@@ -3424,12 +3471,17 @@ impl Desktop {
         if let Some(path) = open_workspace {
             self.next = Some(Navigation::Workspace(path));
         }
-        if let Some((path, pane)) = agent_line {
+        if let Some((path, key)) = agent_line {
+            self.open_thread(path, key);
+        }
+        if let Some((path, source)) = continue_agent {
             if self.workspace.as_ref() == Some(&path) {
-                self.page = crate::Page::Workbench;
-                self.focus_agent_pane(&path, pane);
+                self.visit_chat_terminal(ui.ctx(), path, source);
             } else {
-                self.next = Some(Navigation::Activity(path, Some(pane)));
+                self.next = Some(Navigation::ChatActivity(
+                    path,
+                    crate::navigation::ChatTarget::Terminal(source),
+                ));
             }
         }
         self.card_order = order;
@@ -3456,7 +3508,14 @@ impl Desktop {
             .iter()
             .all(|p| self.collapsed.contains(&p.path))
         {
-            self.collapsed.clear();
+            // Expand project headers without losing nested workspace or
+            // agent disclosures, which share the same set of keys.
+            for path in all {
+                self.collapsed.remove(&path);
+            }
+            for group in &self.groups {
+                self.collapsed.remove(&group_key(&group.id));
+            }
         } else {
             self.collapsed.extend(all);
         }
@@ -3543,11 +3602,7 @@ impl Desktop {
     /// Opens the workspace before or after the open one, in the order the sidebar lists them.
     pub(crate) fn step_workspace(&mut self, forward: bool) {
         let count = self.card_order.len();
-        let Some(at) = self
-            .card_order
-            .iter()
-            .position(|(_, path)| Some(path) == self.workspace.as_ref())
-        else {
+        let Some(at) = self.visible_workspace_position() else {
             return;
         };
         if count > 1 {
@@ -3566,6 +3621,7 @@ impl Desktop {
         {
             self.recent_tabs.visit(workspace, tab);
         }
+        let changes_available = self.palette.is_some() && self.changes_file().is_some();
         let Some(query) = &mut self.palette else {
             return;
         };
@@ -3739,6 +3795,7 @@ impl Desktop {
                         // Keys the system acts on, and a board this profile lacks, run nothing.
                         let runs = match command {
                             Command::SwitchInputSource => false,
+                            Command::ToggleChangesView => changes_available,
                             Command::ToggleBoard => self.settings.workspace_board,
                             _ => true,
                         };
@@ -4478,7 +4535,17 @@ mod tests {
         );
         // A folded parent hides its whole line of descendants and nothing after it.
         let depths = [0, 1, 2, 1, 0];
-        let shown = |folded: [bool; 5]| lineage_rows(&depths, &folded);
+        let shown = |folded: [bool; 5]| {
+            lineage::rows(
+                depths
+                    .into_iter()
+                    .zip(folded)
+                    .map(|(depth, folded)| (depth, folded, Default::default())),
+            )
+            .into_iter()
+            .map(|r| (r.children.count, r.visible))
+            .collect::<Vec<_>>()
+        };
         assert_eq!(
             shown([false; 5]),
             [(2, true), (1, true), (0, true), (0, true), (0, true)]
@@ -4515,7 +4582,7 @@ mod tests {
             agents: vec![],
             depth: 0,
             muted: false,
-            children: 0,
+            children: Default::default(),
             folded: false,
             deletable: false,
             notice: None,
@@ -4633,7 +4700,7 @@ mod tests {
             agents: vec![],
             depth: 0,
             muted: false,
-            children: 0,
+            children: Default::default(),
             folded: false,
             deletable: false,
             notice: None,

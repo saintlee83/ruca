@@ -564,3 +564,52 @@ fn raw_and_chat_clients_cannot_insert_between_the_input_check_and_submission() -
 
 mod fork;
 mod image_paste;
+
+#[test]
+fn workspace_card_continues_a_verified_native_thread_without_sending_the_draft() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut app, path) = window(temp.path())?;
+    let fixture = Fixture::new(&app, &path)?;
+    let id = fixture.source.chat();
+    let mut tabs = Tabs::new(
+        vec![Tab::Browser, Tab::Conversation(id, "Source".into())],
+        0,
+    );
+    tabs.titles.insert(tabs.list[1].key(), "Card thread".into());
+    tabs.move_to_group(1, true, false, false);
+    tabs.focus(0);
+    let mut chat = crate::chat::Chat::of(id);
+    chat.add_to_composer("keep this draft");
+    app.conversations.insert(id, chat);
+    app.benches.insert(path.clone(), tabs);
+    app.sidebar_open = true;
+    let mut h = paint(app);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(row) = h
+            .query_all_by_label("Card thread")
+            .find(|node| node.rect().left() < 180.)
+        {
+            row.click_secondary();
+            break;
+        }
+        h.step();
+        assert!(Instant::now() < deadline, "card did not load");
+    }
+    h.run_steps(4);
+    h.get_by_label("Workspace");
+    h.ctx
+        .data_mut(|d| d.insert_temp(egui::Id::new("next-test-shell"), fixture.id));
+    click(&mut h, "Continue in terminal");
+    while !h.state().session_starts.is_empty() {
+        h.step();
+        assert!(Instant::now() < deadline);
+    }
+    h.run_steps(3);
+    let tabs = &h.state().benches[&path];
+    assert!(tabs.in_group(tabs.front));
+    assert!(matches!(tabs.front(),Some(Tab::Terminal(split)) if split.focused().id()==fixture.id));
+    assert_eq!(h.state().conversations[&id].composer(), "keep this draft");
+    assert!(fixture.input().is_empty());
+    Ok(())
+}

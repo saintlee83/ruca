@@ -189,6 +189,10 @@ impl Chat {
         &self.prompt
     }
 
+    pub(crate) fn submitting(&self) -> bool {
+        self.pending.is_some() || self.continuation.waiting()
+    }
+
     pub(crate) fn focus_after_resume(&mut self) {
         self.focus_composer = true;
     }

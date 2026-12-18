@@ -1,0 +1,358 @@
+//! Pad the live editor's *layout* for deletions and wrapped HEAD lines.
+//! No prefix, filler, old text or synthetic newline enters the text buffer
+//! or the selection/undo model, including while an IME is composing.
+use crate::{egui, theme, workbench::disk_change::lines::Lines};
+use egui::{Galley, Id, Rect, Shape, Ui, pos2, vec2};
+use std::sync::Arc;
+
+// Orca bounds the number of lines per side and the combined UTF-16 length.
+const MAX_LINES: usize = 120_000;
+const MAX_CHARS: usize = 6_000_000;
+
+pub(crate) struct Display {
+    original: String,
+    version: Id,
+    reveal: bool,
+    plan: Option<Plan>,
+}
+
+struct Plan {
+    key: Id,
+    lines: Lines,
+    bands: Vec<Band>,
+    // Vertical displacement of each real, possibly wrapped editor row.
+    offsets: Vec<f32>,
+    extra: f32,
+    wrap: f32,
+}
+
+struct Band {
+    top: f32,
+    height: f32,
+    old: u32,
+    added: bool,
+    removed: bool,
+}
+
+impl Plan {
+    fn new(ui: &Ui, key: Id, old: &str, galley: &Galley, split: bool, wrap: f32) -> Self {
+        let new = galley.text();
+        let lines = Lines::new(old, new);
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let height = ui.fonts(|fonts| fonts.row_height(&font));
+        let mut offsets = Vec::with_capacity(galley.rows.len());
+        let mut bands = vec![];
+        let mut extra = 0.;
+        let top = |i: usize| galley.rows.get(i).map_or(galley.size().y, |row| row.pos.y);
+        let mut push = |left: u32, right: u32, changed: bool| {
+            let left = if old.is_empty() { 0 } else { left };
+            let y = top(offsets.len());
+            let right_height = if right == 0 {
+                0.
+            } else {
+                for row in &galley.rows[offsets.len()..] {
+                    offsets.push(extra);
+                    if row.ends_with_newline {
+                        break;
+                    }
+                }
+                top(offsets.len()) - y
+            };
+            let left_height = if left == 0 || !changed {
+                0.
+            } else if wrap.is_finite() {
+                let text = lines.original(old, left);
+                ui.fonts(|f| {
+                    f.layout(text.to_owned(), font.clone(), egui::Color32::WHITE, wrap)
+                        .size()
+                        .y
+                })
+                .max(height)
+            } else {
+                height
+            };
+            let h = left_height.max(right_height);
+            bands.push(Band {
+                top: y + extra,
+                height: h,
+                old: left,
+                added: changed && right != 0 && !new.is_empty(),
+                removed: changed && left != 0,
+            });
+            extra += h - right_height;
+        };
+        if split {
+            for ([a, b], changed) in lines.aligned(old, new) {
+                push(a, b, changed)
+            }
+        } else {
+            // Unified hunks display all removed lines before the additions.
+            let mut additions = vec![];
+            for ([a, b], changed) in lines.aligned(old, new) {
+                if changed {
+                    if a != 0 {
+                        push(a, 0, true)
+                    }
+                    if b != 0 {
+                        additions.push(b)
+                    }
+                } else {
+                    for n in additions.drain(..) {
+                        push(0, n, true)
+                    }
+                    push(0, b, false);
+                }
+            }
+            for n in additions {
+                push(0, n, true)
+            }
+        }
+        Self {
+            key,
+            lines,
+            bands,
+            offsets,
+            extra,
+            wrap,
+        }
+    }
+}
+
+impl Display {
+    pub fn new(original: String, reveal: bool) -> Self {
+        Self {
+            version: Id::new(&original),
+            reveal,
+            original,
+            plan: None,
+        }
+    }
+
+    pub fn identical(&self, draft: &str) -> bool {
+        self.original == draft
+    }
+
+    pub fn limited(&self, draft: &str) -> bool {
+        let too_many_lines = |text: &str| {
+            text.len() >= MAX_LINES && text.match_indices('\n').nth(MAX_LINES - 1).is_some()
+        };
+        too_many_lines(&self.original)
+            || too_many_lines(draft)
+            || (self.original.len() + draft.len() > MAX_CHARS
+                && self.original.encode_utf16().count() + draft.encode_utf16().count() > MAX_CHARS)
+    }
+
+    pub fn layout(
+        &mut self,
+        ui: &Ui,
+        mut galley: Arc<Galley>,
+        split: bool,
+        wrap: f32,
+    ) -> Arc<Galley> {
+        let key = Id::new((
+            galley.text(),
+            galley.rows.len(),
+            galley.size().y.to_bits(),
+            split,
+            wrap.to_bits(),
+            egui::TextStyle::Monospace.resolve(ui.style()),
+            ui.ctx().pixels_per_point().to_bits(),
+        ));
+        if self.plan.as_ref().is_none_or(|p| p.key != key) {
+            // A paste can cross the render limit *during* this frame.
+            if self.limited(galley.text()) {
+                self.plan = None;
+                return galley;
+            }
+            self.plan = Some(Plan::new(ui, key, &self.original, &galley, split, wrap));
+        }
+        let Some(plan) = &self.plan else {
+            return galley;
+        };
+        if plan.extra > 0. {
+            let layout = Arc::make_mut(&mut galley);
+            for (row, offset) in layout.rows.iter_mut().zip(&plan.offsets) {
+                row.pos.y += offset;
+            }
+            layout.rect.max.y += plan.extra;
+            layout.mesh_bounds.max.y += plan.extra;
+        }
+        galley
+    }
+
+    /// Both sides share the editor scroll origin. The original is a set
+    /// of selectable labels with no write path to either file.
+    pub fn paint(
+        &mut self,
+        ui: &mut Ui,
+        output: &egui::text_edit::TextEditOutput,
+        left_width: f32,
+        gutter: f32,
+        background: &mut Vec<Shape>,
+    ) {
+        let Some(plan) = &self.plan else { return };
+        let origin = output.galley_pos;
+        let clip = ui.clip_rect();
+        // A separate scroll area keeps Edit's reading position. On entry
+        // prefer the selected text, otherwise show the first change. Never
+        // recenter while typing or after a background HEAD refresh.
+        if std::mem::take(&mut self.reveal) {
+            let selected = output
+                .state
+                .cursor
+                .char_range()
+                .filter(|r| !r.is_empty())
+                .map(|r| output.galley.pos_from_cursor(r.primary).center().y);
+            let changed = plan
+                .bands
+                .iter()
+                .find(|b| b.added || b.removed)
+                .map(|b| b.top);
+            if let Some(target) = selected.or(changed) {
+                let cursor = pos2(clip.center().x, origin.y + target);
+                if !clip.contains(cursor) {
+                    ui.scroll_to_rect(
+                        Rect::from_center_size(cursor, vec2(1., 1.)),
+                        Some(egui::Align::Center),
+                    );
+                }
+            }
+        }
+        let p = theme::palette(ui.ctx());
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let mut left = clip;
+        let mut right = clip;
+        if left_width > 0. {
+            left.max.x = (clip.left() + left_width).min(clip.right());
+            right.min.x = left.right();
+            ui.painter()
+                .vline(left.right(), clip.y_range(), p.hairline());
+        }
+        let first = plan
+            .bands
+            .partition_point(|b| origin.y + b.top + b.height < clip.top());
+        for band in &plan.bands[first..] {
+            let y = origin.y + band.top;
+            if y > clip.bottom() {
+                break;
+            }
+            let row = |column: Rect| Rect::from_x_y_ranges(column.x_range(), y..=y + band.height);
+            if band.added {
+                background.push(Shape::rect_filled(
+                    row(right),
+                    0,
+                    p.git_added.gamma_multiply(0.14),
+                ));
+                ui.painter().with_clip_rect(right).text(
+                    pos2(origin.x - 9., y),
+                    egui::Align2::LEFT_TOP,
+                    "+",
+                    font.clone(),
+                    p.git_added,
+                );
+            }
+            if band.old == 0 {
+                continue;
+            }
+            let rect = row(left);
+            if band.removed {
+                background.push(Shape::rect_filled(
+                    rect,
+                    0,
+                    p.git_deleted.gamma_multiply(0.14),
+                ));
+            }
+            let x = origin.x - left_width;
+            let number = if band.removed {
+                format!("{} −", band.old)
+            } else {
+                format!("{}  ", band.old)
+            };
+            let mut old = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("editor-original", self.version, band.old))
+                    .max_rect(Rect::from_min_size(
+                        pos2(x, y),
+                        vec2(plan.wrap, band.height),
+                    )),
+            );
+            old.set_clip_rect(rect.intersect(clip));
+            old.painter().text(
+                pos2(x - 3., y),
+                egui::Align2::RIGHT_TOP,
+                number,
+                font.clone(),
+                p.muted_foreground,
+            );
+            let text = plan.lines.original(&self.original, band.old);
+            let ink = if band.removed {
+                p.git_deleted
+            } else {
+                p.foreground
+            };
+            let label = egui::Label::new(egui::RichText::new(text).font(font.clone()).color(ink))
+                .selectable(true);
+            let response = old.add(if plan.wrap.is_finite() {
+                label.wrap()
+            } else {
+                label.extend()
+            });
+            if !plan.wrap.is_finite() {
+                ui.expand_to_include_x(response.rect.right() + left_width + gutter);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{CentralPanel, Context, text::CCursor};
+
+    #[test]
+    fn changes_mode_padding_moves_only_glyphs_and_their_hit_targets() {
+        let ctx = Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                let draft = "한글\nshared\nnext";
+                let head = format!("{}\nremoved\nshared\nnext\nlast", "abcdefgh ".repeat(12));
+                let width = 90.;
+                let galley = ui.fonts(|f| {
+                    f.layout(draft.to_owned(), font.clone(), egui::Color32::WHITE, width)
+                });
+                for split in [true, false] {
+                    let mut display = Display::new(head.clone(), true);
+                    let aligned = display.layout(ui, galley.clone(), split, width);
+                    assert_eq!(aligned.text(), draft);
+                    assert_eq!(aligned.rows.len(), galley.rows.len());
+                    assert!(aligned.rows[1].pos.y > galley.rows[1].pos.y + 50.);
+                    for index in 0..=draft.chars().count() {
+                        let pos = aligned
+                            .pos_from_cursor(CCursor::new(index))
+                            .center()
+                            .to_vec2();
+                        assert_eq!(aligned.cursor_from_pos(pos).index, index);
+                    }
+                    let plan = display.plan.unwrap();
+                    assert_eq!(plan.bands.iter().filter(|b| b.added).count(), 1);
+                    assert_eq!(plan.bands.iter().filter(|b| b.removed).count(), 3);
+                    let shared = plan.bands.iter().find(|b| b.old == 3);
+                    assert_eq!(shared.is_some(), split);
+                    if let Some(shared) = shared {
+                        assert_eq!(shared.top, aligned.rows[1].pos.y)
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn changes_mode_render_limit_counts_lines_and_combined_utf16_units() {
+        let display = Display::new("a".repeat(3_000_000), true);
+        assert!(!display.limited(&"\n".repeat(MAX_LINES - 1)));
+        assert!(display.limited(&"\n".repeat(MAX_LINES)));
+        assert!(!display.limited(&"가".repeat(1_600_000)));
+        assert!(display.limited(&"🙂".repeat(1_600_000)));
+    }
+}

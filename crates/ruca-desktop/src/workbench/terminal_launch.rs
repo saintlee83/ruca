@@ -1656,7 +1656,7 @@ dd bs=1 count="$1" of=captured 2>/dev/null"#;
         // egui determines repetition from the previous frame's pressed set.
         let _ = ctx.run(input.clone(), |ctx| {
             assert_eq!(
-                crate::shortcuts::pressed(ctx, &app.settings.shortcuts, false, None),
+                crate::shortcuts::pressed(ctx, &app.settings.shortcuts, false, None, false),
                 Some(Command::NewTerminal)
             );
         });

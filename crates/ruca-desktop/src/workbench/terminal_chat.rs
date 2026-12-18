@@ -4,7 +4,7 @@ use super::{Desktop, Path, PathBuf, Tab, Uuid, egui};
 use ruca_sessions::TerminalChat;
 
 impl Desktop {
-    pub(super) fn continue_in_cli(
+    pub(crate) fn continue_in_cli(
         &mut self,
         ctx: &egui::Context,
         workspace: PathBuf,

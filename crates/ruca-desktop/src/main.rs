@@ -65,6 +65,7 @@ mod theme;
 mod toast;
 mod updates;
 mod watch;
+mod window_bounds;
 mod workbench;
 
 use eframe::egui;
@@ -108,7 +109,7 @@ fn run_desktop() -> eframe::Result {
         eframe::icon_data::from_png_bytes(icon_png).expect("embedded ruca icon must be a PNG");
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_app_id("ruca")
+            .with_app_id(window_bounds::APP_ID)
             .with_icon(icon)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([760.0, 480.0])
@@ -122,7 +123,7 @@ fn run_desktop() -> eframe::Result {
     let store = Store::open_default();
     if let Ok(store) = &store {
         let window = state::Saved::load(store.profile_dir()).0.window;
-        options.viewport = window.restore(options.viewport);
+        window_bounds::install(&mut options, window);
     }
     eframe::run_native(
         "ruca",
@@ -728,6 +729,7 @@ struct Desktop {
     /// over it until a restart; the notice is shown once.
     save_locked: bool,
     restore_notice: bool,
+    window_writes: state::WindowWrites,
     saved_at: std::time::Instant,
     settings: state::Settings,
     /// Native full screen waits until the first window has appeared.
@@ -985,7 +987,7 @@ struct Desktop {
 
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
-        let (saved, save_locked) = state::Saved::load(store.profile_dir());
+        let (saved, save_locked, window_writes) = state::WindowWrites::load(store.profile_dir());
         let browser_url = saved.browser_url.clone();
         // The review notes written before the window closed come back with it.
         let notes = saved
@@ -1035,6 +1037,7 @@ impl Desktop {
             saved,
             save_locked,
             restore_notice: save_locked,
+            window_writes,
             saved_at: std::time::Instant::now(),
             review: {
                 let mut review = review::Review::default();
@@ -1263,6 +1266,13 @@ impl Desktop {
     }
 
     fn select_workspace(&mut self, path: PathBuf) {
+        // Keep the per-tab choice, but release the previous editor's Git
+        // data. Each workspace visit must resolve the current HEAD afresh.
+        for tabs in self.benches.values_mut() {
+            for mode in tabs.changes.values_mut() {
+                *mode = Default::default();
+            }
+        }
         let project = self
             .project
             .as_ref()
@@ -1807,6 +1817,7 @@ impl Desktop {
             }
         }
         let zoom = ctx.zoom_factor();
+        let wayland = egui_winit::clipboard::uses_wayland(ctx);
         state::Saved {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
@@ -1815,7 +1826,11 @@ impl Desktop {
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
             zoom: Some(zoom),
-            window: ctx.input(|i| self.saved.window.seen(i.viewport(), zoom)),
+            window: ctx.input(|i| {
+                self.saved
+                    .window
+                    .seen(i.viewport(), zoom, wayland.then(|| i.screen_rect().size()))
+            }),
             page: self.page,
             task_view: self.tasks.view,
             task_source: self.tasks.source,
@@ -1841,16 +1856,6 @@ impl Desktop {
                 .filter(|(_, notes)| !notes.is_empty())
                 .filter_map(|(path, notes)| Some((path.to_str()?.to_owned(), notes.clone())))
                 .collect(),
-        }
-    }
-
-    /// Writes the window state to the profile when it changed.
-    fn save_state(&mut self, ctx: &egui::Context) {
-        let now = self.snapshot(ctx);
-        if now != self.saved && !self.save_locked {
-            // Best effort: the window works the same without a remembered layout.
-            let _ = now.store(self.store.profile_dir());
-            self.saved = now;
         }
     }
 
@@ -2081,17 +2086,17 @@ impl Desktop {
             .any(|terminal| !terminal.ended)
     }
 
-    /// Whether a terminal of the workspace is at work, and whether one holds output that
-    /// nobody has looked at.
+    /// Workspace activity includes every live terminal and open native chat,
+    /// including the rows currently folded away on a card.
     fn session_marks(&self, workspace: &Path) -> (bool, bool) {
-        let terminals = || {
-            let tabs = self.benches.get(workspace).into_iter();
-            tabs.flat_map(|tabs| tabs.terminals())
-                .flat_map(|split| split.leaves())
+        let Some(tabs) = self.benches.get(workspace) else {
+            return (false, false);
         };
+        let (working, unread) = self.native_session_marks(workspace);
+        let terminals = || tabs.terminals().flat_map(|split| split.leaves());
         (
-            terminals().any(|terminal| terminal.working),
-            terminals().any(|terminal| self.inbox.unread(terminal)),
+            working || terminals().any(|terminal| terminal.working),
+            unread || terminals().any(|terminal| self.inbox.unread(terminal)),
         )
     }
 
@@ -3321,6 +3326,7 @@ impl Desktop {
         }
         self.apply_scrollback();
         self.apply_workspace_fonts(ctx);
+        self.saving_notice(ctx);
         crate::diff::set_wrap(ctx, self.settings.diff_word_wrap);
         // The source control panel and the changes tab both read these.
         self.review.upstream = self.settings.compare_upstream;
@@ -3488,6 +3494,7 @@ impl eframe::App for Desktop {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.chat_text.finish();
         self.file_copy.finish_writes();
+        self.finish_window_writes();
         #[cfg(target_os = "macos")]
         lifecycle::record(c"shutdown callback");
     }
@@ -3496,6 +3503,7 @@ impl eframe::App for Desktop {
         #[cfg(target_os = "macos")]
         self.mac_menu_action(ctx);
         self.show(ctx);
+        self.window_writes.remember_context(ctx);
         terminal::finish_paste_frame(ctx);
         self.present_picker(ctx, frame);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);
