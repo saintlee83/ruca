@@ -1,5 +1,6 @@
 //! Exact conversation grants. An open desktop can dispatch pending prompts, so
 //! even edits to a queue require full send permission.
+mod recovery;
 use crate::{
     chat_store::Pinned,
     executable::Executable,
@@ -46,6 +47,7 @@ struct Slot {
 }
 pub(super) struct Grants {
     slots: BTreeMap<Uuid, Slot>,
+    offers: recovery::Offers,
     db: Pinned,
     scopes: Vec<Grant>,
     ids: BTreeSet<Uuid>,
@@ -67,6 +69,11 @@ pub(super) fn handles(method: &str) -> bool {
         "agentSession.createSupport"
             | "agentSession.create"
             | "agentSession.ensure"
+            | "agentSession.continueInterrupted"
+            | "agentSession.restartResumable"
+            | "agentSession.restartResumableDismiss"
+            | "agentSession.restartContinue"
+            | "ruca.agentSession.setEffort"
             | "agentSession.history"
             | "agentSession.conversationOutline"
             | "agentSession.item"
@@ -161,7 +168,9 @@ impl Grants {
             credentials,
             true,
         )?;
+        let offers = recovery::Offers::capture(db.initial(), &o.control_agent_chat)?;
         Ok(Some(Self {
+            offers,
             slots,
             db,
             scopes,
@@ -270,7 +279,8 @@ impl Grants {
             caps.push(json!(ruca_remote::agent_chat::CREATE));
         }
         if self.worker.is_some() {
-            caps.push(json!("ruca.agentChat.control.v1"))
+            caps.push(json!("ruca.agentChat.control.v1"));
+            caps.push(json!(ruca_remote::agent_chat::CONTINUE));
         }
         caps
     }
@@ -426,6 +436,9 @@ impl Grants {
         method: &str,
         mut params: Value,
     ) -> Result<Value, Fault> {
+        if method == "agentSession.restartResumable" {
+            return self.recovery_list(store, params);
+        }
         if matches!(method, "agentSession.create" | "agentSession.createSupport") {
             return self.create(store, method, params);
         }
@@ -463,13 +476,16 @@ impl Grants {
             .ok_or(DENIED)?;
         let _guard = grant.hold_registration(store).map_err(|_| DENIED)?;
         grant.active(store)?;
-        let worker = if matches!(cmd, Send { .. } | Submit { .. }) {
+        let worker = if matches!(
+            cmd,
+            Send { .. } | Submit { .. } | Continue { .. } | Resume { .. }
+        ) {
             Some(self.worker.as_ref().ok_or(DENIED)?.check()?)
         } else {
             None
         };
-        let response =
-            execute(&chats, store, id, cmd, worker, control).map_err(|err| match err.kind() {
+        let response = execute(&chats, store, id, cmd, worker, control, &self.offers).map_err(
+            |err| match err.kind() {
                 io::ErrorKind::InvalidInput => (
                     "chat_changed",
                     "Check the chat, queue revision, request UUID and turn state",
@@ -480,7 +496,8 @@ impl Grants {
                 ),
                 io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => DENIED,
                 _ => UNAVAILABLE,
-            })?;
+            },
+        )?;
         Ok(response)
     }
 }
@@ -518,12 +535,46 @@ fn execute(
     cmd: Command,
     worker: Option<&Path>,
     control: bool,
+    offers: &recovery::Offers,
 ) -> io::Result<Value> {
     Ok(match cmd {
         Info {} => {
             let info = chats.info(id)?;
             let latest = chats.history(id, None, 1)?.pop().map(|t| summary(t, true));
-            json!({"sessionId":id,"title":info.title,"provider":info.provider,"createdMs":info.created_ms,"latest":latest,"writable":control})
+            let mut row = json!({"sessionId":id,"title":info.title,"provider":info.provider,"createdMs":info.created_ms,"latest":latest,"writable":control});
+            if control {
+                let offer = offers.current(chats, id)?;
+                if offer.is_object() && row["latest"]["turn"] == offer["turn"] {
+                    row["continuation"] = offer;
+                }
+            }
+            row
+        }
+        Continue { turn_item_id } => offers.apply(
+            chats,
+            id,
+            turn_item_id,
+            Some(worker.ok_or_else(invalid)?),
+            false,
+        )?,
+        Resume { turn_item_id } => offers.apply(
+            chats,
+            id,
+            turn_item_id,
+            Some(worker.ok_or_else(invalid)?),
+            true,
+        )?,
+        Dismiss { turn_item_id } => offers.apply(chats, id, turn_item_id, None, true)?,
+        Effort {
+            model,
+            effort,
+            clear,
+        } => {
+            if clear == effort.is_some() {
+                return Err(invalid());
+            }
+            chats.set_paired_effort(id, &model, effort.clone())?;
+            json!({"model":model,"reasoningEffort":effort})
         }
         History { before, limit } | Outline { before, limit } => {
             if !(1..=20).contains(&limit) {

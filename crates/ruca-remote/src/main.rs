@@ -460,6 +460,8 @@ enum Action {
         #[command(subcommand)]
         command: ruca_remote::agents::Command,
     },
+    /// List interrupted controlled chat turns available when the host started.
+    ChatRecovery,
     /// List approved chat slots, or open the one conversation assigned to a slot.
     ChatCreate {
         slot: Option<uuid::Uuid>,
@@ -3166,6 +3168,7 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::ReleaseImage { path } => RuntimeRequest::ReleaseImage(path),
         Action::Agent { command } => RuntimeRequest::Agent(Box::new(command)),
+        Action::ChatRecovery => RuntimeRequest::ChatRecovery,
         Action::ChatCreate { slot } => RuntimeRequest::ChatCreate(slot),
         Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),

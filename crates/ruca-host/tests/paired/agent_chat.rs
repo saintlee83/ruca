@@ -449,3 +449,183 @@ async fn one_approved_chat_slot_survives_a_host_restart_without_authorizing_sibl
     assert_eq!(chats.list()?.len(), 2);
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_offers_pin_the_reviewed_thread_and_continue_at_most_once() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir()?;
+    let root = tmp.path().join("workspace");
+    let profile = tmp.path().join("profile");
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&root)?;
+    fs::create_dir(&bin)?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+    let worker = bin.join("ruca-session");
+    fs::copy(std::env::current_exe()?, &worker)?;
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700))?;
+    let provider = bin.join("codex");
+    fs::write(
+        &provider,
+        r#"#!/bin/sh
+set -eu
+printf 'started\n' >> starts
+printf '%s\n' "$@" > args
+/bin/cat > received
+echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"resumed"}}'
+echo '{"type":"turn.completed","usage":{}}'
+"#,
+    )?;
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
+    Store::new(profile.clone()).add_as(&root, ProjectKind::Folder)?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let active = chats.create(&root, Provider::Codex)?;
+    let other = chats.create(&root, Provider::Codex)?;
+    let read = chats.create(&root, Provider::Codex)?;
+    let thread = "11111111-1111-4111-8111-111111111111";
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    db.execute("UPDATE chats SET thread=?", [thread])?;
+    for id in [active, other, read] {
+        db.execute("INSERT INTO turns(chat,session,state,prompt,answer,created) VALUES(?,?,'interrupted','do not replay','partial',1)",
+            rusqlite::params![id.to_string(),Uuid::new_v4().to_string()])?;
+    }
+    let runtime = profile.join("runtime");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.env(
+        "PATH",
+        std::env::join_paths([bin.as_path(), Path::new("/bin"), Path::new("/usr/bin")])?,
+    )
+    .arg("--control-agent-chat")
+    .arg(active.to_string())
+    .arg("--control-agent-chat")
+    .arg(other.to_string())
+    .arg("--share-agent-chat")
+    .arg(read.to_string())
+    .arg("--chat-session-worker")
+    .arg(&worker);
+    let _host = start_command(cmd, &profile, "127.0.0.1:0", &runtime, None, &[])?;
+    let mut peer = Peer::open(&runtime).await?;
+    let mut another = Peer::open(&runtime).await?;
+    let offers = inspect(Offer::read_file(&runtime)?, RuntimeRequest::ChatRecovery).await?;
+    let open = &offers["result"]["sessions"];
+    assert_eq!(open.as_array().unwrap().len(), 2, "{offers}");
+    assert!(!offers.to_string().contains(thread));
+    assert!(!offers.to_string().contains(&read.to_string()));
+    let offer = |id: Uuid| {
+        open.as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["sessionId"] == json!(id))
+            .unwrap()["turnItemId"]
+            .clone()
+    };
+    let info = "agentSession.ensure";
+    let resume = "agentSession.restartContinue";
+    let manual = "agentSession.continueInterrupted";
+    let request = json!({"sessionId":active,"turnItemId":offer(active)});
+    let sibling = json!({"sessionId":other,"turnItemId":offer(other)});
+    assert!(
+        result(&mut peer, info, json!({"sessionId":read}))
+            .await?
+            .get("continuation")
+            .is_none()
+    );
+    assert_eq!(
+        peer.call(manual, json!({"sessionId":read,"turnItemId":offer(active)}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(
+            manual,
+            json!({"sessionId":other,"turnItemId":offer(active)})
+        )
+        .await?["ok"],
+        false
+    );
+    result(
+        &mut peer,
+        "agentSession.restartResumableDismiss",
+        sibling.clone(),
+    )
+    .await?;
+    assert_eq!(peer.call(resume, sibling.clone()).await?["ok"], false);
+    let current = result(&mut peer, info, json!({"sessionId":other})).await?;
+    assert_eq!(current["continuation"]["turnItemId"], offer(other));
+    db.execute(
+        "UPDATE chats SET thread=? WHERE id=?",
+        rusqlite::params![Uuid::new_v4().to_string(), other.to_string()],
+    )?;
+    assert_eq!(peer.call(manual, sibling).await?["ok"], false);
+    let pending = chats.queue_add(active, "unsent".into())?;
+    assert_eq!(peer.call(resume, request.clone()).await?["ok"], false);
+    assert!(!root.join("starts").exists());
+    chats.queue_edit(active, pending.id, pending.revision, None)?;
+    let model = ruca_sessions::chat::codex::MODELS[0].0;
+    let before = chats.interactive_codex(None)?;
+    result(
+        &mut peer,
+        "agentSession.setOption",
+        json!({"sessionId":active,"model":model}),
+    )
+    .await?;
+    let effort = "ruca.agentSession.setEffort";
+    assert_eq!(
+        peer.call(
+            effort,
+            json!({"sessionId":active,"model":"wrong","effort":"high"})
+        )
+        .await?["ok"],
+        false
+    );
+    assert_eq!(
+        peer.call(
+            effort,
+            json!({"sessionId":active,"model":model,"effort":"bad"})
+        )
+        .await?["ok"],
+        false
+    );
+    let saved = result(
+        &mut peer,
+        effort,
+        json!({"sessionId":active,"model":model,"effort":"high"}),
+    )
+    .await?;
+    assert_eq!(saved["reasoningEffort"], "high");
+    assert_eq!(chats.interactive_codex(None)?, before);
+    let (a, b) = tokio::join!(
+        result(&mut peer, resume, request.clone()),
+        result(&mut another, manual, request.clone())
+    );
+    let (a, b) = (a?, b?);
+    assert_eq!(a["turn"], b["turn"]);
+    assert_ne!(a["replayed"], b["replayed"]);
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let row = chats.history(active, None, 1)?.pop().unwrap();
+        if row.state == "completed" {
+            assert_eq!(row.answer, "resumed");
+            break;
+        }
+        anyhow::ensure!(
+            row.state != "failed" && Instant::now() < end,
+            "Could not continue: {:?}",
+            row.error
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(result(&mut peer, manual, request).await?["replayed"], true);
+    assert_eq!(fs::read_to_string(root.join("starts"))?, "started\n");
+    let arguments = fs::read_to_string(root.join("args"))?;
+    assert!(arguments.contains(thread));
+    assert!(arguments.contains("high"));
+    let message = fs::read_to_string(root.join("received"))?;
+    assert!(!message.contains("do not replay") && !message.contains("unsent"));
+    assert_eq!(
+        result(&mut peer, "agentSession.restartResumable", json!({})).await?["sessions"],
+        json!([])
+    );
+    Ok(())
+}

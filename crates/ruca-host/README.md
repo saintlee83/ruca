@@ -2597,3 +2597,34 @@ After a lost response, `replay` only looks for the matching session and
 checks the original grant. It does not start an agent. A missing receipt
 does not confirm whether an earlier launch started. Inspect the workspace
 before making a new request.
+
+### Continue an interrupted chat
+
+A controlled chat's `info` result includes `continuation.turnItemId` only
+when the latest native turn can be continued on its original provider thread.
+Pass that exact ID to `continue`. It is an opaque reference on the current
+host process. Only one request can admit the continuation. An identical retry
+can return its turn number with `replayed` set to true. Admission does not
+mean the provider has completed the turn. Read `history` to check the result.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat "$CHAT" info
+ruca-remote --pairing-file "$LINK" chat "$CHAT" continue "$TURN_ITEM_ID"
+ruca-remote --pairing-file "$LINK" chat-recovery
+```
+
+`chat-recovery` lists eligible controlled chats interrupted before the host
+started. No agent runs at startup. Choose one listed chat and use
+`chat CHAT resume TURN_ITEM_ID` or `chat CHAT dismiss TURN_ITEM_ID`.
+Dismissal hides the startup offer for the lifetime of this host. A deliberate
+`continue` remains available through the chat itself. A newer turn,
+changed provider thread or account, or a nonempty queue prevents submission.
+After restarting the host, check the new offer before taking any action.
+The provider receives the same verification instruction as Continue in
+the desktop app. The old prompt and attachments are not resubmitted.
+
+To change one idle Codex chat's reasoning effort, use
+`chat CHAT effort --model MODEL high` or `chat CHAT effort --model MODEL --clear`.
+The selected model must still match. Choose a level returned by
+`chat CHAT models`. Changes leave the default picker settings for new desktop
+conversations intact.

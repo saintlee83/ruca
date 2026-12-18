@@ -532,6 +532,7 @@ pub enum RuntimeRequest {
     ClipboardImage(Vec<u8>),
     ReleaseImage(String),
     Agent(Box<agents::Command>),
+    ChatRecovery,
     ChatCreate(Option<uuid::Uuid>),
     Chat(Box<agent_chat::Request>),
     Run(Box<orchestration::Request>),
@@ -2244,6 +2245,7 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"path":path})),
             ),
             Self::Agent(command) => command.rpc(),
+            Self::ChatRecovery => ("agentSession.restartResumable", Some(serde_json::json!({}))),
             Self::ChatCreate(None) => ("agentSession.createSupport", Some(serde_json::json!({}))),
             Self::ChatCreate(Some(slot)) => (
                 "agentSession.create",
@@ -3386,6 +3388,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 command.capability(),
                 "The runtime has not enabled the selected agent operation",
             )),
+            RuntimeRequest::ChatRecovery => Some((
+                agent_chat::CONTINUE,
+                "The host has not enabled chat continuation",
+            )),
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::Continue { .. }
+                        | agent_chat::Command::Resume { .. }
+                        | agent_chat::Command::Dismiss { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::CONTINUE,
+                    "The host has not enabled chat continuation",
+                ))
+            }
             RuntimeRequest::ChatCreate(_) => Some((
                 agent_chat::CREATE,
                 "The host did not approve conversation creation",

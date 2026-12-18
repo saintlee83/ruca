@@ -13,6 +13,69 @@ pub struct AgentTurn {
     pub answer: String,
 }
 impl Chats {
+    /// The exact native turn that Continue is allowed to resume right now.
+    pub fn paired_interruption(&self, id: Uuid) -> io::Result<Option<super::InterruptedTurn>> {
+        let Some(turn) = self
+            .history(id, None, 1)?
+            .pop()
+            .filter(super::Turn::was_interrupted)
+        else {
+            return Ok(None);
+        };
+        let Some(thread) = self.thread(id)? else {
+            return Ok(None);
+        };
+        let Some(cut) = super::InterruptedTurn::new(&self.info(id)?, &turn, &thread) else {
+            return Ok(None);
+        };
+        Ok(cut.current(&self.db)?.then_some(cut))
+    }
+
+    /// Only change the selected conversation, never the interactive picker
+    /// defaults shared by future local conversations.
+    pub fn set_paired_effort(
+        &self,
+        id: Uuid,
+        expected_model: &str,
+        effort: Option<String>,
+    ) -> io::Result<()> {
+        self.reconcile(id)?;
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        self.check_manual(id)?;
+        let info = self.info(id)?;
+        let options = self.options(id, None, None)?;
+        if info.provider != Provider::Codex
+            || info.imported.is_some()
+            || info.account.is_some_and(|account| !account.active)
+            || options.model.as_deref() != Some(expected_model)
+            || super::codex::efforts(Some(expected_model)).is_empty()
+        {
+            return Err(invalid(
+                "Check the active model and selected Codex conversation",
+            ));
+        }
+        let busy: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE chat=? AND state IN ('queued','running'))",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if busy {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        super::codex::write_effort(
+            &tx,
+            id,
+            &super::codex::Selection {
+                model: options.model,
+                effort,
+            },
+        )?;
+        tx.commit().map_err(db_err)
+    }
+
     pub fn paired_messages(&self, id: Uuid, limit: u16) -> io::Result<Vec<AgentTurn>> {
         if !(1..=101).contains(&limit) {
             return Err(invalid("Choose a bounded conversation page"));

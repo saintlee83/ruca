@@ -1,6 +1,7 @@
 //! Session-specific chat access on paired Ruca hosts.
 use serde_json::Value;
 use uuid::Uuid;
+pub const CONTINUE: &str = "ruca.agentChat.continue.v1";
 pub const CREATE: &str = "ruca.agentChat.create.v1";
 pub const CAPABILITY: &str = "ruca.agentChat.v1";
 
@@ -61,6 +62,18 @@ crate::rpc_commands::rpc_commands! {
         #[arg(required_unless_present="clear",conflicts_with="clear")] model:Option<String>,
         #[arg(long)] #[serde(default)] clear:bool,
     }
+    /// Set an effort for the currently selected Codex model without changing desktop defaults.
+    Effort=>"ruca.agentSession.setEffort" {
+        #[arg(long)] model:String,
+        #[arg(required_unless_present="clear",conflicts_with="clear")] effort:Option<String>,
+        #[arg(long)] #[serde(default)] clear:bool,
+    }
+    /// Continue the exact interrupted turn offered by chat info.
+    Continue=>"agentSession.continueInterrupted"{turn_item_id:Uuid}
+    /// Continue a host startup offer from chat-recovery.
+    Resume=>"agentSession.restartContinue"{turn_item_id:Uuid}
+    /// Hide this startup offer without running the provider.
+    Dismiss=>"agentSession.restartResumableDismiss"{turn_item_id:Uuid}
     /// Set or clear the thread goal.
     Goal => "agentSession.threadGoal" {
         #[arg(required_unless_present="clear",conflicts_with="clear")] goal:Option<String>,
