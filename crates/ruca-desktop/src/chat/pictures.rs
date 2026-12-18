@@ -46,12 +46,18 @@ struct Ready {
     file: File,
     size: [u32; 2],
     thumb: TextureHandle,
+    stored_sha: Option<String>,
 }
 
 impl Ready {
     fn new(ctx: &Context, file: File) -> io::Result<Self> {
         let (size, thumb) = file.preview(ctx)?;
-        Ok(Self { file, size, thumb })
+        Ok(Self {
+            file,
+            size,
+            thumb,
+            stored_sha: None,
+        })
     }
 }
 
@@ -259,7 +265,7 @@ impl Pictures {
                     }
                     _ => return false,
                 };
-                let mut available = can_copy && self.room();
+                let available = can_copy && self.room();
                 let (data, existing) = match asset {
                     media::Asset::Stored { id, existing } => {
                         // A thumbnail can outlive a concurrent removal. Read the
@@ -290,13 +296,15 @@ impl Pictures {
                             self.changed(ui.ctx());
                             return false;
                         };
-                        // The turn API accepts PNG and JPEG copies only.
-                        available &= matches!(photo,Load::Ready(p) if matches!(
-                            image::guess_format(&p.file.bytes),
-                            Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg)));
                         (photo, 0)
                     }
                 };
+                // Both stored and workspace previews accept a wider set of
+                // image formats than the provider-facing turn API does.
+                let available = available
+                    && matches!(data,Load::Ready(photo) if matches!(
+                    image::guess_format(&photo.file.bytes),
+                    Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg)));
                 let closed = viewer.show(ui, data, count, None, 0, available);
                 if available
                     && viewer.copy
@@ -368,11 +376,12 @@ impl Pictures {
             let sessions = sessions.clone();
             let draw = ctx.clone();
             let data = Load::Reading(Job::start(ctx, move || {
-                let (name, _, bytes) =
-                    sessions
-                        .chats()?
-                        .attachment_preview(chat, id, data::BYTES)?;
-                Ready::new(&draw, File::saved(name, bytes))
+                let (item, bytes) = sessions
+                    .chats()?
+                    .verified_attachment(chat, id, data::BYTES)?;
+                let mut ready = Ready::new(&draw, File::saved(item.name, bytes))?;
+                ready.stored_sha = item.sha256;
+                Ok(ready)
             }));
             Cached { frame, data }
         });

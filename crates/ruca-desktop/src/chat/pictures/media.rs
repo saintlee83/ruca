@@ -352,7 +352,20 @@ impl Pictures {
         let Some(id) = active else {
             return;
         };
-        if self.media.owner != Some(owner) || chats.read_attachment(owner, id, 0, 1).is_err() {
+        let current = self.media.owner == Some(owner)
+            && chats
+                .read_attachment(owner, id, 0, 1)
+                .is_ok_and(|(item, _)| {
+                    if let Some(Load::Ready(photo)) =
+                        self.saved.get(&(owner, id)).map(|cached| &cached.data)
+                    {
+                        return item.name == photo.file.name
+                            && item.size == photo.file.bytes.len() as u64
+                            && item.sha256 == photo.stored_sha;
+                    }
+                    true
+                });
+        if !current {
             self.saved.remove(&(owner, id));
             self.viewer = None;
             self.media.text = None;

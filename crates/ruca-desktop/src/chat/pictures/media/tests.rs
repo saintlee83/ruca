@@ -400,3 +400,122 @@ fn removed_attachments_close_even_when_the_turn_still_exists() -> io::Result<()>
     assert!(f.pictures(&h).media.text.is_none());
     Ok(())
 }
+
+#[test]
+fn inventory_previews_all_supported_image_formats_but_only_copies_sendable_bytes() -> io::Result<()>
+{
+    use crate::image_decode::fixtures;
+    use image::ImageFormat;
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode_image(&image::RgbImage::new(12, 13))
+        .unwrap();
+    let samples = [
+        ("saved.gif", fixtures::gif(), false),
+        ("saved.webp", fixtures::webp(0, 2), false),
+        ("saved.bmp", raster(ImageFormat::Bmp, 14, 12), false),
+        ("saved.tiff", raster(ImageFormat::Tiff, 12, 15), false),
+        ("saved.ico", raster(ImageFormat::Ico, 16, 16), false),
+        ("misleading.png", fixtures::gif(), false),
+        ("saved.jpg", jpeg, true),
+        ("saved.png", raster(ImageFormat::Png, 12, 15), true),
+    ];
+    let chats = f.sessions.chats()?;
+    for (name, bytes, sendable) in &samples {
+        let id = f.store(f.owner, name, bytes)?;
+        assert_eq!(
+            chats.attachment_preview(f.owner, id, data::BYTES).is_ok(),
+            *sendable
+        );
+    }
+    f.add("question", "answer", &[]);
+    f.mount(&mut h, false);
+    for (name, bytes, sendable) in &samples {
+        h.get_by_label("Chat attachments").click();
+        wait(&mut h, |h| h.query_by_label(name).is_some());
+        h.get_by_label(name).click();
+        wait(&mut h, |h| {
+            h.query_by_label_contains(&format!("{name}   ·")).is_some()
+                || h.query_by_label("Image unavailable").is_some()
+        });
+        assert!(h.query_by_label("Image unavailable").is_none(), "{name}");
+        h.get_by_label("Image 1 of 1");
+        assert_eq!(
+            h.query_by_label("Add copy to draft").is_some(),
+            *sendable,
+            "{name}"
+        );
+        if *sendable {
+            h.get_by_label("Add copy to draft").click();
+            h.run_steps(4);
+            h.get_by_label("Annotate");
+            assert_eq!(
+                f.pictures(&h).snapshot()?.last().unwrap().0.bytes.as_ref(),
+                bytes
+            );
+        }
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+    }
+    assert_eq!(f.pictures(&h).snapshot()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn stored_image_previews_reject_stale_corrupt_oversized_and_unowned_bytes() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let db = f.sessions.chats()?;
+    let other = db.create(&f.path, Provider::Codex)?;
+    let bytes = raster(image::ImageFormat::Bmp, 11, 16);
+    let id = f.store(f.owner, "changed.bmp", &bytes)?;
+    let pending = db.attachment_start(f.owner, "unfinished.gif", 2, None)?;
+    assert!(
+        db.verified_attachment(f.owner, pending.id, data::BYTES)
+            .is_err()
+    );
+    assert!(db.verified_attachment(other, id, data::BYTES).is_err());
+    assert!(
+        db.verified_attachment(f.owner, id, bytes.len() as u64 - 1)
+            .is_err()
+    );
+    assert_eq!(
+        db.verified_attachment(f.owner, id, bytes.len() as u64)?.1,
+        bytes
+    );
+    f.add("question", "answer", &[]);
+    f.mount(&mut h, false);
+    h.get_by_label("Chat attachments").click();
+    wait(&mut h, |h| h.query_by_label("changed.bmp").is_some());
+    h.get_by_label("changed.bmp").click();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("changed.bmp   ·").is_some()
+    });
+    f.db.execute(
+        "UPDATE chat_attachments SET sha=? WHERE id=?",
+        rusqlite::params!["0".repeat(64), id.to_string()],
+    )
+    .unwrap();
+    h.state_mut()
+        .conversations
+        .get_mut(&f.owner)
+        .unwrap()
+        .updated = None;
+    h.run_steps(4);
+    assert!(f.pictures(&h).viewer.is_none());
+    assert!(db.verified_attachment(f.owner, id, data::BYTES).is_err());
+    h.get_by_label("Chat attachments").click();
+    wait(&mut h, |h| h.query_by_label("changed.bmp").is_some());
+    h.get_by_label("changed.bmp").click();
+    wait(&mut h, |h| h.query_by_label("Image unavailable").is_some());
+    assert!(h.query_by_label("Add copy to draft").is_none());
+    f.db.execute(
+        "UPDATE chat_attachment_chunks SET pos=1 WHERE id=?",
+        [id.to_string()],
+    )
+    .unwrap();
+    assert!(db.verified_attachment(f.owner, id, data::BYTES).is_err());
+    Ok(())
+}
