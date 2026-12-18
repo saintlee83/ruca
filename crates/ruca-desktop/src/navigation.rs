@@ -15,7 +15,11 @@ pub enum Navigation {
     AddProject(PathBuf),
     Workspace(PathBuf),
     /// Resume only after any edits in the originating workspace have been settled.
-    ResumeConversation(PathBuf, ruca_sessions::Uuid),
+    ResumeConversation(
+        PathBuf,
+        ruca_sessions::Uuid,
+        crate::workbench::agent_drop::SessionTarget,
+    ),
     Activity(PathBuf, Option<ruca_sessions::Uuid>),
     /// A workspace of any project.
     Open(Project, PathBuf),
@@ -275,9 +279,12 @@ impl Desktop {
             _ => e.documents.iter().position(|d| d.dirty()),
         });
         if let Some(i) = discard_index {
-            // Closing a background editor must not activate its group. A general
-            // navigation prompt still reveals the affected document as before.
-            if !matches!(nav, Navigation::CloseFile { .. }) {
+            // An Agents jump and closing a background editor preserve the
+            // selected tab while Save addresses the dirty document by index.
+            if !matches!(
+                nav,
+                Navigation::CloseFile { .. } | Navigation::ResumeConversation(..)
+            ) {
                 self.explorer.as_mut().unwrap().active = i;
                 self.front_active_document();
             }
@@ -314,6 +321,10 @@ impl Desktop {
                     );
                 });
             if modal.should_close() {
+                if matches!(self.next, Some(Navigation::ResumeConversation(..))) {
+                    self.settings_visit.restore_after_modal();
+                    ctx.request_repaint();
+                }
                 self.closing = None;
                 self.next = None;
                 return;
@@ -325,7 +336,9 @@ impl Desktop {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
             Navigation::Activity(path, pane) => self.visit_activity(path, pane),
-            Navigation::ResumeConversation(path, chat) => self.visit_dropped_session(path, chat),
+            Navigation::ResumeConversation(path, chat, target) => {
+                self.visit_agent_session(path, chat, target)
+            }
             Navigation::Workspace(path) => {
                 self.page = crate::Page::Workbench;
                 self.select_workspace(path);

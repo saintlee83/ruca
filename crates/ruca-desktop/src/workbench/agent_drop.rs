@@ -1,7 +1,14 @@
-//! Drag a native conversation from Agents to a visible tab group. Sessions
-//! have stable chat IDs and use the same history as Resume in New Tab.
+//! Open, resume or drop an Agents conversation. Keep the target workspace
+//! untouched until navigation has settled any edits in the starting one.
 use super::{Desktop, Navigation, Path, PathBuf, Tab, Uuid, egui, theme};
 use egui::{DragAndDrop, PointerButton, Response, Ui};
+
+pub(crate) enum SessionTarget {
+    Open,
+    NewTab(String),
+    /// A drop names the side under the pointer in the workspace shown.
+    Drop(bool),
+}
 
 struct SessionDrag {
     source: PathBuf,
@@ -54,12 +61,12 @@ impl Desktop {
             .benches
             .get(workspace)
             .is_some_and(|tabs| tabs.in_group(index));
-        self.resume_dropped_session(workspace, drag.chat, second);
+        self.request_session(workspace, drag.chat, SessionTarget::Drop(second));
         ui.ctx().request_repaint();
         true
     }
 
-    fn resume_dropped_session(&mut self, workspace: &Path, id: Uuid, second: bool) {
+    pub(crate) fn request_session(&mut self, workspace: &Path, id: Uuid, target: SessionTarget) {
         let Ok(chat) = self.sessions.chats().and_then(|c| c.info(id)) else {
             self.error = Some("This agent session is no longer available.".into());
             return;
@@ -68,13 +75,18 @@ impl Desktop {
         if owner != workspace {
             // Folder All can show a session whose worktree isn't visible. Use
             // ordinary navigation so Cancel leaves both workbenches untouched.
-            self.next = Some(Navigation::ResumeConversation(owner, id));
+            self.next = Some(Navigation::ResumeConversation(owner, id, target));
             return;
         }
-        self.reveal_session(workspace, chat, second);
+        self.reveal_session(workspace, chat, target);
     }
 
-    pub(crate) fn visit_dropped_session(&mut self, workspace: PathBuf, id: Uuid) {
+    pub(crate) fn visit_agent_session(
+        &mut self,
+        workspace: PathBuf,
+        id: Uuid,
+        target: SessionTarget,
+    ) {
         let Ok(chat) = self.sessions.chats().and_then(|c| c.info(id)) else {
             self.error = Some("This agent session is no longer available.".into());
             return;
@@ -83,10 +95,17 @@ impl Desktop {
             self.error = Some("The session’s original folder is unavailable.".into());
             return;
         }
+        // Creating even an empty bench before this visit would suppress
+        // restoration of the saved tabs, pins and split groups.
         self.visit_activity(workspace.clone(), None);
         if self.workspace.as_ref() == Some(&workspace) && self.explorer.is_some() {
-            let second = self.active_group(&workspace);
-            self.reveal_session(&workspace, chat, second);
+            // A drop across workspaces uses the saved active group of the
+            // destination. The source group's index has no meaning here.
+            let target = match target {
+                SessionTarget::Drop(_) => SessionTarget::Drop(self.active_group(&workspace)),
+                other => other,
+            };
+            self.reveal_session(&workspace, chat, target);
         }
     }
 
@@ -94,29 +113,43 @@ impl Desktop {
         &mut self,
         workspace: &Path,
         chat: ruca_sessions::chat::Conversation,
-        second: bool,
+        target: SessionTarget,
     ) {
-        let tabs = self.benches.entry(workspace.to_owned()).or_default();
-        let current = self
-            .chat_panes
-            .get(workspace)
-            .and_then(|chat| chat.conversation());
-        let shown = tabs
-            .list
-            .iter()
-            .position(|t| matches!(t, Tab::Conversation(id, _) if *id == chat.id))
-            .or_else(|| {
-                tabs.list
+        let Some(tabs) = self.benches.get_mut(workspace) else {
+            return;
+        };
+        match target {
+            SessionTarget::Open => {
+                self.chat_panes
+                    .entry(workspace.to_owned())
+                    .or_default()
+                    .open(chat.id);
+                tabs.reveal(Tab::Chat);
+            }
+            SessionTarget::NewTab(title) => tabs.reveal(Tab::Conversation(chat.id, title)),
+            SessionTarget::Drop(second) => {
+                let current = self
+                    .chat_panes
+                    .get(workspace)
+                    .and_then(|chat| chat.conversation());
+                let shown = tabs
+                    .list
                     .iter()
-                    .position(|t| matches!(t, Tab::Chat) && current == Some(chat.id))
-            });
-        if let Some(existing) = shown {
-            tabs.focus(existing);
-        } else {
-            tabs.reveal_in_group(
-                Tab::Conversation(chat.id, chat.title.unwrap_or_default()),
-                second,
-            );
+                    .position(|t| matches!(t, Tab::Conversation(id, _) if *id == chat.id))
+                    .or_else(|| {
+                        tabs.list
+                            .iter()
+                            .position(|t| matches!(t, Tab::Chat) && current == Some(chat.id))
+                    });
+                if let Some(existing) = shown {
+                    tabs.focus(existing);
+                } else {
+                    tabs.reveal_in_group(
+                        Tab::Conversation(chat.id, chat.title.unwrap_or_default()),
+                        second,
+                    );
+                }
+            }
         }
         if matches!(tabs.front(), Some(Tab::Chat)) {
             if let Some(view) = self.chat_panes.get_mut(workspace) {
@@ -332,7 +365,7 @@ mod tests {
         let path = h.state().workspace.clone().unwrap();
         let n = h.state().benches[&path].list.len();
         h.state_mut()
-            .resume_dropped_session(&path, Uuid::new_v4(), false);
+            .request_session(&path, Uuid::new_v4(), SessionTarget::Drop(false));
         assert!(h.state().error.is_some());
         assert_eq!(h.state().benches[&path].list.len(), n);
         let other = root.path().join("other");
@@ -343,8 +376,11 @@ mod tests {
             .sessions
             .chats()?
             .create(&other, Provider::Claude)?;
-        h.state_mut().resume_dropped_session(&path, id, false);
-        assert!(matches!(h.state().next, Some(Navigation::ResumeConversation(_, x)) if x == id));
+        h.state_mut()
+            .request_session(&path, id, SessionTarget::Drop(false));
+        assert!(
+            matches!(h.state().next, Some(Navigation::ResumeConversation(_, x, SessionTarget::Drop(false))) if x == id)
+        );
         assert!(!h.state().benches.contains_key(&other));
         // The user's unsaved edit controls navigation, so cancelling must leave
         // the destination's saved layout and the source's live edit intact.
@@ -361,7 +397,8 @@ mod tests {
         assert!(h.state().has_edits());
         assert!(h.state().next.is_none());
         assert!(!h.state().benches.contains_key(&other));
-        h.state_mut().resume_dropped_session(&path, id, false);
+        h.state_mut()
+            .request_session(&path, id, SessionTarget::Drop(false));
         h.run_steps(3);
         h.get_by_label("Don't Save").click();
         h.run_steps(6);
@@ -370,3 +407,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod restoration_tests;
