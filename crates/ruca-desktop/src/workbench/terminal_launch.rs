@@ -837,8 +837,8 @@ mod tests {
         leaves[0].seed_find_rows("   \r\n");
         leaves[1].seed_find_rows("작업\x1b[2C\x1b[32mok\x1b[0m");
         leaves[2].seed_find_rows("unrelated output");
-        let copy = |h: &mut SplitWindow, input| {
-            open_pane_menu(h, input, false);
+        let copy = |h: &mut SplitWindow, input, header| {
+            open_pane_menu(h, input, header);
             h.get_by_label("Copy Context").click();
             h.step();
             let output = h
@@ -856,8 +856,9 @@ mod tests {
             output
         };
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(c));
-        assert_eq!(copy(&mut h, b), ["작업  ok"]);
-        assert!(copy(&mut h, a).is_empty());
+        assert_eq!(copy(&mut h, b, false), ["작업  ok"]);
+        assert_eq!(copy(&mut h, c, true), ["unrelated output"]);
+        assert!(copy(&mut h, a, false).is_empty());
         h.get_by_label("No terminal context to copy");
         Ok(())
     }
