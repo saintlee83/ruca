@@ -15,7 +15,7 @@ mod tab_switcher;
 pub(crate) mod terminal_app;
 mod terminal_launch;
 mod terminal_reopen;
-pub(crate) use tab_closing::ClosingTabs;
+pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
 pub(crate) use tab_rename::TabRename;
 pub(crate) use tab_switcher::TabSwitcher;
 
@@ -904,6 +904,7 @@ impl Desktop {
             tabs.reveal(Tab::Browser);
         }
         self.settle_tabs();
+        self.restore_after_terminal_close(ctx);
         // A page other than the workbench fills the column without the tab strip.
         if self.page != Page::Workbench {
             if self.page != Page::Settings {

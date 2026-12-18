@@ -129,11 +129,19 @@ impl Desktop {
         });
         let cwd = reported.unwrap_or_else(|| workspace.clone());
         let rows = self.settings.scrollback_rows;
+        #[cfg(test)]
+        let fixture = ctx.data_mut(|d| d.remove_temp::<Uuid>(egui::Id::new("next-test-shell")));
         self.queue_terminal(
             workspace,
             beside,
             second,
             Job::start(ctx, move || {
+                // A UI test can supply a real, already ended session instead
+                // of executing the test runner as a PTY worker.
+                #[cfg(test)]
+                if let Some(id) = fixture {
+                    return Terminal::attach(sessions.open(id)?);
+                }
                 let mut terminal = Terminal::open(&sessions, &cwd, &argv, rows)?;
                 terminal.provider_session = provider_session;
                 Ok(terminal)
@@ -284,6 +292,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
+    mod close_focus;
     use super::*;
     use crate::{Page, Store, shortcuts::Command, tabs::Tabs};
     use std::{

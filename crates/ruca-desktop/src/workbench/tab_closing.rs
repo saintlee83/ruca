@@ -1,7 +1,7 @@
 //! Resolve close targets once, in the order drawn by the initiating strip.
 //! Async launches, a save dialog or closing a sibling can change every index.
 
-use super::{CLOSE_BUSY_KEY, CLOSE_PINNED_KEY, Desktop, Tab, controls, egui};
+use super::{CLOSE_BUSY_KEY, CLOSE_PINNED_KEY, Desktop, Page, Tab, controls, egui};
 use crate::tabs::Tabs;
 use ruca_sessions::Uuid;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,15 @@ pub(crate) struct ClosingTabs {
     pane: Option<Uuid>,
     // A command can go quiet or finish while the user reads the dialog.
     stop: Option<StopPrompt>,
+}
+
+/// A launching tab can disappear before the new pane draws, while a
+/// confirmed terminal closes after drawing. Wait for the successor's UI.
+pub(crate) struct ReturnInput {
+    workspace: PathBuf,
+    key: String,
+    terminal: Option<egui::Id>,
+    confirmed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -180,7 +189,7 @@ impl Desktop {
             && index >= tabs.pinned
             && !matches!(tabs.list.get(index), Some(Tab::Terminal(_)))
         {
-            self.close_tab(workspace, index);
+            self.commit_tab_close(workspace, index, false);
         } else {
             self.close_scope(workspace, Scope::Group, [index]);
         }
@@ -214,6 +223,82 @@ impl Desktop {
                 pin_confirmed: false,
                 pane: None,
             });
+        }
+    }
+
+    fn commit_tab_close(&mut self, workspace: &Path, index: usize, confirmed: bool) {
+        let Some(tabs) = self.benches.get(workspace) else {
+            return;
+        };
+        let terminal = match tabs.front() {
+            Some(Tab::Terminal(split)) if tabs.front == index => Some(split.focused().input_id()),
+            Some(Tab::Starting(_)) if tabs.front == index => None,
+            _ => return self.close_tab(workspace, index),
+        };
+        self.close_tab(workspace, index);
+        self.return_input = self.front_tab().map(|next| ReturnInput {
+            workspace: workspace.to_owned(),
+            key: next.key(),
+            terminal,
+            confirmed,
+        });
+    }
+
+    pub(super) fn restore_after_terminal_close(&mut self, ctx: &egui::Context) {
+        let Some(mut target) = self.return_input.take() else {
+            return;
+        };
+        if self.workspace.as_ref() != Some(&target.workspace)
+            || self.page != Page::Workbench
+            || self.next.is_some()
+            || self.closing.is_some()
+            || self.form.is_some()
+            || self.prompt.is_some()
+            || self.markdown_dialog.is_some()
+            || self.palette.is_some()
+            || self.quick_open.is_some()
+            || self.plus_target.is_some()
+            || egui::Popup::is_any_open(ctx)
+            || ctx.input(|i| !i.focused || i.pointer.any_pressed())
+        {
+            return;
+        }
+        // egui retains the stop dialog's modal layer for one more frame.
+        // Defer once for that dismissal, never past another modal.
+        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+            if target.confirmed {
+                target.confirmed = false;
+                self.return_input = Some(target);
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if ctx.memory(|m| m.focused().is_some_and(|id| Some(id) != target.terminal)) {
+            return;
+        }
+        let Some(tabs) = self.benches.get(&target.workspace) else {
+            return;
+        };
+        if tabs.renaming.is_some() || tabs.front().is_none_or(|tab| tab.key() != target.key) {
+            return;
+        }
+        let chat = match tabs.front() {
+            Some(Tab::File(file)) => {
+                self.focus_opened_file(ctx, &target.workspace, file);
+                return;
+            }
+            Some(Tab::Draft(id)) => {
+                let id = *id;
+                self.benches
+                    .get_mut(&target.workspace)
+                    .and_then(|tabs| tabs.chat_drafts.get_mut(&id))
+            }
+            Some(Tab::Conversation(id, _)) => self.conversations.get_mut(id),
+            Some(Tab::Chat) => self.chat_panes.get_mut(&target.workspace),
+            _ => None,
+        };
+        if let Some(chat) = chat.filter(|c| c.composer_input.is_some()) {
+            chat.focus_after_resume();
         }
     }
 
@@ -319,7 +404,11 @@ impl Desktop {
             plan.keys.pop();
             plan.pin_confirmed = false;
             plan.stop = None;
-            self.close_tab(&plan.workspace, index);
+            if plan.keys.is_empty() {
+                self.commit_tab_close(&plan.workspace, index, ask.is_some());
+            } else {
+                self.close_tab(&plan.workspace, index);
+            }
             ctx.request_repaint();
             if self.next.is_some() || ask.is_some() {
                 if !plan.keys.is_empty() {
