@@ -851,7 +851,7 @@ struct Desktop {
     /// The editor's selection as it was before a right press, which egui collapses.
     kept_selection: Option<egui::text::CCursorRange>,
     /// Orca's Git Graph tab of each workspace.
-    graphs: HashMap<PathBuf, history::History>,
+    graphs: HashMap<PathBuf, history::Graph>,
     /// The project whose settings page is open, as it is being edited.
     settings_project: Option<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
@@ -1450,6 +1450,15 @@ impl Desktop {
                         }
                     }
                 }
+                SavedTab::CommitDiff(id) => {
+                    if ruca_workspace::comparison::history::valid_id(&id)
+                        && !list
+                            .iter()
+                            .any(|tab| matches!(tab, Tab::CommitDiff(view) if view.id == id))
+                    {
+                        list.push(Tab::CommitDiff(history::CommitDiff::new(id)));
+                    }
+                }
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
             }
@@ -1738,6 +1747,7 @@ impl Desktop {
                     )),
                     Tab::Changes => Some(SavedTab::Changes),
                     Tab::Diff(view) => Some(SavedTab::Diff(view.target.clone())),
+                    Tab::CommitDiff(view) => Some(SavedTab::CommitDiff(view.id.clone())),
                     Tab::Graph => Some(SavedTab::Graph),
                     Tab::Conflicts => Some(SavedTab::Conflicts),
                     Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),

@@ -557,6 +557,7 @@ pub enum SavedTab {
     BrowserPage(Uuid, Option<String>),
     Changes,
     Diff(ruca_workspace::comparison::file::Target),
+    CommitDiff(String),
     Graph,
     Conflicts,
     Issues,
