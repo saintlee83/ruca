@@ -8,7 +8,7 @@ use std::io;
 
 type Window = Harness<'static, Desktop>;
 
-fn split(root: &Path, down: bool, before: bool) -> io::Result<(Window, PathBuf)> {
+pub(super) fn split(root: &Path, down: bool, before: bool) -> io::Result<(Window, PathBuf)> {
     let project = root.join("project");
     std::fs::create_dir(&project)?;
     let store = ruca_workspace::Store::new(root.join("state"));

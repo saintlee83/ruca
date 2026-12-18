@@ -55,6 +55,16 @@ fn permission_arguments(agent: &str, mode: &str) -> &'static str {
 }
 
 impl Desktop {
+    /// Saved agent prompts do not identify an executable. Resolve the
+    /// provider and surface in the originating group before sending.
+    pub(crate) fn review_quick_prompt(&mut self, workspace: PathBuf, second: bool, prompt: String) {
+        let mut launch = AgentLaunch::new(workspace);
+        launch.second = Some(second);
+        launch.permission = "ask";
+        launch.prompt = prompt;
+        self.agent_launch = Some(launch);
+    }
+
     /// Preserve the strip that opened the picker while the user configures an agent.
     pub(crate) fn open_agent_launch_in_group(&mut self, workspace: PathBuf, second: bool) {
         let mut launch = AgentLaunch::new(workspace);
