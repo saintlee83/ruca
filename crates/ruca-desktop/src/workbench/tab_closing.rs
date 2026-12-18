@@ -3,6 +3,7 @@
 
 use super::{CLOSE_BUSY_KEY, CLOSE_PINNED_KEY, Desktop, Tab, controls, egui};
 use crate::tabs::Tabs;
+use ruca_sessions::Uuid;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
@@ -35,6 +36,51 @@ pub(crate) struct ClosingTabs {
     workspace: PathBuf,
     keys: Vec<String>,
     pin_confirmed: bool,
+    // A single-pane request never escalates to closing the containing tab.
+    pane: Option<Uuid>,
+    // A command can go quiet or finish while the user reads the dialog.
+    stop: Option<StopPrompt>,
+}
+
+#[derive(Clone, Copy)]
+struct StopPrompt {
+    session: Uuid,
+    agent: bool,
+    focused: Option<Uuid>,
+}
+
+impl StopPrompt {
+    fn for_tab(tab: &Tab, target: Option<Uuid>) -> Option<Self> {
+        let Tab::Terminal(split) = tab else {
+            return None;
+        };
+        let panes = split.leaves();
+        let busy = panes
+            .iter()
+            .find(|pane| target.is_none_or(|id| id == pane.id()) && pane.working && !pane.ended)?;
+        Some(Self {
+            session: busy.id(),
+            agent: busy.agent().is_some(),
+            focused: panes.iter().find(|t| t.focused).map(|pane| pane.id()),
+        })
+    }
+    fn text(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        if self.agent {
+            (
+                CLOSE_BUSY_KEY,
+                "Stop this agent?",
+                "Its current work stops and won’t resume.",
+                "Stop agent",
+            )
+        } else {
+            (
+                CLOSE_BUSY_KEY,
+                "Stop the running command?",
+                "",
+                "Stop and close",
+            )
+        }
+    }
 }
 
 impl ClosingTabs {
@@ -48,6 +94,82 @@ impl ClosingTabs {
 }
 
 impl Desktop {
+    /// The close button, pane menu and shortcut all identify the exact session.
+    pub(super) fn close_pane(&mut self, workspace: &Path, pane: Uuid) {
+        if self.closing.is_some() || self.next.is_some() {
+            return;
+        }
+        let Some(tabs) = self.benches.get(workspace) else {
+            return;
+        };
+        let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
+            return;
+        };
+        if super::single(tabs.list.get(index)) {
+            self.close_or_ask(workspace, index);
+            return;
+        }
+        if !self
+            .settings
+            .skipped_confirmations
+            .iter()
+            .any(|id| id == CLOSE_BUSY_KEY)
+            && let Some(stop) = StopPrompt::for_tab(&tabs.list[index], Some(pane))
+        {
+            self.closing = Some(ClosingTabs {
+                workspace: workspace.to_owned(),
+                keys: vec![tabs.list[index].key()],
+                pin_confirmed: false,
+                pane: Some(pane),
+                stop: Some(stop),
+            });
+            return;
+        }
+        self.remove_split_pane(workspace, index, pane, None);
+    }
+
+    fn remove_split_pane(
+        &mut self,
+        workspace: &Path,
+        index: usize,
+        pane: Uuid,
+        focus: Option<Uuid>,
+    ) {
+        let Some(tabs) = self.benches.get_mut(workspace) else {
+            return;
+        };
+        let Some(Tab::Terminal(split)) = tabs.list.get_mut(index) else {
+            return;
+        };
+        if !matches!(split, crate::split::Split::Branch { .. }) {
+            return;
+        }
+        let Some(target) = split.leaves().into_iter().find(|t| t.id() == pane) else {
+            return;
+        };
+        if !target.ended
+            && let Err(error) = target.stop()
+        {
+            // Preserve the pane if the owner could not receive the request.
+            self.error = Some(error.to_string());
+            return;
+        }
+        if index == tabs.front
+            && let Some(was) = focus
+        {
+            let restore = if pane == was {
+                split.close_successor(&|t| t.id() == pane)
+            } else {
+                split.leaves_mut().into_iter().find(|t| t.id() == was)
+            };
+            if let Some(next) = restore {
+                next.grab_focus();
+            }
+        }
+        tabs.remove_pane(index, pane);
+        self.history.refresh();
+    }
+
     pub(crate) fn close_or_ask(&mut self, workspace: &Path, index: usize) {
         if self.closing.is_some() || self.next.is_some() {
             return;
@@ -84,8 +206,13 @@ impl Desktop {
         if !keys.is_empty() {
             self.closing = Some(ClosingTabs {
                 workspace: workspace.to_owned(),
+                stop: keys
+                    .last()
+                    .and_then(|key| tabs.index_of(key))
+                    .and_then(|index| StopPrompt::for_tab(&tabs.list[index], None)),
                 keys,
                 pin_confirmed: false,
+                pane: None,
             });
         }
     }
@@ -109,40 +236,46 @@ impl Desktop {
             let Some(index) = tabs.index_of(key) else {
                 plan.keys.pop();
                 plan.pin_confirmed = false;
+                plan.stop = None;
                 continue;
             };
             let skipped = |id: &str| self.settings.skipped_confirmations.iter().any(|v| v == id);
-            let ask = if index < tabs.pinned && !plan.pin_confirmed && !skipped(CLOSE_PINNED_KEY) {
+            let tab = &tabs.list[index];
+            if plan.pane.is_some() && super::single(Some(tab)) {
+                // A sibling may have disappeared since the request. A new
+                // whole-tab close must pass the pin and session checks.
+                return;
+            }
+            if plan.stop.is_none() {
+                plan.stop = StopPrompt::for_tab(tab, plan.pane);
+            }
+            if plan.stop.is_some_and(|busy| !tab.has_session(busy.session)) {
+                return;
+            }
+            let ask = if plan.pane.is_none()
+                && index < tabs.pinned
+                && !plan.pin_confirmed
+                && !skipped(CLOSE_PINNED_KEY)
+            {
                 Some((
                     CLOSE_PINNED_KEY,
                     "Close pinned tab?",
                     "This tab is pinned. Are you sure you want to close it?",
                     "Close",
                 ))
-            } else if let Tab::Terminal(split) = &tabs.list[index]
-                && !skipped(CLOSE_BUSY_KEY)
-                && let Some(t) = split.leaves().into_iter().find(|t| t.working && !t.ended)
-            {
-                Some(if t.agent().is_some() {
-                    (
-                        CLOSE_BUSY_KEY,
-                        "Stop this agent?",
-                        "Its current work stops and won’t resume.",
-                        "Stop agent",
-                    )
-                } else {
-                    (
-                        CLOSE_BUSY_KEY,
-                        "Stop the running command?",
-                        "",
-                        "Stop and close",
-                    )
-                })
             } else {
-                None
+                plan.stop
+                    .filter(|_| !skipped(CLOSE_BUSY_KEY))
+                    .map(StopPrompt::text)
             };
             if let Some((id, title, body, action)) = ask {
-                match controls::confirm(ctx, id, title, body, action) {
+                // Do not carry an unchecked decision or a draft "Don't ask again"
+                // checkbox from a vanishing session to a different process.
+                let prompt_id = match (id, plan.stop) {
+                    (CLOSE_BUSY_KEY, Some(stop)) => format!("{id}-{}", stop.session),
+                    _ => id.to_owned(),
+                };
+                match controls::confirm(ctx, &prompt_id, title, body, action) {
                     Some(controls::Answer::Confirm { remember }) => {
                         if remember {
                             self.settings.skipped_confirmations.push(id.to_owned());
@@ -154,15 +287,38 @@ impl Desktop {
                             return;
                         }
                     }
-                    Some(controls::Answer::Cancel) => return,
+                    Some(controls::Answer::Cancel) => {
+                        if let Some(focused) = plan.stop.and_then(|busy| busy.focused)
+                            && let Some(tabs) = self.benches.get_mut(&plan.workspace)
+                            && tabs.front == index
+                            && let Tab::Terminal(split) = &mut tabs.list[index]
+                            && let Some(prior) =
+                                split.leaves_mut().into_iter().find(|t| t.id() == focused)
+                        {
+                            prior.grab_focus();
+                            ctx.request_repaint();
+                        }
+                        return;
+                    }
                     None => {
                         self.closing = Some(plan);
                         return;
                     }
                 }
             }
+            if let Some(pane) = plan.pane {
+                self.remove_split_pane(
+                    &plan.workspace,
+                    index,
+                    pane,
+                    plan.stop.and_then(|stop| stop.focused),
+                );
+                ctx.request_repaint();
+                return;
+            }
             plan.keys.pop();
             plan.pin_confirmed = false;
+            plan.stop = None;
             self.close_tab(&plan.workspace, index);
             ctx.request_repaint();
             if self.next.is_some() || ask.is_some() {
