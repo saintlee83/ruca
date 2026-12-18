@@ -105,7 +105,7 @@ fn native_read_marks_cannot_address_a_terminal_with_the_same_uuid() -> io::Resul
             Snapshot {
                 cwd: path.clone(),
                 provider: "claude",
-                turn: n,
+                turn: Some(n),
                 state: state.into(),
                 finished_ms: None,
             },
@@ -126,6 +126,54 @@ fn native_read_marks_cannot_address_a_terminal_with_the_same_uuid() -> io::Resul
     app.inbox.native.accept(snapshot("failed", 2), Some(id));
     assert_eq!(app.unread_threads(), 0);
     Ok(())
+}
+
+#[test]
+fn a_fast_first_turn_is_unread_even_when_no_poll_caught_it_running() {
+    let id = Uuid::new_v4();
+    let snapshot = |turn, finished| {
+        vec![(
+            id,
+            PathBuf::from("work"),
+            Snapshot {
+                cwd: "work".into(),
+                provider: "codex",
+                turn,
+                state: if turn.is_some() {
+                    "completed".into()
+                } else {
+                    String::new()
+                },
+                finished_ms: finished,
+            },
+        )]
+    };
+    let mut feed = Feed {
+        started: Started(100),
+        ..Default::default()
+    };
+    feed.accept(snapshot(None, None), None);
+    assert!(!feed.rows[&id].unseen);
+    feed.accept(snapshot(Some(1), Some(105)), None);
+    assert!(feed.rows[&id].unseen);
+    feed.read(id);
+    feed.accept(snapshot(Some(1), Some(105)), None);
+    assert!(!feed.rows[&id].unseen);
+    let mut new = Feed {
+        started: Started(100),
+        ..Default::default()
+    };
+    new.accept(snapshot(Some(1), Some(105)), None);
+    assert!(new.rows[&id].unseen);
+    let mut old = Feed {
+        started: Started(100),
+        ..Default::default()
+    };
+    old.accept(snapshot(Some(1), Some(50)), None);
+    assert!(!old.rows[&id].unseen);
+    old.read_through.insert(id, 120);
+    old.accept(snapshot(Some(2), Some(110)), None);
+    assert!(!old.rows[&id].unseen);
 }
 
 #[test]

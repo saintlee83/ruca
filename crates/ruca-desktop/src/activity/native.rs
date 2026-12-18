@@ -19,6 +19,22 @@ pub(super) struct Feed {
     job: Option<Job<Vec<(Uuid, PathBuf, Snapshot)>>>,
     requested: BTreeMap<Uuid, PathBuf>,
     last: Option<Instant>,
+    started: Started,
+    read_through: HashMap<Uuid, u64>,
+}
+
+struct Started(u64);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as u64)
+}
+
+impl Default for Started {
+    fn default() -> Self {
+        Self(now_ms())
+    }
 }
 
 struct Cached {
@@ -48,6 +64,7 @@ impl Cached {
 
 impl Feed {
     pub(super) fn read(&mut self, id: Uuid) {
+        self.read_through.insert(id, now_ms());
         if let Some(chat) = self.rows.get_mut(&id) {
             chat.unseen = false;
         }
@@ -61,13 +78,27 @@ impl Feed {
                 .filter(|row| row.workspace == workspace);
             let mut next = match old {
                 Some(old) if old.snapshot == snapshot => old,
-                old => Cached {
-                    workspace,
-                    unseen: old.is_some()
-                        && !matches!(snapshot.state.as_str(), "queued" | "running"),
-                    snapshot,
-                    changed: Instant::now(),
-                },
+                old => {
+                    // A fast first turn can go straight from empty to complete.
+                    // A promoted draft may even finish before its first poll.
+                    let new_result = old.is_some()
+                        || snapshot
+                            .finished_ms
+                            .is_some_and(|time| time >= self.started.0);
+                    let already_seen = snapshot
+                        .finished_ms
+                        .zip(self.read_through.get(&id))
+                        .is_some_and(|(time, seen)| time <= *seen);
+                    Cached {
+                        workspace,
+                        unseen: snapshot.turn.is_some()
+                            && new_result
+                            && !already_seen
+                            && !matches!(snapshot.state.as_str(), "queued" | "running"),
+                        snapshot,
+                        changed: Instant::now(),
+                    }
+                }
             };
             if current == Some(id) {
                 next.unseen = false;
@@ -123,8 +154,15 @@ impl Desktop {
         let active = self.current_chat_id().filter(|_| ctx.input(|i| i.focused));
         let feed = &mut self.inbox.native;
         if targets.is_empty() {
-            *feed = Feed::default();
+            feed.rows.clear();
+            feed.read_through.clear();
+            feed.requested.clear();
+            feed.job = None;
+            feed.last = None;
             return;
+        }
+        if targets != feed.requested {
+            feed.read_through.retain(|key, _| targets.contains_key(key));
         }
         if let Some(id) = active {
             feed.read(id);
@@ -173,6 +211,9 @@ impl Desktop {
 
     pub(super) fn add_chat_threads(&self, rows: &mut Vec<Thread>) {
         for (&id, chat) in &self.inbox.native.rows {
+            if chat.snapshot.turn.is_none() {
+                continue;
+            }
             let workspace = &chat.workspace;
             let Some(tab) = self.chat_index(workspace, id) else {
                 continue;

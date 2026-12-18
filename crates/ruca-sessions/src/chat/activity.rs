@@ -8,7 +8,8 @@ use std::{ffi::OsString, io, path::PathBuf};
 pub struct Snapshot {
     pub cwd: PathBuf,
     pub provider: &'static str,
-    pub turn: u64,
+    /// Keep an empty conversation as the baseline for its first completion.
+    pub turn: Option<u64>,
     pub state: String,
     pub finished_ms: Option<u64>,
 }
@@ -18,8 +19,8 @@ impl Chats {
         let mut q = self
             .db
             .prepare_cached(
-                "SELECT c.cwd,c.provider,t.number,t.state,t.finished
-             FROM chats c JOIN turns t ON c.id=t.chat
+                "SELECT c.cwd,c.provider,t.number,coalesce(t.state,''),t.finished
+             FROM chats c LEFT JOIN turns t ON c.id=t.chat
              WHERE c.id=? AND NOT EXISTS(SELECT 1 FROM chat_imports i WHERE i.chat=c.id)
              ORDER BY t.number DESC LIMIT 1",
             )
