@@ -9,6 +9,7 @@ use crate::shortcuts::{self, Command};
 use crate::sidebar::Prompt;
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT};
+use crate::workbench::agent_drop::SessionTarget;
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Response, Sense, Ui, WidgetInfo, WidgetType, pos2,
     vec2,
@@ -1502,19 +1503,18 @@ impl Desktop {
                                 }
                             });
                             if response.clicked() {
-                                asked = Some(SessionAsk::Open(row.chat, row.cwd.clone()));
+                                asked = Some(SessionAsk::Resume(row.chat, SessionTarget::Open));
                             }
                             // Orca's session row menu.
                             response.context_menu(|ui| {
                                 if ui.button("Open").clicked() {
-                                    asked = Some(SessionAsk::Open(row.chat, row.cwd.clone()));
+                                    asked = Some(SessionAsk::Resume(row.chat, SessionTarget::Open));
                                     ui.close();
                                 }
                                 if ui.button("Resume in New Tab").clicked() {
-                                    asked = Some(SessionAsk::Tab(
+                                    asked = Some(SessionAsk::Resume(
                                         row.chat,
-                                        title.clone(),
-                                        row.cwd.clone(),
+                                        SessionTarget::NewTab(title.clone()),
                                     ));
                                     ui.close();
                                 }
@@ -1614,27 +1614,8 @@ impl Desktop {
             }
         }
         match asked {
-            // A session opens in its own workspace, which may not be the one open.
-            Some(SessionAsk::Open(id, folder)) => {
-                let owner = self.workspace_of(&folder, workspace);
-                self.chat_panes.entry(owner.clone()).or_default().open(id);
-                self.benches
-                    .entry(owner.clone())
-                    .or_default()
-                    .reveal(Tab::Chat);
-                if owner != workspace {
-                    self.next = Some(Navigation::Workspace(owner));
-                }
-            }
-            Some(SessionAsk::Tab(id, title, folder)) => {
-                let owner = self.workspace_of(&folder, workspace);
-                self.benches
-                    .entry(owner.clone())
-                    .or_default()
-                    .reveal(Tab::Conversation(id, title));
-                if owner != workspace {
-                    self.next = Some(Navigation::Workspace(owner));
-                }
+            Some(SessionAsk::Resume(id, target)) => {
+                self.request_session(workspace, id, target);
             }
             Some(SessionAsk::Handoff(id, agent, title)) => {
                 self.open_handoff(workspace.to_owned(), id, agent, title);
@@ -1662,8 +1643,7 @@ impl Desktop {
 
 /// What a row of the Agents list asked for.
 enum SessionAsk {
-    Open(ruca_sessions::Uuid, PathBuf),
-    Tab(ruca_sessions::Uuid, String, PathBuf),
+    Resume(ruca_sessions::Uuid, SessionTarget),
     Handoff(ruca_sessions::Uuid, String, String),
 }
 

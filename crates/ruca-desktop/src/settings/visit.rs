@@ -11,10 +11,18 @@ use std::{
 pub(crate) struct Visit {
     from: Page,
     focus: Option<ReturnFocus>,
-    returning: bool,
+    returning: Restore,
     search: bool,
     confirm_escape: Option<Instant>,
     composing: bool,
+}
+
+#[derive(Default, PartialEq)]
+enum Restore {
+    #[default]
+    Idle,
+    Ready,
+    AfterModal,
 }
 
 struct ReturnFocus {
@@ -25,6 +33,11 @@ struct ReturnFocus {
 }
 
 impl Visit {
+    /// Return to the input saved before a sidebar click or menu took focus.
+    pub(crate) fn restore_after_modal(&mut self) {
+        self.returning = Restore::AfterModal;
+    }
+
     /// A filename can commit on blur after entering Settings. Both the
     /// strip key and its source editor's widget ID follow that rename.
     pub(crate) fn remap_editor(
@@ -51,7 +64,15 @@ impl Desktop {
         if self.page == Page::Settings {
             return;
         }
-        if std::mem::take(&mut self.settings_visit.returning) {
+        // egui still sees the closed modal for one pass. Defer once without
+        // polling or taking focus from a different dialog.
+        let restore = std::mem::take(&mut self.settings_visit.returning);
+        if restore == Restore::AfterModal && ctx.memory(|m| m.top_modal_layer().is_some()) {
+            self.settings_visit.returning = Restore::Ready;
+            ctx.request_repaint();
+            return;
+        }
+        if restore != Restore::Idle {
             if let Some(saved) = self.settings_visit.focus.take()
                 && saved.page == self.page
                 && self.workspace == saved.workspace
@@ -60,6 +81,7 @@ impl Desktop {
                 ctx.memory_mut(|m| m.request_focus(saved.widget));
             }
         } else if self.form.is_none()
+            && !matches!(self.next, Some(crate::Navigation::ResumeConversation(..)))
             && self.prompt.is_none()
             && self.palette.is_none()
             && self.quick_open.is_none()
@@ -82,7 +104,7 @@ impl Desktop {
         let entering = self.page != Page::Settings;
         if entering {
             self.settings_visit.from = self.page;
-            self.settings_visit.returning = false;
+            self.settings_visit.returning = Restore::Idle;
             self.switcher = None;
             self.page = Page::Settings;
         }
@@ -114,7 +136,7 @@ impl Desktop {
             return;
         }
         self.page = std::mem::take(&mut self.settings_visit.from);
-        self.settings_visit.returning = true;
+        self.settings_visit.returning = Restore::Ready;
         self.settings_visit.confirm_escape = None;
         self.settings_visit.search = false;
         self.rebinding = None;
