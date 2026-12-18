@@ -452,6 +452,11 @@ enum Action {
     FolderCreate(ruca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Inspect and manage explicitly shared bot boards, memories and discussions.
+    Bot {
+        #[command(subcommand)]
+        command: ruca_remote::bots::Command,
+    },
     /// Inspect a shared local webhook or change its explicitly authorized pause state.
     Webhook {
         #[command(subcommand)]
@@ -2852,6 +2857,7 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::WorktreeSet(fields) => RuntimeRequest::WorktreeSet(fields),
         Action::WorktreeOrder { ids } => RuntimeRequest::WorktreeOrder(ids),
+        Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
         Action::Webhook { command } => RuntimeRequest::Webhook(command),
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,
         Action::WorktreeRetiredNames { repo } => RuntimeRequest::RetiredWorktreeNames { repo },
@@ -4093,6 +4099,58 @@ mod peer_options_tests {
             .unwrap();
             assert!(explicit.environment.is_none());
             assert!(matches!(explicit.query,Action::ServerAllow {peer,..} if peer=="origin"));
+        });
+    }
+}
+
+#[cfg(test)]
+mod bot_arguments {
+    use super::*;
+    #[test]
+    fn board_fields_and_explicit_snooze_clear_round_trip() {
+        on_cli_stack(|| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let request = uuid::Uuid::new_v4().to_string();
+            let args = [
+                "ruca-remote",
+                "bot",
+                "snooze",
+                "--bot",
+                &id,
+                "--request-id",
+                &request,
+                "--item",
+                "7",
+                "--revision",
+                "3",
+            ];
+            assert!(Cli::try_parse_from(args).is_err());
+            let cli = Cli::try_parse_from(args.into_iter().chain(["--clear"])).unwrap();
+            let Action::Bot { command } = cli.query else {
+                panic!()
+            };
+            let (method, params) = command.rpc();
+            assert_eq!(method, "bots.items.owner.snooze");
+            assert_eq!(
+                params,
+                Some(
+                    serde_json::json!({"botId":id,"requestId":request,"item":7,"revision":3,"until":null,"clear":true})
+                )
+            );
+            assert!(
+                Cli::try_parse_from([
+                    "ruca-remote",
+                    "bot",
+                    "remember",
+                    "--bot",
+                    &id,
+                    "--text",
+                    "new",
+                    "--fact",
+                    "old"
+                ])
+                .is_err()
+            );
         });
     }
 }

@@ -1966,3 +1966,41 @@ ruca-host service uninstall
 ```
 
 Stop disables autostart and keeps the pairing for the next start. Uninstall removes the managed pairing, journal and unit and retains `host.db`. A subsequent install issues a fresh credential, so the previous pairing cannot reconnect. If a managed file was replaced, restore the original or move the conflicting file aside before retrying. A previously published file that went missing must be restored from the original inode or the original installation can be uninstalled. The service unit uses the owner's normal systemd configuration under `$HOME` (including `XDG_CONFIG_HOME` inside that home). SSH foreground enrollment continues to terminate with its control channel, and `--pairing-file` continues to require an unused output path.
+
+### Paired bot boards, memory and discussions
+
+Select local UUIDs on the host. With no grants the bot commands are disabled.
+All grants apply to runtime clients, including the saved SSH route. Mobile
+invites cannot use them. Restart the host to change the selection.
+
+| Read access | Read and write access | Scope |
+| --- | --- | --- |
+| `--share-bot-board BOT` | `--edit-bot-board BOT` | Board contents, links, change log, named chat list and recent task titles and states |
+| `--share-bot-memory BOT` | `--edit-bot-memory BOT` | Current facts and retained history, including previous text |
+| `--share-bot-group GROUP` | `--annotate-bot-group GROUP` | Group roster, threads, posts and replies |
+
+Each flag accepts one UUID and may be repeated. Memory edits affect the bot's
+future instructions. Group annotation permits new threads and owner notes only.
+These grants do not authorize launching a bot, reading individual chat messages,
+or retrieving saved prompts. Board and memory grants expose the bot's display
+name and provider in `bot list`. A group grant does not share its members' boards.
+
+```sh
+ruca-host --pairing-file "$LINK" --edit-bot-board "$BOT" \
+  --share-bot-memory "$BOT" --annotate-bot-group "$GROUP"
+ruca-remote --pairing-file "$LINK" bot list
+ruca-remote --pairing-file "$LINK" bot add --bot "$BOT" --request-id "$REQUEST" --title "Review release notes"
+ruca-remote --pairing-file "$LINK" bot items --bot "$BOT" --all
+ruca-remote --pairing-file "$LINK" bot show --bot "$BOT" --item 1
+ruca-remote --pairing-file "$LINK" bot memory --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot read --group "$GROUP"
+```
+
+Use a fresh request UUID per board change or group note. Retry the same
+operation with the same UUID after a lost response. For an existing item supply
+its latest `--revision`. Read the item again on conflict. Continue item lists
+with `--before` and the returned `next_before`, and events with `--after` and
+`next_after`. Use `--until` in Unix milliseconds or `--clear` with `bot snooze`.
+A new thread has no retry key. Check `bot threads` before repeating a creation.
+To change a fact pass its current `--fact` text and `--version`. To undo a
+change use the `seq` from `bot history` with `bot undo --sequence`.

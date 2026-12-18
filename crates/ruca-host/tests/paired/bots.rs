@@ -1,0 +1,312 @@
+use super::{peer::Peer, *};
+use ruca_remote::{RuntimeRequest, bots::Command as Bot};
+use ruca_sessions::chat::{Chats, Provider, bots::Role};
+use serde_json::json;
+use uuid::Uuid;
+
+fn register(chats: &Chats, root: &Path, name: &str) -> Result<Uuid> {
+    Ok(chats.register_bot(
+        root,
+        Provider::Claude,
+        Role {
+            name: name.into(),
+            purpose: "private role".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        },
+    )?)
+}
+
+async fn result(peer: &mut Peer, method: &str, params: Value) -> Result<Value> {
+    let response = peer.call(method, params).await?;
+    anyhow::ensure!(response["ok"] == true, "{method}: {response}");
+    Ok(response["result"].clone())
+}
+
+#[tokio::test]
+async fn board_grants_are_scoped_and_writes_are_versioned_and_repeatable() -> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let bot = register(&chats, temp.path(), "editor")?;
+    let read = register(&chats, temp.path(), "reader")?;
+    let private = register(&chats, temp.path(), "private")?;
+    let other_chat = chats.open_bot_thread(private, "private thread")?;
+    let runtime = profile.join("runtime");
+    let mobile = profile.join("mobile");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &runtime,
+        Some(&mobile),
+        false,
+        &[
+            ("--share-bot-board", Path::new(&read.to_string())),
+            ("--edit-bot-board", Path::new(&bot.to_string())),
+        ],
+    )?;
+    let mut peer = Peer::open(&runtime).await?;
+    let cards = result(&mut peer, "bots.list", json!({})).await?;
+    assert_eq!(cards["bots"].as_array().unwrap().len(), 2);
+    assert!(!cards.to_string().contains("private"));
+    assert!(!cards.to_string().contains("cwd"));
+    let caps = result(&mut peer, "status.get", json!({})).await?["capabilities"].clone();
+    assert!(
+        caps.as_array()
+            .unwrap()
+            .contains(&json!("ruca.bots.board.write.v1"))
+    );
+    assert!(!caps.to_string().contains("bots.memory"));
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    assert_eq!(
+        phone.call("bots.list", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    for (method, p) in [
+        ("bots.items.list", json!({"botId":private})),
+        (
+            "bots.items.add",
+            json!({"botId":read,"title":"no","requestId":Uuid::new_v4()}),
+        ),
+        ("bots.memory.history", json!({"botId":bot})),
+        ("bots.groups.list", json!({})),
+    ] {
+        assert_eq!(
+            peer.call(method, p).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        peer.call(
+            "bots.items.add",
+            json!({"botId":bot,"title":"no","requestId":Uuid::new_v4(),"chat":other_chat})
+        )
+        .await?["ok"],
+        false
+    );
+    assert_eq!(
+        peer.call("bots.items.list", json!({"botId":bot,"unknown":true}))
+            .await?["error"]["code"],
+        "invalid_params"
+    );
+    let chat = result(
+        &mut peer,
+        "bots.chat.open",
+        json!({"botId":bot,"name":"planning"}),
+    )
+    .await?["chat"]
+        .clone();
+    assert_eq!(
+        result(&mut peer, "bots.chats", json!({"botId":bot})).await?["chats"][0]["chat"],
+        chat
+    );
+    let id = Uuid::new_v4();
+    let add =
+        json!({"botId":bot,"title":"첫 작업","requestId":id,"chat":chat,"doneMeans":"verified"});
+    let receipt = result(&mut peer, "bots.items.add", add.clone()).await?;
+    let item = receipt["number"].as_u64().unwrap();
+    assert_eq!(receipt["revision"], 1);
+    let mut comment = json!({"botId":bot,"item":item,"revision":1,"requestId":Uuid::new_v4(),"text":"check this"});
+    let written = result(&mut peer, "bots.items.comment", comment.clone()).await?;
+    assert_eq!(written["revision"], 2);
+    let mut second = Peer::open(&runtime).await?;
+    assert_eq!(
+        result(&mut second, "bots.items.comment", comment.clone()).await?,
+        written
+    );
+    comment["text"] = json!("changed");
+    assert_eq!(
+        peer.call("bots.items.comment", comment.clone()).await?["ok"],
+        false
+    );
+    comment["requestId"] = json!(Uuid::new_v4());
+    assert_eq!(peer.call("bots.items.comment", comment).await?["ok"], false);
+    assert_eq!(result(&mut peer, "bots.items.add", add).await?, receipt);
+    assert_eq!(
+        peer.call("bots.items.show", json!({"botId":read,"item":item}))
+            .await?["ok"],
+        false
+    );
+    let link = json!({"botId":bot,"item":item,"revision":2,"requestId":Uuid::new_v4(),"kind":"url","reference":"https://example.org/work"});
+    assert_eq!(
+        result(&mut peer, "bots.items.link", link).await?["revision"],
+        3
+    );
+    let snooze = json!({"botId":bot,"item":item,"revision":3,"requestId":Uuid::new_v4(),"until":4102444800000u64});
+    result(&mut peer, "bots.items.owner.snooze", snooze).await?;
+    assert_eq!(
+        result(&mut peer, "bots.items.list", json!({"botId":bot})).await?["items"],
+        json!([])
+    );
+    result(
+        &mut peer,
+        "bots.items.owner.snooze",
+        json!({"botId":bot,"item":item,"revision":4,"requestId":Uuid::new_v4(),"clear":true}),
+    )
+    .await?;
+    let cmd = Bot::Set {
+        bot_id: bot,
+        request_id: Uuid::new_v4(),
+        item,
+        revision: 5,
+        status: Some(ruca_remote::bots::Status::Done),
+        title: None,
+        description: None,
+        done_means: None,
+        note: None,
+        reason: None,
+    };
+    let reply = inspect(
+        Offer::read(fs::File::open(&runtime)?)?,
+        RuntimeRequest::Bot(Box::new(cmd)),
+    )
+    .await?;
+    assert_eq!(reply["result"]["revision"], 6, "{reply}");
+    let detail = result(
+        &mut peer,
+        "bots.items.show",
+        json!({"botId":bot,"item":item,"after":1,"limit":1}),
+    )
+    .await?;
+    assert_eq!(detail["item"]["status"], "done");
+    assert_eq!(detail["events"][0]["revision"], 2);
+    assert_eq!(detail["links"][0]["kind"], "url");
+    assert_eq!(chats.item_detail(bot, item, 0, 20)?.events.len(), 6);
+    assert_eq!(
+        result(&mut peer, "bots.work.list", json!({"botId":bot})).await?["work"],
+        json!([])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn facts_and_discussions_have_independent_grants_and_do_not_dispatch() -> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let bot = register(&chats, temp.path(), "editor")?;
+    let reader = register(&chats, temp.path(), "reader")?;
+    let group = chats.create_group("shared", &[bot])?;
+    let private = chats.create_group("other", &[reader])?;
+    let runtime = profile.join("runtime");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &runtime,
+        None,
+        false,
+        &[
+            ("--edit-bot-memory", Path::new(&bot.to_string())),
+            ("--share-bot-memory", Path::new(&reader.to_string())),
+            ("--annotate-bot-group", Path::new(&group.id)),
+        ],
+    )?;
+    let mut peer = Peer::open(&runtime).await?;
+    for (method, p) in [
+        ("bots.items.list", json!({"botId":bot})),
+        ("bots.memory.edit", json!({"botId":reader,"text":"no"})),
+        ("bots.groups.read", json!({"groupId":private.id})),
+    ] {
+        assert_eq!(
+            peer.call(method, p).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    let new = json!({"botId":bot,"text":"Use short names"});
+    let first = result(&mut peer, "bots.memory.edit", new.clone()).await?["sequence"].clone();
+    assert_eq!(
+        result(&mut peer, "bots.memory.edit", new).await?["changed"],
+        false
+    );
+    let edit =
+        json!({"botId":bot,"fact":"Use short names","version":first,"text":"Use clear names"});
+    let version = result(&mut peer, "bots.memory.edit", edit.clone()).await?["sequence"].clone();
+    assert_eq!(peer.call("bots.memory.edit", edit).await?["ok"], false);
+    assert_eq!(
+        peer.call(
+            "bots.memory.forget",
+            json!({"botId":bot,"fact":"Use clear names","version":first})
+        )
+        .await?["ok"],
+        false
+    );
+    let removal = result(
+        &mut peer,
+        "bots.memory.forget",
+        json!({"botId":bot,"fact":"Use clear names","version":version}),
+    )
+    .await?["sequence"]
+        .clone();
+    assert!(chats.memory_facts(bot, None, 20)?.is_empty());
+    let undo = json!({"botId":bot,"sequence":removal});
+    assert_eq!(
+        result(&mut peer, "bots.memory.undo", undo.clone()).await?["changed"],
+        true
+    );
+    assert_eq!(
+        result(&mut peer, "bots.memory.undo", undo).await?["changed"],
+        false
+    );
+    assert_eq!(
+        result(&mut peer, "ruca.bots.memory.list", json!({"botId":bot})).await?["facts"][0]["text"],
+        "Use clear names"
+    );
+    assert_eq!(
+        result(
+            &mut peer,
+            "bots.memory.history",
+            json!({"botId":bot,"before":version})
+        )
+        .await?["history"][0]["seq"],
+        first
+    );
+    assert_eq!(
+        result(&mut peer, "bots.groups.list", json!({})).await?["groups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let thread = result(
+        &mut peer,
+        "bots.groups.newThread",
+        json!({"groupId":group.id,"title":"Design"}),
+    )
+    .await?["thread"]
+        .clone();
+    assert!(
+        result(
+            &mut peer,
+            "ruca.bots.groups.threads",
+            json!({"groupId":group.id})
+        )
+        .await?
+        .to_string()
+        .contains("Design")
+    );
+    let mut post = json!({"groupId":group.id,"thread":thread,"revision":group.revision,"requestId":Uuid::new_v4(),"text":"note"});
+    let note = result(&mut peer, "bots.groups.send", post.clone()).await?;
+    assert_eq!(
+        result(&mut peer, "bots.groups.send", post.clone()).await?,
+        note
+    );
+    post["audience"] = json!("all");
+    assert_eq!(
+        peer.call("bots.groups.send", post).await?["error"]["code"],
+        "invalid_params"
+    );
+    let rows = result(
+        &mut peer,
+        "bots.groups.read",
+        json!({"groupId":group.id,"thread":thread}),
+    )
+    .await?;
+    assert_eq!(rows["posts"], json!([note]));
+    assert!(chats.work(bot, 20)?.is_empty());
+    Ok(())
+}

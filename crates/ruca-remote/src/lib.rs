@@ -19,6 +19,7 @@ pub mod linear_views;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
+pub mod bots;
 mod caller_parent;
 mod worktree_set;
 pub use worktree_set::WorktreeSet;
@@ -510,6 +511,7 @@ pub enum RuntimeRequest {
         params: Value,
         unsaved: Vec<String>,
     },
+    Bot(Box<bots::Command>),
     Webhook(WebhookCommand),
     WorktreeLineageList,
     WorktreeOrder(Vec<String>),
@@ -2005,6 +2007,7 @@ impl RuntimeRequest {
                 "worktree.persistSortOrder",
                 Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),
             ),
+            Self::Bot(command) => command.rpc(),
             Self::Webhook(command) => match command {
                 WebhookCommand::Delete { hook } => {
                     ("webhooks.delete", Some(serde_json::json!({"hookId":hook})))
@@ -2993,6 +2996,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
         }
         let approval = match &request {
+            RuntimeRequest::Bot(_) => {
+                Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))
+            }
             RuntimeRequest::RepoCheckCloneTarget { .. } => Some((
                 ruca_transport::catalog::APPROVED_CLONE_CHECK,
                 "Destination did not advertise operator-approved clone target checks",

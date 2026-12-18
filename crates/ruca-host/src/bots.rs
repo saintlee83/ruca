@@ -1,0 +1,434 @@
+//! Exact local bot and group grants for desktop runtime callers.
+use crate::{
+    chat_store::Pinned,
+    shares::{DENIED, Fault, INVALID},
+};
+use anyhow::{Result, ensure};
+use ruca_remote::bots::{
+    Command::{self, *},
+    Link as Reference, Status,
+};
+use ruca_sessions::chat::{
+    Chats as ChatStore, groups,
+    items::{self, Change, LinkKind},
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, io, path::Path};
+use uuid::Uuid;
+
+#[derive(clap::Args)]
+pub(super) struct BotOptions {
+    /// Share a bot's board, named chat list and task titles and states.
+    #[arg(long, value_name = "BOT_UUID")]
+    share_bot_board: Vec<Uuid>,
+    /// Share and edit a bot's board and open named chats. Never launches tasks.
+    #[arg(long, value_name = "BOT_UUID")]
+    edit_bot_board: Vec<Uuid>,
+    /// Share current facts and retained change history for a bot.
+    #[arg(long, value_name = "BOT_UUID")]
+    share_bot_memory: Vec<Uuid>,
+    /// Share and change facts included in this bot's future prompts.
+    #[arg(long, value_name = "BOT_UUID")]
+    edit_bot_memory: Vec<Uuid>,
+    /// Share a group's roster, threads, posts and replies.
+    #[arg(long, value_name = "GROUP_UUID")]
+    share_bot_group: Vec<Uuid>,
+    /// Also let runtime clients create threads and append owner notes in this group.
+    #[arg(long, value_name = "GROUP_UUID")]
+    annotate_bot_group: Vec<Uuid>,
+}
+
+pub(super) struct Grants {
+    store: Pinned,
+    options: BotOptions,
+    bots: BTreeSet<Uuid>,
+    groups: BTreeSet<Uuid>,
+}
+
+const UNAVAILABLE: Fault = ("bots_unavailable", "The selected bot store is unavailable");
+
+pub(super) fn handles(method: &str) -> bool {
+    matches!(
+        method,
+        "bots.list"
+            | "bots.chats"
+            | "bots.chat.open"
+            | "bots.work.list"
+            | "bots.items.list"
+            | "bots.items.show"
+            | "bots.items.add"
+            | "bots.items.set"
+            | "bots.items.comment"
+            | "bots.items.link"
+            | "bots.items.owner.snooze"
+            | "ruca.bots.memory.list"
+            | "bots.memory.history"
+            | "bots.memory.edit"
+            | "bots.memory.forget"
+            | "bots.memory.undo"
+            | "bots.groups.list"
+            | "ruca.bots.groups.threads"
+            | "bots.groups.read"
+            | "bots.groups.newThread"
+            | "bots.groups.send"
+    )
+}
+
+impl Grants {
+    pub(super) fn open(profile: &Path, options: BotOptions) -> Result<Option<Self>> {
+        let bots = options
+            .share_bot_board
+            .iter()
+            .chain(&options.edit_bot_board)
+            .chain(&options.share_bot_memory)
+            .chain(&options.edit_bot_memory)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        let groups = options
+            .share_bot_group
+            .iter()
+            .chain(&options.annotate_bot_group)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        if bots.is_empty() && groups.is_empty() {
+            return Ok(None);
+        }
+        ensure!(
+            bots.len() + groups.len() <= 128,
+            "Select at most 128 bots and groups"
+        );
+        let mut store = Pinned::open(profile)?;
+        let chats = store.initial();
+        for id in &bots {
+            chats.bot(*id)?;
+        }
+        for id in &groups {
+            chats.group(*id)?;
+        }
+        Ok(Some(Self {
+            store,
+            options,
+            bots,
+            groups,
+        }))
+    }
+
+    pub(super) fn capabilities(&self) -> Vec<Value> {
+        let mut caps = vec![json!(ruca_remote::bots::CAPABILITY)];
+        let o = &self.options;
+        for (read, edit, name) in [
+            (&o.share_bot_board, &o.edit_bot_board, "board"),
+            (&o.share_bot_memory, &o.edit_bot_memory, "memory"),
+            (&o.share_bot_group, &o.annotate_bot_group, "groups"),
+        ] {
+            if !read.is_empty() || !edit.is_empty() {
+                caps.push(json!(format!("ruca.bots.{name}.read.v1")));
+            }
+            if !edit.is_empty() {
+                caps.push(json!(format!("ruca.bots.{name}.write.v1")));
+            }
+        }
+        caps
+    }
+
+    fn allowed(&self, cmd: &Command) -> bool {
+        let o = &self.options;
+        match cmd {
+            List {} => !self.bots.is_empty(),
+            Chats { bot_id, .. }
+            | Work { bot_id, .. }
+            | Items { bot_id, .. }
+            | Show { bot_id, .. } => {
+                o.share_bot_board.contains(bot_id) || o.edit_bot_board.contains(bot_id)
+            }
+            Open { bot_id, .. }
+            | Add { bot_id, .. }
+            | Set { bot_id, .. }
+            | Comment { bot_id, .. }
+            | Link { bot_id, .. }
+            | Snooze { bot_id, .. } => o.edit_bot_board.contains(bot_id),
+            Memory { bot_id, .. } | History { bot_id, .. } => {
+                o.share_bot_memory.contains(bot_id) || o.edit_bot_memory.contains(bot_id)
+            }
+            Remember { bot_id, .. } | Forget { bot_id, .. } | Undo { bot_id, .. } => {
+                o.edit_bot_memory.contains(bot_id)
+            }
+            Groups {} => !self.groups.is_empty(),
+            Threads { group_id, .. } | Read { group_id, .. } => {
+                o.share_bot_group.contains(group_id) || o.annotate_bot_group.contains(group_id)
+            }
+            NewThread { group_id, .. } | Note { group_id, .. } => {
+                o.annotate_bot_group.contains(group_id)
+            }
+        }
+    }
+
+    pub(super) fn query(&self, method: &str, params: Value) -> Result<Value, Fault> {
+        if !params.is_object() {
+            return Err(INVALID);
+        }
+        let cmd: Command = serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
+        if !self.allowed(&cmd) {
+            return Err(DENIED);
+        }
+        let chats = self.store.lock(UNAVAILABLE)?;
+        let result = self.execute(&chats, cmd).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => DENIED,
+            io::ErrorKind::InvalidInput => (
+                "bot_change_invalid",
+                "Check the selected record, fields and revision",
+            ),
+            _ => UNAVAILABLE,
+        })?;
+        // Leave room for the reply envelope within the transport's 4 MiB text frame.
+        if serde_json::to_vec(&result).map_err(|_| UNAVAILABLE)?.len() > 3 * 1024 * 1024 {
+            return Err(("bot_page_too_large", "Use a smaller page size"));
+        }
+        Ok(result)
+    }
+
+    fn execute(&self, chats: &ChatStore, cmd: Command) -> io::Result<Value> {
+        let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+        Ok(match cmd {
+            List {} => {
+                let mut rows = Vec::new();
+                for id in &self.bots {
+                    let bot = chats.bot(*id)?;
+                    rows.push(json!({"botId":id,"name":bot.role.name,"provider":bot.provider,
+                        "board":access(*id,&self.options.share_bot_board,&self.options.edit_bot_board),
+                        "memory":access(*id,&self.options.share_bot_memory,&self.options.edit_bot_memory)}));
+                }
+                json!({"bots":rows})
+            }
+            Chats {
+                bot_id,
+                after,
+                limit,
+            } => json!({"chats":chats.bot_threads(bot_id,after.as_deref(),limit)?}),
+            Open { bot_id, name } => json!({"chat":chats.open_bot_thread(bot_id,&name)?}),
+            Work { bot_id, limit } => {
+                if !(1..=100).contains(&limit) {
+                    return Err(invalid());
+                }
+                let rows = chats
+                    .work(bot_id, limit)?
+                    .into_iter()
+                    .map(|t| {
+                        json!({
+                            "chat":t.chat,"title":t.title,"state":t.state,"createdMs":t.created_ms
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({"work":rows})
+            }
+            Items {
+                bot_id,
+                chat,
+                status,
+                all,
+                before,
+                limit,
+            } => json!(chats.items(bot_id, chat, status.map(local_status), all, before, limit)?),
+            Show {
+                bot_id,
+                item,
+                after,
+                limit,
+            } => json!(chats.item_detail(bot_id, item, after, limit)?),
+            Add {
+                bot_id,
+                request_id,
+                chat,
+                title,
+                description,
+                done_means,
+                status,
+            } => json!(chats.change_item(
+                bot_id,
+                request_id,
+                None,
+                Change::Add {
+                    chat,
+                    title,
+                    description,
+                    done_means,
+                    status: local_status(status.unwrap_or(Status::Planned))
+                }
+            )?),
+            Set {
+                bot_id,
+                request_id,
+                item,
+                revision,
+                title,
+                description,
+                done_means,
+                status,
+                note,
+                reason,
+            } => json!(chats.change_item(
+                bot_id,
+                request_id,
+                Some(revision),
+                Change::Set {
+                    number: item,
+                    title,
+                    description,
+                    done_means,
+                    status: status.map(local_status),
+                    note,
+                    reason
+                }
+            )?),
+            Comment {
+                bot_id,
+                request_id,
+                item,
+                revision,
+                text,
+            } => json!(chats.change_item(
+                bot_id,
+                request_id,
+                Some(revision),
+                Change::Comment { number: item, text }
+            )?),
+            Link {
+                bot_id,
+                request_id,
+                item,
+                revision,
+                kind,
+                reference,
+            } => {
+                let kind = match kind {
+                    Reference::Task => LinkKind::Task,
+                    Reference::Schedule => LinkKind::Schedule,
+                    Reference::Url => LinkKind::Url,
+                };
+                json!(chats.change_item(
+                    bot_id,
+                    request_id,
+                    Some(revision),
+                    Change::Link {
+                        number: item,
+                        kind,
+                        reference
+                    }
+                )?)
+            }
+            Snooze {
+                bot_id,
+                request_id,
+                item,
+                revision,
+                until,
+                clear,
+            } => {
+                if clear == until.is_some() {
+                    return Err(invalid());
+                }
+                json!(chats.change_item(
+                    bot_id,
+                    request_id,
+                    Some(revision),
+                    Change::Snooze {
+                        number: item,
+                        until
+                    }
+                )?)
+            }
+            Memory {
+                bot_id,
+                before,
+                limit,
+            } => json!({"facts":chats.memory_facts(bot_id,before,limit)?}),
+            History {
+                bot_id,
+                before,
+                limit,
+            } => json!({"history":chats.memory_history(bot_id,before,limit)?}),
+            Remember {
+                bot_id,
+                fact,
+                version,
+                text,
+            } => {
+                if fact.is_some() != version.is_some() {
+                    return Err(invalid());
+                }
+                json!(chats.edit_memory(bot_id, fact.as_deref(), Some(&text), version)?)
+            }
+            Forget {
+                bot_id,
+                fact,
+                version,
+            } => json!(chats.edit_memory(bot_id, Some(&fact), None, Some(version))?),
+            Undo { bot_id, sequence } => json!(chats.undo_memory(bot_id, sequence)?),
+            Groups {} => {
+                let mut groups = Vec::new();
+                for id in &self.groups {
+                    let mut group = json!(chats.group(*id)?);
+                    group["canAnnotate"] = json!(self.options.annotate_bot_group.contains(id));
+                    groups.push(group);
+                }
+                json!({"groups":groups})
+            }
+            Threads {
+                group_id,
+                after,
+                limit,
+            } => json!({"threads":chats.group_rooms(group_id,after,limit)?}),
+            Read {
+                group_id,
+                thread,
+                before,
+                limit,
+            } => json!({"posts":chats.group_history(group_id,thread,before,limit)?}),
+            NewThread { group_id, title } => {
+                json!({"thread":chats.new_group_room(group_id,&title)?})
+            }
+            Note {
+                group_id,
+                thread,
+                request_id,
+                revision,
+                text,
+                reply_to,
+            } => {
+                // OwnerNote never creates a provider turn. No executable is available here.
+                json!(chats.post_group(
+                    groups::Message {
+                        group: group_id,
+                        room: thread,
+                        revision,
+                        request: request_id,
+                        text,
+                        audience: groups::Audience::OwnerNote,
+                        reply_to
+                    },
+                    Path::new("")
+                )?)
+            }
+        })
+    }
+}
+
+fn access(id: Uuid, read: &[Uuid], edit: &[Uuid]) -> Option<&'static str> {
+    if edit.contains(&id) {
+        Some("write")
+    } else if read.contains(&id) {
+        Some("read")
+    } else {
+        None
+    }
+}
+fn local_status(s: Status) -> items::Status {
+    match s {
+        Status::Planned => items::Status::Planned,
+        Status::Working => items::Status::Working,
+        Status::Waiting => items::Status::Waiting,
+        Status::NeedsYou => items::Status::NeedsYou,
+        Status::Done => items::Status::Done,
+        Status::Canceled => items::Status::Canceled,
+    }
+}
