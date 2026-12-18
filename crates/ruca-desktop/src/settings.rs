@@ -1960,9 +1960,11 @@ impl Desktop {
                         ("Time agents worked", worked_for(stats.total_agent_time_ms)),
                         ("PRs created", stats.total_prs_created.to_string()),
                     ];
-                    if let Some(first) = stats.first_event_at {
+                    if let Some(first) = stats.first_event_at.filter(|at| *at > 0)
+                        && let Some(since) = calendar_date(first, jiff::tz::TimeZone::system())
+                    {
                         ui.label(
-                            RichText::new(format!("Tracking since {}", calendar_date(first)))
+                            RichText::new(format!("Tracking since {since}"))
                                 .size(12.5)
                                 .weak(),
                         );
@@ -2930,27 +2932,10 @@ fn worked_for(ms: u64) -> String {
     }
 }
 
-/// A day as Orca writes it, `Nov 30, 2026`, from milliseconds since 1970 in UTC.
-// shortcut: the day in UTC, take the local zone once the app reads one.
-fn calendar_date(ms: u64) -> String {
-    // Howard Hinnant's civil-from-days.
-    let days = (ms / 86_400_000) as i64 + 719_468;
-    let era = days.div_euclid(146_097);
-    let of_era = days - era * 146_097;
-    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 {
-        shifted + 3
-    } else {
-        shifted - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
+/// Use the viewer's calendar day, including the offset at the first event.
+fn calendar_date(ms: u64, zone: jiff::tz::TimeZone) -> Option<String> {
+    let at = jiff::Timestamp::from_millisecond(ms.try_into().ok()?).ok()?;
+    Some(at.to_zoned(zone).strftime("%b %-d, %Y").to_string())
 }
 
 #[cfg(test)]
@@ -2962,9 +2947,32 @@ mod tests {
         assert_eq!(worked_for(7 * 60_000), "7m");
         assert_eq!(worked_for((5 * 60 + 12) * 60_000), "5h 12m");
         assert_eq!(worked_for((76 * 60) * 60_000), "3d 4h");
-        assert_eq!(calendar_date(20_787 * 86_400_000), "Nov 30, 2026");
-        assert_eq!(calendar_date(19_782 * 86_400_000), "Feb 29, 2024");
-        assert_eq!(calendar_date(0), "Jan 1, 1970");
+        let utc = |ms| calendar_date(ms, jiff::tz::TimeZone::UTC).unwrap();
+        assert_eq!(utc(20_787 * 86_400_000), "Nov 30, 2026");
+        assert_eq!(utc(19_782 * 86_400_000), "Feb 29, 2024");
+        assert_eq!(utc(0), "Jan 1, 1970");
+    }
+
+    #[test]
+    fn tracking_since_follows_local_midnight_without_changing_the_machine_timezone() {
+        use jiff::tz::{TimeZone, offset};
+        let korea = TimeZone::fixed(offset(9));
+        let west = TimeZone::fixed(offset(-8));
+        let instant = 20_787 * 86_400_000_u64 + 15 * 3_600_000;
+        assert_eq!(
+            calendar_date(instant - 1, korea.clone()).as_deref(),
+            Some("Nov 30, 2026")
+        );
+        assert_eq!(
+            calendar_date(instant, korea).as_deref(),
+            Some("Dec 1, 2026")
+        );
+        assert_eq!(
+            calendar_date(instant, west.clone()).as_deref(),
+            Some("Nov 30, 2026")
+        );
+        assert_eq!(calendar_date(0, west).as_deref(), Some("Dec 31, 1969"));
+        assert!(calendar_date(u64::MAX, TimeZone::UTC).is_none());
     }
 
     #[test]
