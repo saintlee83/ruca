@@ -23,6 +23,7 @@ pub(crate) struct Playback {
     frames: mpsc::Receiver<io::Result<Frame>>,
     advance: Option<mpsc::SyncSender<()>>,
     due: Option<f64>,
+    poster_only: bool,
     pub image: Option<Arc<ColorImage>>,
     pub texture: Option<TextureHandle>,
     pub error: Option<String>,
@@ -35,17 +36,30 @@ impl Playback {
         vector: bool,
         read: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> Self {
+        Self::limited(vector, read, None)
+    }
+
+    pub(super) fn paused(&self) -> bool {
+        self.poster_only && self.advance.is_none() && self.image.is_some() && self.error.is_none()
+    }
+
+    pub(super) fn limited<T: AsRef<[u8]>>(
+        vector: bool,
+        read: impl FnOnce() -> io::Result<T> + Send + 'static,
+        slot: Option<super::embedded::Slot>,
+    ) -> Self {
+        let poster_only = slot.as_ref().is_some_and(|slot| slot.poster_only);
         let (send, frames) = mpsc::sync_channel(1);
         let (advance, presented) = mpsc::sync_channel(1);
         let task = std::thread::Builder::new()
             .name("image-preview".into())
             .spawn(move || {
+                let _slot = slot;
                 let result = read().and_then(|data| {
                     stream(data.as_ref(), vector, |frame| {
                         // Wait for presentation before asking the codec for another
                         // full canvas. No Context or texture cache is held here.
-                        let animated = frame.delay.is_some();
-                        send.send(Ok(frame)).is_ok() && animated && presented.recv().is_ok()
+                        send.send(Ok(frame)).is_ok() && presented.recv().is_ok()
                     })
                 });
                 if let Err(error) = result {
@@ -55,6 +69,7 @@ impl Playback {
         let error = task.err().map(|e| e.to_string());
         Self {
             frames,
+            poster_only,
             advance: Some(advance),
             due: error.is_none().then_some(0.0),
             image: None,
@@ -94,12 +109,16 @@ impl Playback {
                         Some(ctx.load_texture("Image preview", frame.pixels.clone(), options));
                 }
                 self.image = Some(frame.pixels);
-                if let Some(delay) = frame.delay {
+                if let Some(delay) = frame.delay.filter(|_| !self.poster_only) {
                     self.due = Some(now + delay.as_secs_f64());
                     ctx.request_repaint_after(delay);
                     if let Some(sender) = &self.advance {
                         let _ = sender.try_send(());
                     }
+                } else {
+                    // Static images and posters need no further frames.
+                    self.poster_only &= frame.delay.is_some();
+                    self.advance = None;
                 }
             }
             Ok(Err(error)) => self.error = Some(error.to_string()),
