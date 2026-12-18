@@ -1,0 +1,586 @@
+//! Synthetic clipboard offers only. Exercise the platform adapter's marker,
+//! selection and frame expiration together with actual desktop focus changes.
+use super::*;
+use crate::{
+    Desktop, Store,
+    chat::Chat,
+    configure_style,
+    image_decode::fixtures::raster,
+    navigation::Navigation,
+    tabs::{Tab, Tabs},
+    terminal::finish_paste_frame,
+};
+use egui::{Event, ImeEvent, Key, Modifiers, accesskit::Role};
+use egui_kittest::{Harness, kittest::Queryable};
+use egui_winit::clipboard;
+use image::ImageFormat;
+use ruca_sessions::chat::Provider;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+type Window = Harness<'static, Desktop>;
+
+fn window(root: &Path, split: bool) -> io::Result<(Window, PathBuf)> {
+    let project = root.join("project");
+    fs::create_dir(&project)?;
+    fs::write(project.join("notes.txt"), "ordinary editor")?;
+    let store = Store::new(root.join("profile"));
+    store.add(&project)?;
+    let mut app = Desktop::new(store)?;
+    let path = app.workspace.clone().unwrap();
+    app.sidebar_open = false;
+    app.right_sidebar_open = false;
+    app.settings.autosave = false;
+    app.installed_agents.clear();
+    let mut tabs = Tabs::new(vec![Tab::new_chat(), Tab::new_chat()], 0);
+    if split {
+        tabs.move_to_group(1, true, false, false);
+        tabs.focus(0);
+    }
+    app.benches.insert(path.clone(), tabs);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1480., 900.))
+        .build_state(
+            |ctx, app: &mut Desktop| {
+                #[cfg(target_os = "macos")]
+                if ctx
+                    .data_mut(|d| d.remove_temp::<bool>(Id::new("test-menu-paste")))
+                    .is_some()
+                {
+                    crate::mac_menu::paste_for_test(app, ctx);
+                }
+                app.show(ctx);
+                finish_paste_frame(ctx);
+            },
+            app,
+        );
+    configure_style(&h.ctx);
+    h.run_steps(4);
+    focus(&mut h, 0);
+    Ok((h, path))
+}
+
+fn draft(h: &Window, index: usize) -> &Chat {
+    let tabs = &h.state().benches[h.state().workspace.as_ref().unwrap()];
+    let Tab::Draft(id) = &tabs.list[index] else {
+        panic!("expected a draft")
+    };
+    &tabs.chat_drafts[id]
+}
+
+fn focus(h: &mut Window, index: usize) {
+    let path = h.state().workspace.clone().unwrap();
+    h.state_mut().benches.get_mut(&path).unwrap().focus(index);
+    h.run_steps(3);
+    let id = draft(h, index).composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(id));
+    h.run_steps(3);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(id));
+}
+
+fn png() -> Vec<u8> {
+    raster(ImageFormat::Png, 13, 17)
+}
+
+fn marker(h: &Window, read: image_paste::Reader) -> Event {
+    image_paste::inject(&h.ctx, read);
+    clipboard::paste_event(&h.ctx, None, false).expect("the focused draft must arm image paste")
+}
+
+fn enter() -> Event {
+    Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[track_caller]
+fn wait(h: &mut Window, ready: impl Fn(&Window) -> bool) {
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        h.run_steps(3);
+        if ready(h) {
+            break;
+        }
+        assert!(Instant::now() < until, "clipboard UI did not settle");
+        std::thread::sleep(Duration::from_millis(8));
+    }
+}
+
+fn held(h: &mut Window) -> mpsc::Sender<Vec<u8>> {
+    let (started, wait_started) = mpsc::channel();
+    let (release, accept) = mpsc::channel();
+    let event = marker(
+        h,
+        Box::new(move || {
+            started.send(()).unwrap();
+            accept
+                .recv_timeout(Duration::from_secs(15))
+                .map_err(io::Error::other)
+        }),
+    );
+    h.input_mut().events.push(event);
+    h.run_steps(3);
+    wait_started.recv_timeout(Duration::from_secs(5)).unwrap();
+    h.get_by_label("Saving pasted image…");
+    release
+}
+
+#[test]
+fn text_keeps_priority_and_only_one_marker_adds_an_unsent_image_before_enter() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    image_paste::inject(&h.ctx, Box::new(|| Ok(png())));
+    let text = clipboard::paste_event(&h.ctx, Some("before\r\n".into()), false).unwrap();
+    assert_eq!(text, Event::Paste("before\n".into()));
+    assert!(clipboard::paste_event(&h.ctx, None, true).is_none());
+    let image = clipboard::paste_event(&h.ctx, None, false).unwrap();
+    assert!(clipboard::paste_event(&h.ctx, None, false).is_none());
+    h.input_mut().events.extend([
+        text,
+        image.clone(),
+        image,
+        Event::Text("after".into()),
+        enter(),
+    ]);
+    wait(&mut h, |h| {
+        !draft(h, 0).pictures.is_empty() && draft(h, 0).pictures.ready()
+    });
+    let chat = draft(&h, 0);
+    assert_eq!(chat.composer(), "before\nafter");
+    let saved = chat.pictures.snapshot()?;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].0.name, "Pasted image.png");
+    assert_eq!(saved[0].0.bytes.as_ref(), png());
+    assert!(chat.pending.is_none());
+    assert!(h.state().sessions.chats()?.list()?.is_empty());
+    h.get_by_label("Preview image 1").click();
+    h.run_steps(4);
+    h.get_by_label("Annotate");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    h.get_by_label("Remove the image").click();
+    h.run_steps(3);
+    assert!(draft(&h, 0).pictures.is_empty());
+    assert_eq!(draft(&h, 0).composer(), "before\nafter");
+    Ok(())
+}
+
+#[test]
+fn focus_changes_between_capture_and_dispatch_cannot_redirect_or_reuse_a_reader() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = window(root.path(), true)?;
+    assert_eq!(h.get_all_by_role(Role::MultilineTextInput).count(), 2);
+    let used = Arc::new(AtomicBool::new(false));
+    let read = used.clone();
+    let old = marker(
+        &h,
+        Box::new(move || {
+            read.store(true, Ordering::Release);
+            Ok(png())
+        }),
+    );
+    let right = draft(&h, 1).composer_input.unwrap();
+    h.state_mut().benches.get_mut(&path).unwrap().focus(1);
+    h.ctx.memory_mut(|m| m.request_focus(right));
+    h.input_mut().events.push(old);
+    h.run_steps(4);
+    assert!(!used.load(Ordering::Acquire));
+    assert!(draft(&h, 0).pictures.is_empty() && draft(&h, 1).pictures.is_empty());
+    let event = marker(&h, Box::new(|| Ok(png())));
+    h.input_mut().events.push(event);
+    wait(&mut h, |h| {
+        !draft(h, 1).pictures.is_empty() && draft(h, 1).pictures.ready()
+    });
+    assert!(draft(&h, 0).pictures.is_empty());
+    assert_eq!(draft(&h, 1).pictures.snapshot()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_late_result_belongs_to_the_original_tab_and_removed_slots_cannot_reappear() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    let release = held(&mut h);
+    focus(&mut h, 1);
+    release.send(png()).unwrap();
+    h.input_mut().events.push(Event::Text("other draft".into()));
+    h.run_steps(4);
+    assert!(draft(&h, 1).pictures.is_empty());
+    assert_eq!(draft(&h, 1).composer(), "other draft");
+    focus(&mut h, 0);
+    wait(&mut h, |h| draft(h, 0).pictures.ready());
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    let blocked = held(&mut h);
+    let cancelled = draft(&h, 0).pictures.draft[1]
+        .paste
+        .as_ref()
+        .unwrap()
+        .cancelled
+        .clone();
+    h.get_all_by_label("Remove the image")
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    assert!(cancelled.load(Ordering::Acquire));
+    blocked.send(raster(ImageFormat::Png, 21, 21)).unwrap();
+    focus(&mut h, 0);
+    let replacement = marker(&h, Box::new(|| Ok(raster(ImageFormat::Png, 12, 22))));
+    h.input_mut().events.push(replacement);
+    wait(&mut h, |h| draft(h, 0).pictures.ready());
+    let picks = draft(&h, 0).pictures.snapshot()?;
+    assert_eq!(picks.len(), 2);
+    assert_eq!(picks[1].0.bytes.as_ref(), raster(ImageFormat::Png, 12, 22));
+    Ok(())
+}
+
+#[test]
+fn provider_replacement_cancels_an_in_flight_paste_and_never_assigns_it_to_the_next_owner()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = window(root.path(), false)?;
+    let release = held(&mut h);
+    let cancelled = draft(&h, 0).pictures.draft[0]
+        .paste
+        .as_ref()
+        .unwrap()
+        .cancelled
+        .clone();
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    let Tab::Draft(id) = tabs.list[0] else {
+        unreachable!()
+    };
+    let chat = tabs.chat_drafts.get_mut(&id).unwrap();
+    chat.providers = Some(vec![Provider::Claude]);
+    chat.provider = Provider::Claude;
+    h.run_steps(3);
+    assert!(cancelled.load(Ordering::Acquire));
+    release.send(png()).unwrap();
+    h.run_steps(4);
+    assert!(draft(&h, 0).pictures.is_empty());
+    assert!(h.state().sessions.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn image_only_commands_leave_ime_and_ordinary_file_paste_alone() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    let used = Arc::new(AtomicBool::new(false));
+    let read = used.clone();
+    let event = marker(
+        &h,
+        Box::new(move || {
+            read.store(true, Ordering::Release);
+            Ok(png())
+        }),
+    );
+    h.input_mut().events.extend([
+        Event::Ime(ImeEvent::Enabled),
+        Event::Ime(ImeEvent::Preedit("한".into())),
+        event,
+    ]);
+    h.run_steps(2);
+    assert!(draft(&h, 0).pictures.is_empty());
+    assert!(!used.load(Ordering::Acquire));
+    image_paste::inject(&h.ctx, Box::new(|| Ok(png())));
+    assert!(clipboard::paste_event(&h.ctx, None, false).is_none());
+    h.input_mut().events.extend([
+        Event::Ime(ImeEvent::Commit("한".into())),
+        Event::Ime(ImeEvent::Disabled),
+    ]);
+    h.run_steps(3);
+    assert_eq!(draft(&h, 0).composer(), "한");
+    h.state_mut().next = Some(Navigation::File("notes.txt".into()));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::MultilineTextInput, "notes.txt")
+        .focus();
+    h.run_steps(3);
+    assert!(clipboard::paste_event(&h.ctx, None, false).is_none());
+    let text = clipboard::paste_event(&h.ctx, Some("plain text".into()), false).unwrap();
+    h.input_mut().events.push(text);
+    h.run_steps(3);
+    let explorer = h.state().explorer.as_ref().unwrap();
+    assert!(
+        explorer.documents[explorer.active]
+            .text
+            .contains("plain text")
+    );
+    assert!(draft(&h, 0).pictures.is_empty());
+    Ok(())
+}
+
+#[test]
+fn full_and_failed_transfers_never_submit_a_draft_or_read_an_extra_image() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    for count in 1..=super::super::MAX {
+        let event = marker(&h, Box::new(|| Ok(png())));
+        h.input_mut().events.push(event);
+        wait(&mut h, |h| {
+            draft(h, 0).pictures.ready() && draft(h, 0).pictures.draft.len() == count
+        });
+    }
+    let used = Arc::new(AtomicBool::new(false));
+    let read = used.clone();
+    let extra = marker(
+        &h,
+        Box::new(move || {
+            read.store(true, Ordering::Release);
+            Ok(png())
+        }),
+    );
+    h.input_mut()
+        .events
+        .extend([Event::Text("not submitted".into()), extra, enter()]);
+    h.run_steps(4);
+    assert!(!used.load(Ordering::Acquire));
+    assert!(draft(&h, 0).pending.is_none());
+    assert_eq!(draft(&h, 0).composer(), "not submitted");
+    h.get_by_label_contains("at most four images");
+    h.get_all_by_label("Remove the image")
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    focus(&mut h, 0);
+    let failed = marker(&h, Box::new(|| Err(io::Error::other("transfer timed out"))));
+    h.input_mut().events.extend([failed, enter()]);
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Image paste failed").is_some()
+    });
+    assert!(draft(&h, 0).pending.is_none());
+    assert!(!draft(&h, 0).pictures.ready());
+    assert_eq!(draft(&h, 0).composer(), "not submitted");
+    assert!(h.state().sessions.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn clipboard_conversions_keep_supported_bytes_and_reject_unbounded_pixels() -> io::Result<()> {
+    let ctx = egui::Context::default();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode_image(&image::RgbImage::new(12, 13))
+        .unwrap();
+    for original in [jpeg, png()] {
+        let file = File::clipboard(original.clone())?;
+        assert_eq!(file.bytes.as_ref(), original);
+        Ready::new(&ctx, file)?;
+    }
+    for kind in [ImageFormat::Bmp, ImageFormat::Tiff] {
+        let packed = raster(kind, 20, 17);
+        let file = File::clipboard(packed)?;
+        assert_eq!(image::guess_format(&file.bytes).unwrap(), ImageFormat::Png);
+        assert_eq!(Ready::new(&ctx, file)?.size, [20, 17]);
+    }
+    let too_wide = raster(ImageFormat::Png, 8193, 1);
+    assert!(Ready::new(&ctx, File::clipboard(too_wide)?).is_err());
+    assert!(File::clipboard(b"unknown".to_vec()).is_err());
+    assert!(File::clipboard(vec![0; image_paste::MAX_BYTES + 1]).is_err());
+    let mut large = png();
+    large.resize(data::BYTES as usize + 1, 0);
+    let packed = File::clipboard(large)?;
+    assert!(packed.bytes.len() <= data::BYTES as usize);
+    assert_eq!(Ready::new(&ctx, packed)?.size, [13, 17]);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn menu_image_uses_the_focused_chat_and_falls_through_without_a_fixture() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    assert!(!image_paste::menu_image(&h.ctx));
+    image_paste::inject(&h.ctx, Box::new(|| Ok(png())));
+    h.ctx
+        .data_mut(|d| d.insert_temp(Id::new("test-menu-paste"), true));
+    wait(&mut h, |h| {
+        !draft(h, 0).pictures.is_empty() && draft(h, 0).pictures.ready()
+    });
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_reused_input_cannot_claim_an_offer_captured_for_a_previous_draft() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = window(root.path(), false)?;
+    let previous = draft(&h, 0).composer_input;
+    let used = Arc::new(AtomicBool::new(false));
+    let flag = used.clone();
+    let event = marker(
+        &h,
+        Box::new(move || {
+            flag.store(true, Ordering::Release);
+            Ok(png())
+        }),
+    );
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    let Tab::Draft(id) = tabs.list[0] else {
+        unreachable!()
+    };
+    tabs.chat_drafts
+        .get_mut(&id)
+        .unwrap()
+        .start_new(Provider::Codex);
+    h.input_mut()
+        .events
+        .extend([Event::Text("other request".into()), event, enter()]);
+    h.run_steps(4);
+    assert_eq!(draft(&h, 0).composer_input, previous);
+    assert_eq!(draft(&h, 0).composer(), "other request");
+    assert!(draft(&h, 0).pictures.is_empty());
+    assert!(!used.load(Ordering::Acquire));
+    assert!(draft(&h, 0).pending.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_parked_history_draft_gets_only_its_own_completed_transfer() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = window(root.path(), false)?;
+    let chats = h.state().sessions.chats()?;
+    let a = chats.create(&path, Provider::Codex)?;
+    let b = chats.create(&path, Provider::Claude)?;
+    let mut chat = Chat::of(a);
+    chat.providers = Some(vec![Provider::Codex, Provider::Claude]);
+    h.state_mut().chat_panes.insert(path.clone(), chat);
+    h.state_mut()
+        .benches
+        .insert(path.clone(), Tabs::new(vec![Tab::Chat], 0));
+    h.run_steps(4);
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.run_steps(2);
+    let release = held(&mut h);
+    h.state_mut().chat_panes.get_mut(&path).unwrap().open(b);
+    h.run_steps(3);
+    release.send(png()).unwrap();
+    h.run_steps(3);
+    assert!(h.state().chat_panes[&path].pictures.is_empty());
+    h.state_mut().chat_panes.get_mut(&path).unwrap().open(a);
+    wait(&mut h, |h| h.state().chat_panes[&path].pictures.ready());
+    let picks = h.state().chat_panes[&path].pictures.snapshot()?;
+    assert_eq!(picks.len(), 1);
+    assert_eq!(picks[0].0.bytes.as_ref(), png());
+    for id in [a, b] {
+        assert!(chats.attachments(id)?.is_empty());
+        assert!(chats.queue_list(id)?.is_empty());
+        assert!(chats.history(id, None, 1)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn aggregate_limits_follow_original_chip_order_even_when_the_second_image_finishes_first()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _) = window(root.path(), false)?;
+    let first = held(&mut h);
+    let second = marker(&h, Box::new(|| Ok(raster(ImageFormat::Png, 16, 10))));
+    h.input_mut().events.push(second);
+    wait(&mut h, |h| {
+        draft(h, 0)
+            .pictures
+            .draft
+            .get(1)
+            .is_some_and(|d| matches!(d.data, Load::Ready(_)))
+    });
+    assert!(!draft(&h, 0).pictures.ready());
+    let mut padded = png();
+    padded.resize(data::BYTES as usize, 0);
+    first.send(padded).unwrap();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("totaling at most 8 MiB")
+            .is_some()
+    });
+    let photos = &draft(&h, 0).pictures;
+    assert!(matches!(photos.draft[0].data, Load::Ready(_)));
+    assert!(matches!(photos.draft[1].data, Load::Failed(_)));
+    assert!(!photos.ready());
+    h.get_all_by_label("Remove the image")
+        .last()
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    assert!(draft(&h, 0).pictures.ready());
+    Ok(())
+}
+
+#[test]
+fn explorer_and_chat_accept_non_text_paste_only_for_the_original_focus() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = window(root.path(), false)?;
+    h.state_mut().right_sidebar_open = true;
+    h.state_mut().activity = crate::right_sidebar::Activity::Explorer;
+    h.run_steps(3);
+    h.get_by_label("Explorer background").click();
+    h.run_steps(3);
+    h.state_mut().tree_anchor = Some("notes.txt".into());
+    h.state_mut().tree_selection = vec!["notes.txt".into()];
+    h.input_mut().events.push(Event::Copy);
+    h.run_steps(3);
+    assert!(h.state().file_copy.can_paste());
+    let tree = h.state().search.tree_id();
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(tree));
+    let read = Arc::new(AtomicBool::new(false));
+    let flag = read.clone();
+    image_paste::inject(
+        &h.ctx,
+        Box::new(move || {
+            flag.store(true, Ordering::Release);
+            Ok(png())
+        }),
+    );
+    let event = clipboard::paste_event(&h.ctx, None, false).unwrap();
+    h.input_mut().events.push(event);
+    wait(&mut h, |h| !h.state().file_copy.pasting());
+    assert_eq!(
+        fs::read_to_string(path.join("notes copy.txt"))?,
+        "ordinary editor"
+    );
+    assert!(draft(&h, 0).pictures.is_empty());
+    assert!(!read.load(Ordering::Acquire));
+    focus(&mut h, 0);
+    // Explorer did not consume or even examine the synthetic image reader.
+    let event = clipboard::paste_event(&h.ctx, None, false).unwrap();
+    h.input_mut().events.push(event);
+    wait(&mut h, |h| {
+        draft(h, 0).pictures.ready() && !draft(h, 0).pictures.is_empty()
+    });
+    assert!(read.load(Ordering::Acquire));
+    assert!(h.state().file_copy.can_paste());
+    let event = marker(&h, Box::new(|| panic!("stale offer")));
+    // A focus change after dispatch must not turn the chat image marker
+    // into a second file copy in the tree.
+    h.state_mut().tree_keys = true;
+    h.ctx.memory_mut(|m| m.request_focus(tree));
+    h.input_mut().events.push(event);
+    wait(&mut h, |h| !h.state().file_copy.pasting());
+    assert!(!path.join("notes copy 2.txt").exists());
+    assert!(!path.join("notes copy copy.txt").exists());
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    // Reverse the handoff. The tree's marker cannot read an image on
+    // behalf of a newly focused chat or submit the draft with Enter.
+    let event = clipboard::paste_event(&h.ctx, None, false).unwrap();
+    let input = draft(&h, 0).composer_input.unwrap();
+    h.ctx.memory_mut(|m| m.request_focus(input));
+    h.input_mut()
+        .events
+        .extend([Event::Text("keep this".into()), event, enter()]);
+    h.run_steps(4);
+    assert_eq!(draft(&h, 0).composer(), "keep this");
+    assert!(draft(&h, 0).pending.is_none());
+    assert_eq!(draft(&h, 0).pictures.snapshot()?.len(), 1);
+    assert!(!path.join("notes copy 2.txt").exists());
+    Ok(())
+}

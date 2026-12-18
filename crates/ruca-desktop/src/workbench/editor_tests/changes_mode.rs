@@ -170,6 +170,34 @@ fn changes_mode_keeps_the_actual_buffer_selection_and_save_target_in_both_layout
 }
 
 #[test]
+fn changes_mode_tracks_matching_brackets_in_the_live_draft_after_removed_lines() -> io::Result<()> {
+    for side in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let mut h = fixture(temp.path())?;
+        h.state_mut().settings.split_diff = side;
+        click_source(&mut h, "right.txt");
+        command(&mut h, Key::A);
+        let draft = "shared\n값(한글[0])";
+        type_text(&mut h, draft);
+        toggle(&mut h);
+        wait(&mut h, "removed");
+        let pane = source(&h, "right.txt").interact_rect;
+        let marks = brackets::marks(&h);
+        assert_eq!(marks.len(), 2);
+        assert!(marks.iter().all(|mark| pane.contains(mark.center())));
+        brackets::jump(&mut h);
+        assert_eq!(selection(&h, "right.txt"), 8..8);
+        toggle(&mut h);
+        assert_eq!(selection(&h, "right.txt"), 8..8);
+        brackets::jump(&mut h);
+        let end = draft.chars().count() - 1;
+        assert_eq!(selection(&h, "right.txt"), end..end);
+        assert_eq!(texts(&h), ["# Header\n", draft]);
+    }
+    Ok(())
+}
+
+#[test]
 fn changes_mode_clicking_the_other_group_keeps_both_views_and_refreshes_the_baseline()
 -> io::Result<()> {
     let temp = tempfile::tempdir()?;
@@ -447,13 +475,27 @@ fn changes_mode_decodes_utf16_head_and_reveals_a_difference_below_the_fold() -> 
     command(&mut h, Key::A);
     let draft = format!("{prefix}바꾸는 중\n");
     type_text(&mut h, &draft);
-    toggle(&mut h);
+    // Start with the caret far away from the edit. An in-flight baseline
+    // invalidated before the next frame must still scroll to that edit.
+    brackets::select(&mut h, "right.txt", 0, 0);
+    h.key_press(Key::F8);
+    h.run_steps(1);
+    h.state_mut().review.invalidate();
     wait(&mut h, "원본 텍스트");
+    // Let the animated ScrollArea finish after the first visible frame.
+    h.run_steps(24);
     assert_eq!(texts(&h)[1], draft);
     assert_eq!(fs::read(root.join("right.txt"))?, raw);
+    let view = editor_view::id(&root, Path::new("right.txt")).with("changes-scroll");
+    assert!(h.ctx.data(|d| d.get_temp::<egui::Vec2>(view)).unwrap().y > 500.);
+    let row = h.get_by_label("원본 텍스트").rect();
     assert!(
-        source(&h, "right.txt").rect.top() < source(&h, "right.txt").interact_rect.top() - 500.
+        source(&h, "right.txt")
+            .interact_rect
+            .y_range()
+            .contains(row.center().y)
     );
+    assert_eq!(selection(&h, "right.txt"), 0..0);
     Ok(())
 }
 

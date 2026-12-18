@@ -218,6 +218,38 @@ impl File {
         Ok(Self::saved(name, bytes))
     }
 
+    /// Clipboard TIFF and packed Windows bitmaps arrive as encoded bytes.
+    /// Preserve PNG/JPEG originals that already fit. Other formats are
+    /// converted in memory with alpha intact, under the normal image limits.
+    pub(super) fn clipboard(bytes: Vec<u8>) -> io::Result<Self> {
+        if bytes.len() > crate::terminal::image_paste::MAX_BYTES {
+            return Err(io::Error::other("The clipboard image exceeds 64 MiB."));
+        }
+        let format = image::guess_format(&bytes).ok();
+        let name = match format {
+            Some(ImageFormat::Png) => "Pasted image.png",
+            Some(ImageFormat::Jpeg) => "Pasted image.jpg",
+            Some(ImageFormat::Tiff | ImageFormat::Bmp) => "",
+            _ => return Err(io::Error::other("Unsupported clipboard image.")),
+        };
+        if !name.is_empty() && bytes.len() as u64 <= BYTES {
+            return Ok(Self::saved(name.into(), bytes));
+        }
+        let mut image = DynamicImage::ImageRgba8(decode(&bytes)?.into_rgba8());
+        drop(bytes);
+        for edge in [EDGE, 1500, 1125] {
+            image = fit(image, edge);
+            let mut encoded = Cursor::new(Vec::new());
+            image
+                .write_to(&mut encoded, ImageFormat::Png)
+                .map_err(io::Error::other)?;
+            if encoded.get_ref().len() as u64 <= BYTES {
+                return Ok(Self::saved("Pasted image.png".into(), encoded.into_inner()));
+            }
+        }
+        Err(io::Error::other("Converted image exceeds 8 MiB."))
+    }
+
     pub fn saved(name: String, bytes: Vec<u8>) -> Self {
         Self {
             name,

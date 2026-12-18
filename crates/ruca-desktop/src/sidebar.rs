@@ -2,6 +2,7 @@
 
 pub(crate) mod project_badges;
 mod recent_tabs;
+pub(crate) mod sleeping;
 use project_badges::{mark, monogram};
 pub(crate) use recent_tabs::{RecentTabs, TabTarget};
 
@@ -37,6 +38,7 @@ pub(crate) struct ProjectPage {
     pub project: Project,
     pub name: String,
     pub base: String,
+    pub base_picker: crate::settings::worktree_base::Picker,
     pub formatter: FormatterFields,
     pub presets: Vec<(String, String)>,
     /// Orca's worktree shared paths, saved as each is added or removed, and the one typed.
@@ -1913,6 +1915,7 @@ impl Desktop {
                     }
                 });
                 let filtering = !self.filter.trim().is_empty()
+                    || self.settings.hide_sleeping_workspaces
                     || self.settings.sort_by_name
                     || self.settings.sort_by_activity
                     || !self.settings.project_filter.is_empty();
@@ -1933,6 +1936,28 @@ impl Desktop {
                                 .hint_text("Filter workspaces")
                                 .desired_width(f32::INFINITY),
                         );
+                        let tip = shortcuts::tip(
+                            ui.ctx(),
+                            &self.settings.shortcuts,
+                            "Hide workspaces without a live terminal, chat or browser",
+                            Command::ToggleSleeping,
+                        );
+                        if ui
+                            .checkbox(&mut self.settings.hide_sleeping_workspaces, "Hide sleeping")
+                            .on_hover_text(tip)
+                            .changed()
+                        {
+                            self.scroll_to_current = true;
+                        }
+                        if self.settings.hide_sleeping_workspaces {
+                            ui.indent("primary-workspaces", |ui| {
+                                ui.checkbox(
+                                    &mut self.settings.keep_primary_workspaces,
+                                    "Except default branch",
+                                )
+                                .on_hover_text("Keep each project's primary checkout visible");
+                            });
+                        }
                         ui.separator();
                         ui.label(
                             RichText::new("Sort by")
@@ -2026,6 +2051,7 @@ impl Desktop {
                                 self.settings.sort_by_name = false;
                                 self.settings.sort_by_activity = false;
                                 self.settings.project_filter.clear();
+                                self.reset_sleeping_filter();
                             }
                         }
                     });
@@ -2440,6 +2466,7 @@ impl Desktop {
             let (workspaces, metadata) = self.listed(project);
             let mut cards: Vec<(&Workspace, Card)> = workspaces
                 .iter()
+                .filter(|w| self.visible_by_activity(project, w))
                 .map(|w| {
                     let mut card = Card::of(w, metadata.get(&w.path), git);
                     card.muted = self
@@ -2466,7 +2493,10 @@ impl Desktop {
                 .filter_map(|(child, m)| Some((child.as_path(), m.parent.as_deref()?)))
                 .collect();
             let cards = nest(cards, |w| w.path.clone(), &parents);
-            if cards.is_empty() && !self.filter.trim().is_empty() {
+            if cards.is_empty()
+                && (!self.filter.trim().is_empty()
+                    || (self.settings.hide_sleeping_workspaces && !workspaces.is_empty()))
+            {
                 continue;
             }
             any_card = true;
@@ -2582,8 +2612,11 @@ impl Desktop {
             // The open project's cards take the order they are dragged into. A list in the
             // order of its names, or narrowed to some of its cards, has no places to give.
             // A sorted list can be dragged too: the drop switches it to Manual, as Orca's does.
-            let movable =
-                current && git && self.filter.trim().is_empty() && self.ordering.is_none();
+            let movable = current
+                && git
+                && self.filter.trim().is_empty()
+                && !self.settings.hide_sleeping_workspaces
+                && self.ordering.is_none();
             let mut rows = Vec::new();
             let mut dragged = None;
             let depths: Vec<usize> = cards.iter().map(|(_, c)| c.depth).collect();
@@ -3168,7 +3201,10 @@ impl Desktop {
             }
         }
         // Orca's empty result: nothing matched the filter, with the way back.
-        if !any_card && (!self.filter.trim().is_empty() || !self.settings.project_filter.is_empty())
+        if !any_card
+            && (!self.filter.trim().is_empty()
+                || !self.settings.project_filter.is_empty()
+                || self.settings.hide_sleeping_workspaces)
         {
             ui.add_space(16.0);
             ui.vertical_centered(|ui| {
@@ -3176,6 +3212,7 @@ impl Desktop {
                 if ui.button("Clear Filters").clicked() {
                     self.filter.clear();
                     self.settings.project_filter.clear();
+                    self.reset_sleeping_filter();
                 }
             });
         }
@@ -4187,6 +4224,7 @@ impl Desktop {
             adding: String::new(),
             name: project.name.clone(),
             base: base.and_then(|s| s.base_ref).unwrap_or_default(),
+            base_picker: Default::default(),
             formatter: formatter.map(FormatterFields::of).unwrap_or_default(),
             presets,
             project,

@@ -127,6 +127,7 @@ pub(crate) struct Mode {
     generation: Option<u64>,
     job: Option<Job<Head>>,
     head: Option<Result<Head, String>>,
+    shown: bool,
 }
 
 struct Head {
@@ -150,7 +151,9 @@ impl Mode {
             // cannot replace a newer HEAD or a different file.
             let root = root.to_owned();
             let file = doc.path.clone();
-            let reveal = self.generation.is_none() && self.head.is_none();
+            // A refresh can supersede the first read before it can be drawn.
+            // Only a displayed baseline consumes the initial reveal.
+            let reveal = !self.shown;
             self.generation = Some(generation);
             self.head = None;
             self.job = Some(Job::start(ui.ctx(), move || {
@@ -231,10 +234,8 @@ impl Mode {
         if limited {
             return None;
         }
-        self.head
-            .as_mut()?
-            .as_mut()
-            .ok()
-            .map(|head| &mut head.display)
+        let head = self.head.as_mut()?.as_mut().ok()?;
+        self.shown = true;
+        Some(&mut head.display)
     }
 }

@@ -2,6 +2,8 @@
 //! GitHub's callouts and code copies as egui_commonmark draws them, and sections laid out one
 //! at a time so a table of contents can scroll to each.
 
+pub(crate) mod review;
+
 use eframe::egui::{self, Align, RichText, Ui};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::path::{Component, Path, PathBuf};

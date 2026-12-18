@@ -1,3 +1,5 @@
+pub(crate) mod copy;
+
 use crate::document::{Document, FileIdentity};
 use cap_std::fs::{Dir, OpenOptions};
 use std::collections::BTreeMap;
@@ -455,21 +457,12 @@ impl Explorer {
             return Err(io::Error::other("Only a file can be duplicated."));
         }
         let directory = path.parent().unwrap_or(Path::new(""));
-        let stem = path.file_stem().and_then(|stem| stem.to_str());
-        let stem = stem.ok_or_else(|| io::Error::other("Unreadable name."))?;
-        let extension = path.extension().and_then(|e| e.to_str());
-        let extension = extension.map_or(String::new(), |e| format!(".{e}"));
-        let free = (1..100).find_map(|n| {
-            let count = if n == 1 {
-                String::new()
-            } else {
-                format!(" {n}")
-            };
-            let to = child(directory, &format!("{stem} copy{count}{extension}")).ok()?;
-            self.root.symlink_metadata(&to).is_err().then_some(to)
-        });
-        let to = free.ok_or_else(|| io::Error::other("Too many copies of this file."))?;
-        self.root.copy(path, &self.root, &to)?;
+        let source = copy::Selection::new(self, &[path.to_owned()])?;
+        let target = copy::Destination::new(self, directory)?;
+        let to = source
+            .paste(target)?
+            .pop()
+            .ok_or_else(|| io::Error::other("No copy created."))?;
         let listing = self.read(directory)?;
         self.folders.insert(directory.to_owned(), listing);
         Ok(to)

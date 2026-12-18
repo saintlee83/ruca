@@ -3,6 +3,9 @@
 
 mod data;
 mod mark;
+mod media;
+mod paste;
+pub(super) use media::Scope;
 mod viewer;
 
 use super::{Job, Store, Uuid, controls, theme};
@@ -11,7 +14,7 @@ pub(super) use data::File;
 use eframe::egui::{self, Color32, Context, TextureHandle, Ui, Vec2, vec2};
 use mark::Note;
 use std::{collections::HashMap, io, path::PathBuf};
-use viewer::{Gallery, Viewer};
+use viewer::{Gallery, Origin, Viewer};
 
 pub(super) use data::deliver;
 pub(super) const MAX: usize = 4;
@@ -44,16 +47,23 @@ struct Ready {
     file: File,
     size: [u32; 2],
     thumb: TextureHandle,
+    stored_sha: Option<String>,
 }
 
 impl Ready {
     fn new(ctx: &Context, file: File) -> io::Result<Self> {
         let (size, thumb) = file.preview(ctx)?;
-        Ok(Self { file, size, thumb })
+        Ok(Self {
+            file,
+            size,
+            thumb,
+            stored_sha: None,
+        })
     }
 }
 
 struct Draft {
+    paste: Option<paste::Reservation>,
     data: Load<Ready>,
     notes: Vec<Note>,
 }
@@ -65,15 +75,18 @@ struct Cached {
 
 #[derive(Default)]
 pub(super) struct Pictures {
+    blank: Option<Uuid>,
     draft: Vec<Draft>,
     parked: HashMap<Option<Uuid>, Vec<Draft>>,
     saved: HashMap<(Uuid, Uuid), Cached>,
     viewer: Option<Viewer>,
+    media: media::Media,
 }
 
 impl Pictures {
     pub fn switch(&mut self, old: Option<Uuid>, new: Option<Uuid>) {
         self.viewer = None;
+        self.media = Default::default();
         self.saved.clear();
         let picks = std::mem::take(&mut self.draft);
         if !picks.is_empty() {
@@ -118,6 +131,7 @@ impl Pictures {
                     })
             });
             self.draft.push(Draft {
+                paste: None,
                 data: Load::Reading(job),
                 notes: Vec::new(),
             });
@@ -148,18 +162,57 @@ impl Pictures {
             .collect()
     }
 
-    pub fn begin(&mut self, ui: &mut Ui, sessions: &Store, can_copy: bool) -> bool {
-        let frame = ui.ctx().cumulative_frame_nr();
-        for picked in &mut self.draft {
-            picked.data.poll();
+    pub fn begin(
+        &mut self,
+        ui: &mut Ui,
+        scope: Option<Scope<'_>>,
+        turns: &[ruca_sessions::chat::Turn],
+        can_copy: bool,
+    ) -> bool {
+        if self.media.enter(ui.ctx(), scope.map(|s| s.owner)) {
+            self.saved.clear();
+            self.viewer = self
+                .viewer
+                .take()
+                .filter(|v| matches!(v.gallery, Gallery::Draft));
         }
+        let frame = ui.ctx().cumulative_frame_nr();
+        self.poll_images();
         self.saved.retain(|_, cached| {
             cached.data.poll();
             matches!(cached.data, Load::Reading(_)) || frame.saturating_sub(cached.frame) <= 1
         });
+        if self.media.show_text(ui, scope, turns) {
+            return true;
+        }
         let Some(mut viewer) = self.viewer.take() else {
             return false;
         };
+        if let Gallery::Saved {
+            origin: Origin::Message(session),
+            ids,
+            ..
+        } = &viewer.gallery
+            && !turns
+                .iter()
+                .any(|t| t.session == *session && t.image_attachments == *ids)
+        {
+            self.changed(ui.ctx());
+            return false;
+        }
+        if let Gallery::Transcript { slides, .. } = &mut viewer.gallery {
+            let selected = slides.get(viewer.index).map(|s| s.opener);
+            let previous = slides.len();
+            slides.retain(|s| s.present(ui, scope, turns));
+            if slides.len() != previous {
+                viewer.pending_index = None;
+            }
+            let Some(index) = slides.iter().position(|s| Some(s.opener) == selected) else {
+                self.changed(ui.ctx());
+                return false;
+            };
+            viewer.index = index;
+        }
         let count = viewer.count(self.draft.len());
         if viewer.index >= count {
             return false;
@@ -191,15 +244,69 @@ impl Pictures {
                     false,
                 )
             }
-            Gallery::Saved {
-                chat,
-                ids,
-                existing,
-            } => {
-                let id = ids[viewer.index];
-                let existing = *existing;
+            Gallery::Saved { .. } | Gallery::Transcript { .. } => {
+                let Some(scope) = scope else {
+                    return false;
+                };
+                let (opener, asset) = match &viewer.gallery {
+                    Gallery::Saved {
+                        chat,
+                        ids,
+                        existing,
+                        ..
+                    } if *chat == scope.owner => (
+                        egui::Id::NULL,
+                        media::Asset::Stored {
+                            id: ids[viewer.index],
+                            existing: *existing,
+                        },
+                    ),
+                    Gallery::Transcript { slides, .. } => {
+                        let slide = &slides[viewer.index];
+                        (slide.opener, slide.asset.clone())
+                    }
+                    _ => return false,
+                };
                 let available = can_copy && self.room();
-                let data = self.saved_image(ui.ctx(), sessions, *chat, id);
+                let (data, existing) = match asset {
+                    media::Asset::Stored { id, existing } => {
+                        // A thumbnail can outlive a concurrent removal. Read the
+                        // verified stored bytes again when selection changes.
+                        // Queue references pin the attachment until it leaves
+                        // the queue, so reuse its already verified snapshot.
+                        if self.media.review(id)
+                            && !matches!(
+                                viewer.gallery,
+                                Gallery::Saved {
+                                    origin: Origin::Queue,
+                                    ..
+                                }
+                            )
+                        {
+                            self.saved.remove(&(scope.owner, id));
+                        }
+                        (
+                            self.saved_image(ui.ctx(), scope.sessions, scope.owner, id),
+                            existing,
+                        )
+                    }
+                    media::Asset::Local { path, revision } => {
+                        let Some(photo) =
+                            self.media
+                                .local_view(ui.ctx(), scope, opener, &path, &revision)
+                        else {
+                            self.changed(ui.ctx());
+                            return false;
+                        };
+                        (photo, 0)
+                    }
+                };
+                // Both stored and workspace previews accept a wider set of
+                // image formats than the provider-facing turn API does.
+                let available = available
+                    && matches!(data,Load::Ready(photo) if matches!(
+                    image::guess_format(&photo.file.bytes),
+                    Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg)));
                 let closed = viewer.show(ui, data, count, None, 0, available);
                 if available
                     && viewer.copy
@@ -213,8 +320,11 @@ impl Pictures {
             }
         };
         if let Some(picked) = copy {
+            // The draft owns a private copy and no longer follows its source.
+            self.media.copied();
             viewer = Viewer::new(Gallery::Draft, self.draft.len());
             self.draft.push(Draft {
+                paste: None,
                 data: Load::Ready(picked),
                 notes: Vec::new(),
             });
@@ -222,6 +332,8 @@ impl Pictures {
         }
         if !closed {
             self.viewer = Some(viewer);
+        } else {
+            self.media.closed();
         }
         true
     }
@@ -234,6 +346,7 @@ impl Pictures {
                 let (rect, response) = tile(ui, 54.0, &name);
                 paint_tile(ui, rect, &response, &pick.data, index + 1, pick.notes.len());
                 if response.clicked() && editable {
+                    self.media.opening(response.id);
                     self.viewer = Some(Viewer::new(Gallery::Draft, index));
                     ui.ctx().request_repaint();
                 }
@@ -246,6 +359,13 @@ impl Pictures {
         });
         if let Some(at) = remove {
             self.draft.remove(at);
+        }
+        if self
+            .draft
+            .iter()
+            .any(|p| p.paste.is_some() && matches!(p.data, Load::Reading(_)))
+        {
+            ui.label(egui::RichText::new("Saving pasted image…").weak());
         }
         for pick in &self.draft {
             if let Load::Failed(reason) = &pick.data {
@@ -266,11 +386,12 @@ impl Pictures {
             let sessions = sessions.clone();
             let draw = ctx.clone();
             let data = Load::Reading(Job::start(ctx, move || {
-                let (name, _, bytes) =
-                    sessions
-                        .chats()?
-                        .attachment_preview(chat, id, data::BYTES)?;
-                Ready::new(&draw, File::saved(name, bytes))
+                let (item, bytes) = sessions
+                    .chats()?
+                    .verified_attachment(chat, id, data::BYTES)?;
+                let mut ready = Ready::new(&draw, File::saved(item.name, bytes))?;
+                ready.stored_sha = item.sha256;
+                Ok(ready)
             }));
             Cached { frame, data }
         });
@@ -285,8 +406,9 @@ impl Pictures {
         chat: Option<Uuid>,
         ids: &[Uuid],
         prompt: &str,
-        size: f32,
+        turn: Option<Uuid>,
     ) {
+        let size = if turn.is_some() { 88. } else { 40. };
         let Some(chat) = chat.filter(|_| !ids.is_empty()) else {
             return;
         };
@@ -311,10 +433,18 @@ impl Pictures {
                 }
                 let photo = self.saved_image(ui.ctx(), sessions, chat, id);
                 paint_tile(ui, rect, &response, photo, index + 1, 0);
+                if let Some(turn) = turn
+                    && matches!(photo, Load::Ready(_))
+                {
+                    self.media
+                        .remember(turn, id, data::last_note(prompt), &response);
+                }
                 if response.clicked() {
+                    self.media.opening(response.id);
                     self.viewer = Some(Viewer::new(
                         Gallery::Saved {
                             chat,
+                            origin: turn.map_or(Origin::Queue, Origin::Message),
                             ids: ids.to_owned(),
                             existing: data::last_note(prompt),
                         },

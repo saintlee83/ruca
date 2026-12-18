@@ -848,6 +848,10 @@ impl State {
             request_discard_reasons: _, // `egui::Context::run` handles this
         } = platform_output;
 
+        if clipboard::uses_wayland(&self.egui_ctx) {
+            clipboard::capture_requested_text(&self.egui_ctx, || self.clipboard.get());
+        }
+
         for command in commands {
             match command {
                 egui::OutputCommand::CopyText(text) => {

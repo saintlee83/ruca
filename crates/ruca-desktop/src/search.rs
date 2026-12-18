@@ -482,7 +482,7 @@ impl Search {
 
     /// The tree and its empty area need a keyboard owner even if a landing
     /// page or chat beside them would otherwise take focus automatically.
-    fn tree_id(&self) -> egui::Id {
+    pub(super) fn tree_id(&self) -> egui::Id {
         egui::Id::new(("explorer-shell", &self.draft.workspace))
     }
 
@@ -1255,6 +1255,7 @@ impl Desktop {
                                         workspace,
                                         path,
                                         menu_key && active == Some(at),
+                                        self.file_copy.can_paste(),
                                     )
                                 {
                                     menu_action = Some((path.to_path_buf(), action));
@@ -1330,6 +1331,7 @@ fn name_menu(
     workspace: &Path,
     path: &Path,
     keyboard: bool,
+    can_paste: bool,
 ) -> Option<RowAsk> {
     let id = field.id.with(("file-menu", path));
     let ctx = &response.ctx;
@@ -1342,8 +1344,14 @@ fn name_menu(
     if popup.is_open() && egui::Popup::position_of_id(ctx, id).is_none() {
         popup = popup.at_position(response.rect.left_bottom());
     }
-    let menu = popup.show(|ui| explorer_row_menu(ui, workspace, path, None, &[]))?;
-    if menu.response.should_close() && menu.inner.is_none() && !menu.response.clicked_elsewhere() {
+    let menu = popup.show(|ui| explorer_row_menu(ui, workspace, path, None, &[], can_paste))?;
+    if menu.response.should_close()
+        && matches!(
+            menu.inner,
+            None | Some(RowAsk::Copy(..) | RowAsk::CopyPaths(..) | RowAsk::Paste(..))
+        )
+        && !menu.response.clicked_elsewhere()
+    {
         field.request_focus();
     }
     menu.inner

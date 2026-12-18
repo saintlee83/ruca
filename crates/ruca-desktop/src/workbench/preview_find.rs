@@ -1,6 +1,7 @@
 //! Find in a rendered Markdown pane. Search, keyboard ownership and scroll
 //! history are independent of the source editor, even in the same tab.
 mod layout;
+mod notes;
 
 use super::{Icon, controls, editor_view, egui, theme};
 use crate::markdown;
@@ -13,6 +14,8 @@ use layout::{Hits, Reading};
 
 pub(super) struct Content<'a> {
     pub text: &'a str,
+    pub source: &'a str,
+    pub path: Option<&'a str>,
     pub front: Option<&'a str>,
     pub first_line: usize,
     pub scroll_to: Option<usize>,
@@ -48,7 +51,10 @@ pub(super) fn owns(ctx: &Context, id: Id) -> bool {
         || ctx
             .read_response(body(id))
             .zip(ctx.read_response(active))
-            .is_some_and(|(pane, control)| pane.rect.contains(control.interact_rect.center()))
+            .is_some_and(|(pane, control)| {
+                pane.layer_id == control.layer_id
+                    && pane.rect.contains(control.interact_rect.center())
+            })
 }
 
 pub(super) fn open(ctx: &Context, id: Id) {
@@ -172,14 +178,14 @@ impl Search {
 }
 
 impl Content<'_> {
-    /// Returns whether the metadata header was clicked to hide it.
+    /// Returns a request to hide the metadata header and any submitted note.
     pub(super) fn show(
         &self,
         ui: &mut Ui,
         id: Id,
         focused: bool,
         cache: &mut CommonMarkCache,
-    ) -> bool {
+    ) -> (bool, Option<crate::diff::Note>) {
         let key = id.with("preview-find");
         let scroll = id.with("preview-scroll");
         let rect = ui.available_rect_before_wrap();
@@ -207,7 +213,15 @@ impl Content<'_> {
             search = None;
             ui.ctx().request_repaint();
         }
-        let hide_front = editor_view::scroll(
+        // TextEdit and selectable labels otherwise treat this chord as
+        // Select All and replace the quotation before we can read it.
+        let add_note = focused
+            && self.path.is_some()
+            && owns(ui.ctx(), id)
+            && ui.memory(|m| !m.has_focus(field(id)) && m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ui.ctx())
+            && super::markdown_notes::shortcut(ui);
+        let result = editor_view::scroll(
             ui,
             scroll,
             egui::ScrollArea::vertical().animated(false),
@@ -236,7 +250,12 @@ impl Content<'_> {
                         if let Some(search) = &mut search {
                             search.highlight(ui, id, cache, self, bounds, &geometry);
                         }
-                        geometry.hide_front
+                        let note = if focused {
+                            self.annotate(ui, id, add_note, cache, bounds, &geometry)
+                        } else {
+                            None
+                        };
+                        (geometry.hide_front, note)
                     })
                     .inner
             },
@@ -249,6 +268,6 @@ impl Content<'_> {
             };
             ui.data_mut(|d| d.insert_temp(key, search));
         }
-        hide_front
+        result
     }
 }

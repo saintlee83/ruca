@@ -57,7 +57,10 @@ impl Fixture {
                         view.chat.show_styled(
                             ui,
                             &store,
-                            &cwd,
+                            crate::chat::Workspace {
+                                cwd: &cwd,
+                                files: None,
+                            },
                             &mut width,
                             &mut view.appearance,
                             None,

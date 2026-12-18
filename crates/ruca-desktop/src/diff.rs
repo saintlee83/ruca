@@ -2,7 +2,7 @@
 
 mod header;
 mod ranges;
-pub(crate) use ranges::{Edit, Editor as NoteEditor};
+pub(crate) use ranges::{Draft as NoteDraft, Edit, Editor as NoteEditor};
 mod sections;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, Galley, Rect, Shape, Stroke, TextFormat, Ui, text::LayoutJob};
@@ -44,6 +44,14 @@ pub struct Note {
     /// Omitted in older profiles and for single-line and whole-file notes.
     #[serde(default, alias = "startLine", skip_serializing_if = "Option::is_none")]
     pub start_line: Option<u32>,
+    /// Rendered Markdown excerpt at the time of review. Never re-read it
+    /// from disk: the file can have unsaved edits or have moved since.
+    #[serde(
+        default,
+        alias = "selectedText",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub selected_text: Option<String>,
     pub text: String,
     /// Orca's mark of a note already sent to an agent.
     #[serde(default)]
@@ -64,6 +72,24 @@ impl Note {
         }
     }
 
+    /// Bound the card only. The saved and copied quotation stays complete.
+    pub(crate) fn quote(&self) -> Option<String> {
+        let mut chars = self
+            .selected_text
+            .as_ref()?
+            .split_whitespace()
+            .flat_map(|word| word.chars().chain([' ']));
+        let preview = chars.by_ref().take(61).collect::<String>();
+        if chars.next().is_some() {
+            Some(format!(
+                "{}...",
+                preview.chars().take(57).collect::<String>().trim_end()
+            ))
+        } else {
+            Some(preview.trim_end().to_owned())
+        }
+    }
+
     /// Keep each note on one line in copies and agent prompts.
     pub(crate) fn formatted(&self) -> String {
         let body = self
@@ -72,7 +98,10 @@ impl Note {
             .replace('\n', "\\n")
             .replace('\r', "\\r");
         use ruca_workspace::comparison::{file::Source, history::valid_id};
-        let place = self.location();
+        let place = self.location().replace('\n', "\\n").replace('\r', "\\r");
+        if let Some(quote) = &self.selected_text {
+            return format!("[Markdown] {place} {quote:?}: {body}");
+        }
         match &self.source {
             Some(Source::Commit(id)) if valid_id(id) => format!("[commit {id}] {place}: {body}"),
             Some(Source::Committed(rev)) if valid_id(&rev.merge_base) && valid_id(&rev.head) => {

@@ -1,0 +1,429 @@
+//! Only code delimiters reach the bracket index. Keep lexical state across
+//! lines without a second syntax-highlighting pass over the whole document.
+mod javascript;
+mod templates;
+use std::path::Path;
+use templates::{HereDoc, Literal};
+
+#[derive(Clone, Copy, Default, Hash, PartialEq)]
+pub(super) enum Syntax {
+    #[default]
+    Plain,
+    Rust,
+    Swift,
+    Cpp,
+    CSharp,
+    JavaScript,
+    Go,
+    Json,
+    Python,
+    Shell,
+    Yaml,
+    Toml,
+    Sql,
+    Markup,
+    Css,
+}
+
+// A speculative literal reached this boundary without a terminator.
+// Scan its punctuation as plain text, without looking ahead over it again.
+struct Plain(usize);
+
+impl Syntax {
+    pub fn for_file(path: &Path) -> Self {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        match ext.to_ascii_lowercase().as_str() {
+            "rs" => Self::Rust,
+            "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => Self::JavaScript,
+            "go" => Self::Go,
+            "json" | "jsonl" => Self::Json,
+            "py" | "pyw" | "pyi" => Self::Python,
+            "toml" => Self::Toml,
+            "sh" | "bash" | "zsh" | "ksh" => Self::Shell,
+            "yaml" | "yml" => Self::Yaml,
+            "sql" => Self::Sql,
+            "md" | "markdown" => Self::Markup,
+            "css" => Self::Css,
+            "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" => Self::Cpp,
+            "cs" => Self::CSharp,
+            "swift" => Self::Swift,
+            // Avoid guessing another language's quote or comment rules.
+            _ => Self::Plain,
+        }
+    }
+
+    fn skip(self, source: &str, at: usize) -> Result<usize, Plain> {
+        let rest = &source[at..];
+        let bytes = rest.as_bytes();
+        let c = bytes[0];
+        let slash = matches!(
+            self,
+            Self::Swift | Self::Cpp | Self::CSharp | Self::Rust | Self::Go | Self::JavaScript
+        );
+        Ok(match c {
+            b'/' if (slash || matches!(self, Self::Css | Self::Sql)) && rest.starts_with("/*") => {
+                block_comment(bytes, matches!(self, Self::Rust | Self::Swift | Self::Sql))
+            }
+            b'/' if slash && rest.starts_with("//") => line(rest),
+            b'#' if matches!(self, Self::Python | Self::Toml) => line(rest),
+            // In a shell # begins a comment only at a new word. It is also
+            // a parameter, a prefix operator, or just part of an argument.
+            b'#' if self == Self::Shell && shell_word_start(&source[..at]) => line(rest),
+            b'\\' if self == Self::Shell => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            b'\'' if self == Self::Shell => {
+                quoted(bytes, &bytes[..1], true, source[..at].ends_with('$'))?
+            }
+            b'R' if self == Self::Cpp => cpp_raw_string(rest),
+            b'"' if self == Self::CSharp
+                && (source[..at].ends_with('@') || source[..at].ends_with("@$")) =>
+            {
+                doubled_quoted(bytes)?
+            }
+            b'#' if self == Self::Yaml
+                && (at == 0 || source[..at].ends_with(char::is_whitespace)) =>
+            {
+                line(rest)
+            }
+            b'\'' | b'"' if self == Self::Yaml => {
+                if !yaml_scalar_start(&source[..at]) {
+                    0
+                } else if c == b'\'' {
+                    doubled_quoted(bytes)?
+                } else {
+                    quoted(bytes, &bytes[..1], true, true)?
+                }
+            }
+            b'\'' | b'"' if self == Self::Sql => doubled_quoted(bytes)?,
+            b'-' if self == Self::Sql && rest.starts_with("--") => line(rest),
+            b'<' if self == Self::Markup && rest.starts_with("<!--") => {
+                rest.find("-->").map_or(rest.len(), |n| n + 3)
+            }
+            b'r' if self == Self::Rust => raw_string(rest),
+            b'\'' if self == Self::Rust && lifetime(rest) => 0,
+            b'\'' if matches!(self, Self::Json | Self::Swift) => 0,
+            b'\'' | b'"' if !matches!(self, Self::Plain | Self::Markup) => {
+                let triple = matches!(self, Self::Python | Self::Toml | Self::Swift)
+                    && bytes.starts_with(&[c; 3]);
+                let length = if triple { 3 } else { 1 };
+                let multiline = triple || self == Self::Rust;
+                quoted(
+                    bytes,
+                    &bytes[..length],
+                    multiline,
+                    !(self == Self::Toml && c == b'\''),
+                )?
+            }
+            b'`' if self == Self::Go => quoted(bytes, &bytes[..1], true, false)?,
+            b'`' if self == Self::Markup => code_span(bytes),
+            _ => 0,
+        })
+    }
+
+    pub fn scan(self, source: &str, mut emit: impl FnMut(u32, u8)) {
+        self.scan_segment(source, 0, false, &mut emit);
+    }
+
+    // An expanding heredoc is a bounded literal segment. Only an outer
+    // source segment can start one, so input cannot grow the call stack.
+    fn scan_segment(
+        self,
+        source: &str,
+        mut character: u32,
+        body: bool,
+        emit: &mut impl FnMut(u32, u8),
+    ) {
+        let bytes = source.as_bytes();
+        let mut at = 0;
+        let mut expansions = Vec::new();
+        let mut resume = body.then_some(Literal::Here);
+        let mut heredocs = Vec::new();
+        let mut arithmetic = 0usize;
+        let mut plain_until = 0;
+        let mut js = javascript::Context::default();
+        while at < bytes.len() {
+            let c = bytes[at];
+            // Consume C/C++ numeric literals in one run, including hexadecimal
+            // digits and apostrophe separators. A byte character such as
+            // u8'a' starts with an identifier and keeps its normal quotes.
+            if self == Self::Cpp
+                && c.is_ascii_digit()
+                && (at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_'))
+            {
+                let start = at;
+                while at < bytes.len()
+                    && (bytes[at].is_ascii_alphanumeric()
+                        || matches!(bytes[at], b'_' | b'.')
+                        || (bytes[at] == b'\''
+                            && bytes.get(at + 1).is_some_and(u8::is_ascii_hexdigit)))
+                {
+                    at += 1;
+                }
+                character += (at - start) as u32;
+                continue;
+            }
+            if !body && at >= plain_until && self == Self::Shell && resume.is_none() {
+                match c {
+                    b'(' if arithmetic > 0 || bytes.get(at + 1) == Some(&b'(') => arithmetic += 1,
+                    b')' => arithmetic = arithmetic.saturating_sub(1),
+                    b'<' if arithmetic == 0 && (at == 0 || bytes[at - 1] != b'<') => {
+                        if let Some((marker, length)) = HereDoc::parse(&source[at..]) {
+                            heredocs.push(marker);
+                            character += source[at..at + length].chars().count() as u32;
+                            at += length;
+                            continue;
+                        }
+                    }
+                    b'\n' if !heredocs.is_empty() => {
+                        at += 1;
+                        character += 1;
+                        for doc in heredocs.drain(..) {
+                            let rest = &source[at..];
+                            let Some((end, next)) = doc.body(rest) else {
+                                plain_until = bytes.len();
+                                break;
+                            };
+                            if doc.expand {
+                                self.scan_segment(&rest[..end], character, true, emit);
+                            }
+                            character += rest[..next].chars().count() as u32;
+                            at += next;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if at >= plain_until && (resume.is_some() || matches!(c, b'`' | b'\'' | b'"')) {
+                let literal = resume
+                    .take()
+                    .map(|delimiter| (delimiter, at))
+                    .or_else(|| Literal::open(self, source, at));
+                if let Some((delimiter, start)) = literal {
+                    match delimiter.next(bytes, start) {
+                        Ok((end, opening)) => {
+                            if self == Self::JavaScript {
+                                js.string();
+                            }
+                            if let Some(opening) = opening {
+                                expansions.push((opening, 0usize, delimiter));
+                            }
+                            character += source[at..end].chars().count() as u32;
+                            at = end;
+                            continue;
+                        }
+                        Err(Plain(end)) => plain_until = end,
+                    }
+                }
+            }
+            if self == Self::JavaScript && at >= plain_until && source.is_char_boundary(at) {
+                match js.token(&source[at..]) {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        character += source[at..at + n].chars().count() as u32;
+                        at += n;
+                        continue;
+                    }
+                    Err(Plain(scanned)) => plain_until = at + scanned,
+                }
+            }
+            match c {
+                b'(' | b')' | b'[' | b']' | b'{' | b'}' => {
+                    emit(character, c);
+                    if let Some((opening, depth, delimiter)) = expansions.last_mut() {
+                        if c == *opening {
+                            *depth += 1;
+                        } else if matches!((*opening, c), (b'{', b'}') | (b'(', b')')) {
+                            *depth -= 1;
+                            if *depth == 0 {
+                                resume = Some(*delimiter);
+                                expansions.pop();
+                            }
+                        }
+                    }
+                }
+                b'/' | b'#' | b'-' | b'<' | b'r' | b'R' | b'\\' | b'\'' | b'"' | b'`'
+                    if at >= plain_until && self != Self::Plain =>
+                {
+                    match self.skip(source, at) {
+                        Ok(0) => {}
+                        Ok(skipped) => {
+                            character += source[at..at + skipped].chars().count() as u32;
+                            at += skipped;
+                            continue;
+                        }
+                        Err(Plain(scanned)) => plain_until = at + scanned,
+                    }
+                }
+                _ => {}
+            }
+            character += u32::from(c & 0xc0 != 0x80);
+            at += 1;
+        }
+    }
+}
+
+fn line(rest: &str) -> usize {
+    rest.find(['\r', '\n']).unwrap_or(rest.len())
+}
+
+fn block_comment(bytes: &[u8], nested: bool) -> usize {
+    let (mut at, mut depth) = (2, 1);
+    while at + 1 < bytes.len() {
+        if bytes[at..].starts_with(b"*/") {
+            depth -= 1;
+            at += 2;
+            if depth == 0 {
+                return at;
+            }
+        } else if nested && bytes[at..].starts_with(b"/*") {
+            depth += 1;
+            at += 2;
+        } else {
+            at += 1;
+        }
+    }
+    bytes.len()
+}
+
+fn lifetime(rest: &str) -> bool {
+    let mut chars = rest[1..].chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_alphabetic()) && chars.next() != Some('\'')
+}
+
+fn shell_word_start(before: &str) -> bool {
+    before.is_empty()
+        || (before.ends_with([' ', '\t', '\n', '\r', ';', '|', '&', '(', ')', '<', '>'])
+            && before.as_bytes()[..before.len() - 1]
+                .iter()
+                .rev()
+                .take_while(|&&b| b == b'\\')
+                .count()
+                .is_multiple_of(2))
+}
+
+fn cpp_raw_string(rest: &str) -> usize {
+    let Some(after) = rest.strip_prefix("R\"") else {
+        return 0;
+    };
+    let delimiter = after.bytes().take(17).position(|c| c == b'(');
+    let Some(size) = delimiter else { return 0 };
+    let tag = &after[..size];
+    if tag.contains([' ', '\t', '\r', '\n', ')', '\\']) {
+        return 0;
+    }
+    let start = 3 + size;
+    let end = format!("){tag}\"");
+    rest[start..]
+        .find(&end)
+        .map_or(rest.len(), |at| start + at + end.len())
+}
+
+fn raw_string(rest: &str) -> usize {
+    let hashes = rest[1..].bytes().take_while(|&c| c == b'#').count();
+    if rest.as_bytes().get(1 + hashes) != Some(&b'"') {
+        return 0;
+    }
+    let start = hashes + 2;
+    for (i, _) in rest[start..].match_indices('"') {
+        let end = start + i + 1;
+        if rest[end..].starts_with(&rest[1..1 + hashes]) {
+            return end + hashes;
+        }
+    }
+    rest.len()
+}
+
+// Compare runs once, even for a long, unterminated Markdown fence.
+fn code_span(bytes: &[u8]) -> usize {
+    let ticks = |s: &[u8]| s.iter().take_while(|&&c| c == b'`').count();
+    let n = ticks(bytes);
+    let mut at = n;
+    while at < bytes.len() {
+        if n < 3 && matches!(bytes[at], b'\n' | b'\r') {
+            return n;
+        }
+        if bytes[at] == b'`' {
+            let count = ticks(&bytes[at..]);
+            at += count;
+            if count == n || (n >= 3 && count > n) {
+                return at;
+            }
+        } else {
+            at += 1;
+        }
+    }
+    if n < 3 { n } else { bytes.len() }
+}
+
+fn quoted(bytes: &[u8], delimiter: &[u8], multiline: bool, escapes: bool) -> Result<usize, Plain> {
+    let mut at = delimiter.len();
+    while at < bytes.len() {
+        if !multiline && matches!(bytes[at], b'\r' | b'\n') {
+            return Err(Plain(at));
+        }
+        if bytes[at..].starts_with(delimiter) {
+            return Ok(at + delimiter.len());
+        }
+        at += if escapes && bytes[at] == b'\\' { 2 } else { 1 };
+    }
+    Err(Plain(bytes.len()))
+}
+
+// Python uses f, fr or rf as a complete, case-insensitive string prefix.
+fn formatted(before: &str) -> bool {
+    let n = match before.as_bytes() {
+        [.., b'f' | b'F', b'r' | b'R'] | [.., b'r' | b'R', b'f' | b'F'] => 2,
+        [.., b'f' | b'F'] => 1,
+        _ => return false,
+    };
+    !before[..before.len() - n].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+}
+
+// A quote in a YAML plain scalar is ordinary text. Only recognize quoted
+// scalars at line starts, mapping/sequence indicators and flow boundaries.
+fn yaml_scalar_start(before: &str) -> bool {
+    let prefix = before.trim_end_matches([' ', '\t']);
+    prefix.is_empty()
+        || prefix.ends_with(['\r', '\n', '\u{feff}', '[', '{', ',', ':'])
+        || prefix
+            .strip_suffix(['-', '?'])
+            .is_some_and(|head| head.is_empty() || head.ends_with(char::is_whitespace))
+}
+
+// SQL literals and identifiers, YAML single quotes, and C# verbatim strings
+// double a quote to escape it. A backslash is ordinary text.
+fn doubled_quoted(bytes: &[u8]) -> Result<usize, Plain> {
+    let quote = bytes[0];
+    let mut at = 1;
+    while at < bytes.len() {
+        if bytes[at] == quote {
+            if bytes.get(at + 1) != Some(&quote) {
+                return Ok(at + 1);
+            }
+            at += 1;
+        }
+        at += 1;
+    }
+    Err(Plain(bytes.len()))
+}
+
+fn regex(bytes: &[u8]) -> Result<usize, Plain> {
+    let mut at = 1;
+    let mut class = false;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\n' | b'\r' => return Err(Plain(at)),
+            b'[' => class = true,
+            b']' => class = false,
+            b'/' if !class => return Ok(at + 1),
+            b'\\' if matches!(bytes.get(at + 1), Some(b'\n' | b'\r')) => return Err(Plain(at + 1)),
+            b'\\' => at += 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    Err(Plain(bytes.len()))
+}

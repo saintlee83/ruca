@@ -3,6 +3,7 @@
 pub(crate) mod agent_drop;
 mod agent_fork;
 pub(crate) use agent_fork::AgentFork;
+mod brackets;
 pub(crate) mod changes_mode;
 mod create_menu;
 mod disk_change;
@@ -11,6 +12,7 @@ pub(crate) use disk_change::DiskChange;
 mod editor_tests;
 mod editor_view;
 mod file_diff;
+mod markdown_notes;
 mod preview_find;
 mod quick;
 mod tab_closing;
@@ -1958,6 +1960,10 @@ impl Desktop {
                 path: path.as_path(),
                 root: &explorer.root,
             });
+        let chat_workspace = crate::chat::Workspace {
+            cwd: &path,
+            files: links,
+        };
         match front {
             Some(Tab::Terminal(split)) => match split.show(
                 ui,
@@ -2033,7 +2039,7 @@ impl Desktop {
                     chat.show_styled(
                         ui,
                         &self.sessions,
-                        &path,
+                        chat_workspace,
                         &mut self.settings.chat_width,
                         &mut self.settings.chat_appearance,
                         details.as_ref(),
@@ -2048,7 +2054,7 @@ impl Desktop {
                 chat.show_styled(
                     ui,
                     &self.sessions,
-                    &path,
+                    chat_workspace,
                     width,
                     &mut self.settings.chat_appearance,
                     details.as_ref(),
@@ -2073,7 +2079,7 @@ impl Desktop {
                 chat.show_styled(
                     ui,
                     &self.sessions,
-                    &path,
+                    chat_workspace,
                     width,
                     &mut self.settings.chat_appearance,
                     details.as_ref(),
@@ -2280,10 +2286,10 @@ impl Desktop {
             .text_styles
             .insert(egui::TextStyle::Monospace, font);
         let git = self.is_git();
-        let Some(explorer) = &mut self.explorer else {
+        let Some(explorer) = &self.explorer else {
             return;
         };
-        let Some(doc) = explorer.documents.get_mut(index) else {
+        let Some(doc) = explorer.documents.get(index) else {
             return;
         };
         // A comparison owns the keyboard, including raw Save and Find
@@ -2592,11 +2598,10 @@ impl Desktop {
             let path = doc.path.clone();
             let (front, body) = crate::markdown::split_front_matter(&doc.text);
             let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
-            let front = front.filter(|_| front_visible).map(str::to_owned);
+            let front = front.filter(|_| front_visible);
             let dir = path.parent().map(Path::to_owned).unwrap_or_default();
-            let source_body = body.to_owned();
             if toc > 0.0 {
-                let found = crate::markdown::sections(&source_body, first_line);
+                let found = crate::markdown::sections(body, first_line);
                 let mut list = |ui: &mut Ui| {
                     // The panel keeps its width, as Orca's does, for the fold to open to.
                     ui.set_min_width(ui.available_width());
@@ -2654,16 +2659,14 @@ impl Desktop {
                 }
             }
             if preview || side {
-                let explorer = self.explorer.as_ref();
                 let root = self.workspace.clone().unwrap_or_default();
                 let shown = crate::markdown::with_pictures(
                     ui.ctx(),
-                    &source_body,
+                    body,
                     &root,
                     &dir,
                     &mut self.md_images,
                     |picture| {
-                        let explorer = explorer?;
                         let revision = crate::image_decode::Revision::read(&explorer.root, picture);
                         Some((explorer.picture(picture).ok()?, revision))
                     },
@@ -2672,14 +2675,23 @@ impl Desktop {
                 let cache = &mut self.markdown;
                 let content = preview_find::Content {
                     text: &shown,
+                    source: &doc.text,
+                    path: markdown_notes::path(&path, !untitled),
                     first_line,
-                    front: front.as_deref(),
+                    front,
                     scroll_to,
                 };
                 let mut draw = |ui: &mut Ui| {
-                    if content.show(ui, id, focused, cache)
-                        && let Some(tabs) = self.benches.get_mut(&root)
-                    {
+                    let (hide_front, note) = content.show(ui, id, focused, cache);
+                    if let Some(note) = note {
+                        self.review
+                            .notes
+                            .entry(root.clone())
+                            .or_default()
+                            .push(note);
+                        crate::toast::info(ui.ctx(), "Added review note");
+                    }
+                    if hide_front && let Some(tabs) = self.benches.get_mut(&root) {
                         tabs.hidden_front_matter.insert(path.clone());
                         ui.ctx().request_repaint();
                     }
@@ -2897,7 +2909,15 @@ impl Desktop {
                     background = doc.text.as_str();
                     &mut background
                 };
-                let output = egui::TextEdit::multiline(text)
+                let can_note = markdown
+                    && focused
+                    && !untitled
+                    && ui.memory(|m| m.top_modal_layer().is_none());
+                let note_key = can_note
+                    && ui.memory(|m| m.has_focus(id.with("source")))
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && markdown_notes::shortcut(ui);
+                let mut output = egui::TextEdit::multiline(text)
                     .id(id.with("source"))
                     .code_editor()
                     .frame(false)
@@ -2917,6 +2937,11 @@ impl Desktop {
                     view.paint(parent, &output, left_width, gutter_width, &mut backdrop);
                     parent.painter().set(comparison, egui::Shape::Vec(backdrop));
                 }
+                let pair = if focused && reveal.is_none() && !focus {
+                    brackets::interact(ui, &mut output, &doc.path)
+                } else {
+                    None
+                };
                 let response = output.response.labelled_by(title);
                 if focused && response.changed() {
                     edited = true;
@@ -2931,27 +2956,6 @@ impl Desktop {
                 }
                 let text = doc.text.as_str();
                 let origin = output.galley_pos.to_vec2();
-                // Orca's bracket matching: the bracket by the cursor and its partner, boxed.
-                if let Some(range) = output.state.cursor.char_range()
-                    && let Some((a, b)) = find::bracket_pair(&doc.text, range.primary.index)
-                {
-                    use egui::text::CCursor;
-                    for at in [a, b] {
-                        let left = output.galley.pos_from_cursor(CCursor::new(at));
-                        let right = output.galley.pos_from_cursor(CCursor::new(at + 1));
-                        let rect = egui::Rect::from_min_max(
-                            left.min,
-                            pos2(right.min.x.max(left.min.x + 4.0), left.max.y),
-                        )
-                        .translate(origin);
-                        ui.painter().rect_stroke(
-                            rect,
-                            2.0,
-                            (1.0, p.muted_foreground.gamma_multiply(0.7)),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                }
                 let clip = ui.clip_rect();
                 // The galley counts characters, the matches bytes.
                 let (mut byte, mut chars) = (0, 0);
@@ -3003,6 +3007,28 @@ impl Desktop {
                                     }
                                 }
                             });
+                        }
+                        // A glyph belongs to one visual row even when its trailing
+                        // cursor would wrap to the next. Paint below Find and selection.
+                        if let Some(pair) = pair {
+                            for at in pair {
+                                if let Some(glyph) =
+                                    at.checked_sub(start).and_then(|i| row.glyphs.get(i))
+                                {
+                                    let bounds = glyph.logical_rect().translate(rect.min.to_vec2());
+                                    shapes.push(egui::Shape::rect_filled(
+                                        bounds,
+                                        2.,
+                                        p.ring.gamma_multiply(0.12),
+                                    ));
+                                    shapes.push(egui::Shape::rect_stroke(
+                                        bounds,
+                                        2.,
+                                        (1., p.ring.gamma_multiply(0.72)),
+                                        egui::StrokeKind::Inside,
+                                    ));
+                                }
+                            }
                         }
                         // Orca's Show Whitespace: a dot for a space, an arrow for a tab.
                         if show_whitespace {
@@ -3102,63 +3128,24 @@ impl Desktop {
                 // A selection's menu: Orca's Add to chat, and on Markdown its review note,
                 // both from the selection's lines.
                 if let Some(range) = selected.filter(|r| !r.is_empty()) {
-                    let byte_of = |index: usize| {
-                        text.char_indices()
-                            .nth(index)
-                            .map_or(text.len(), |(b, _)| b)
-                    };
-                    let first = byte_of(range.primary.index.min(range.secondary.index));
-                    let last = byte_of(range.primary.index.max(range.secondary.index));
-                    let line = text[..first].matches('\n').count() as u32 + 1;
-                    let end_line = line
-                        + text[first..last]
-                            .trim_end_matches('\n')
-                            .matches('\n')
-                            .count() as u32;
-                    response.context_menu(|ui| {
-                        if ui.button("Add to chat").clicked() {
-                            let lines = if end_line > line {
-                                format!("{line}-{end_line}")
-                            } else {
-                                line.to_string()
-                            };
-                            added_to_chat = Some(format!(
-                                "{}:{lines}\n```\n{}\n```",
-                                doc.path.display(),
-                                text[first..last].trim_end_matches('\n')
-                            ));
-                            ui.close();
-                        }
-                        if !markdown {
-                            return;
-                        }
-                        ui.separator();
-                        let typed = &mut view.selection_note;
-                        ui.set_width(280.0);
-                        ui.label(
-                            RichText::new(format!("{}:{line}", doc.path.display()))
-                                .font(theme::mono(12.0)),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(typed)
-                                .hint_text("Note for the agent")
-                                .desired_width(f32::INFINITY),
-                        );
-                        if controls::ghost_button(ui, !typed.trim().is_empty(), "Add Review Note")
-                            .clicked()
-                        {
-                            selection_note = Some(crate::diff::Note {
-                                start_line: None,
-                                source: None,
-                                path: doc.path.display().to_string(),
-                                line,
-                                text: typed.trim().to_owned(),
-                                sent: false,
-                            });
-                            typed.clear();
-                            ui.close();
-                        }
-                    });
+                    // Put + beside the last selected character. A caret at
+                    // column one belongs to the following unselected row.
+                    let last = range.sorted_cursors()[1].index.saturating_sub(1);
+                    let end = output
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(last));
+                    (added_to_chat, selection_note) = markdown_notes::Source {
+                        path: &doc.path,
+                        text,
+                        range,
+                        at: pos2(
+                            output.galley_pos.x - gutter_width,
+                            output.galley_pos.y + end.top(),
+                        ),
+                        enabled: can_note,
+                        shortcut: note_key,
+                    }
+                    .show(ui, &response);
                 }
                 // The next step starts from where the cursor is, focused or not.
                 output.state.cursor.char_range().map(|range| {
@@ -3507,6 +3494,7 @@ impl Desktop {
                 Command::ToggleSidebar
                     | Command::OpenTasks
                     | Command::ToggleBoard
+                    | Command::ToggleSleeping
                     | Command::NewWorkspace
                     | Command::HistoryBack
                     | Command::HistoryForward
@@ -3551,6 +3539,11 @@ impl Desktop {
                 }
             }
             Command::JumpPalette => self.palette = Some(String::new()),
+            Command::ToggleSleeping => {
+                self.settings.hide_sleeping_workspaces = !self.settings.hide_sleeping_workspaces;
+                self.scroll_to_current = true;
+                ctx.request_repaint();
+            }
             Command::FocusWorkspaces => {
                 self.page = Page::Workbench;
                 self.sidebar_open = true;

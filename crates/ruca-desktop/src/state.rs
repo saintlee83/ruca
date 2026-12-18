@@ -237,6 +237,9 @@ pub struct Settings {
     pub workspace_board: bool,
     /// The projects, by path, Orca's Projects filter shows; empty shows all of them.
     pub project_filter: Vec<String>,
+    /// Orca's sleeping sweep hides inactive Git workspaces. It never stops sessions.
+    pub hide_sleeping_workspaces: bool,
+    pub keep_primary_workspaces: bool,
     /// Found editors left out of Orca's Open in menu, by name.
     pub open_in_hidden: Vec<String>,
     /// Orca's custom Open in apps: the menu label and the Terminal command that opens one.
@@ -482,6 +485,8 @@ impl Default for Settings {
             hidden_projects: vec![],
             workspace_board: false,
             project_filter: vec![],
+            hide_sleeping_workspaces: false,
+            keep_primary_workspaces: true,
             open_in_hidden: vec![],
             open_in_apps: vec![],
             tab_order_recent: true,

@@ -223,6 +223,11 @@ impl Desktop {
                                 &mut self.settings.notify_complete,
                                 "Agent task complete",
                             );
+                            ui.add_space(6.0);
+                            ui.add_enabled_ui(self.settings.notifications, |ui| {
+                                ui.label("Notification sound");
+                                crate::notify::sound::chooser(ui, &mut self.settings);
+                            });
                             if ui.button("Send test notification").clicked() {
                                 let s = &self.settings;
                                 crate::notify::send(
@@ -334,6 +339,46 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::named;
+
+    #[test]
+    fn onboarding_and_notifications_share_a_sound_and_volume_without_playing_it()
+    -> std::io::Result<()> {
+        use super::{Desktop, Onboarding, STEPS, egui};
+        use egui_kittest::{Harness, kittest::Queryable};
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(crate::Store::new(root.path().join("state")))?;
+        app.onboarding = Some(Onboarding {
+            step: STEPS.len() - 1,
+            ..Onboarding::new()
+        });
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280., 850.))
+            .build_state(|ctx, app: &mut Desktop| app.onboarding_dialog(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(4);
+        h.get_by_label("Notification sound");
+        h.get_by_label("Choose notification sound").click();
+        h.run_steps(3);
+        h.get_by_label("Two Tone").click();
+        h.run_steps(4);
+        assert_eq!(h.state().settings.notify_sound, "two-tone");
+        h.get_by_label("Notification sound volume");
+        h.get_by_label("Preview sound").click();
+        h.run_steps(3);
+        h.state_mut().settings.notify_volume = 37;
+        h.get_by_label("Choose notification sound").click();
+        h.run_steps(3);
+        h.get_by_label("Silent").click();
+        h.run_steps(4);
+        assert_eq!(h.state().settings.notify_sound, "none");
+        assert!(h.query_by_label("Preview sound").is_none());
+        assert!(h.query_by_label("Notification sound volume").is_none());
+        let state = serde_json::to_string(&h.state().settings)?;
+        let restored: crate::state::Settings = serde_json::from_str(&state)?;
+        assert_eq!(restored.notify_sound, "none");
+        assert_eq!(restored.notify_volume, 37);
+        Ok(())
+    }
 
     #[test]
     fn an_agent_is_named_by_its_id() {

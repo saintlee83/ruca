@@ -3,6 +3,7 @@
 mod integrations;
 mod scrollback;
 mod visit;
+pub(crate) mod worktree_base;
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -607,9 +608,8 @@ impl Desktop {
         }
         field(ui, "Display name", &mut page.name, "");
         if git {
-            let hint = "the repository's default branch";
-            field(ui, "Default worktree base", &mut page.base, hint);
-            quiet(ui, "New worktrees start from this branch.");
+            page.base_picker
+                .show(ui, &self.store, &page.project, &mut page.base);
         }
         section(ui, "Formatter command");
         let hint = "the full path of a program that formats what it reads";
@@ -1756,43 +1756,7 @@ impl Desktop {
                         ui,
                         "Choose the alert Ruca plays when a desktop notification is delivered.",
                     );
-                    let sound = &mut self.settings.notify_sound;
-                    let shown = match sound.as_str() {
-                        "system" => "System Default".to_owned(),
-                        "none" => "Silent".to_owned(),
-                        file => format!(
-                            "Custom: {}",
-                            std::path::Path::new(file)
-                                .file_name()
-                                .map_or_else(|| file.into(), |n| n.to_string_lossy())
-                        ),
-                    };
-                    let mut choose_file = false;
-                    egui::ComboBox::from_id_salt("notification-sound")
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(sound, "system".to_owned(), "System Default");
-                            ui.selectable_value(sound, "none".to_owned(), "Silent");
-                            choose_file =
-                                ui.selectable_label(false, "Choose custom file").clicked();
-                        });
-                    if let Some(file) = crate::picker::file(
-                        ui.ctx(),
-                        "notification-sound",
-                        choose_file,
-                        Some(("Sound", &["aiff", "aif", "wav", "mp3", "m4a", "caf"])),
-                    ) {
-                        *sound = file.display().to_string();
-                    }
-                    if !matches!(sound.as_str(), "system" | "none") {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Notification sound volume").size(14.0));
-                            ui.add(
-                                egui::Slider::new(&mut self.settings.notify_volume, 0..=100)
-                                    .suffix("%"),
-                            );
-                        });
-                    }
+                    crate::notify::sound::chooser(ui, &mut self.settings);
                 });
                 ui.add_space(8.0);
                 if ui.button("Send test notification").clicked() {
