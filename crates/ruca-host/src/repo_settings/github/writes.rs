@@ -23,6 +23,8 @@ enum Right {
     Create,
     Issue,
     Comment,
+    UpdateComment(u64),
+    RemoveComment(u64),
     Pull,
     Review,
     Merge,
@@ -31,7 +33,9 @@ impl Right {
     fn kind(self, n: u64) -> TargetKind {
         match self {
             Self::Create => TargetKind::Create,
-            Self::Issue | Self::Comment => TargetKind::Issue(n),
+            Self::Issue | Self::Comment | Self::UpdateComment(_) | Self::RemoveComment(_) => {
+                TargetKind::Issue(n)
+            }
             Self::Pull | Self::Review | Self::Merge => TargetKind::Pull(n),
         }
     }
@@ -56,6 +60,31 @@ impl Writes {
         for project in &o.create_github_issues {
             let path = ruca_workspace::canonical_path(project)?;
             specs.insert((path, Right::Create, 0), None);
+        }
+        for (entries, deleting) in [
+            (&o.edit_github_comment, false),
+            (&o.delete_github_comment, true),
+        ] {
+            for fields in entries.chunks_exact(3) {
+                let path = ruca_workspace::canonical_path(Path::new(&fields[0]))?;
+                let issue = fields[1].parse::<u64>()?;
+                let comment = fields[2].parse::<u64>()?;
+                ensure!(
+                    [issue, comment]
+                        .iter()
+                        .all(|id| (1..=9_007_199_254_740_991).contains(id)),
+                    "Select positive issue and comment IDs"
+                );
+                let right = if deleting {
+                    Right::RemoveComment(comment)
+                } else {
+                    Right::UpdateComment(comment)
+                };
+                ensure!(
+                    specs.insert((path, right, issue), None).is_none(),
+                    "Duplicate issue comment permission"
+                );
+            }
         }
         for (right, values, width) in [
             (Right::Issue, &o.edit_github_issue, 2),
@@ -129,6 +158,25 @@ impl Writes {
         method: &str,
         mut params: Value,
     ) -> Result<Value, Fault> {
+        let method = if method.starts_with("github.project.") {
+            self.grants.resolve_slug(store, &mut params)?;
+            match method {
+                "github.project.updateIssueBySlug" => "github.updateIssue",
+                "github.project.addIssueCommentBySlug" => "github.addIssueComment",
+                "github.project.updateIssueCommentBySlug" => "ruca.github.editComment",
+                "github.project.deleteIssueCommentBySlug" => "ruca.github.deleteComment",
+                "github.project.updatePullRequestBySlug" if params.get("title").is_some() => {
+                    "github.updatePRTitle"
+                }
+                "github.project.updatePullRequestBySlug" if params.get("open").is_some() => {
+                    "github.updatePRState"
+                }
+                "github.project.updatePullRequestBySlug" => "github.updatePR",
+                _ => return Err(INVALID),
+            }
+        } else {
+            method
+        };
         let grant = self.grants.projects.select(store, &params)?;
         let fields = params.as_object_mut().ok_or(INVALID)?;
         fields.remove("repo");
@@ -142,6 +190,35 @@ impl Writes {
         let (right, number, head, change) = match &command {
             Create { title, body } => (Right::Create, 0, None, Write::Create { title, body }),
             Comment { number, body } => (Right::Comment, *number, None, Write::Comment { body }),
+            EditComment {
+                number,
+                comment_id,
+                updated_at,
+                body,
+            } => (
+                Right::UpdateComment(*comment_id),
+                *number,
+                None,
+                Write::ChangeComment {
+                    id: *comment_id,
+                    updated: updated_at,
+                    body: Some(body),
+                },
+            ),
+            DeleteComment {
+                number,
+                comment_id,
+                updated_at,
+            } => (
+                Right::RemoveComment(*comment_id),
+                *number,
+                None,
+                Write::ChangeComment {
+                    id: *comment_id,
+                    updated: updated_at,
+                    body: None,
+                },
+            ),
             EditIssue {
                 number,
                 updated_at,

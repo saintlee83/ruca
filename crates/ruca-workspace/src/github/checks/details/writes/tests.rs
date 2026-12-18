@@ -326,3 +326,51 @@ fn an_unconfirmed_result_is_never_retried_or_followed() {
         assert_eq!(requests.iter().filter(|r| r.method == "PATCH").count(), 1);
     }
 }
+
+#[test]
+fn comment_changes_require_the_original_owner_issue_and_reviewed_timestamp() {
+    let comment = |repo: &str| json!({"issue_url":format!("{repo}/issues/7"),"user":{"id":79},"id":19,"body":"before","updated_at":UPDATED});
+    let edit = Write::ChangeComment {
+        id: 19,
+        updated: UPDATED,
+        body: Some("after"),
+    };
+    let (result, requests) = run(approved(TargetKind::Issue(7)), edit, true, |repo| {
+        let mut saved = comment(repo);
+        saved["body"] = json!("after");
+        vec![reply(comment(repo)), reply(saved)]
+    });
+    assert_eq!(result.unwrap().object, 19);
+    assert_eq!(requests[3].method, "GET");
+    assert_eq!(
+        requests[4].target,
+        "/api/v3/repos/owner/project/issues/comments/19"
+    );
+    assert_eq!(requests[4].method, "PATCH");
+    assert_eq!(requests[4].payload, json!({"body":"after"}));
+    let remove = || Write::ChangeComment {
+        id: 19,
+        updated: UPDATED,
+        body: None,
+    };
+    for field in ["id", "issue_url", "user", "updated_at"] {
+        let (result, requests) = run(approved(TargetKind::Issue(7)), remove(), true, |repo| {
+            let mut current = comment(repo);
+            current[field] = match field {
+                "id" => json!(21),
+                "issue_url" => json!(format!("{repo}/issues/8")),
+                "user" => json!({"id":18}),
+                _ => json!("changed"),
+            };
+            vec![reply(current)]
+        });
+        assert!(result.is_err());
+        assert!(requests.iter().all(|request| request.method == "GET"));
+    }
+    let (result, requests) = run(approved(TargetKind::Issue(7)), remove(), true, |repo| {
+        vec![reply(comment(repo)), (204, vec![], vec![])]
+    });
+    assert_eq!(result.unwrap().object, 19);
+    assert_eq!(requests[4].method, "DELETE");
+    assert!(requests[4].bytes.is_empty());
+}

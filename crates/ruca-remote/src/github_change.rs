@@ -4,6 +4,7 @@ use uuid::Uuid;
 pub const CAPABILITY: &str = "ruca.github.write.v1";
 #[derive(clap::Args)]
 pub struct Request {
+    /// Registered project ID or path. Selected edits also support slug:HOST/OWNER/REPO.
     #[arg(long, allow_hyphen_values = true)]
     pub repo: String,
     /// Reuse this UUID only to check the same request after losing a response.
@@ -14,9 +15,9 @@ pub struct Request {
 }
 impl Request {
     pub(crate) fn into_rpc(self) -> (&'static str, Option<Value>) {
-        let (method, mut params) = self.command.rpc();
+        let (mut method, mut params) = self.command.rpc();
         if let Some(p) = params.as_mut() {
-            p["repo"] = self.repo.into();
+            method = crate::github_items::select_repo(self.repo, method, p);
             p["requestId"] = json!(self.request_id);
         }
         (method, params)
@@ -38,6 +39,14 @@ crate::rpc_commands::rpc_commands! {
     }
     /// Post one comment to an approved issue.
     Comment => "github.addIssueComment"{number:u64,#[arg(long)]body:String}
+    /// Edit a selected issue comment owned by the configured author.
+    EditComment=>"ruca.github.editComment"{
+        number:u64, comment_id:u64, #[arg(long)]updated_at:String,#[arg(long)]body:String,
+    }
+    /// Delete that author's selected issue comment at the observed timestamp.
+    DeleteComment=>"ruca.github.deleteComment"{
+        number:u64, comment_id:u64, #[arg(long)]updated_at:String,
+    }
     /// Change the description of a pull request.
     EditPr => "github.updatePR"{number:u64,#[arg(long)]updated_at:String,#[arg(long)]body:String}
     /// Change a pull request's title.

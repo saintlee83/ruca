@@ -2528,6 +2528,8 @@ mobile credential carries none of these grants.
 | `--create-github-issues PROJECT` | `create` |
 | `--edit-github-issue PROJECT NUMBER` | `edit-issue` for the title, description or open state |
 | `--comment-github-issue PROJECT NUMBER` | `comment` on that issue |
+| `--edit-github-comment PROJECT ISSUE COMMENT_ID` | `edit-comment` for that author's comment only |
+| `--delete-github-comment PROJECT ISSUE COMMENT_ID` | `delete-comment` for that author's comment only |
 | `--edit-github-pr PROJECT NUMBER` | `edit-pr`, `title`, `state` |
 | `--review-github-pr PROJECT NUMBER HEAD` | `review` and `reply` at the approved 40-digit commit |
 | `--merge-github-pr PROJECT NUMBER HEAD` | `merge` using a merge commit with that exact SHA |
@@ -2545,6 +2547,19 @@ An edit needs `--updated-at` from a recent `github details` result. The host
 compares the value before submitting. A concurrent provider edit can still
 race that check. Review actions and merges take `--head`. GitHub also checks
 the SHA in the merge request.
+
+For issue and PR details, issue edits, PR text or state edits and issue
+comments, `--repo slug:HOST/OWNER/REPO` selects a registered project by its
+direct GitHub origin. The same host grants still apply. A missing match or
+multiple eligible checkouts with that slug are refused. A comment change
+requires its numeric ID and `--updated-at` from the issue discussion. The host
+checks the original author and parent issue even for a deletion.
+
+```sh
+ruca-remote --pairing-file "$LINK" github --repo slug:github.com/owner/project details 24
+ruca-remote --pairing-file "$LINK" github-change --repo slug:github.com/owner/project \
+  --request-id "$REQUEST" edit-comment 24 987 --updated-at "$WHEN" --body "Updated text"
+```
 
 The host reserves the UUID in its private profile before submitting and saves
 only hashes and numeric identities. Repeating an identical confirmed request

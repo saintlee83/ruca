@@ -2,7 +2,7 @@
 use serde_json::Value;
 #[derive(clap::Args)]
 pub struct Request {
-    /// Approved checkout path or project ID.
+    /// Approved checkout path, project ID, or slug:HOST/OWNER/REPO for details.
     #[arg(long, allow_hyphen_values = true)]
     pub repo: String,
     #[command(subcommand)]
@@ -85,10 +85,75 @@ impl Request {
         }
     }
     pub(crate) fn into_rpc(self) -> (&'static str, Option<Value>) {
-        let (method, mut p) = self.command.rpc();
+        let (mut method, mut p) = self.command.rpc();
         if let Some(params) = p.as_mut() {
-            params["repo"] = self.repo.into();
+            method = select_repo(self.repo, method, params);
         }
         (method, p)
+    }
+}
+
+/// Only methods with an explicit slug contract use a slug selector. Unknown
+/// selectors still go through ordinary registered-project matching.
+pub(crate) fn select_repo(selector: String, method: &'static str, p: &mut Value) -> &'static str {
+    let by_slug = match method {
+        "github.workItemDetails" => Some("github.project.workItemDetailsBySlug"),
+        "github.addIssueComment" => Some("github.project.addIssueCommentBySlug"),
+        "github.updateIssue" => Some("github.project.updateIssueBySlug"),
+        "github.updatePR" | "github.updatePRTitle" | "github.updatePRState" => {
+            Some("github.project.updatePullRequestBySlug")
+        }
+        "ruca.github.editComment" => Some("github.project.updateIssueCommentBySlug"),
+        "ruca.github.deleteComment" => Some("github.project.deleteIssueCommentBySlug"),
+        _ => None,
+    };
+    if let (Some(method), Some(parts)) = (by_slug, selector.strip_prefix("slug:"))
+        && let Some((host, rest)) = parts.split_once('/')
+        && let Some((owner, repo)) = rest.split_once('/')
+    {
+        p["host"] = host.into();
+        p["owner"] = owner.into();
+        p["repo"] = repo.into();
+        return method;
+    }
+    p["repo"] = selector.into();
+    method
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_slug_selector_uses_project_contracts_without_redirecting_other_operations() {
+        for (method, alias) in [
+            (
+                "github.workItemDetails",
+                "github.project.workItemDetailsBySlug",
+            ),
+            (
+                "github.updatePRTitle",
+                "github.project.updatePullRequestBySlug",
+            ),
+            (
+                "ruca.github.deleteComment",
+                "github.project.deleteIssueCommentBySlug",
+            ),
+        ] {
+            let mut p = serde_json::json!({"number":4});
+            assert_eq!(
+                select_repo("slug:git.example:8443/owner/project".into(), method, &mut p),
+                alias
+            );
+            assert_eq!(
+                p,
+                serde_json::json!({"host":"git.example:8443","owner":"owner","repo":"project","number":4})
+            );
+        }
+        let mut p = serde_json::json!({});
+        assert_eq!(
+            select_repo("path:/checkout".into(), "github.updateIssue", &mut p),
+            "github.updateIssue"
+        );
+        assert_eq!(p, serde_json::json!({"repo":"path:/checkout"}));
     }
 }

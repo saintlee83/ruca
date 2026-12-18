@@ -28,12 +28,63 @@ fn identity(pin: &RuntimeBinding) -> Result<Value, Fault> {
 }
 
 impl CheckGrants {
+    pub(super) fn resolve_slug(&self, store: &Store, params: &mut Value) -> Result<(), Fault> {
+        if !self.enabled() {
+            return Err(DENIED);
+        }
+        let values = params.as_object_mut().ok_or(INVALID)?;
+        let part = |key: &str| {
+            values
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 100
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                })
+                .ok_or(INVALID)
+        };
+        let slug = format!("{}/{}", part("owner")?, part("repo")?);
+        let host = match values.get("host") {
+            None => "github.com",
+            Some(value) => value
+                .as_str()
+                .filter(|h| !h.is_empty() && h.len() <= 256)
+                .ok_or(INVALID)?,
+        };
+        let mut selected = self.projects.0.iter().filter(|g| {
+            self.bindings
+                .get(&g.project.path)
+                .is_some_and(|(pin, _, _)| {
+                    pin.slug().eq_ignore_ascii_case(&slug)
+                        && pin.matches_host(host)
+                        && binding(g, store).is_ok_and(|current| current == *pin)
+                })
+        });
+        let grant = selected.next().ok_or(DENIED)?;
+        if selected.next().is_some() {
+            return Err(DENIED);
+        }
+        let id = grant.project.runtime_id();
+        values.remove("host");
+        values.remove("owner");
+        values.insert("repo".into(), id.into());
+        Ok(())
+    }
+
     pub(crate) fn items(
         &self,
         store: &Store,
         method: &str,
         mut params: Value,
     ) -> Result<Value, Fault> {
+        let method = if method == "github.project.workItemDetailsBySlug" {
+            self.resolve_slug(store, &mut params)?;
+            "github.workItemDetails"
+        } else {
+            method
+        };
         let grant = self.projects.select(store, &params)?;
         params.as_object_mut().ok_or(INVALID)?.remove("repo");
         let command: Command =
@@ -165,5 +216,37 @@ impl CheckGrants {
             return Err(("github_page_too_large", "Select a smaller GitHub page"));
         }
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_slug_selects_one_registered_project_and_rejects_ambiguous_origins() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("profile"));
+        let add = |name: &str| -> anyhow::Result<_> {
+            let path = tmp.path().join(name);
+            let git = git2::Repository::init(&path)?;
+            git.remote("origin", "https://github.com/owner/project.git")?;
+            Ok(store.add(&path)?)
+        };
+        let first = add("one")?;
+        let second = add("two")?;
+        let one = CheckGrants::open(&store, std::slice::from_ref(&first.path), &[])?;
+        let selection = || json!({"owner":"OWNER","repo":"project","host":"github.com","number":4});
+        let mut value = selection();
+        one.resolve_slug(&store, &mut value).unwrap();
+        assert_eq!(value, json!({"repo":first.runtime_id(),"number":4}));
+        let mut wrong = selection();
+        wrong["host"] = "enterprise.example.invalid".into();
+        assert_eq!(one.resolve_slug(&store, &mut wrong), Err(DENIED));
+        let both = CheckGrants::open(&store, &[first.path.clone(), second.path.clone()], &[])?;
+        assert_eq!(both.resolve_slug(&store, &mut selection()), Err(DENIED));
+        store.remove(&first.path)?;
+        store.add(&first.path)?;
+        assert_eq!(one.resolve_slug(&store, &mut selection()), Err(DENIED));
+        Ok(())
     }
 }

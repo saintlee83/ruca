@@ -33,6 +33,11 @@ pub enum Write<'a> {
     Comment {
         body: &'a str,
     },
+    ChangeComment {
+        id: u64,
+        updated: &'a str,
+        body: Option<&'a str>,
+    },
     Review {
         head: &'a str,
         path: &'a str,
@@ -204,7 +209,39 @@ impl Api<'_> {
             }
             Ok(())
         };
+        let verify_comment = |comment: &Value, expected: u64| {
+            id(&comment["id"]) == Some(expected)
+                && id(&comment["user"]["id"]) == Some(target.actor)
+                && text(&comment["issue_url"]).is_some_and(|url| {
+                    url.eq_ignore_ascii_case(&format!("{}/issues/{number}", self.base))
+                })
+        };
         let (method, path, payload) = match (&change, target.kind) {
+            (
+                Write::ChangeComment {
+                    id: comment_id,
+                    updated,
+                    body,
+                },
+                TargetKind::Issue(_),
+            ) => {
+                if !(1..=MAX_ID).contains(comment_id) {
+                    return Err(changed());
+                }
+                let path = format!("/issues/comments/{comment_id}");
+                let comment = self.json(&path)?;
+                if !verify_comment(&comment, *comment_id)
+                    || text(&comment["updated_at"]) != Some(*updated)
+                {
+                    return Err(changed());
+                }
+                if let Some(body) = body {
+                    github::check_body(body, false)?;
+                    (Method::PATCH, path, json!({"body":body}))
+                } else {
+                    (Method::DELETE, path, Value::Null)
+                }
+            }
             (Write::Create { title: name, body }, TargetKind::Create) => {
                 title(name)?;
                 github::check_body(body, true)?;
@@ -321,19 +358,22 @@ impl Api<'_> {
         if !guard()? {
             return Err(changed());
         }
-        let response = json_response(
-            api_request(
-                &self.client,
-                method,
-                &format!("{}{path}", self.base),
-                "application/vnd.github+json",
-                self.token,
-            )
-            .timeout(self.remaining()?)
-            .json(&payload)
-            .send()
-            .map_err(|_| changed())?,
-        )?;
+        let request = api_request(
+            &self.client,
+            method,
+            &format!("{}{path}", self.base),
+            "application/vnd.github+json",
+            self.token,
+        )
+        .timeout(self.remaining()?);
+        if let Write::ChangeComment { id, body: None, .. } = change {
+            let response = request.send().map_err(|_| changed())?;
+            if response.status() != reqwest::StatusCode::NO_CONTENT {
+                return Err(changed());
+            }
+            return Ok(WriteReceipt { object: id, number });
+        }
+        let response = json_response(request.json(&payload).send().map_err(|_| changed())?)?;
         let confirmed = || {
             payload.as_object().is_some_and(|fields| {
                 fields.iter().all(|(key, v)| {
@@ -343,6 +383,12 @@ impl Api<'_> {
         };
         let author = || id(&response["user"]["id"]) == Some(target.actor);
         match change {
+            Write::ChangeComment { id, .. } => {
+                if !verify_comment(&response, id) || !confirmed() {
+                    return Err(changed());
+                }
+                Ok(WriteReceipt { object: id, number })
+            }
             Write::Create { .. } => {
                 let object = self.verify_item(&response, TargetKind::Create)?;
                 if !author() || !confirmed() {

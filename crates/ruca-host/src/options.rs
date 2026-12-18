@@ -88,6 +88,12 @@ pub(super) struct ReviewOptions {
     /// Permit posting comments to this exact issue.
     #[arg(long,num_args=2,value_names=["PROJECT","NUMBER"],action=clap::ArgAction::Append)]
     pub(super) comment_github_issue: Vec<String>,
+    /// Permit editing one issue comment owned by the selected GitHub account.
+    #[arg(long,num_args=3,value_names=["PROJECT","ISSUE","COMMENT_ID"],action=clap::ArgAction::Append)]
+    pub(super) edit_github_comment: Vec<String>,
+    /// Permit deleting this exact issue comment owned by the selected GitHub account.
+    #[arg(long,num_args=3,value_names=["PROJECT","ISSUE","COMMENT_ID"],action=clap::ArgAction::Append)]
+    pub(super) delete_github_comment: Vec<String>,
     /// Permit editing title, body and open state of this exact pull request.
     #[arg(long,num_args=2,value_names=["PROJECT","NUMBER"],action=clap::ArgAction::Append)]
     pub(super) edit_github_pr: Vec<String>,
