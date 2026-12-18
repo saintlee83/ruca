@@ -292,6 +292,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
+    mod agent_rows;
     mod close_focus;
     mod shortcut_notices;
     use super::*;

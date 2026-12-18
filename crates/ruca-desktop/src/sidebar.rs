@@ -16,6 +16,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, Frame, Key, Label, Layout, Margin, Rect, Response, RichText,
     Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
+use ruca_sessions::Uuid;
 use ruca_workspace::formatter::Formatter;
 use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
@@ -424,8 +425,8 @@ struct Card<'a> {
 /// What a click on one of a card's own controls asked for.
 enum CardHit {
     Project,
-    /// The agent line for this tab.
-    Agent(usize),
+    Agent(Uuid),
+    MarkAgent(Uuid, bool),
     /// The fold toggle of its child workspaces.
     Children,
     Delete,
@@ -557,9 +558,9 @@ fn children_key(path: &Path) -> PathBuf {
 struct AgentLine {
     agent: &'static str,
     label: String,
-    working: bool,
-    /// The tab that holds it.
-    tab: usize,
+    status: &'static str,
+    unread: bool,
+    pane: Uuid,
     /// Orca's prompt cache timer: how long a quiet Claude agent's cache has left.
     cache_left: Option<std::time::Duration>,
 }
@@ -577,13 +578,31 @@ fn agent_lines(card: &Card) -> usize {
 }
 
 /// Orca's summary of a card's agents: all in one state, or how many are in each.
-fn agents_summary(working: usize, done: usize) -> String {
-    let total = working + done;
-    match (working, done) {
-        (_, 0) => format!("All {total} agents working"),
-        (0, _) => format!("All {total} agents done"),
-        _ => format!("{total} agents: {working} working, {done} done"),
+fn agents_summary(statuses: impl Iterator<Item = &'static str>) -> String {
+    let mut counts = [0usize; 4];
+    let labels = ["need attention", "working", "done", "idle"];
+    for status in statuses {
+        counts[match status {
+            "Needs attention" => 0,
+            "Working" => 1,
+            "Done" => 2,
+            _ => 3,
+        }] += 1;
     }
+    let total: usize = counts.iter().sum();
+    if let Some(at) = counts.iter().position(|&count| count == total) {
+        return format!("All {total} agents {}", labels[at]);
+    }
+    let parts: Vec<_> = counts
+        .into_iter()
+        .zip(labels)
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, label)| match (count, label) {
+            (1, "need attention") => "1 needs attention".into(),
+            _ => format!("{count} {label}"),
+        })
+        .collect();
+    format!("{total} agents: {}", parts.join(", "))
 }
 
 /// Orca's nested import while its dialog is open: the folder, its scan, what it found, the
@@ -943,10 +962,8 @@ fn worktree_card(
     let mut chosen = None;
     let lines_top = rect.bottom() - 4.0 - AGENT_LINE * agent_lines(card) as f32;
     // Orca's summary of several agents, which folds their rows, leads them.
-    let summary = (card.agents.len() >= 2).then(|| {
-        let working = card.agents.iter().filter(|a| a.working).count();
-        agents_summary(working, card.agents.len() - working)
-    });
+    let summary =
+        (card.agents.len() >= 2).then(|| agents_summary(card.agents.iter().map(|a| a.status)));
     let summary_hit = summary.as_ref().map(|text| {
         let row = Rect::from_min_max(
             pos2(rect.left() + 18.0, lines_top),
@@ -975,15 +992,31 @@ fn worktree_card(
             pos2(rect.left() + 18.0, top),
             pos2(rect.right() - 4.0, top + AGENT_LINE),
         );
-        let hit = ui.interact(row, response.id.with(("agent", index)), Sense::click());
+        let hit = ui.interact(row, response.id.with(("agent", line.pane)), Sense::click());
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &line.label));
         if hit.hovered() {
             ui.painter()
                 .rect_filled(row, 4, p.hover(p.worktree_sidebar_accent));
         }
         if hit.clicked() {
-            chosen = Some(CardHit::Agent(line.tab));
+            chosen = Some(CardHit::Agent(line.pane));
         }
+        hit.context_menu(|ui| {
+            if ui.button("Open session").clicked() {
+                chosen = Some(CardHit::Agent(line.pane));
+                ui.close();
+            }
+            let label = if line.unread {
+                "Mark Read"
+            } else {
+                "Mark Unread"
+            };
+            if ui.button(label).clicked() {
+                chosen = Some(CardHit::MarkAgent(line.pane, line.unread));
+                ui.close();
+            }
+        });
+        hit.on_hover_text(format!("{} · {}\n{}", line.agent, line.status, line.label));
     }
     // Orca's trailing controls, on top of the card: Delete workspace while Alt is held over
     // it, and a parent's toggle of its children.
@@ -1280,7 +1313,7 @@ fn worktree_card(
     for (index, line) in card.agents.iter().take(shown).enumerate() {
         let middle = rows_top + AGENT_LINE * (index as f32 + 0.5);
         let status = Rect::from_center_size(pos2(left + 2.0, middle), vec2(10.0, 10.0));
-        if line.working {
+        if line.status == "Working" {
             // A turning arc, as Orca's spinner.
             let turn = ui.input(|i| i.time) as f32 * 4.0;
             let points: Vec<_> = (0..=12)
@@ -1291,6 +1324,10 @@ fn worktree_card(
                 .collect();
             painter.add(egui::Shape::line(points, (1.4, p.status_warning)));
             ui.ctx().request_repaint();
+        } else if line.status == "Needs attention" {
+            icons::paint(painter, status, Icon::Bell, p.status_warning);
+        } else if line.status == "Idle" {
+            painter.circle_stroke(status.center(), 3., (1., p.muted_foreground));
         } else {
             icons::paint(painter, status, Icon::CircleCheck, p.status_success);
         }
@@ -1298,6 +1335,9 @@ fn worktree_card(
         icons::paint_agent(painter, mark, line.agent, p.foreground);
         // Orca's cache timer, at the line's end.
         let mut room = rect.right() - 10.0 - left - 30.0;
+        if line.unread {
+            painter.circle_filled(pos2(left + 23., middle - 5.), 3., p.unread);
+        }
         if let Some(left_now) = line.cache_left {
             let secs = left_now.as_secs();
             let clock = format!("{}:{:02}", secs / 60, secs % 60);
@@ -2189,6 +2229,7 @@ impl Desktop {
         let mut moved = None;
         let mut open_workspace = None;
         let mut agent_line = None;
+        let mut mark_agent = None;
         let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
         let mut child_of: Option<Workspace> = None;
         let mut sleep: Option<PathBuf> = None;
@@ -2555,8 +2596,8 @@ impl Desktop {
                     .benches
                     .get(&w.path)
                     .into_iter()
-                    .flat_map(|tabs| tabs.list.iter().enumerate())
-                    .flat_map(|(tab, kind)| match kind {
+                    .flat_map(|tabs| tabs.list.iter())
+                    .flat_map(|kind| match kind {
                         Tab::Terminal(split) => split
                             .leaves()
                             .into_iter()
@@ -2573,8 +2614,9 @@ impl Desktop {
                                 Some(AgentLine {
                                     agent,
                                     label: terminal.label().to_owned(),
-                                    working: terminal.working,
-                                    tab,
+                                    status: crate::activity::status(terminal),
+                                    unread: self.inbox.unread(terminal),
+                                    pane: terminal.id(),
                                     cache_left,
                                 })
                             })
@@ -2593,16 +2635,10 @@ impl Desktop {
                 let project_clicked = matches!(hit, Some(CardHit::Project));
                 match hit {
                     Some(CardHit::Project) => request = Some(Request::Settings(project.clone())),
-                    Some(CardHit::Agent(tab)) => {
-                        agent_line = Some((w.path.clone(), tab));
-                        if !selected {
-                            if current {
-                                open_workspace = Some(w.path.clone());
-                            } else {
-                                open = Some((project.clone(), w.path.clone()));
-                            }
-                        }
+                    Some(CardHit::Agent(pane)) => {
+                        agent_line = Some((w.path.clone(), pane));
                     }
+                    Some(CardHit::MarkAgent(pane, read)) => mark_agent = Some((pane, read)),
                     Some(CardHit::Children) => fold_children = Some(children_key(&w.path)),
                     Some(CardHit::Delete) => request = Some(Request::Delete(w.path.clone())),
                     // Retry asks again through the dialog, which checks the worktree afresh.
@@ -3223,8 +3259,11 @@ impl Desktop {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        if leave_page || agent_line.is_some() {
+        if leave_page {
             self.page = crate::Page::Workbench;
+        }
+        if let Some((pane, read)) = mark_agent {
+            self.mark_threads(&[pane], read);
         }
         if let Some((key, mute)) = mute_change {
             let muted = &mut self.settings.muted_workspaces;
@@ -3328,10 +3367,13 @@ impl Desktop {
         if let Some(path) = open_workspace {
             self.next = Some(Navigation::Workspace(path));
         }
-        if let Some((path, tab)) = agent_line
-            && let Some(tabs) = self.benches.get_mut(&path)
-        {
-            tabs.focus(tab);
+        if let Some((path, pane)) = agent_line {
+            if self.workspace.as_ref() == Some(&path) {
+                self.page = crate::Page::Workbench;
+                self.focus_agent_pane(&path, pane);
+            } else {
+                self.next = Some(Navigation::Activity(path, Some(pane)));
+            }
         }
         self.card_order = order;
     }
@@ -4335,9 +4377,19 @@ mod tests {
         assert_eq!(rank("gin", "fix login", &[]), Some(2));
         assert_eq!(rank("api", "fix login", &["api-server"]), Some(3));
         assert_eq!(rank("zz", "fix login", &["api"]), None);
-        assert_eq!(agents_summary(3, 0), "All 3 agents working");
-        assert_eq!(agents_summary(0, 2), "All 2 agents done");
-        assert_eq!(agents_summary(2, 1), "3 agents: 2 working, 1 done");
+        assert_eq!(
+            agents_summary(["Working"; 3].into_iter()),
+            "All 3 agents working"
+        );
+        assert_eq!(agents_summary(["Done"; 2].into_iter()), "All 2 agents done");
+        assert_eq!(
+            agents_summary(["Working", "Working", "Done"].into_iter()),
+            "3 agents: 2 working, 1 done"
+        );
+        assert_eq!(
+            agents_summary(["Idle", "Needs attention"].into_iter()),
+            "2 agents: 1 needs attention, 1 idle"
+        );
         // A folded parent hides its whole line of descendants and nothing after it.
         let depths = [0, 1, 2, 1, 0];
         let shown = |folded: [bool; 5]| lineage_rows(&depths, &folded);
