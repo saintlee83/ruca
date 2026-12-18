@@ -358,6 +358,54 @@ fn reload_preserves_the_view_only_while_dimensions_match() -> io::Result<()> {
 }
 
 #[test]
+fn zoom_shortcuts_follow_focus_from_a_picture_to_a_chat_draft_and_back() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, dir) = window(root.path())?;
+    let name = "image.png";
+    fs::write(
+        dir.join(name),
+        fixtures::raster(image::ImageFormat::Png, 1024, 96),
+    )?;
+    open(&mut h, name);
+    let initial = h.state().settings.chat_appearance.clone();
+    let app_zoom = h.ctx.zoom_factor();
+    zoom(&mut h, Key::Equals);
+    assert_eq!(state(&h, name).zoom, STEP);
+    assert_eq!(h.state().settings.chat_appearance, initial);
+    h.get_by_label("New tab").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Chat").click();
+    h.run_steps(3);
+    let Some(Tab::Draft(draft)) = h.state().front_tab() else {
+        panic!("expected a new chat draft");
+    };
+    let draft = *draft;
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("unsent".into()));
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Equals);
+    h.run_steps(3);
+    let larger = h.state().settings.chat_appearance.clone();
+    assert_ne!(larger, initial);
+    assert_eq!(h.ctx.zoom_factor(), app_zoom);
+    h.get_by_role_and_label(Role::Button, name).click();
+    h.run_steps(3);
+    wait(&mut h, name);
+    assert_eq!(state(&h, name).zoom, STEP);
+    h.get_by_role_and_label(Role::Button, "Fit").focus();
+    h.run_steps(2);
+    zoom(&mut h, Key::Num0);
+    assert_eq!(state(&h, name).zoom, 1.);
+    assert_eq!(h.state().settings.chat_appearance, larger);
+    assert_eq!(
+        h.state().benches[&dir].chat_drafts[&draft].composer(),
+        "unsent"
+    );
+    Ok(())
+}
+
+#[test]
 fn zoom_keys_follow_the_picture_toolbar_by_mouse_and_keyboard() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, dir) = window(root.path())?;

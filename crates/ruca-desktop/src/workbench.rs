@@ -2017,11 +2017,12 @@ impl Desktop {
                 let tabs = self.benches.get_mut(&path).unwrap();
                 let chat = tabs.chat_draft(id, &self.installed_agents);
                 ui.push_id(("chat-draft", &path, id), |ui| {
-                    chat.show(
+                    chat.show_styled(
                         ui,
                         &self.sessions,
                         &path,
                         &mut self.settings.chat_width,
+                        &mut self.settings.chat_appearance,
                         details.as_ref(),
                     );
                 });
@@ -2031,7 +2032,14 @@ impl Desktop {
             Some(Tab::Chat) => {
                 let chat = self.chat_panes.entry(path.clone()).or_default();
                 let width = &mut self.settings.chat_width;
-                chat.show(ui, &self.sessions, &path, width, details.as_ref());
+                chat.show_styled(
+                    ui,
+                    &self.sessions,
+                    &path,
+                    width,
+                    &mut self.settings.chat_appearance,
+                    details.as_ref(),
+                );
                 // Orca's Open in new tab: the conversation in a tab of its own.
                 let opened = chat.take_open_tab();
                 file_action = chat.file_action.take();
@@ -2049,7 +2057,14 @@ impl Desktop {
                     .entry(*id)
                     .or_insert_with(|| crate::chat::Chat::of(*id));
                 let width = &mut self.settings.chat_width;
-                chat.show(ui, &self.sessions, &path, width, details.as_ref());
+                chat.show_styled(
+                    ui,
+                    &self.sessions,
+                    &path,
+                    width,
+                    &mut self.settings.chat_appearance,
+                    details.as_ref(),
+                );
                 resume = chat.continue_cli.take();
                 // The tab keeps the chat's name as it changes.
                 if let Some(now) = chat.title()
@@ -3271,8 +3286,8 @@ impl Desktop {
             })
     }
 
-    /// Orca's zoom: Command with plus, minus or zero sizes the terminal font while a terminal
-    /// has the keyboard, and the whole window otherwise; an overlay says the size for a moment.
+    /// Command with plus, minus or zero sizes a focused picture, terminal
+    /// or chat. The whole window takes the shortcut otherwise.
     fn zoom_keys(&mut self, ctx: &egui::Context) {
         let command = egui::Modifiers::COMMAND;
         let step = ctx.input_mut(|i| {
@@ -3302,7 +3317,22 @@ impl Desktop {
         {
             return;
         }
-        let note = if terminal {
+        let input = match self.front_tab() {
+            Some(Tab::Draft(_) | Tab::Conversation(..)) => self.tab_content_input(),
+            Some(Tab::Chat) => self
+                .workspace
+                .as_ref()
+                .and_then(|w| self.chat_panes.get(w))
+                .and_then(|chat| chat.composer_input),
+            _ => None,
+        };
+        let chat = self.page == Page::Workbench
+            && !self.settings.chat_appearance.match_terminal
+            && input.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+        let note = if chat {
+            let size = self.settings.chat_appearance.step(step);
+            format!("Chat text {size}px")
+        } else if terminal {
             let size = &mut self.settings.terminal_font_size;
             *size = if step == 0.0 {
                 14.0

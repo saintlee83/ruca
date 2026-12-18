@@ -2,7 +2,6 @@
 //! including delimiters, so copying, selecting and sending keep the draft.
 
 use super::lines;
-use crate::theme;
 use eframe::egui::{self, Ui, text::LayoutJob};
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::{ops::Range, sync::Arc};
@@ -150,7 +149,9 @@ impl egui::cache::ComputerMut<&str, Runs> for Syntax {
 }
 
 pub(super) fn layout(ui: &Ui, text: &str, width: f32) -> LayoutJob {
-    let p = theme::palette(ui.ctx());
+    let p = super::super::appearance::palette(ui);
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let code = egui::TextStyle::Monospace.resolve(ui.style());
     let runs = ui.memory_mut(|m| {
         m.caches
             .cache::<egui::cache::FrameCache<Runs, Syntax>>()
@@ -170,7 +171,7 @@ pub(super) fn layout(ui: &Ui, text: &str, width: f32) -> LayoutJob {
             14.0
         };
         let mut fmt = egui::TextFormat {
-            font_id: theme::sans(size),
+            font_id: egui::FontId::new(body.size * size / 14., body.family.clone()),
             color: p.foreground,
             ..Default::default()
         };
@@ -193,7 +194,7 @@ pub(super) fn layout(ui: &Ui, text: &str, width: f32) -> LayoutJob {
             fmt.color = p.status_success;
         }
         if has(CODE | INLINE) {
-            fmt.font_id = theme::mono(13.0);
+            fmt.font_id = code.clone();
             fmt.background = p.wash(if has(CODE) { 0.07 } else { 0.12 });
         }
         if has(MARKER) {

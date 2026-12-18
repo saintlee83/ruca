@@ -120,6 +120,15 @@ pub struct Style {
 impl Style {
     pub fn to_richtext(&self, ui: &Ui, text: &str) -> RichText {
         let mut text = RichText::new(text);
+        // Optional, local to this viewer. egui has no line height in TextStyle.
+        if self.heading.is_none()
+            && !self.code
+            && let Some(height) = ui.stack().iter().find_map(|frame| {
+                frame.tags().get_downcast::<f32>("commonmark.prose-line-height")
+            })
+        {
+            text = text.line_height(Some(*height));
+        }
 
         if let Some(level) = self.heading {
             let max_height = ui

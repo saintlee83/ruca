@@ -26,6 +26,8 @@ enum Target {
 
 struct State {
     id: Id,
+    leading: f32,
+    palette: theme::Palette,
     block: AtomicUsize,
     menu: OnceLock<Target>,
     file: OnceLock<FileAction>,
@@ -67,9 +69,11 @@ impl CodeScroll {
 pub(super) struct Message(Arc<State>);
 
 impl Message {
-    pub fn new(turn: Uuid) -> Self {
+    pub fn new(turn: Uuid, leading: f32, palette: theme::Palette) -> Self {
         Self(Arc::new(State {
             id: Id::new(("chat-markdown", turn)),
+            leading,
+            palette,
             block: AtomicUsize::new(0),
             menu: OnceLock::new(),
             file: OnceLock::new(),
@@ -91,7 +95,9 @@ impl Message {
     ) -> egui::Response {
         // Find may lay the reply out again on an invisible layer.
         self.0.block.store(0, Ordering::Relaxed);
-        let info = egui::UiStackInfo::default().with_tag_value(TAG, self.clone());
+        let info = egui::UiStackInfo::default()
+            .with_tag_value(TAG, self.clone())
+            .with_tag_value("commonmark.prose-line-height", self.0.leading);
         let scope = egui::UiBuilder::new()
             .id_salt(self.0.id)
             .ui_stack_info(info);
@@ -197,7 +203,7 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
     let width = max_width.min(ui.available_width()).max(48.);
     let text = code.strip_suffix('\n').unwrap_or(code);
     let wrapped = ui.data(|d| d.get_temp::<bool>(key).unwrap_or_default());
-    let p = theme::palette(ui.ctx());
+    let p = message.0.palette;
     let block = ui
         .allocate_ui_with_layout(egui::vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
             egui::Frame::new()

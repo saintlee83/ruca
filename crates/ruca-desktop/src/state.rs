@@ -125,6 +125,7 @@ pub struct Settings {
     pub card_project_name: bool,
     /// Orca's chat Width: comfortable, wide or full.
     pub chat_width: String,
+    pub chat_appearance: crate::chat::appearance::Preferences,
     /// Orca's experimental Terminal attention: a pane stays highlighted after a bell or a
     /// finished agent until it is used.
     pub terminal_attention: bool,
@@ -422,6 +423,7 @@ impl Default for Settings {
             card_project_icon: true,
             card_project_name: true,
             chat_width: "comfortable".to_owned(),
+            chat_appearance: Default::default(),
             terminal_attention: false,
             cache_timer: false,
             cache_ttl_ms: 300_000,
