@@ -765,15 +765,50 @@ pub struct Review {
 /// What the changes tab asks the window for.
 pub enum Ask {
     /// Text to paste at the prompt of a session.
-    Paste(Uuid, String),
+    Paste(Uuid, Delivery),
     /// A page to open in the browser.
     Browse(String),
     /// Orca's Source Control AI action, by its recipe's key, with Orca's prompt for it.
     Agent(&'static str, String),
     /// Text for the workspace's chat composer.
-    Chat(String),
+    Chat(Delivery),
+    ReviewAgent(Delivery),
     /// Orca's preview of a changed page or Markdown file beside the diff.
     Preview(PathBuf),
+}
+
+/// Capture the exact submitted note versions. A later edit or removal must
+/// not inherit the Sent marker of a previous agent request.
+pub(crate) struct Delivery(Vec<Note>);
+
+impl Delivery {
+    pub(crate) fn new(notes: &[Note]) -> Self {
+        Self(to_send(notes))
+    }
+
+    pub fn message(&self) -> String {
+        message(&self.0)
+    }
+
+    pub fn included(mut self, prompt: &str) -> Self {
+        let lines = prompt.lines().collect::<std::collections::HashSet<_>>();
+        self.0
+            .retain(|note| lines.contains(format!("- {}", note.formatted()).as_str()));
+        self
+    }
+}
+
+impl Review {
+    pub(crate) fn delivered(&mut self, workspace: &Path, batch: Delivery) {
+        let Some(current) = self.notes.get_mut(workspace) else {
+            return;
+        };
+        for snapshot in batch.0 {
+            if let Some(note) = current.iter_mut().find(|note| **note == snapshot) {
+                note.sent = true;
+            }
+        }
+    }
 }
 
 /// The notes an agent is sent: those not yet sent, or all of them once every one was.
@@ -788,13 +823,19 @@ fn to_send(notes: &[Note]) -> Vec<Note> {
 
 /// The notes as one message for an agent's prompt.
 fn message(notes: &[Note]) -> String {
-    let mut text = String::from("Review notes on the current changes:\n");
+    let historical = notes.iter().any(|note| {
+        matches!(
+            note.source,
+            Some(file::Source::Commit(_) | file::Source::Committed(_))
+        )
+    });
+    let mut text = String::from(if historical {
+        "Review notes:\n"
+    } else {
+        "Review notes on the current changes:\n"
+    });
     for note in notes {
-        if note.line == 0 {
-            text += &format!("- {} (whole file): {}\n", note.path, note.text);
-        } else {
-            text += &format!("- {}:{}: {}\n", note.path, note.line, note.text);
-        }
+        text += &format!("- {}\n", note.formatted());
     }
     text
 }
@@ -2383,7 +2424,7 @@ impl Review {
         let mut sent = self
             .notes
             .get_mut(worktree)
-            .and_then(|notes| Self::notes_strip(ui, notes, terminals, None));
+            .and_then(|notes| Self::notes_strip(ui, worktree, notes, terminals, None));
         if refresh {
             self.diff.stale = true;
         }
@@ -2413,13 +2454,28 @@ impl Review {
         match &self.diff.result {
             Some(Ok(data)) => {
                 if self.patch.as_ref().map(|patch| patch.generation) != Some(self.diff.generation) {
-                    let mut view = DiffView::new(data.text.clone());
-                    if let Some(old) = &self.patch
-                        && old.request == self.diff.requested
-                        && old.revision == self.diff.revision
-                    {
-                        view.restore_sections(&old.view, old.truncated, data.truncated);
-                    }
+                    let previous = self.patch.take().filter(|old| {
+                        old.request == self.diff.requested && old.revision == self.diff.revision
+                    });
+                    // Background filesystem notifications can refresh the same
+                    // patch while a range note is being written. Preserve its
+                    // composer only if the owner and all bytes still match.
+                    let mut view = match previous {
+                        Some(old)
+                            if !old.truncated
+                                && !data.truncated
+                                && old.view.matches_patch(&data.text) =>
+                        {
+                            old.view
+                        }
+                        previous => {
+                            let mut view = DiffView::new(data.text.clone());
+                            if let Some(old) = previous {
+                                view.restore_sections(&old.view, old.truncated, data.truncated);
+                            }
+                            view
+                        }
+                    };
                     view.notes = true;
                     // A local preview would show working edits absent from a HEAD patch.
                     if !self.committed_only {
@@ -2551,11 +2607,24 @@ impl Review {
         });
         if !folded.contains("Notes") {
             for note in notes {
-                ui.label(
-                    egui::RichText::new(format!("{}:{}", note.path, note.line))
-                        .font(theme::mono(11.5))
-                        .weak(),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(note.location())
+                            .font(theme::mono(11.5))
+                            .weak(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if controls::small_icon_button(
+                            ui,
+                            Icon::Copy,
+                            &format!("Copy note on {}", note.location()),
+                        )
+                        .clicked()
+                        {
+                            crate::toast::copy(ui.ctx(), note.formatted(), "note");
+                        }
+                    });
+                });
                 ui.add(egui::Label::new(egui::RichText::new(&note.text).size(12.5)).wrap());
             }
         }
@@ -2564,6 +2633,7 @@ impl Review {
     /// The notes written so far, above the diff, with where to send them.
     fn notes_strip(
         ui: &mut Ui,
+        worktree: &Path,
         notes: &mut Vec<Note>,
         terminals: &[(Uuid, String)],
         target: Option<&file::Target>,
@@ -2592,23 +2662,46 @@ impl Review {
                             removed = Some(index);
                         }
                         ui.label(
-                            egui::RichText::new(format!("{}:{}", note.path, note.line))
+                            egui::RichText::new(note.location())
                                 .font(theme::mono(12.0))
                                 .color(p.muted_foreground),
                         );
-                        // Orca's edit in place: a click on the text, Enter or a click away ends it.
-                        let editing_id = ui.id().with(("editing-note", index));
-                        let editing = ui.data(|d| d.get_temp::<bool>(editing_id)).unwrap_or(false);
-                        if editing {
-                            let field = ui.add(
-                                egui::TextEdit::singleline(&mut note.text).desired_width(240.0),
-                            );
-                            if !field.has_focus() && !field.lost_focus() {
-                                field.request_focus();
-                            }
-                            if field.lost_focus() {
-                                ui.data_mut(|d| d.insert_temp(editing_id, false));
-                                note.sent = false;
+                        if controls::small_icon_button(
+                            ui,
+                            Icon::Copy,
+                            &format!("Copy note {}", index + 1),
+                        )
+                        .clicked()
+                        {
+                            crate::toast::copy(ui.ctx(), note.formatted(), "note");
+                        }
+                        let editing = ui.id().with((
+                            "editing-note",
+                            worktree,
+                            index,
+                            &note.path,
+                            note.start_line,
+                            note.line,
+                            &note.text,
+                        ));
+                        let draft =
+                            ui.data_mut(|d| d.remove_temp::<crate::diff::NoteEditor>(editing));
+                        if let Some(mut draft) = draft {
+                            use crate::diff::Edit;
+                            match draft.show(
+                                ui,
+                                editing.with("body"),
+                                ui.available_width().clamp(90.0, 320.0),
+                            ) {
+                                Edit::Submit | Edit::Blurred => {
+                                    let body = draft.text.trim();
+                                    if !body.is_empty() && body != note.text {
+                                        note.text = body.to_owned();
+                                        note.sent = false;
+                                    }
+                                }
+                                Edit::Cancel => {}
+                                Edit::Pending => ui.data_mut(|d| d.insert_temp(editing, draft)),
                             }
                         } else if ui
                             .add(
@@ -2619,7 +2712,12 @@ impl Review {
                             .on_hover_text("Edit note")
                             .clicked()
                         {
-                            ui.data_mut(|d| d.insert_temp(editing_id, true));
+                            ui.data_mut(|d| {
+                                d.insert_temp(
+                                    editing,
+                                    crate::diff::NoteEditor::new(note.text.clone()),
+                                )
+                            });
                         }
                         if note.sent {
                             ui.label(egui::RichText::new("Sent").size(11.0).weak());
@@ -2634,19 +2732,22 @@ impl Review {
                                 .weak(),
                         );
                     }
-                    let visible: Vec<_> = notes.iter().filter(|n| belongs(n)).cloned().collect();
-                    let text = message(&to_send(&visible));
+                    let batch = || {
+                        let visible: Vec<_> =
+                            notes.iter().filter(|n| belongs(n)).cloned().collect();
+                        Delivery::new(&visible)
+                    };
                     for (id, title) in terminals {
                         if controls::ghost_button(ui, true, &format!("Send to {title}")).clicked() {
-                            sent = Some(Ask::Paste(*id, text.clone()));
+                            sent = Some(Ask::Paste(*id, batch()));
                         }
                     }
                     // Orca's other ways to send them: the workspace's chat, or a new agent.
                     if controls::ghost_button(ui, true, "Send to Chat").clicked() {
-                        sent = Some(Ask::Chat(text.clone()));
+                        sent = Some(Ask::Chat(batch()));
                     }
                     if controls::ghost_button(ui, true, "Send to new agent").clicked() {
-                        sent = Some(Ask::Agent("reviewNotes", text.clone()));
+                        sent = Some(Ask::ReviewAgent(batch()));
                     }
                     if controls::ghost_button(ui, true, "Clear Notes").clicked() {
                         notes.retain(|note| !belongs(note));
@@ -2655,12 +2756,6 @@ impl Review {
             });
         if let Some(index) = removed {
             notes.remove(index);
-        }
-        // Orca marks the notes sent; they stay until cleared.
-        if sent.is_some() {
-            for note in notes.iter_mut().filter(|n| belongs(n)) {
-                note.sent = true;
-            }
         }
         sent
     }
@@ -2683,6 +2778,7 @@ mod notes_tests {
     #[test]
     fn notes_name_their_line_or_the_whole_file_and_unsent_ones_go_first() {
         let note = |line, sent| Note {
+            start_line: None,
             source: None,
             path: "a.rs".into(),
             line,

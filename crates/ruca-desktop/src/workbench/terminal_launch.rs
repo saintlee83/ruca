@@ -193,6 +193,7 @@ impl Desktop {
             source,
             title: None,
             quick: None,
+            review_notes: None,
             result,
         });
     }
@@ -261,6 +262,9 @@ impl Desktop {
                         plan.remap(&launch.workspace, &tabs.list[index].key(), &next.key());
                     }
                     tabs.replace_tab(index, next);
+                    if let Some(batch) = launch.review_notes {
+                        self.review.delivered(&launch.workspace, batch);
+                    }
                     if let Some(command) = launch.quick
                         && let Tab::Terminal(split) = &mut tabs.list[index]
                     {
@@ -364,6 +368,47 @@ mod tests {
             .find(|new| !old.iter().any(|old| old.id == new.id))
             .unwrap();
         Terminal::attach(app.sessions.open(record.id)?)
+    }
+
+    #[test]
+    fn review_note_ranges_wait_until_the_requested_terminal_is_installed() -> io::Result<()> {
+        use crate::{diff::Note, review::Delivery};
+        let tmp = tempfile::tempdir()?;
+        let (mut app, workspace) = window(tmp.path())?;
+        app.review.notes.insert(
+            workspace.clone(),
+            vec![Note {
+                path: "file".into(),
+                source: None,
+                start_line: Some(2),
+                line: 4,
+                text: "check this".into(),
+                sent: false,
+            }],
+        );
+        let queue = |app: &mut Desktop| {
+            let send = request(app, &workspace, false);
+            app.session_starts.last_mut().unwrap().review_notes =
+                Some(Delivery::new(&app.review.notes[&workspace]));
+            send
+        };
+        let failed = queue(&mut app);
+        assert!(failed.send(Err(io::Error::other("no terminal"))).is_ok());
+        finish(&mut app, 0);
+        assert!(!app.review.notes[&workspace][0].sent);
+
+        let cancelled = queue(&mut app);
+        let index = app.benches[&workspace].front;
+        app.close_tab(&workspace, index);
+        assert!(cancelled.send(Ok(terminal(&app, &workspace)?)).is_ok());
+        finish(&mut app, 0);
+        assert!(!app.review.notes[&workspace][0].sent);
+
+        let ready = queue(&mut app);
+        assert!(ready.send(Ok(terminal(&app, &workspace)?)).is_ok());
+        finish(&mut app, 0);
+        assert!(app.review.notes[&workspace][0].sent);
+        Ok(())
     }
 
     #[test]

@@ -246,7 +246,7 @@ impl View {
                     .and_then(|r| r.as_ref().ok())
                     .zip(result.as_ref().ok())
                     .is_some_and(|(view, data)| {
-                        view.matches_patch(&data.text) && self.truncated == data.truncated
+                        !self.truncated && !data.truncated && view.matches_patch(&data.text)
                     });
                 if !same {
                     self.patch = Some(result.map(|data| {
@@ -322,9 +322,12 @@ impl Review {
                     path_menu(ui, path, &file.target.path);
                 });
             if let Some(notes) = self.notes.get_mut(path) {
-                ask = Self::notes_strip(ui, notes, terminals, Some(&file.target));
+                ask = Self::notes_strip(ui, path, notes, terminals, Some(&file.target));
             }
             if file.pending.is_some() {
+                if let Some(Ok(view)) = &mut file.patch {
+                    view.waiting_for_patch(ui, focused);
+                }
                 // A changed, deleted or restaged file must not offer the old
                 // patch's line actions before its current read has completed.
                 return;
