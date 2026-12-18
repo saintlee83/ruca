@@ -7,7 +7,8 @@ use super::{Chip, Terminal, paste, shell_word};
 use crate::job::Job;
 use eframe::egui::{self, Context, TextureHandle};
 use image::{ImageEncoder, ImageFormat};
-pub(crate) use macos::PasteMonitor;
+pub(super) use macos::arm;
+pub(crate) use macos::{finish_paste_frame, install_image_paste};
 use std::{io, path::Path};
 use tempfile::TempPath;
 
@@ -146,10 +147,9 @@ impl Images {
 
 impl Terminal {
     pub(super) fn keyboard_image(&mut self, ctx: &Context) {
-        if self.preedit.is_empty()
-            && let Some(change) = macos::claim(ctx, self.input_id())
-        {
-            self.image_paste(ctx, || macos::read(Some(change)));
+        if self.preedit.is_empty() {
+            let input = self.input_id();
+            self.image_paste(ctx, || macos::claim(ctx, input));
         }
     }
 

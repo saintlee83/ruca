@@ -3,7 +3,7 @@ mod fonts;
 #[cfg(target_os = "macos")]
 mod image_paste;
 #[cfg(target_os = "macos")]
-pub(crate) use image_paste::PasteMonitor;
+pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod ligatures;
 use crate::terminal_session::Attachment;
 use crate::theme;
@@ -809,10 +809,6 @@ impl Terminal {
             }
         }
         if focused {
-            #[cfg(target_os = "macos")]
-            if running {
-                self.keyboard_image(ui.ctx());
-            }
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     response.id,
@@ -881,6 +877,15 @@ impl Terminal {
                     Event::Copy if !cfg!(target_os = "macos") => vec![3],
                     Event::Cut if !cfg!(target_os = "macos") => vec![24],
                     Event::Text(s) if self.preedit.is_empty() => s.into_bytes(),
+                    // egui-winit marks the exact position of an image-only
+                    // request, even between two keystrokes in this frame.
+                    #[cfg(target_os = "macos")]
+                    Event::Paste(s) if s.is_empty() => {
+                        if running {
+                            self.keyboard_image(ui.ctx());
+                        }
+                        continue;
+                    }
                     Event::Paste(s) => paste(&s, bracketed),
                     Event::Ime(egui::ImeEvent::Preedit(s)) => {
                         self.preedit = s;
@@ -932,6 +937,10 @@ impl Terminal {
                         Err(err) => self.error = Some(err.to_string()),
                     }
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if running && self.preedit.is_empty() {
+                image_paste::arm(ui.ctx(), self.input_id());
             }
         }
         let prefs = theme::terminal_prefs(ui.ctx());
