@@ -42,6 +42,7 @@ pub enum Navigation {
         path: PathBuf,
     },
     Close,
+    Restart,
 }
 
 impl Desktop {
@@ -241,7 +242,7 @@ impl Desktop {
             let dirty = self.has_edits();
             #[cfg(target_os = "macos")]
             if !dirty {
-                crate::lifecycle::record(c"window close accepted");
+                self.window_close.accept(ctx);
             }
             if dirty {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -423,8 +424,28 @@ impl Desktop {
                 }
             }
             Navigation::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Navigation::Restart => {
+                if let Err(err) = self.restart(ctx) {
+                    self.error = Some(err.to_string());
+                }
+            }
         }
         ctx.request_repaint();
+    }
+
+    /// Resolve unsaved documents before launching a replacement. Leave this
+    /// process only after the replacement was successfully started.
+    fn restart(&mut self, ctx: &egui::Context) -> std::io::Result<()> {
+        if !cfg!(test) {
+            std::process::Command::new(std::env::current_exe()?).spawn()?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.window_close = crate::lifecycle::WindowClose::Exit;
+            crate::lifecycle::record(c"restart requested");
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        Ok(())
     }
 }
 

@@ -125,6 +125,10 @@ fn run_desktop() -> eframe::Result {
         options,
         Box::new(|cc| {
             let mut desktop = Desktop::new(store?)?;
+            #[cfg(target_os = "macos")]
+            {
+                desktop.window_close = lifecycle::WindowClose::native();
+            }
             desktop.prepare_window(&cc.egui_ctx);
             Ok(Box::new(desktop))
         }),
@@ -445,15 +449,6 @@ const REOPEN_DRAFT: &str = "reopen-workspace-draft";
 /// The key of Orca's Session restore failed toast's Restart now.
 const RESTORE_FAILED: &str = "session-restore-failed";
 
-/// Starts a new window and closes this one; sessions run on without either.
-fn restart(ctx: &egui::Context) -> io::Result<()> {
-    if !cfg!(test) {
-        std::process::Command::new(std::env::current_exe()?).spawn()?;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-    }
-    Ok(())
-}
-
 /// Why a new project's name will not do, as Orca checks it: empty, a path rather than a
 /// folder name, or a folder already in the parent.
 fn project_name_problem(name: &str, parent: &str) -> Option<String> {
@@ -726,6 +721,8 @@ struct Desktop {
     settings: state::Settings,
     /// Native full screen waits until the first window has appeared.
     fullscreen_pending: bool,
+    #[cfg(target_os = "macos")]
+    window_close: lifecycle::WindowClose,
     activity: right_sidebar::Activity,
     review: review::Review,
     /// The task lists for the workspace last shown in Tasks.
@@ -1010,6 +1007,8 @@ impl Desktop {
             onboarding: (!cfg!(test) && !saved.settings.onboarded)
                 .then(onboarding::Onboarding::new),
             fullscreen_pending: saved.window.fullscreen,
+            #[cfg(target_os = "macos")]
+            window_close: lifecycle::WindowClose::default(),
             saved,
             save_locked,
             restore_notice: save_locked,
@@ -3319,10 +3318,8 @@ impl Desktop {
                 f64::INFINITY,
             );
         }
-        if crate::toast::acted(ctx, RESTORE_FAILED)
-            && let Err(e) = restart(ctx)
-        {
-            self.error = Some(e.to_string());
+        if crate::toast::acted(ctx, RESTORE_FAILED) && self.next.is_none() {
+            self.next = Some(Navigation::Restart);
         }
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
@@ -3368,6 +3365,7 @@ impl eframe::App for Desktop {
             for tabs in self.benches.values_mut() {
                 tabs.browser_pages.embed(ctx, frame);
             }
+            self.window_close.finish_frame();
         }
     }
 }
