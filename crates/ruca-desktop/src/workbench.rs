@@ -2211,8 +2211,11 @@ impl Desktop {
                         .or_default()
                         .reveal(Tab::Chat);
                 }
-                // The split settles its own sizes.
-                Some((_, Action::Equalize)) | None => {}
+                Some((_, Action::AddQuickCommand)) => {
+                    self.quick_edit = Some((None, crate::state::QuickCommand::default()));
+                }
+                // Actions handled by the split itself.
+                Some((_, Action::Equalize | Action::CopyPaneId)) | None => {}
             },
             Some(Tab::Draft(id)) => {
                 let id = *id;

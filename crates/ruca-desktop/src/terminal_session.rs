@@ -20,6 +20,7 @@ pub(super) struct Attachment {
     parser: Parser<Titles>,
     position: u64,
     revision: u64,
+    reset_at: Option<u64>,
     requested_size: Option<(u16, u16)>,
     /// When the session last printed something that was not the echo of typing.
     pub output_at: Option<Instant>,
@@ -30,7 +31,7 @@ pub(super) struct Attachment {
 
 /// The title the program last gave its window, as agents name their conversation, the
 /// bells it rang since they were last counted, and the directory its shell last reported.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Titles(
     String,
     u32,
@@ -144,6 +145,27 @@ fn reported_dir(url: &[u8]) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(String::from_utf8(out).ok()?))
 }
 
+fn reset_modes(parser: &mut Parser<Titles>) {
+    ruca_terminal::reset_input_modes(parser);
+    // Kitty state lives in our callbacks, outside the VT grid.
+    let state = parser.callbacks_mut();
+    state.4.clear();
+    state.5 = false;
+}
+
+/// A PTY may have printed more output since the reset. Apply its modes after
+/// the boundary, even if the desktop missed the actual reset frame.
+fn replay(parser: &mut Parser<Titles>, first: u64, bytes: &[u8], reset_at: Option<u64>) {
+    if let Some(at) = reset_at {
+        let before = at.saturating_sub(first).min(bytes.len() as u64) as usize;
+        parser.process(&bytes[..before]);
+        reset_modes(parser);
+        parser.process(&bytes[before..]);
+    } else {
+        parser.process(bytes);
+    }
+}
+
 impl Attachment {
     /// The title the program gave its window, empty when it gave none.
     pub fn window_title(&self) -> &str {
@@ -195,6 +217,7 @@ impl Attachment {
             ),
             position: 0,
             revision: u64::MAX,
+            reset_at: None,
             requested_size: None,
             output_at: None,
             input_at: None,
@@ -218,7 +241,9 @@ impl Attachment {
             self.parser.set_size(size.0, size.1);
         }
         let (first, bytes) = self.session.output_between(self.position, s.position)?;
-        self.parser.process(&bytes);
+        let boundary = s.reset_at.filter(|at| Some(*at) != self.reset_at);
+        replay(&mut self.parser, first, &bytes, boundary);
+        self.reset_at = s.reset_at;
         // Recover exact cursor, colors and screen when reattaching or missing journal bytes.
         if self.revision == u64::MAX
             || changed
@@ -289,6 +314,13 @@ impl Attachment {
     pub(super) fn scroll(&mut self, lines: isize) {
         let s = self.parser.screen_mut();
         s.set_scrollback(s.scrollback().saturating_add_signed(lines));
+    }
+    /// Reset the pane immediately and ask a compatible owner to retain this
+    /// boundary for the next attachment. Older workers still get a local reset.
+    pub(super) fn reset_input_modes(&mut self) -> io::Result<()> {
+        reset_modes(&mut self.parser);
+        self.active_at = Instant::now();
+        self.session.request_input_mode_reset().map(|_| ())
     }
     /// Drops the output kept here and has the program draw its screen again.
     pub(super) fn clear(&mut self) -> io::Result<()> {
@@ -548,6 +580,75 @@ mod tests {
         assert!(parser.callbacks().3.is_none());
         parser.set_size(NonZeroU16::new(4).unwrap(), NonZeroU16::new(24).unwrap());
         assert_eq!(parser.screen().contents(), "3\n4\n5\n6");
+    }
+
+    #[test]
+    fn reset_leaves_normal_text_history_and_title_but_releases_tui_modes() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut parser = Parser::new_with_callbacks(n(3), n(22), 100, Titles::default());
+        parser.process(b"\x1b]2;my shell\x07a\r\nb\r\nc\r\nd\r\n$ ");
+        let cursor = parser.screen().cursor_position();
+        let kept = all_lines(parser.screen_mut());
+        parser.screen_mut().set_scrollback_capacity(50);
+        parser.process(b"\x1b[?1049hTUI\x1b[?25l\x1b[?1003;1006h\x1b[?2004h\x1b[?1h\x1b=\x1b[>3u\x1b[?u\x1b[31m");
+        assert!(parser.screen().alternate_screen() && parser.screen().hide_cursor());
+        assert!(parser.screen().bracketed_paste() && parser.screen().application_cursor());
+        assert!(parser.screen().application_keypad() && parser.callbacks().5);
+        assert_eq!(parser.callbacks().4, [3]);
+        // An interrupted OSC must not write to the clipboard on reset.
+        parser.process(b"\x1b]52;c;aGVsbG8=");
+        reset_modes(&mut parser);
+        assert_eq!(parser.callbacks().0, "my shell");
+        assert!(parser.callbacks().3.is_none());
+        assert!(parser.callbacks().4.is_empty() && !parser.callbacks().5);
+        assert_eq!(parser.screen().cursor_position(), cursor);
+        assert!(!parser.screen().alternate_screen() && !parser.screen().hide_cursor());
+        assert!(!parser.screen().bracketed_paste() && !parser.screen().application_cursor());
+        assert!(!parser.screen().application_keypad());
+        assert_eq!(
+            parser.screen().mouse_protocol_mode(),
+            ruca_terminal::MouseProtocolMode::None
+        );
+        assert_eq!(
+            parser.screen().mouse_protocol_encoding(),
+            ruca_terminal::MouseProtocolEncoding::Default
+        );
+        assert_eq!(all_lines(parser.screen_mut()), kept);
+        assert_eq!(parser.screen().scrollback_capacity(), 50);
+        // Already on the normal screen: no jump to a previously saved cursor.
+        parser.process(b"next");
+        let cursor = parser.screen().cursor_position();
+        parser.screen_mut().set_scrollback(1);
+        reset_modes(&mut parser);
+        assert_eq!(parser.screen().scrollback(), 1);
+        parser.screen_mut().set_scrollback(0);
+        assert_eq!(parser.screen().cursor_position(), cursor);
+        assert_eq!(
+            parser.screen().cell(2, 2).unwrap().fgcolor(),
+            ruca_terminal::Color::Default
+        );
+    }
+
+    #[test]
+    fn replay_resets_at_the_recorded_offset_and_accepts_new_modes() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut parser = Parser::new_with_callbacks(n(3), n(22), 100, Titles::default());
+        let before = b"hello\x1b[?1049h\x1b[?1003h\x1b[>3u";
+        let after = b"!\x1b[?2004h\x1b[>1u";
+        let bytes = [before.as_slice(), after.as_slice()].concat();
+        replay(&mut parser, 100, &bytes, Some(100 + before.len() as u64));
+        assert_eq!(parser.screen().contents().trim(), "hello!");
+        assert!(!parser.screen().alternate_screen());
+        assert_eq!(
+            parser.screen().mouse_protocol_mode(),
+            ruca_terminal::MouseProtocolMode::None
+        );
+        assert!(parser.screen().bracketed_paste());
+        assert_eq!(parser.callbacks().4, [1]);
+        // A marker older than the retained journal still precedes all retained bytes.
+        replay(&mut parser, 300, b"\x1b[>2u", Some(100));
+        assert_eq!(parser.callbacks().4, [2]);
+        assert!(!parser.screen().bracketed_paste());
     }
 
     #[test]

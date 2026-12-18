@@ -409,6 +409,16 @@ impl Terminal {
         }
     }
 
+    pub(super) fn reset_input_modes(&mut self) {
+        self.dragged = None;
+        self.preedit.clear();
+        self.selection = None;
+        self.found = None;
+        if let Err(error) = self.session.reset_input_modes() {
+            self.error = Some(error.to_string());
+        }
+    }
+
     /// Types a command into the session and runs it.
     pub fn run(&mut self, command: &str) {
         match self.session.send(format!("{command}\r").as_bytes()) {

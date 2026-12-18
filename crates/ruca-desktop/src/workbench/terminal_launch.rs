@@ -682,6 +682,103 @@ mod tests {
         h.run_steps(4);
     }
 
+    fn open_pane_menu(h: &mut SplitWindow, input: egui::Id, header: bool) {
+        let rect = h.ctx.read_response(input).unwrap().rect;
+        let pos = egui::pos2(
+            rect.center().x,
+            rect.top() + if header { -12.0 } else { 52.0 },
+        );
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerMoved(pos));
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn pane_menu_copies_the_clicked_leaf_and_restores_its_keyboard_focus() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, [a, b, _]) = split_window(root.path(), true)?;
+        let tab = h.state().front_tab().unwrap();
+        let Tab::Terminal(split) = tab else {
+            unreachable!()
+        };
+        let terminal = split.leaves()[1].id();
+        let pane = format!("{}:{terminal}", tab.key());
+        for (id, label, expected, header) in [
+            (b, "Copy Pane ID", pane.clone(), false),
+            (a, "Copy Terminal ID", tab.key(), true),
+            (b, "Copy Terminal ID", terminal.to_string(), false),
+            (b, "Copy Pane ID", pane, true),
+        ] {
+            open_pane_menu(&mut h, id, header);
+            let terminal_y = h.get_by_label("Copy Terminal ID").rect().center().y;
+            let pane_y = h.get_by_label("Copy Pane ID").rect().center().y;
+            let clear_y = h.get_by_label("Clear Screen").rect().center().y;
+            let reset_y = h.get_by_label("Reset Terminal").rect().center().y;
+            assert!(terminal_y < pane_y && pane_y < clear_y && clear_y < reset_y);
+            h.get_by_label(label).click();
+            h.step();
+            assert!(
+                h.output()
+                    .platform_output
+                    .commands
+                    .contains(&egui::OutputCommand::CopyText(expected))
+            );
+            h.run_steps(3);
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(id));
+            assert!(h.query_by_label("Copy Pane ID").is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pane_menu_resets_only_the_clicked_pane_and_leaves_the_split_in_place() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, [_, b, _]) = split_window(root.path(), true)?;
+        let path = h.state().workspace.clone().unwrap();
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        let split = tabs.terminals_mut().next().unwrap();
+        let before = split.map(&Terminal::id);
+        for pane in split.leaves_mut() {
+            pane.select_all();
+        }
+        open_pane_menu(&mut h, b, false);
+        h.get_by_label("Reset Terminal").click();
+        h.run_steps(3);
+        let split = h.state().benches[&path].terminals().next().unwrap();
+        assert!(split.map(&Terminal::id) == before);
+        let leaves = split.leaves();
+        assert!(leaves[0].selected_text().is_some() && leaves[2].selected_text().is_some());
+        assert!(leaves[1].selected_text().is_none());
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(b));
+        Ok(())
+    }
+
+    #[test]
+    fn pane_menu_adds_the_first_quick_command_without_typing_into_a_terminal() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, [a, _, _]) = split_window(root.path(), true)?;
+        open_pane_menu(&mut h, a, false);
+        h.get_by_label_contains("Quick Commands").hover();
+        h.run_steps(6);
+        h.get_by_label("No quick commands");
+        h.get_by_label("Add Quick Command…").click();
+        h.run_steps(3);
+        assert!(h.state().quick_edit.is_some());
+        assert!(h.query_by_label("Reset Terminal").is_none());
+        Ok(())
+    }
+
     #[test]
     fn split_keys_leave_expansion_before_focusing_the_next_or_previous_pane() -> io::Result<()> {
         use egui::{Key, Modifiers};

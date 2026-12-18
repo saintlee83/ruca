@@ -235,6 +235,9 @@ pub enum Action {
     Swap(Uuid),
     /// Gives the panes of a row or a column the same size again.
     Equalize,
+    /// Copy the containing tab's key together with the clicked leaf's ID.
+    CopyPaneId,
+    AddQuickCommand,
     /// Orca's Add to chat: the selected text, quoted into the workspace chat's composer.
     AddToChat(String),
 }
@@ -314,6 +317,14 @@ impl Split<Terminal> {
             }
         }
         match action {
+            Some((pane, Action::CopyPaneId)) => {
+                // Tab::key and Copy Tab ID identify a split tab by its first
+                // session. The clicked leaf is independent of keyboard focus.
+                let tab = self.leaves()[0].id();
+                ui.ctx().copy_text(format!("{tab}:{pane}"));
+                crate::toast::info(ui.ctx(), "Pane ID copied");
+                None
+            }
             Some((_, Action::Equalize)) => {
                 self.equalize(ui.ctx());
                 None
@@ -536,33 +547,37 @@ fn pane_body(
     if let Some(surface) = menu {
         surface.context_menu(|ui| {
             let ctx = ui.ctx().clone();
-            // The clipboard's keys are the platform's own on macOS.
-            let platform = |key| {
-                if cfg!(target_os = "macos") {
-                    ctx.format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
+            let clipboard_keys = |key| {
+                let modifiers = if cfg!(target_os = "macos") {
+                    egui::Modifiers::COMMAND
+                } else if key == egui::Key::V {
+                    egui::Modifiers::CTRL
                 } else {
-                    String::new()
-                }
+                    egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+                };
+                ctx.format_shortcut(&egui::KeyboardShortcut::new(modifiers, key))
             };
-            let copied = terminal.selected_text();
-            let copy = egui::Button::new("Copy").shortcut_text(platform(egui::Key::C));
+            let copied = terminal.selected_text().filter(|s| !s.is_empty());
+            let copy = menu_row(ui, Icon::Copy, "Copy").shortcut_text(clipboard_keys(egui::Key::C));
             if ui.add_enabled(copied.is_some(), copy).clicked() {
                 ui.ctx().copy_text(copied.clone().unwrap_or_default());
+                terminal.grab_focus();
                 ui.close();
             }
-            if ui
-                .add_enabled(copied.is_some(), egui::Button::new("Add to chat"))
-                .clicked()
-            {
+            let quote = menu_row(ui, Icon::named("Quote"), "Add to chat");
+            if ui.add_enabled(copied.is_some(), quote).clicked() {
                 action = copied.map(Action::AddToChat);
                 ui.close();
             }
-            let select = egui::Button::new("Select All").shortcut_text(platform(egui::Key::A));
+            let select = menu_row(ui, Icon::named("TextSelect"), "Select All")
+                .shortcut_text(clipboard_keys(egui::Key::A));
             if ui.add(select).clicked() {
                 terminal.select_all();
+                ui.memory_mut(|m| m.request_focus(terminal.input_id()));
                 ui.close();
             }
-            let paste = egui::Button::new("Paste").shortcut_text(platform(egui::Key::V));
+            let paste = menu_row(ui, Icon::named("Clipboard"), "Paste")
+                .shortcut_text(clipboard_keys(egui::Key::V));
             if ui.add_enabled(!terminal.ended, paste).clicked() {
                 // The platform answers with a paste, which goes to the pane with the keyboard.
                 terminal.grab_focus();
@@ -570,26 +585,44 @@ fn pane_body(
                     .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 ui.close();
             }
+            use egui::containers::menu::SubMenuButton;
+            let quick =
+                menu_row(ui, Icon::Play, "Quick Commands").right_text(SubMenuButton::RIGHT_ARROW);
+            SubMenuButton::from_button(quick).ui(ui, |ui| {
+                let agent = terminal.agent().is_some();
+                let offered: Vec<_> = commands.iter().filter(|c| !c.agent || agent).collect();
+                if offered.is_empty() {
+                    ui.add_enabled(false, egui::Button::new("No quick commands"));
+                } else {
+                    ui.add_enabled_ui(!terminal.ended, |ui| quick_items(ui, terminal, &offered));
+                }
+                ui.separator();
+                if controls::menu_item(ui, Icon::Plus, "Add Quick Command…").clicked() {
+                    action = Some(Action::AddQuickCommand);
+                    ui.close();
+                }
+            });
             ui.separator();
-            for (label, command, down) in [
-                ("Split Terminal Right", Command::SplitRight, false),
-                ("Split Terminal Down", Command::SplitDown, true),
+            for (icon, label, command, down) in [
+                (
+                    "PanelRightClose",
+                    "Split Terminal Right",
+                    Command::SplitRight,
+                    false,
+                ),
+                (
+                    "PanelBottomClose",
+                    "Split Terminal Down",
+                    Command::SplitDown,
+                    true,
+                ),
             ] {
                 let keys = shortcuts::shared_keys(&ctx, command);
-                if ui
-                    .add(egui::Button::new(label).shortcut_text(keys))
-                    .clicked()
-                {
+                let split = menu_row(ui, Icon::named(icon), label).shortcut_text(keys);
+                if ui.add(split).clicked() {
                     action = Some(Action::Split { down });
                     ui.close();
                 }
-            }
-            // Orca's Quick Commands submenu.
-            let agent = terminal.agent().is_some();
-            let offered: Vec<&QuickCommand> =
-                commands.iter().filter(|c| !c.agent || agent).collect();
-            if !offered.is_empty() && !terminal.ended {
-                ui.menu_button("Quick Commands", |ui| quick_items(ui, terminal, &offered));
             }
             pane_menu(ui, terminal, split, &mut action);
         });
@@ -600,52 +633,75 @@ fn pane_body(
 /// Where the window says whether Terminal attention is on.
 pub(crate) const ATTENTION: &str = "ruca-terminal-attention";
 
-/// What a pane's menu does to the pane: on its bar and, under the clipboard's entries, on
-/// the terminal itself.
+fn menu_row(ui: &Ui, icon: Icon, label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
+    let ink = ui.visuals().widgets.inactive.fg_stroke.color;
+    egui::Button::image_and_text(crate::icons::widget(icon, 14.0, ink), label)
+}
+
+/// Shared by a pane's header and its terminal's context menu.
 fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Option<Action>) {
     let ctx = ui.ctx().clone();
     let keys = |command| shortcuts::shared_keys(&ctx, command);
     if split {
-        if ui.button("Equalize Pane Sizes").clicked() {
+        if controls::menu_item(ui, Icon::named("PanelsTopLeft"), "Equalize Pane Sizes").clicked() {
             *action = Some(Action::Equalize);
             ui.close();
         }
-        let expand = if terminal.expanded {
-            "Collapse Pane"
+        let (icon, expand) = if terminal.expanded {
+            (Icon::Minimize2, "Collapse Pane")
         } else {
-            "Expand Pane"
+            (Icon::named("Maximize2"), "Expand Pane")
         };
-        let item = egui::Button::new(expand).shortcut_text(keys(Command::ExpandPane));
+        let item = menu_row(ui, icon, expand).shortcut_text(keys(Command::ExpandPane));
         if ui.add(item).clicked() {
             terminal.expanded = !terminal.expanded;
+            terminal.grab_focus();
             ui.close();
         }
+        ui.separator();
     }
-    ui.separator();
-    let title = egui::Button::new("Set Title…").shortcut_text(keys(Command::RenameTab));
-    if ui.add(title).clicked() {
+    if controls::menu_item(ui, Icon::Pencil, "Set Title…").clicked() {
         terminal.naming = Some(terminal.header().0);
         ui.close();
     }
-    if terminal.name.is_some() && ui.button("Clear Pane Title").clicked() {
+    if terminal.name.is_some() && controls::menu_item(ui, Icon::Close, "Clear Pane Title").clicked()
+    {
         terminal.name = None;
+        terminal.grab_focus();
         ui.close();
     }
-    if ui.button("Copy Terminal ID").clicked() {
-        crate::toast::copy(ui.ctx(), terminal.id().to_string(), "terminal ID");
+    if controls::menu_item(ui, Icon::Copy, "Copy Terminal ID").clicked() {
+        ctx.copy_text(terminal.id().to_string());
+        crate::toast::info(&ctx, "Terminal ID copied");
+        terminal.grab_focus();
+        ui.close();
+    }
+    if controls::menu_item(ui, Icon::Copy, "Copy Pane ID").clicked() {
+        *action = Some(Action::CopyPaneId);
+        terminal.grab_focus();
         ui.close();
     }
     ui.separator();
-    let close =
-        egui::Button::new(egui::RichText::new("Close Pane").color(ui.visuals().error_fg_color))
-            .shortcut_text(keys(Command::CloseTab));
+    let close = menu_row(
+        ui,
+        Icon::Close,
+        RichText::new("Close Pane").color(ui.visuals().error_fg_color),
+    )
+    .shortcut_text(keys(Command::CloseTab));
     if ui.add(close).clicked() {
         *action = Some(Action::Stop);
         ui.close();
     }
     ui.separator();
-    if !terminal.ended && ui.button("Clear Screen").clicked() {
+    let clear = menu_row(ui, Icon::named("Eraser"), "Clear Screen");
+    if ui.add_enabled(!terminal.ended, clear).clicked() {
         terminal.clear();
+        terminal.grab_focus();
+        ui.close();
+    }
+    if controls::menu_item(ui, Icon::named("RotateCcw"), "Reset Terminal").clicked() {
+        terminal.reset_input_modes();
+        terminal.grab_focus();
         ui.close();
     }
 }
@@ -816,12 +872,13 @@ fn pane_buttons(
 /// The quick commands a pane offers, each typed into it when picked.
 fn quick_items(ui: &mut Ui, terminal: &mut Terminal, commands: &[&QuickCommand]) {
     for command in commands {
-        if ui
-            .button(command.name())
-            .on_hover_text(&command.text)
-            .clicked()
-        {
+        let mut item = menu_row(ui, Icon::Play, command.name());
+        if !command.append_enter && !command.agent {
+            item = item.shortcut_text("Insert");
+        }
+        if ui.add(item).on_hover_text(&command.text).clicked() {
             terminal.quick(&command.text, command.append_enter);
+            terminal.grab_focus();
             ui.close();
         }
     }
