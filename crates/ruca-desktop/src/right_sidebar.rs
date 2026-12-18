@@ -423,12 +423,22 @@ impl Desktop {
                                 Activity::Checks => self.checks_panel(ui),
                                 Activity::Agents => self.agents_panel(ui, &path),
                                 Activity::SourceControl => {
+                                    let active_file = self.benches.get(&path).and_then(|tabs| {
+                                        match tabs.front() {
+                                            Some(Tab::Diff(view)) => Some(view.as_ref()),
+                                            _ => None,
+                                        }
+                                    });
                                     match self.review.panel(
                                         ui,
                                         &path,
                                         &self.store,
                                         &mut self.settings.source_control_tree,
+                                        active_file,
                                     ) {
+                                        Some(Activation::Diff(request)) => {
+                                            self.open_change(ui.ctx(), &path, request)
+                                        }
                                         Some(Activation::Changes) => self
                                             .benches
                                             .entry(path.clone())

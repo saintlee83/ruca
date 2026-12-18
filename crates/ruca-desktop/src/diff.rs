@@ -30,6 +30,10 @@ fn hunk_counts(header: &str) -> Option<(u32, u32)> {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Note {
     pub path: String,
+    /// File-tab notes stay in their originating comparison. Older, unscoped
+    /// notes continue to appear in the workspace-wide Changes tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ruca_workspace::comparison::file::Source>,
     /// The line in the file as it is now.
     pub line: u32,
     pub text: String,
@@ -426,18 +430,86 @@ impl DiffView {
         self.reveal = self.at.map(|at| at.saturating_sub(2));
     }
 
+    /// File tabs already have a literal path, including when Git had to
+    /// quote it in the patch header.
+    pub(crate) fn for_file(text: String, path: &str) -> Self {
+        let mut view = Self::new(text);
+        view.reveal(path);
+        if let Some((_, name, ..)) = view.files.first_mut() {
+            *name = path.to_owned();
+        }
+        view
+    }
+
+    pub(crate) fn matches_patch(&self, text: &str) -> bool {
+        self.text == text
+    }
+
+    pub(crate) fn file_viewed(&self) -> bool {
+        self.files
+            .first()
+            .is_some_and(|(_, path, ..)| self.viewed.contains(path))
+    }
+
+    /// The same file controls remain available in two-column mode.
+    pub(crate) fn file_controls(&mut self, ui: &mut Ui) {
+        let Some((header, path, added, removed)) = self.files.first().cloned() else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            let mut viewed = self.viewed.contains(&path);
+            if ui.checkbox(&mut viewed, "Viewed").changed() {
+                if viewed {
+                    self.viewed.insert(path);
+                } else {
+                    self.viewed.remove(&path);
+                }
+                self.fold(header, viewed);
+            }
+            let folded = self.folded.contains(&header);
+            let (icon, tip) = if folded {
+                (crate::icons::Icon::ChevronRight, "Expand file")
+            } else {
+                (crate::icons::Icon::ChevronDown, "Collapse file")
+            };
+            if crate::controls::small_icon_button(ui, icon, tip).clicked() {
+                self.fold(header, !folded);
+            }
+            ui.weak(format!("+{added} −{removed}"));
+            for (forward, icon, title) in [
+                (false, crate::icons::Icon::ArrowUp, "Previous change"),
+                (true, crate::icons::Icon::ArrowDown, "Next change"),
+            ] {
+                if crate::controls::small_icon_button(ui, icon, title).clicked() {
+                    self.fold(header, false);
+                    self.step(forward);
+                }
+            }
+        });
+    }
+
     /// Draws the diff. Reports a note the user wrote for one of its lines.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Note> {
+        self.show_active(ui, true)
+    }
+
+    pub(crate) fn show_active(&mut self, ui: &mut Ui, active: bool) -> Option<Note> {
         let p = theme::palette(ui.ctx());
         // Read here, where a diff is in view, and only while nothing else has the keyboard:
         // a program in a terminal beside the diff has its own use for the key.
-        let step = ui.memory(|memory| memory.focused().is_none())
+        let step = active
+            && ui.memory(|memory| memory.focused().is_none())
             && ui.input(|i| i.key_pressed(egui::Key::F7));
         if step {
+            if self.files.len() == 1 {
+                self.fold(0, false);
+            }
             self.step(!ui.input(|i| i.modifiers.shift));
         }
         if self.split {
-            self.show_sides(ui, p);
+            if self.files.len() != 1 || !self.folded.contains(&0) {
+                self.show_sides(ui, p);
+            }
             return None;
         }
         // Measured here: inside an area that scrolls sideways there is no edge to wrap at.
@@ -811,6 +883,10 @@ impl DiffView {
             ui.label("Notes go on a line of a file, or on its header for the whole file.");
             return None;
         };
+        let path = match self.files.as_slice() {
+            [(_, name, ..)] => name.clone(),
+            _ => path,
+        };
         ui.set_width(300.0);
         let place = if line == 0 {
             format!("{path} (whole file)")
@@ -834,6 +910,7 @@ impl DiffView {
             ui.close();
             return Some(Note {
                 path,
+                source: None,
                 line,
                 text,
                 sent: false,

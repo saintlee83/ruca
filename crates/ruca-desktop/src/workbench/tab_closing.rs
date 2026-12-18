@@ -27,7 +27,9 @@ impl Scope {
                 Self::Others(i) => at != i,
                 Self::Right(i) => at > i,
                 Self::Left(i) => at < i,
-                Self::Editors => matches!(tabs.list[at], Tab::File(_) | Tab::Image(_)),
+                Self::Editors => {
+                    matches!(tabs.list[at], Tab::File(_) | Tab::Image(_) | Tab::Diff(_))
+                }
             }
     }
 }
@@ -232,7 +234,7 @@ impl Desktop {
         };
         let terminal = match tabs.front() {
             Some(Tab::Terminal(split)) if tabs.front == index => Some(split.focused().input_id()),
-            Some(Tab::Starting(_)) if tabs.front == index => None,
+            Some(Tab::Starting(_) | Tab::Diff(_)) if tabs.front == index => None,
             _ => return self.close_tab(workspace, index),
         };
         self.close_tab(workspace, index);

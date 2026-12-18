@@ -5,6 +5,7 @@ mod create_menu;
 #[cfg(test)]
 mod editor_tests;
 mod editor_view;
+mod file_diff;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
@@ -568,7 +569,7 @@ impl Desktop {
             .retain(|path, note| documents.iter().any(|d| &d.path == path && note.owns(d)));
         tabs.retain(|tab| match tab {
             Tab::File(path) => documents.iter().any(|d| &d.path == path),
-            Tab::Changes => git,
+            Tab::Changes | Tab::Diff(_) => git,
             _ => true,
         });
         for document in documents {
@@ -1300,7 +1301,7 @@ impl Desktop {
         let mut dragged = None;
         let mut dropped = false;
         let mut rename = None;
-        let mut keep_preview = false;
+        let mut keep_preview = None;
         let fronts = tabs.group_fronts();
         // The places of the tabs this strip shows, in its order.
         let visible = &strip;
@@ -1313,7 +1314,7 @@ impl Desktop {
                 Tab::NewSession => (Icon::Plus, "Close tab"),
                 Tab::Chat | Tab::Draft(_) | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
                 Tab::Browser | Tab::BrowserPage(_) => (Icon::Globe, "Close tab"),
-                Tab::Changes => (Icon::Diff, "Close tab"),
+                Tab::Changes | Tab::Diff(_) => (Icon::Diff, "Close tab"),
                 Tab::Graph => (Icon::GitBranch, "Close tab"),
                 Tab::Conflicts => (Icon::Diff, "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
@@ -1378,7 +1379,8 @@ impl Desktop {
                     agent,
                     pinned: i < tabs.pinned,
                     color: tabs.colors.get(&tab.key()).and_then(|hex| parse_hex(hex)),
-                    preview: file.is_some() && tabs.preview.as_ref() == file,
+                    preview: (file.is_some() && tabs.preview.as_ref() == file)
+                        || matches!(tab, Tab::Diff(view) if view.preview),
                     progress: match tab {
                         Tab::Terminal(split) => split
                             .leaves()
@@ -1391,6 +1393,7 @@ impl Desktop {
                     tooltip: state,
                     program: match tab {
                         Tab::Terminal(split) => Some(split.focused().title.clone()),
+                        Tab::Diff(view) => Some(view.target.path.clone()),
                         _ => file.map(|path| path.display().to_string()),
                     },
                     working,
@@ -1416,8 +1419,10 @@ impl Desktop {
             // A preview becomes permanent first. Double-clicking a file's
             // icon alone must never start an on-disk rename.
             if response.double_clicked() {
-                if file.is_some() && tabs.preview.as_ref() == file {
-                    keep_preview = true;
+                if (file.is_some() && tabs.preview.as_ref() == file)
+                    || matches!(tab, Tab::Diff(view) if view.preview)
+                {
+                    keep_preview = Some(i);
                 } else if tab.accepts_title()
                     || (editable_file && event == TabEvent::DoubleClickTitle)
                 {
@@ -1530,8 +1535,14 @@ impl Desktop {
             tabs.edit_tab_title(index, self.explorer.as_ref());
             ui.ctx().request_repaint();
         }
-        if keep_preview && let Some(tabs) = self.benches.get_mut(&workspace) {
-            tabs.preview = None;
+        if let Some(index) = keep_preview
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            if let Some(Tab::Diff(view)) = tabs.list.get_mut(index) {
+                view.preview = false;
+            } else {
+                tabs.preview = None;
+            }
         }
         if let Some(index) = close {
             self.close_or_ask(&workspace, index);
@@ -1908,7 +1919,7 @@ impl Desktop {
                     ..Default::default()
                 },
             ),
-            Some(Tab::Changes) => (p.editor_surface, egui::Margin::ZERO),
+            Some(Tab::Changes | Tab::Diff(_)) => (p.editor_surface, egui::Margin::ZERO),
             _ => (p.background, egui::Margin::ZERO),
         };
         let edge = if groups {
@@ -2118,10 +2129,13 @@ impl Desktop {
                     self.open_agent_action(path.clone(), "explainChanges", &prompt);
                 }
             }
-            Some(Tab::Changes) => {
+            Some(tab @ (Tab::Changes | Tab::Diff(_))) => {
                 // The choice of columns is a setting: it outlives the window.
                 self.review.split = self.settings.split_diff;
-                let ask = self.review.show(ui, &path, &running);
+                let ask = match tab {
+                    Tab::Diff(view) => self.review.show_file(ui, &path, view, focused, &running),
+                    _ => self.review.show(ui, &path, &running, focused),
+                };
                 self.settings.split_diff = self.review.split;
                 match ask {
                     Some(crate::review::Ask::Paste(id, text)) => {
@@ -2945,6 +2959,7 @@ impl Desktop {
                             .clicked()
                         {
                             selection_note = Some(crate::diff::Note {
+                                source: None,
                                 path: doc.path.display().to_string(),
                                 line,
                                 text: typed.trim().to_owned(),

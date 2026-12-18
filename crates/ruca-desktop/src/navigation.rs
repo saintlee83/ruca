@@ -222,6 +222,12 @@ impl Desktop {
 
             // Reuse the tab in place, even if it is the only tab in the strip.
             if previews && fresh {
+                if !replaced && let Some(at) = tabs.diff_preview(second) {
+                    tabs.replace_tab(at, Tab::File(path.clone()));
+                    tabs.focus(at);
+                    tabs.preview = Some(path);
+                    return;
+                }
                 if replaced && let Some(at) = slot {
                     tabs.replace_tab(at, Tab::File(path.clone()));
                     tabs.focus(at);
