@@ -32,6 +32,7 @@ mod rpc_commands;
 pub mod schedules;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod skills;
+pub mod usage;
 mod worktree_set;
 pub use worktree_set::WorktreeSet;
 pub mod cleanup;
@@ -626,6 +627,7 @@ pub enum RuntimeRequest {
         length: u32,
         snapshot: Option<String>,
     },
+    Usage(usage::Query),
     WorktreePs {
         limit: Option<u64>,
         snapshot: bool,
@@ -2792,6 +2794,10 @@ impl RuntimeRequest {
             }
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::CleanupPreview { params, .. } => ("workspaceCleanup.preview", Some(params)),
+            Self::Usage(query) => (
+                "usage.call",
+                Some(serde_json::json!({"method":usage::METHOD,"params":query})),
+            ),
             Self::WorktreePs {
                 limit,
                 snapshot,
@@ -3387,6 +3393,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Agent(command) => Some((
                 command.capability(),
                 "The runtime has not enabled the selected agent operation",
+            )),
+            RuntimeRequest::Usage(_) => Some((
+                usage::CAPABILITY,
+                "The runtime has not shared workspace usage",
             )),
             RuntimeRequest::ChatRecovery => Some((
                 agent_chat::CONTINUE,

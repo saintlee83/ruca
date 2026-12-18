@@ -28,6 +28,7 @@ pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod schedule;
 pub mod steps;
+pub mod usage;
 pub mod vault;
 pub mod vault_titles;
 use super::*;
@@ -1043,6 +1044,7 @@ impl Chats {
         let mut answer = String::new();
         let mut last_update: Option<Instant> = None;
         let mut answer_dirty = false;
+        let mut token_usage = usage::Capture::default();
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
         let store_answer = |answer: &str| {
@@ -1080,6 +1082,7 @@ impl Chats {
                     continue;
                 }
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
+                token_usage.observe(provider, &e);
                 if steps::merge(&mut taken, steps::of(provider, &e)) {
                     store_steps(&taken)?;
                 }
@@ -1209,6 +1212,7 @@ impl Chats {
                 "provider ended before confirming the turn and session ID",
             ));
         }
+        let _ = token_usage.save(&self.db, sid);
         Ok(())
     }
 }

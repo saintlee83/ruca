@@ -516,3 +516,23 @@ Day-based rules use the same daylight-saving handling as daily schedules.
 
 Run history lists the first turn's state for each slot, newest first. Pass
 `nextBefore` with `--before` to get the previous page.
+
+### Report native chat usage
+
+`ruca-session usage --cwd /projects/demo --days 30 --daily` groups completed
+turns in this exact directory by provider and UTC day. Omit `--daily` for
+one row per provider. Choose 1 to 366 calendar days. The optional
+`--through-ms` is an inclusive upper bound on the turn start time in Unix
+milliseconds. Results include local bot work that uses the same native
+chat engine. Imported transcripts and other directories are excluded.
+
+The worker records numeric counters only after a successful turn. It uses
+Codex completion usage, Claude result usage, Gemini result statistics when
+available and identified OpenCode step finishes. Repeated OpenCode step
+IDs replace earlier values for that step. Older sessions and providers
+that omit counters can have more `completedTurns` than `measuredTurns`.
+Input and output sums cover measured turns only. Optional cache and
+reasoning sums are null if a measured turn omitted the counter. Providers
+differ in what they count as input and output, so retain each provider's
+own numbers and avoid adding the optional columns again. This report
+does not estimate cost or account quota.

@@ -2628,3 +2628,20 @@ To change one idle Codex chat's reasoning effort, use
 The selected model must still match. Choose a level returned by
 `chat CHAT models`. Changes leave the default picker settings for new desktop
 conversations intact.
+
+### Share workspace token counts
+
+`--share-workspace-usage WORKTREE` shares provider-level counts for
+completed native turns in one registered workspace, including bot work.
+The client can request UTC calendar days or a combined interval without
+receiving chat IDs, prompts, answers, account names or worker commands.
+The host accepts only `ruca:nativeTurns` through this usage permission.
+Sharing a conversation does not enable workspace usage reports.
+
+```sh
+ruca-remote --pairing-file "$LINK" usage --worktree "$ROOT" --days 7 --daily
+ruca-session usage --cwd "$ROOT" --days 7 --daily
+```
+
+Compare `measuredTurns` with `completedTurns` before interpreting a total.
+Older turns can lack counters. [Measurement and date rules](../ruca-sessions/README.md#report-native-chat-usage)

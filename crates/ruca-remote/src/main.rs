@@ -422,6 +422,8 @@ enum Action {
     Status,
     Repositories,
     Worktrees,
+    /// Show aggregate native-chat token measurements in one approved worktree.
+    Usage(ruca_remote::usage::Query),
     /// Read explicitly shared worktree PTY counts and structured provider activity.
     WorktreePs {
         #[arg(long)]
@@ -2647,6 +2649,7 @@ async fn run(cli: Cli) -> Result<bool> {
             params: p.params()?,
             unsaved: p.unsaved,
         },
+        Action::Usage(query) => RuntimeRequest::Usage(query),
         Action::WorktreePs {
             limit,
             snapshot,

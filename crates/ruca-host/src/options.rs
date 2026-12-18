@@ -224,6 +224,9 @@ pub(super) struct GitlabOptions {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct SessionOptions {
+    /// Share aggregate provider-reported counts for completed native turns in this worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    pub(super) share_workspace_usage: Vec<PathBuf>,
     /// Permit one guarded text replacement of an exact file printed by a shared live PTY.
     #[arg(long,num_args=3,value_names=["WORKTREE","PTY","FILE"],action=clap::ArgAction::Append)]
     pub(super) edit_terminal_file: Vec<PathBuf>,

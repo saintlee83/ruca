@@ -48,6 +48,7 @@ mod ssh_targets;
 mod terminal_mux;
 mod terminal_stream;
 mod terminals;
+mod usage;
 #[cfg(target_os = "linux")]
 mod user_service;
 mod user_webhooks;
@@ -655,6 +656,7 @@ struct Host {
     active_terminals: terminals::active::Grants,
     terminal_files: files::terminal_links::Grants,
     worktree_ps: worktree_ps::Grants,
+    usage: Option<usage::Grants>,
     terminal_limit: Option<terminals::policy::Grant>,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
@@ -2664,6 +2666,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.detected_worktrees.detected(&worker.store, &params);
                 }
+                if method == "usage.call" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .usage
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&worker.store, params);
+                }
                 if method == "worktree.ps" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3598,6 +3610,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("linear.resolveCurrentIssue.v1"));
                     }
+                    if worker.usage.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::usage::CAPABILITY));
+                    }
                     if worker.worktree_ps.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -4497,6 +4515,7 @@ async fn serve_with_token(
         .transpose()?;
     let linear_context =
         linear_context::Grants::open(&store, &args.share_linear_context, credentials)?;
+    let usage = usage::Grants::open(&store, &args.sessions.share_workspace_usage, credentials)?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
@@ -4775,6 +4794,7 @@ async fn serve_with_token(
         active_terminals,
         terminal_files,
         worktree_ps,
+        usage,
         terminal_limit: (args.share_terminal_limit || args.edit_terminal_limit)
             .then(|| terminals::policy::Grant::new(args.edit_terminal_limit)),
         terminal_controls,

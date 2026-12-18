@@ -474,7 +474,7 @@ printf '%s\n' "$@" > args
 /bin/cat > received
 echo '{"type":"thread.started","thread_id":"11111111-1111-4111-8111-111111111111"}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"resumed"}}'
-echo '{"type":"turn.completed","usage":{}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":17,"cached_input_tokens":11,"output_tokens":8}}'
 "#,
     )?;
     fs::set_permissions(&provider, fs::Permissions::from_mode(0o700))?;
@@ -626,6 +626,74 @@ echo '{"type":"turn.completed","usage":{}}'
     assert_eq!(
         result(&mut peer, "agentSession.restartResumable", json!({})).await?["sessions"],
         json!([])
+    );
+    // Aggregate sharing is independent of message access. A separate
+    // connection with only the usage grant can read neither prompts nor IDs.
+    let usage_link = profile.join("usage");
+    let mobile = profile.join("usage-mobile");
+    let _usage_host = start(
+        &profile,
+        "127.0.0.1:0",
+        &usage_link,
+        Some(&mobile),
+        false,
+        &[("--share-workspace-usage", &root)],
+    )?;
+    let summary = inspect(
+        Offer::read_file(&usage_link)?,
+        RuntimeRequest::Usage(ruca_remote::usage::Query {
+            worktree: root.to_string_lossy().into_owned(),
+            days: 1,
+            through_ms: None,
+            daily: true,
+        }),
+    )
+    .await?;
+    let report = &summary["result"]["buckets"][0];
+    assert_eq!(report["measuredTurns"], 1, "{summary}");
+    assert_eq!(report["inputTokens"], 17);
+    assert_eq!(report["cachedInputTokens"], 11);
+    assert_eq!(report["outputTokens"], 8);
+    assert!(
+        !summary.to_string().contains(&active.to_string())
+            && !summary.to_string().contains("resumed")
+    );
+    let mut stats = Peer::open(&usage_link).await?;
+    assert_eq!(
+        stats
+            .call("agentSession.history", json!({"sessionId":active}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let query = json!({"method":ruca_remote::usage::METHOD,"params":{"worktree":root}});
+    assert_eq!(
+        peer.call("usage.call", query.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    assert_eq!(
+        phone.call("usage.call", query.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        stats
+            .call(
+                "usage.call",
+                json!({"method":"unknown","params":{"worktree":root}})
+            )
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let db = Store::new(profile);
+    db.remove(&root)?;
+    db.add_as(&root, ProjectKind::Folder)?;
+    assert_eq!(
+        stats.call("usage.call", query).await?["error"]["code"],
+        "permission_denied"
     );
     Ok(())
 }

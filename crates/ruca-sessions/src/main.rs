@@ -84,6 +84,17 @@ enum Action {
         #[command(subcommand)]
         command: bot_cli::BotAction,
     },
+    /// Aggregate reported token counts for completed native turns by provider.
+    Usage {
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u16).range(1..=366))]
+        days: u16,
+        #[arg(long)]
+        through_ms: Option<u64>,
+        #[arg(long)]
+        daily: bool,
+    },
     /// Create, import, and read local chats and submit provider turns.
     Chat {
         #[command(subcommand)]
@@ -558,6 +569,17 @@ fn run(cli: Cli) -> io::Result<()> {
         }
         Action::Bot { command } => bot_cli::run(&store, command)?,
         Action::Account { command } => account_cli::run(&store.chats()?, command)?,
+        Action::Usage {
+            cwd,
+            days,
+            through_ms,
+            daily,
+        } => {
+            let report = store
+                .chats()?
+                .workspace_usage(&cwd, days, through_ms, daily)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Action::Chat { command } => chat(&store, command)?,
         Action::Start { cwd, command } => println!(
             "{}",
