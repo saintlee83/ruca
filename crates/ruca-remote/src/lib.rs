@@ -32,6 +32,7 @@ pub mod github_change;
 pub mod github_items;
 pub mod google;
 pub mod jira_tasks;
+pub mod managed;
 pub mod orchestration;
 pub mod plugins;
 mod rpc_commands;
@@ -556,6 +557,7 @@ pub enum RuntimeRequest {
     BotAdmin(Box<bot_admin::Command>),
     Bot(Box<bots::Command>),
     Google(Box<google::Command>),
+    Managed(Box<managed::Command>),
     Plugin(Box<plugins::Command>),
     Webhook(WebhookCommand),
     WorktreeLineageList,
@@ -1659,6 +1661,9 @@ impl RuntimeRequest {
         if matches!(self, Self::Skills(_) | Self::ClipboardImage(_)) {
             return Duration::from_secs(180);
         }
+        if matches!(self, Self::Managed(_)) {
+            return Duration::from_secs(300);
+        }
         if matches!(self, Self::CleanupRun { .. } | Self::CleanupReport) {
             return Duration::from_secs(90);
         }
@@ -2330,6 +2335,7 @@ impl RuntimeRequest {
             Self::Run(request) => request.into_rpc(),
             Self::Schedule(command) => command.rpc(),
             Self::Google(command) => command.rpc(),
+            Self::Managed(command) => command.rpc(),
             Self::Plugin(command) => command.rpc(),
             Self::BotAdmin(command) => command.rpc(),
             Self::Bot(command) => command.rpc(),
@@ -3622,6 +3628,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Schedule(_) => Some((
                 schedules::CAPABILITY,
                 "The host does not share bot schedules",
+            )),
+            RuntimeRequest::Managed(command) => Some((
+                command.capability(),
+                "This host has not shared the selected backend operation",
             )),
             RuntimeRequest::Google(_) => Some((
                 google::CAPABILITY,

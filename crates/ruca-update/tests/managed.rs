@@ -264,3 +264,101 @@ fn dangling_managed_lock_and_replaced_executable_are_rejected() -> Result<()> {
     assert!(!r.invoke("path", None, &["ruca-host"])?.status.success());
     Ok(())
 }
+
+#[test]
+fn paired_runtime_approvals_are_bound_to_the_selected_publisher_release_and_initial_state()
+-> Result<()> {
+    use ruca_update::runtime::{
+        Runtime,
+        paired::{Operation::*, Review},
+    };
+    let temp = tempfile::tempdir()?;
+    let releases = Releases::new(temp.path())?;
+    let (feed, archive) = releases.feed("0.1.0", None)?;
+    let (second, other) = releases.feed("0.2.0", None)?;
+    let runtime = Runtime::open(&releases.root, true)?;
+    assert!(Runtime::try_open(&releases.root).is_err());
+    let source = |path: &Path| Some((path.to_path_buf(), releases.public.clone()));
+    let mut current = Review::capture(&runtime, None, None)?;
+    let snapshot = current.status(&runtime)?;
+    assert_eq!(snapshot["installed"], false);
+    assert!(
+        current
+            .apply(&runtime, Install, snapshot["approval"].as_str().unwrap())
+            .is_err()
+    );
+    let mut offer = Review::capture(&runtime, Some(Install), source(&feed))?;
+    let first = offer.check(&runtime)?;
+    assert_eq!(first["release"]["version"], "0.1.0");
+    assert!(
+        !first
+            .to_string()
+            .contains(&temp.path().display().to_string())
+    );
+    let approval = first["approval"].as_str().unwrap();
+    assert!(offer.stage(&runtime, "stale").is_err());
+    assert!(offer.apply(&runtime, Recover, approval).is_err());
+    let original = fs::read(&feed)?;
+    fs::copy(&second, &feed)?;
+    assert!(offer.check(&runtime).is_err());
+    assert!(offer.apply(&runtime, Install, approval).is_err());
+    fs::write(&feed, original)?;
+    let archive_bytes = fs::read(&archive)?;
+    fs::write(&archive, b"truncated")?;
+    assert!(offer.stage(&runtime, approval).is_err());
+    fs::write(&archive, &archive_bytes)?;
+    for _ in 0..2 {
+        assert_eq!(offer.stage(&runtime, approval)?["staged"], true);
+    }
+    fs::write(&archive, b"replaced after staging")?;
+    let installed = offer.apply(&runtime, Install, approval)?;
+    assert!(
+        installed["healthy"] == true
+            && installed["installed"] == true
+            && installed["completed"] == true
+    );
+    assert_eq!(installed["active"], "0.1.0");
+    assert!(installed.get("activeDirectory").is_none());
+    assert_eq!(offer.apply(&runtime, Install, approval)?, installed);
+    fs::write(&archive, archive_bytes)?;
+    assert!(current.status(&runtime)?["stale"] == true);
+    assert!(Review::capture(&runtime, Some(Install), source(&feed)).is_err());
+    assert!(Review::capture(&runtime, Some(Recover), source(&second)).is_err());
+    let mut update = Review::capture(&runtime, Some(Update), source(&second))?;
+    let status = update.status(&runtime)?;
+    let key = status["approval"].as_str().unwrap();
+    let bytes = fs::read(&other)?;
+    fs::write(&other, b"corrupt")?;
+    assert!(update.apply(&runtime, Update, key).is_err());
+    assert_eq!(runtime.status()?["active"], "0.1.0");
+    fs::write(&other, bytes)?;
+    let updated = update.apply(&runtime, Update, key)?;
+    assert_eq!(updated["active"], "0.2.0");
+    assert_eq!(updated["previous"], "0.1.0");
+    assert!(offer.apply(&runtime, Install, approval).is_err());
+
+    let mut stale_rollback = Review::capture(&runtime, Some(Rollback), None)?;
+    let approval = stale_rollback.status(&runtime)?;
+    fs::write(runtime.tool("ruca-host")?, b"damaged")?;
+    let mut recovery = Review::capture(&runtime, Some(Recover), source(&second))?;
+    let selected = recovery.status(&runtime)?;
+    assert_eq!(selected["healthy"], false);
+    let repaired = recovery.apply(&runtime, Recover, selected["approval"].as_str().unwrap())?;
+    assert_eq!(repaired["healthy"], true);
+    assert!(
+        stale_rollback
+            .apply(&runtime, Rollback, approval["approval"].as_str().unwrap())
+            .is_err()
+    );
+    let mut rollback = Review::capture(&runtime, Some(Rollback), None)?;
+    let approved = rollback.status(&runtime)?;
+    let previous = rollback.apply(&runtime, Rollback, approved["approval"].as_str().unwrap())?;
+    assert_eq!(previous["active"], "0.1.0");
+    assert_eq!(previous["highest"], "0.2.0");
+    assert!(
+        !previous
+            .to_string()
+            .contains(&temp.path().display().to_string())
+    );
+    Ok(())
+}

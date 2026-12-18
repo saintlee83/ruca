@@ -508,6 +508,9 @@ enum Action {
     /// Manage approved bot profiles, creation slots and group rosters.
     #[command(subcommand)]
     BotAdmin(ruca_remote::bot_admin::Command),
+    /// Check or select an operator-approved signed backend on the host.
+    #[command(subcommand)]
+    ManagedRuntime(ruca_remote::managed::Command),
     /// Use approved Workspace resources on the host's Google account.
     #[command(subcommand)]
     Google(ruca_remote::google::Command),
@@ -3285,6 +3288,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
         Action::Schedule { command } => RuntimeRequest::Schedule(Box::new(command)),
         Action::Google(command) => RuntimeRequest::Google(Box::new(command)),
+        Action::ManagedRuntime(command) => RuntimeRequest::Managed(Box::new(command)),
         Action::Plugin(command) => RuntimeRequest::Plugin(Box::new(command)),
         Action::BotAdmin(command) => RuntimeRequest::BotAdmin(Box::new(command)),
         Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),

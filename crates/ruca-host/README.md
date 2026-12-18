@@ -3102,3 +3102,45 @@ creation. Inspect the destination after any unconfirmed write before retrying.
 The runtime does not send mail, expose attachments, share files, manage OAuth
 or disclose saved Gmail queries in results. An operator-provided search query
 is visible in the local host command line.
+
+### Select a signed backend release
+
+Use `--share-managed-runtime ROOT` for version, selected archive hash,
+publisher fingerprint and health. The dedicated private runtime directory
+must be outside writable worktrees. Keep host credentials elsewhere.
+This feature handles native backend bundles. It never starts an installer,
+executes the selected tools or restarts a service.
+
+To offer a package, supply the absolute paths of a signed local manifest and
+an independently trusted publisher public key. Put the archive beside the
+manifest. See [signing backend bundles](../ruca-update/README.md).
+
+```sh
+ruca-host --pairing-file "$LINK" --share-managed-runtime "$ROOT" \
+  --offer-managed-release "$MANIFEST" "$PUBLIC_KEY" --allow-managed-action install
+ruca-remote --pairing-file "$LINK" managed-runtime status
+ruca-remote --pairing-file "$LINK" managed-runtime check
+ruca-remote --pairing-file "$LINK" managed-runtime stage --approval "$APPROVAL"
+ruca-remote --pairing-file "$LINK" managed-runtime progress
+ruca-remote --pairing-file "$LINK" managed-runtime install --approval "$APPROVAL"
+```
+
+Check the operation, platform, version and SHA-256 before copying `approval`
+from the host response. A release offer permits staging a private verified
+copy for the running host. A separate action grant permits a single change
+to the reviewed local selection. The client cannot supply a feed, key,
+directory, version or process command.
+
+| Operator action | Selected release |
+| --- | --- |
+| `install` | An initial signed release at an empty selection |
+| `update` | A newer verified release from the original publisher |
+| `recover` | The exact signed package recorded for the active version |
+| `rollback` | The verified previous version already stored on the host. Omit the release offer |
+
+Use the matching `managed-runtime` command and the same approval on retry.
+An owner changing the selection, replacing the runtime root or presenting
+a different signed release requires another review. Only runtime pairings
+can see or change the selection. Check `healthy` and `stale` after a lost
+reply. Use `ruca-update runtime --root "$ROOT" path ruca-host` locally to
+obtain the verified executable path for a later owner-controlled restart.

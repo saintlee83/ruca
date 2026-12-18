@@ -5205,6 +5205,7 @@ dependencies = [
  "ruca-sessions",
  "ruca-terminal",
  "ruca-transport",
+ "ruca-update",
  "ruca-workspace",
  "rusqlite",
  "rustix 1.1.6",

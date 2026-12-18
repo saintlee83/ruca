@@ -27,6 +27,7 @@ mod introductions;
 mod jira;
 mod linear_context;
 mod linear_views;
+mod managed;
 mod memory;
 mod nested_worktrees;
 mod observations;
@@ -105,6 +106,8 @@ struct Args {
     plugins: plugins::Options,
     #[command(flatten)]
     google: Box<google::Options>,
+    #[command(flatten)]
+    managed: Box<managed::Options>,
     #[command(flatten)]
     schedules: schedules::ScheduleOptions,
     #[command(flatten)]
@@ -589,6 +592,7 @@ struct Host {
     bot_admin: Option<bot_admin::Grants>,
     plugins: plugins::Grants,
     google: Option<google::Grants>,
+    managed: Option<managed::Grant>,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
@@ -1889,6 +1893,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         &method,
                         params,
                     );
+                }
+                if managed::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .managed
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&method, params);
                 }
                 if google::handles(&method) {
                     if caller.is_some() {
@@ -3409,6 +3423,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.branch_advances.enabled() {
                             caps.push(json!("ruca.git.advance.v1"));
                         }
+                        if let Some(installation) = &worker.managed {
+                            installation.capabilities(caps);
+                        }
                         if worker.google.is_some() {
                             caps.push(json!(ruca_remote::google::CAPABILITY));
                         }
@@ -4291,30 +4308,32 @@ async fn serve_with_token(
         .chunks_exact(4)
         .map(|v| PathBuf::from(&v[0]))
         .collect();
+    let writable_roots = [
+        &args.edit_files,
+        &args.create_files,
+        &args.transfer_files,
+        &directory_transfer_roots,
+        &args.upload_files,
+        &args.resumable_upload_files,
+        &args.replace_upload_files,
+        &args.repository.switch_git_branches,
+        &advance_roots,
+        &args.repository.edit_git_index,
+        &conflict_roots,
+        &args.repository.allow_git_commit,
+    ];
     let agent_updates = agent_updates::Service::open(
         &args.share_agent_cli,
         &args.allow_agent_cli_update,
         store.profile_dir(),
-        [
-            &args.edit_files,
-            &args.create_files,
-            &args.transfer_files,
-            &directory_transfer_roots,
-            &args.upload_files,
-            &args.resumable_upload_files,
-            &args.replace_upload_files,
-            &args.repository.switch_git_branches,
-            &advance_roots,
-            &args.repository.edit_git_index,
-            &conflict_roots,
-            &args.repository.allow_git_commit,
-        ],
+        writable_roots,
     )?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
     let mut credentials = output_paths.to_vec();
     credentials.extend(pending_ssh.credentials().map(Some));
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
+    let managed = managed::Grant::open(*args.managed, writable_roots, credentials)?;
     let fetches = git_inspection::fetch::Grants::open(
         &store,
         &args.repository.allow_fetch_branch,
@@ -4936,6 +4955,7 @@ async fn serve_with_token(
         bot_admin,
         plugins,
         google,
+        managed,
         webhooks,
         linear_views,
         linear_context,

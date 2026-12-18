@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+import uuid
 
 TOOLS = (
     "ruca", "ruca-host", "ruca-remote", "ruca-session", "ruca-update",
@@ -104,10 +105,34 @@ def smoke(archive):
             raise RuntimeError("Packaged worker did not read the saved setting")
         if worker("setting", "preferences", "enabled", "--reset") is not True:
             raise RuntimeError("Packaged worker setting did not return to its default")
+        # Exercise the shipped updater, manifest parser, runtime selector and
+        # native extraction together. The ephemeral signing key never reaches the host.
+        public = root / "fixture.pub"
+        private = root / "fixture.der"
+        feed = root / "fixture.json"
+        managed = root / "managed"
+        shutil.copyfile(archive, root / archive.name)
+        run("ruca-update", "keygen", "--private-key", private, "--public-key", public)
+        system = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
+        arch = "aarch64" if archive.name.endswith("-arm64.tar.gz") else "x86_64"
+        release = run("ruca-update", "--version").stdout.decode().split()[1]
+        run("ruca-update", "sign", "--release", release, "--private-key", private,
+            "--output", feed, "--artifact", f"{system}-{arch}={root / archive.name}")
+        private.unlink()
+        chat = run("ruca-session", "chat", "new", "--provider", "codex", "--cwd", tree).stdout.decode().strip()
+        uuid.UUID(chat)
         link = root / "runtime.link"
-        host = subprocess.Popen([exe("ruca-host"), "--listen", "127.0.0.1:0", "--pairing-file", str(link),
-                                 "--edit-files", str(tree), "--create-files", str(tree)], cwd=root, env=env, stderr=subprocess.DEVNULL)
+        host = subprocess.Popen([
+            exe("ruca-host"), "--listen", "127.0.0.1:0", "--pairing-file", str(link),
+            "--edit-files", str(tree), "--create-files", str(tree),
+            "--control-agent-chat", chat, "--chat-session-worker", exe("ruca-session"),
+            "--share-plugin", "preferences", "--google-token-stdin", "--share-gmail-search", "alerts", "label:alerts",
+            "--share-managed-runtime", str(managed), "--offer-managed-release", str(feed), str(public),
+            "--allow-managed-action", "install",
+        ], cwd=root, env=env, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
+            with host.stdin as stream:
+                stream.write(b"synthetic-smoke-test-only\n")
             until = time.monotonic() + 45
             while not (link.is_file() and link.stat().st_size):
                 if host.poll() is not None or time.monotonic() > until:
@@ -115,7 +140,43 @@ def smoke(archive):
                 time.sleep(.05)
             def remote(*args, **kwargs):
                 return run("ruca-remote", *args, "--pairing-file", link, **kwargs)
-            repos = json.loads(remote("repositories").stdout)["result"]["repos"]
+            def result(*args):
+                return json.loads(remote(*args).stdout)["result"]
+
+            if result("google", "status")["searches"] != ["alerts"]:
+                raise RuntimeError("Host lost the approved search alias")
+            if result("plugin", "list")["plugins"][0]["pluginKey"] != "preferences":
+                raise RuntimeError("Paired plugin list differs from the installed worker")
+            result("chat", chat, "rename", "--title", "Package smoke", "--revision", "0")
+            if result("chat", chat, "info")["title"] != "Package smoke":
+                raise RuntimeError("Conversation title did not persist")
+            request, edit = str(uuid.uuid4()), str(uuid.uuid4())
+            enqueue = ["chat", chat, "enqueue", "--request-id", request, "--prompt", "original"]
+            item = result(*enqueue)["id"]
+            if result(*enqueue)["id"] != item:
+                raise RuntimeError("Duplicate request produced a different queue entry")
+            result("chat", chat, "hold", item, "acquire", "--revision", "1", "--edit-id", edit)
+            result("chat", chat, "edit", item, "--revision", "1", "--edit-id", edit, "--prompt", "saved")
+            queue = result("chat", chat, "queue")
+            if queue["holds"] or len(queue["queue"]) != 1 or queue["queue"][0]["prompt"] != "saved":
+                raise RuntimeError("Queue edit or hold release failed")
+            if remote("chat", chat, "remove", item, "--revision", "1", check=False).returncode == 0:
+                raise RuntimeError("Stale queue deletion succeeded")
+            result("chat", chat, "remove", item, "--revision", "2")
+            offer = result("managed-runtime", "check")
+            approval = ["--approval", offer["approval"]]
+            if not result("managed-runtime", "stage", *approval)["staged"]:
+                raise RuntimeError("Signed backend staging failed")
+            install = ["managed-runtime", "install", *approval]
+            state = result(*install)
+            if not state["healthy"] or state["active"] != release or state != result(*install):
+                raise RuntimeError("Managed package installation or replay failed")
+            if "activeDirectory" in state or state["restartRequested"]:
+                raise RuntimeError("Managed selection exposed a private path or requested a restart")
+            current = json.loads(run("ruca-update", "runtime", "--root", managed, "status").stdout)
+            if current["archiveSha256"] != state["archiveSha256"]:
+                raise RuntimeError("Local and paired runtime receipts differ")
+            repos = result("repositories")["repos"]
             if len(repos) != 1:
                 raise RuntimeError("Paired catalog did not return the registered project")
             new_file = ["create-file", "--worktree", str(tree), "--path", "nested/example.ipynb"]
@@ -145,7 +206,7 @@ def smoke(archive):
             except subprocess.TimeoutExpired:
                 host.kill()
                 host.wait()
-    print(f"{archive.name}: 10 executables, worker settings, pairing, catalog, exclusive create, read, write and stale-write rejection passed")
+    print(f"{archive.name}: 10 executables, signed backend install, pairing, plugin and Google grants, queue holds, titles, catalog and guarded file writes passed")
 
 
 if __name__ == "__main__":

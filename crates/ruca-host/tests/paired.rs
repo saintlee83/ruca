@@ -2287,3 +2287,6 @@ mod plugins;
 
 #[path = "paired/google.rs"]
 mod google;
+
+#[path = "paired/managed.rs"]
+mod managed;
