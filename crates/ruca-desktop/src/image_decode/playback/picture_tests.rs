@@ -95,3 +95,38 @@ fn corrupt_or_oversized_images_cannot_allocate_a_canvas() {
     );
     assert!(read(b"not an svg", true, 1).is_err());
 }
+
+#[test]
+fn a_small_frame_patch_still_pays_for_the_whole_composited_canvas() -> io::Result<()> {
+    let mut gif = fixtures::gif();
+    gif[6..8].copy_from_slice(&1024u16.to_le_bytes());
+    gif[8..10].copy_from_slice(&1024u16.to_le_bytes());
+    let control = gif
+        .windows(3)
+        .position(|bytes| bytes == [0x21, 0xf9, 4])
+        .unwrap();
+    gif[control + 4..control + 6].copy_from_slice(&2u16.to_le_bytes());
+    let mut webp = fixtures::webp(0, 2);
+    webp[24..30].copy_from_slice(&[255, 3, 0, 255, 3, 0]);
+    let frame = webp.windows(4).position(|bytes| bytes == b"ANMF").unwrap() + 8;
+    webp[frame + 12..frame + 15].copy_from_slice(&[11, 0, 0]);
+    for bytes in [gif, webp] {
+        // Each frame carries only 2 × 2 new pixels, but both the editor
+        // and Markdown upload a fresh 1024 × 1024 composited texture.
+        let emitted = read(&bytes, false, 1)?;
+        assert_eq!(emitted[0].pixels.size, [1024, 1024]);
+        assert_eq!(emitted[0].delay, Some(Duration::from_micros(31_250)));
+    }
+    Ok(())
+}
+
+#[test]
+fn frame_budget_preserves_slower_timings_and_tiny_frame_defaults() {
+    let ms = Duration::from_millis;
+    let largest = 4096 * 4096;
+    assert_eq!(frame_delay(ms(11), 4), ms(11));
+    assert_eq!(frame_delay(ms(0), 4), ms(100));
+    assert_eq!(frame_delay(ms(11), largest), ms(500));
+    assert_eq!(frame_delay(ms(0), largest), ms(500));
+    assert_eq!(frame_delay(ms(750), largest), ms(750));
+}
