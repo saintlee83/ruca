@@ -42,6 +42,12 @@ fn reference(tab: &Tab, workspace: &Path, workspace_chat: Option<Uuid>) -> Strin
             text.push_str("\nfilePath: ");
             text.push_str(&escaped(&workspace.join(path).display().to_string()));
         }
+        Tab::Diff(view) => {
+            text.push_str("\nfilePath: ");
+            text.push_str(&escaped(
+                &workspace.join(&view.target.path).display().to_string(),
+            ));
+        }
         Tab::BrowserPage(id) => text.push_str(&format!("\nbrowserPageId: {id}")),
         Tab::Conversation(id, _) => text.push_str(&format!("\norcaSessionId: {id}")),
         Tab::Chat => {
@@ -377,7 +383,19 @@ pub(super) fn show(
                     action = Some(Action::CopyId);
                 }
                 ui.separator();
-                action = close_items(ui, tabs, strip, index, chords, file.is_some()).or(action);
+                action = close_items(
+                    ui,
+                    tabs,
+                    strip,
+                    index,
+                    chords,
+                    file.is_some() || matches!(tab, Tab::Diff(_) | Tab::CommitDiff(_)),
+                )
+                .or(action);
+                if let Tab::Diff(view) = tab {
+                    ui.separator();
+                    crate::review::file::path_menu(ui, workspace, &view.target.path);
+                }
                 if let Some(path) = file {
                     action = file_actions(ui, workspace, path).or(action);
                 }

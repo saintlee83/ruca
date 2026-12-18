@@ -3,7 +3,6 @@ use image::DynamicImage;
 use std::{
     fs,
     io::Cursor,
-    os::unix::fs::PermissionsExt,
     time::{Duration, Instant},
 };
 
@@ -30,12 +29,19 @@ fn wait(images: &mut Images, mut send: impl FnMut(&[u8]) -> io::Result<()>) -> i
 fn paste_paths_are_private_quoted_and_ordered_before_input() -> io::Result<()> {
     let ctx = Context::default();
     let root = tempfile::tempdir()?;
+    #[cfg(unix)]
     let dir = root.path().join("Ruca's 한글 $(a)");
+    #[cfg(windows)]
+    let dir = root.path().join("Ruca's 한글 (a)");
     fs::create_dir(&dir)?;
     for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Tiff] {
         let image = prepare(&ctx, &fixture(format, 8), &dir)?;
         let path = image.file.to_path_buf();
-        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o077, 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o077, 0);
+        }
         assert_eq!(
             image::guess_format(&fs::read(&path)?).unwrap(),
             ImageFormat::Png
@@ -50,14 +56,17 @@ fn paste_paths_are_private_quoted_and_ordered_before_input() -> io::Result<()> {
         };
         images.defer("한글".as_bytes()).unwrap()?;
         images.defer(b"\r").unwrap()?;
-        assert!(images.start(&ctx, vec![], false).is_err());
+        assert!(images.start(&ctx, route::encoded(vec![]), false).is_err());
         let mut sent = Vec::new();
         let chip = wait(&mut images, |input| {
             sent.extend_from_slice(input);
             Ok(())
         })?;
         let word = shell_word(&path).unwrap();
+        #[cfg(unix)]
         assert!(word.contains(r"Ruca'\''s 한글 $(a)"));
+        #[cfg(windows)]
+        assert!(word.starts_with('"') && word.ends_with('"') && word.contains("Ruca's 한글 (a)"));
         assert_eq!(sent, format!("\x1b[200~{word}\x1b[201~ 한글\r").as_bytes());
         assert_eq!(chip.path, path);
         assert!(chip.preview.is_some());
@@ -132,7 +141,10 @@ fn injected_pastes_stay_in_one_pane_and_only_the_latest_four_are_shown() -> io::
     assert!(pane.pasted.is_none());
     let mut paths = vec![];
     for _ in 0..5 {
-        assert!(pane.image_paste(&ctx, || Ok(Some(fixture(ImageFormat::Png, 8)))));
+        assert!(pane.image_paste(&ctx, || Ok(Some(route::encoded(fixture(
+            ImageFormat::Png,
+            8
+        ))))));
         let chip = wait(pane.pasted.as_mut().unwrap(), |_| Ok(()))?;
         paths.push(chip.path.clone());
         pane.remember_image(chip);
@@ -143,5 +155,44 @@ fn injected_pastes_stay_in_one_pane_and_only_the_latest_four_are_shown() -> io::
     assert!(paths.iter().all(|path| path.exists()));
     drop(pane);
     assert!(paths.iter().all(|path| !path.exists()));
+    Ok(())
+}
+
+#[test]
+fn a_transfer_error_never_submits_the_enter_that_followed_it() -> io::Result<()> {
+    let ctx = Context::default();
+    for reader in [
+        route::encoded(vec![1, 2, 3]),
+        Box::new(|| Err(io::Error::other("clipboard changed"))) as Reader,
+    ] {
+        let mut images = Images::default();
+        images.start(&ctx, reader, true)?;
+        images.defer(b"should not run\r").unwrap()?;
+        assert!(
+            wait(&mut images, |_| panic!(
+                "failed paste submitted subsequent input"
+            ))
+            .is_err()
+        );
+        assert!(!images.waiting() && images.files.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_full_pane_does_not_read_another_image_or_submit_the_enter() -> io::Result<()> {
+    let ctx = Context::default();
+    let mut images = Images {
+        size: MAX_STORAGE,
+        ..Default::default()
+    };
+    images.start(
+        &ctx,
+        Box::new(|| panic!("must reject before the read")),
+        false,
+    )?;
+    images.defer(b"\r").unwrap()?;
+    assert!(wait(&mut images, |_| panic!("must not send Enter")).is_err());
+    assert!(!images.waiting());
     Ok(())
 }

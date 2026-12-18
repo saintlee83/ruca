@@ -15,7 +15,7 @@ img { max-width: 100%; height: auto; vertical-align: middle; }
 h1.title:has(+ p[align="center"]) { text-align: center; }
 h1.title:has(+ p[align="center"])::before {
   content: ""; display: inline-block; vertical-align: middle; width: 2em; height: 2em; margin-right: .3em;
-  background: url("../crates/ruca-desktop/assets/ruca.png") center / contain no-repeat;
+  background: url("assets/readme/ruca-macos.png") center / contain no-repeat;
 }
 kbd { display: inline-block; border: 1px solid GrayText; border-radius: .3rem; padding: 0 .3rem; margin-block: .2rem; }
 td[width="50%"] { vertical-align: middle; }

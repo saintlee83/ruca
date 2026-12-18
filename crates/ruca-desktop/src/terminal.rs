@@ -1,15 +1,15 @@
 mod agent_chat;
 mod braille;
 mod cells;
+pub(crate) mod claude_panel;
 mod context;
 mod fonts;
-#[cfg(target_os = "macos")]
 mod image_paste;
-#[cfg(target_os = "macos")]
 pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod keyboard;
 mod ligatures;
 mod links;
+pub(crate) mod preview;
 mod search;
 use crate::terminal_session::Attachment;
 use crate::theme;
@@ -54,6 +54,7 @@ pub struct Terminal {
     /// Only a known Continue in CLI handoff can supply this provider ID.
     pub(crate) provider_session: Option<ruca_sessions::Uuid>,
     linked_chat: Option<Box<agent_chat::LinkedChat>>,
+    claude_panel: Option<Box<claude_panel::Notice>>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -100,7 +101,6 @@ pub struct Terminal {
     pub note: Option<(&'static str, Instant)>,
     /// Recent pasted and dropped images, newest last.
     images: Vec<Chip>,
-    #[cfg(target_os = "macos")]
     pasted: Option<Box<image_paste::Images>>,
     /// Orca's search choices: Case sensitive and Regex.
     pub find_case: bool,
@@ -252,6 +252,7 @@ impl Terminal {
             session,
             provider_session: source.map(|s| s.thread()),
             linked_chat: source.map(agent_chat::LinkedChat::new),
+            claude_panel: None,
             argv: None,
             ended: false,
             working: false,
@@ -271,7 +272,6 @@ impl Terminal {
             retry: None,
             note: None,
             images: vec![],
-            #[cfg(target_os = "macos")]
             pasted: None,
             find_case: false,
             find_regex: false,
@@ -391,7 +391,6 @@ impl Terminal {
     }
 
     fn send_input(&mut self, bytes: &[u8]) -> io::Result<()> {
-        #[cfg(target_os = "macos")]
         if let Some(images) = &mut self.pasted
             && let Some(result) = images.defer(bytes)
         {
@@ -402,14 +401,13 @@ impl Terminal {
 
     /// The pane that requested a paste owns its image, including in a split.
     pub(crate) fn request_paste(&mut self, ctx: &egui::Context) {
-        if self.ended {
+        if self.ended || self.chat_visible() {
             return;
         }
         // A platform text paste arrives on a later frame. Transfer focus now
         // so a sibling drawn first cannot also receive the text.
         ctx.memory_mut(|memory| memory.request_focus(self.input_id()));
         self.grab_focus();
-        #[cfg(target_os = "macos")]
         if self.explicit_image(ctx) {
             return;
         }
@@ -455,7 +453,6 @@ impl Terminal {
     /// Reads what the session printed since the last look, shown or not, and tells whether a
     /// program is at work in it. Reports a session that just went quiet out of sight.
     pub fn poll(&mut self) -> bool {
-        #[cfg(target_os = "macos")]
         self.finish_image();
         match self.session.status() {
             Ok(exit) => self.ended = exit.is_some(),
@@ -526,7 +523,6 @@ impl Terminal {
         ui: &mut Ui,
         workspace: Option<LinkWorkspace<'_>>,
     ) -> (Option<(Link, LinkClick)>, egui::Response) {
-        #[cfg(target_os = "macos")]
         self.finish_image();
         self.shown_at = Some(Instant::now());
         self.unseen = false;
@@ -584,6 +580,14 @@ impl Terminal {
         let line_height = theme::terminal_prefs(ui.ctx()).line_height.max(0.8);
         let cell =
             ui.fonts(|f| egui::vec2(f.glyph_width(&font, 'M'), f.row_height(&font) * line_height));
+        if running && !claude_panel::seen(ui.ctx()) && self.agent() == Some("claude") {
+            let cols = ((ui.available_width() - 8.0) / cell.x) as u16;
+            let panel = self.claude_panel.get_or_insert_with(Default::default);
+            let revision = self.session.screen_revision();
+            self.session.with_screen(|screen| {
+                panel.show(ui, screen, revision, cols, self.argv.as_deref());
+            });
+        }
         let (_, rect) = ui.allocate_space(ui.available_size());
         let response = ui.interact(rect, self.input_id(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -828,7 +832,6 @@ impl Terminal {
                     Event::Text(s) if self.preedit.is_empty() => mode.text(&s),
                     // egui-winit marks the exact position of an image-only
                     // request, even between two keystrokes in this frame.
-                    #[cfg(target_os = "macos")]
                     Event::Paste(s) if s.is_empty() => {
                         if running {
                             self.keyboard_image(ui.ctx());
@@ -894,7 +897,6 @@ impl Terminal {
             if running && self.preedit.is_empty() {
                 #[cfg(any(not(target_os = "macos"), test))]
                 egui_winit::clipboard::retain_copy_cut_keys(ui.ctx(), response.id);
-                #[cfg(target_os = "macos")]
                 image_paste::arm(ui.ctx(), self.input_id());
             }
         }
@@ -1550,6 +1552,18 @@ fn paint(
     marks: &Marks,
     colors: &Colors,
 ) {
+    paint_grid(painter, origin, size, font, (screen, None), marks, colors);
+}
+
+fn paint_grid(
+    painter: &egui::Painter,
+    origin: Pos2,
+    size: Vec2,
+    font: &FontId,
+    (screen, crop): (&Screen, Option<preview::Crop>),
+    marks: &Marks,
+    colors: &Colors,
+) {
     let Marks {
         selection,
         find,
@@ -1557,21 +1571,26 @@ fn paint(
     } = *marks;
     let first = search::first_visible(screen);
     let (rows, cols) = screen.size();
+    let (rows, cols) = crop.map_or((rows.get(), cols.get()), |area| (area.rows, area.cols));
     // A row taller than the font, by the line height, keeps its text in the middle.
     let row_height = painter.ctx().fonts(|f| f.row_height(font));
     let lift = ((size.y - row_height) / 2.0).max(0.0);
     let shaper = ligatures::Shaper::new(painter, font.size, row_height);
-    let mut glyphs = Vec::with_capacity(usize::from(cols.get()));
+    let mut glyphs = Vec::with_capacity(usize::from(cols));
     let mut run = String::new();
-    for r in 0..rows.get() {
+    for r in 0..rows {
         glyphs.clear();
         let found = find
             .and_then(|results| results.pattern.as_ref())
-            .map(|pattern| cells::Line::read(screen, r, cols.get()).matches(pattern))
+            .map(|pattern| cells::Line::read(screen, r, cols).matches(pattern))
             .unwrap_or_default();
         let earlier = find.map_or(0, |results| results.before(first + usize::from(r)));
-        for c in 0..cols.get() {
-            let Some(cell) = screen.cell(r, c) else {
+        for c in 0..cols {
+            let cell = match crop {
+                Some(area) => screen.live_cell(area.top + r, area.left + c),
+                None => screen.cell(r, c),
+            };
+            let Some(cell) = cell else {
                 continue;
             };
             if cell.is_wide_continuation() {

@@ -26,6 +26,8 @@ pub enum Tab {
     /// A user-created browser has a page of its own, independent of its position.
     BrowserPage(Uuid),
     Changes,
+    Diff(Box<crate::review::file::View>),
+    CommitDiff(Box<crate::history::CommitDiff>),
     /// Orca's Git Graph: every branch's commits, drawn as a graph.
     Graph,
     /// Orca's Conflict Review: the conflicted files, settled one conflict at a time.
@@ -68,6 +70,8 @@ impl Tab {
             Tab::Browser => "Browser".to_owned(),
             Tab::BrowserPage(_) => "New Browser Tab".to_owned(),
             Tab::Changes => "Changes".to_owned(),
+            Tab::Diff(view) => view.title(),
+            Tab::CommitDiff(view) => format!("Commit {}", view.id.get(..8).unwrap_or(&view.id)),
             Tab::Graph => "Git Graph".to_owned(),
             Tab::Conflicts => "Conflicts".to_owned(),
             Tab::File(path) | Tab::Image(path) => path
@@ -93,6 +97,8 @@ impl Tab {
                 .first()
                 .map_or_else(String::new, |t| t.id().to_string()),
             Tab::File(path) | Tab::Image(path) => format!("file:{}", path.display()),
+            Tab::Diff(view) => view.key().to_owned(),
+            Tab::CommitDiff(view) => format!("commit:{}", view.id),
             Tab::Starting(id) => format!("starting:{id}"),
             Tab::Draft(id) => format!("draft:{id}"),
             Tab::Conversation(id, _) => format!("chat:{id}"),
@@ -110,6 +116,8 @@ impl Tab {
     fn same(&self, other: &Tab) -> bool {
         match (self, other) {
             (Tab::Terminal(_), _) => false,
+            (Tab::Diff(a), Tab::Diff(b)) => a.key() == b.key(),
+            (Tab::CommitDiff(a), Tab::CommitDiff(b)) => a.id == b.id,
             (Tab::File(a), Tab::File(b)) | (Tab::Image(a), Tab::Image(b)) => a == b,
             (Tab::Starting(a), Tab::Starting(b))
             | (Tab::Draft(a), Tab::Draft(b))
@@ -139,6 +147,8 @@ pub struct Tabs {
     pub(crate) untitled: std::collections::HashMap<PathBuf, crate::new_markdown::Note>,
     /// A new note's editor keeps its identity when Save as changes its file key.
     pub(crate) note_editors: std::collections::HashMap<PathBuf, Uuid>,
+    /// Rendered Markdown shows metadata unless the user hides it for this open file.
+    pub(crate) hidden_front_matter: HashSet<PathBuf>,
     /// How many tabs at the start of the strip are pinned, as Orca's Pin Tab keeps them.
     pub pinned: usize,
     /// The tabs by who they are, the one in front last first: Orca's Most recent order.
@@ -151,6 +161,8 @@ pub struct Tabs {
     pub(crate) browser_pages: crate::browser::Pages,
     /// Orca's second tab group, when the workbench is split in two.
     pub group: Option<Group>,
+    /// A tab strip remembers its last saved command for this window only.
+    pub(crate) recent_quick: [Option<Box<crate::state::QuickCommand>>; 2],
 }
 
 /// Reopening restores the group's visual position, clamped to the current pin run.
@@ -441,6 +453,10 @@ impl Tabs {
             .collect();
         if second.is_empty() || second.len() == keys.len() {
             self.closed.collapse(second.is_empty());
+            let other = self.recent_quick[1].take();
+            if !second.is_empty() {
+                self.recent_quick[0] = other;
+            }
             self.group = None;
             return;
         }
@@ -495,6 +511,14 @@ impl Tabs {
         order
     }
 
+    pub(crate) fn diff_preview(&self, second: bool) -> Option<usize> {
+        self.list.iter().enumerate().position(|(index, tab)| {
+            index >= self.pinned
+                && self.in_group(index) == second
+                && matches!(tab, Tab::Diff(file) if file.preview)
+        })
+    }
+
     pub fn focus(&mut self, index: usize) {
         if index >= self.list.len() {
             return;
@@ -512,6 +536,9 @@ impl Tabs {
                 }
             }
             self.front = index;
+            if let Tab::Diff(view) = &mut self.list[index] {
+                view.reload();
+            }
         }
         // Clicking the highlighted tab can also return from a popup or sidebar.
         self.focus_terminal();
@@ -561,6 +588,13 @@ impl Tabs {
                     name: pane.name.clone(),
                 })
             }
+            // Never retain content, pending reads or note drafts in close history.
+            Tab::Diff(view) => ClosedTab::Tool(Box::new(Tab::Diff(
+                crate::review::file::View::new(view.target, false),
+            ))),
+            Tab::CommitDiff(view) => ClosedTab::Tool(Box::new(Tab::CommitDiff(
+                crate::history::CommitDiff::new(view.id),
+            ))),
             tab => ClosedTab::Tool(Box::new(tab)),
         };
         let entries = &mut self.closed.entries;
@@ -692,6 +726,12 @@ impl Tabs {
         {
             self.note_editors.insert(to.clone(), editor);
         }
+        if let Tab::File(from) = &replaced
+            && self.hidden_front_matter.remove(from)
+            && let Tab::File(to) = &self.list[index]
+        {
+            self.hidden_front_matter.insert(to.clone());
+        }
         if matches!(&replaced, Tab::File(path) if self.preview.as_ref() == Some(path)) {
             self.preview = match &self.list[index] {
                 Tab::File(path) => Some(path.clone()),
@@ -773,6 +813,7 @@ impl Tabs {
         self.recency.retain(|k| k != &key);
         if let Tab::File(path) = &closed {
             self.note_editors.remove(path);
+            self.hidden_front_matter.remove(path);
             if self.preview.as_ref() == Some(path) {
                 self.preview = None;
             }
@@ -806,6 +847,9 @@ impl Tabs {
         if index >= self.pinned && index < self.list.len() {
             if matches!(&self.list[index], Tab::File(path) if self.preview.as_ref() == Some(path)) {
                 self.preview = None;
+            }
+            if let Tab::Diff(view) = &mut self.list[index] {
+                view.preview = false;
             }
             self.relocate(index, self.pinned);
             self.pinned += 1;

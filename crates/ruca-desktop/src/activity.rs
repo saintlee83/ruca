@@ -358,6 +358,12 @@ impl Desktop {
                             asked = Some(thread.open());
                             ui.close();
                         }
+                        if let ThreadKey::Terminal(id) = thread.key
+                            && ui.button("Preview terminal").clicked()
+                        {
+                            crate::terminal::preview::open(ui.ctx(), &thread.workspace, id);
+                            ui.close();
+                        }
                         if thread.clearable() && ui.button("Clear from List").clicked() {
                             asked = Some(Ask::Clear(vec![thread.key]));
                             ui.close();

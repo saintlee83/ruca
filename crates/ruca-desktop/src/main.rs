@@ -30,6 +30,8 @@ mod launch;
 mod lifecycle;
 mod local_base;
 mod lucide;
+#[cfg(target_os = "macos")]
+mod mac_menu;
 mod markdown;
 use ruca_workspace::file_metadata;
 mod navigation;
@@ -129,6 +131,7 @@ fn run_desktop() -> eframe::Result {
             #[cfg(target_os = "macos")]
             {
                 desktop.window_close = lifecycle::WindowClose::native();
+                desktop.mac_menu = mac_menu::Bar::install(&cc.egui_ctx);
             }
             desktop.prepare_window(&cc.egui_ctx);
             Ok(Box::new(desktop))
@@ -219,9 +222,9 @@ fn configure_style(ctx: &egui::Context) {
 }
 
 fn configure_shared_style(ctx: &egui::Context) {
-    #[cfg(target_os = "macos")]
     terminal::install_image_paste(ctx);
     egui_extras::install_image_loaders(ctx);
+    image_decode::install(ctx);
     theme::apply(ctx, None, None);
     // The zoom keys are the app's: a terminal in focus takes them for its font.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -691,6 +694,8 @@ struct Launch {
     source: Option<ruca_sessions::TerminalChat>,
     /// The name the pane goes by instead of its program's.
     title: Option<String>,
+    /// Only a claimed, fresh tab may receive the saved command.
+    quick: Option<state::QuickCommand>,
     result: job::Job<Terminal>,
 }
 
@@ -726,6 +731,8 @@ struct Desktop {
     fullscreen_pending: bool,
     #[cfg(target_os = "macos")]
     window_close: lifecycle::WindowClose,
+    #[cfg(target_os = "macos")]
+    mac_menu: Option<mac_menu::Bar>,
     activity: right_sidebar::Activity,
     review: review::Review,
     /// The task lists for the workspace last shown in Tasks.
@@ -778,8 +785,8 @@ struct Desktop {
     watched_at: std::time::Instant,
     /// The Markdown files shown rendered instead of as source.
     previews: std::collections::HashSet<PathBuf>,
-    /// The pictures read so far, by the address the image cache knows them under.
-    pictures: HashMap<String, Result<egui::load::Bytes, String>>,
+    /// Only visible image tabs keep a decoder and GPU texture.
+    pictures: HashMap<PathBuf, image_decode::Playback>,
     markdown: egui_commonmark::CommonMarkCache,
     browser: browser::Browser,
     updates: updates::Updates,
@@ -818,6 +825,7 @@ struct Desktop {
     palette: Option<String>,
     /// The jump palette shows every workspace match, after its See more.
     palette_more: bool,
+    recent_tabs: sidebar::RecentTabs,
     /// Orca's Switch Tab while Ctrl is held: the row marked in its order.
     switcher: Option<workbench::TabSwitcher>,
     /// Orca's workspace board drawer, what its search holds, and the cards selected on it.
@@ -846,7 +854,7 @@ struct Desktop {
     /// The editor's selection as it was before a right press, which egui collapses.
     kept_selection: Option<egui::text::CCursorRange>,
     /// Orca's Git Graph tab of each workspace.
-    graphs: HashMap<PathBuf, history::History>,
+    graphs: HashMap<PathBuf, history::Graph>,
     /// The project whose settings page is open, as it is being edited.
     settings_project: Option<sidebar::ProjectPage>,
     /// The single setting a settings search result landed on, by name, and when it was lit.
@@ -868,9 +876,7 @@ struct Desktop {
     md_toc: bool,
     md_scroll_to: Option<usize>,
     side_previews: std::collections::HashSet<PathBuf>,
-    md_images: std::collections::HashSet<String>,
-    /// The picture viewer's scale of the picture's own size; none fits it to the pane.
-    picture_zoom: Option<f32>,
+    md_images: HashMap<String, image_decode::Link>,
     /// Orca's review note being written on a Markdown selection.
     selection_note: String,
     /// The editor header's name being edited in place.
@@ -1018,6 +1024,8 @@ impl Desktop {
             fullscreen_pending: saved.window.fullscreen,
             #[cfg(target_os = "macos")]
             window_close: lifecycle::WindowClose::default(),
+            #[cfg(target_os = "macos")]
+            mac_menu: None,
             saved,
             save_locked,
             restore_notice: save_locked,
@@ -1092,6 +1100,7 @@ impl Desktop {
             card_notices: BTreeMap::new(),
             manual_switch: None,
             palette_more: false,
+            recent_tabs: Default::default(),
             switcher: None,
             board_open: false,
             board_search: String::new(),
@@ -1116,7 +1125,6 @@ impl Desktop {
             renaming_entry: None,
             header_rename: None,
             selection_note: String::new(),
-            picture_zoom: None,
             md_toc: false,
             md_scroll_to: None,
             side_previews: Default::default(),
@@ -1314,12 +1322,18 @@ impl Desktop {
     /// without what is gone since, followed by sessions started elsewhere.
     fn restore_sessions(&mut self, workspace: &Path) -> io::Result<()> {
         use state::SavedTab;
-        if let Some(tabs) = self.benches.get(workspace) {
-            // The explorer is new on every visit: the files of the tabs open in it again.
-            // One that is gone loses its tab when the strip settles.
-            for tab in &tabs.list {
-                if let (Tab::File(path), Some(explorer)) = (tab, &mut self.explorer) {
-                    let _ = explorer.preview(path.clone());
+        if let Some(tabs) = self.benches.get_mut(workspace) {
+            // The explorer and its watcher are new on every visit. A working
+            // file may have changed while this workspace was not observed.
+            for tab in &mut tabs.list {
+                match tab {
+                    Tab::Diff(view) => view.reload(),
+                    Tab::File(path) => {
+                        if let Some(explorer) = &mut self.explorer {
+                            let _ = explorer.preview(path.clone());
+                        }
+                    }
+                    _ => {}
                 }
             }
             return Ok(());
@@ -1400,6 +1414,9 @@ impl Desktop {
                         list.push(tab);
                     }
                 }
+                SavedTab::File(path) if workbench::is_picture(Path::new(&path)) => {
+                    list.push(Tab::Image(path.into()));
+                }
                 SavedTab::File(path) => {
                     // A file that is gone or no longer opens simply has no tab.
                     if let Some(explorer) = &mut self.explorer
@@ -1426,6 +1443,26 @@ impl Desktop {
                     list.push(Tab::BrowserPage(id));
                 }
                 SavedTab::Changes => list.push(Tab::Changes),
+                SavedTab::Diff(target) => {
+                    if target.valid() {
+                        let view = review::file::View::new(target, false);
+                        if !list
+                            .iter()
+                            .any(|tab| matches!(tab, Tab::Diff(open) if open.key() == view.key()))
+                        {
+                            list.push(Tab::Diff(view));
+                        }
+                    }
+                }
+                SavedTab::CommitDiff(id) => {
+                    if ruca_workspace::comparison::history::valid_id(&id)
+                        && !list
+                            .iter()
+                            .any(|tab| matches!(tab, Tab::CommitDiff(view) if view.id == id))
+                    {
+                        list.push(Tab::CommitDiff(history::CommitDiff::new(id)));
+                    }
+                }
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
             }
@@ -1474,6 +1511,13 @@ impl Desktop {
         strip.pinned = pinned;
         strip.colors = colors;
         for tab in &strip.list {
+            if let Tab::File(path) = tab
+                && path
+                    .to_str()
+                    .is_some_and(|p| saved.hidden_front_matter.contains(p))
+            {
+                strip.hidden_front_matter.insert(path.clone());
+            }
             if tab.accepts_title()
                 && let Some(title) = titles.remove(&tab.key())
             {
@@ -1713,9 +1757,16 @@ impl Desktop {
                         tabs.browser_pages.saved_address(*id).map(str::to_owned),
                     )),
                     Tab::Changes => Some(SavedTab::Changes),
+                    Tab::Diff(view) => Some(SavedTab::Diff(view.target.clone())),
+                    Tab::CommitDiff(view) => Some(SavedTab::CommitDiff(view.id.clone())),
                     Tab::Graph => Some(SavedTab::Graph),
                     Tab::Conflicts => Some(SavedTab::Conflicts),
-                    Tab::File(path) => path.to_str().map(|p| SavedTab::File(p.to_owned())),
+                    Tab::File(path) => path.to_str().map(|p| {
+                        if tabs.hidden_front_matter.contains(path) {
+                            saved.hidden_front_matter.insert(p.to_owned());
+                        }
+                        SavedTab::File(p.to_owned())
+                    }),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
             }
@@ -3073,10 +3124,7 @@ impl Desktop {
         } else if watch.take() {
             self.watched_at = std::time::Instant::now();
             self.review.invalidate();
-            // A picture may be one of the files that changed: each is read again when shown.
-            for (uri, _) in self.pictures.drain() {
-                ctx.forget_image(&uri);
-            }
+            self.refresh_pictures(ctx);
             if let Some(explorer) = &mut self.explorer {
                 // A failed read shows when the tree is refreshed by hand.
                 let _ = explorer.refresh();
@@ -3341,7 +3389,17 @@ impl Desktop {
         if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
             self.right_sidebar(ctx);
         }
+        terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.workbench(ctx);
+        self.settings.claude_diff_panel_notice_seen |= terminal::claude_panel::seen(ctx);
+        let pass = ctx.cumulative_pass_nr();
+        self.pictures.retain(|_, image| image.seen == pass);
+        self.md_images.retain(|uri, image| {
+            if image.seen != pass {
+                ctx.forget_image(uri);
+            }
+            image.seen == pass
+        });
         self.disk_change_dialog(ctx);
         self.history_dialog(ctx);
         self.review.base_dialog(
@@ -3357,6 +3415,7 @@ impl Desktop {
         self.nested_import_dialog(ctx);
         self.agent_launch_dialog(ctx);
         self.agent_fork_dialog(ctx);
+        self.review_recovery_dialog(ctx);
         self.open_failed_dialog(ctx);
         if std::mem::take(&mut self.restore_notice) {
             crate::toast::action(
@@ -3381,6 +3440,7 @@ impl Desktop {
         self.markdown_dialog(ctx);
         self.jump_palette(ctx);
         self.quick_open(ctx);
+        self.terminal_preview(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
         self.finish_terminal_keys(ctx);
@@ -3402,8 +3462,9 @@ impl eframe::App for Desktop {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.show(ctx);
         #[cfg(target_os = "macos")]
+        self.mac_menu_action(ctx);
+        self.show(ctx);
         terminal::finish_paste_frame(ctx);
         self.present_picker(ctx, frame);
         self.activate_initial_terminal(ctx, Desktop::start_terminal);
@@ -3416,6 +3477,7 @@ impl eframe::App for Desktop {
                 tabs.browser_pages.embed(ctx, frame);
             }
             self.window_close.finish_frame();
+            self.sync_mac_menu(ctx);
         }
     }
 }
@@ -4114,14 +4176,16 @@ mod tests {
         // Without a running session there is nowhere to send it yet.
         harness.get_by_label("Start an agent in a terminal to send these.");
 
-        // The note is about this workspace: another one's changes tab does not show it.
+        // Another workspace's file diff cannot show this workspace's notes.
         let projects = harness.state().projects.clone();
         let other = projects[1].clone();
         harness.state_mut().next = Some(Navigation::Open(other.clone(), other.path));
         wait_for(&mut harness, "file");
         harness.get_by_label("file").click();
         harness.run_steps(3);
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
+        assert!(
+            matches!(harness.state().front_tab(), Some(Tab::Diff(view)) if view.target.path == "file")
+        );
         assert!(harness.query_by_label("Remove note 1").is_none());
         let first = projects[0].clone();
         harness.state_mut().next = Some(Navigation::Open(first.clone(), first.path));
@@ -6944,11 +7008,13 @@ mod tests {
             harness.run_steps(2);
         };
 
-        // A changed file's row shows its diff in the changes tab.
+        // A changed file's row shows only that file's diff.
         wait_for(&mut harness, "kept");
         harness.get_by_label("kept").click();
         harness.run_steps(2);
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Changes)));
+        assert!(
+            matches!(harness.state().front_tab(), Some(Tab::Diff(view)) if view.target.path == "kept")
+        );
         hover(&mut harness, "kept");
         harness.get_by_label("Stage kept").click();
         wait_for(&mut harness, "Staged changes, 1 files");
@@ -7077,7 +7143,7 @@ mod tests {
         let mut harness = window(root.path())?;
         let command = |harness: &egui_kittest::Harness<'_, Desktop>| {
             harness
-                .query_by_role_and_label(egui::accesskit::Role::Button, "Command")
+                .query_by_role_and_label(egui::accesskit::Role::Button, "More quick commands")
                 .is_some()
         };
         // None saved: Orca's Pane Actions holds the slot and offers to add one.
@@ -7283,6 +7349,7 @@ mod tests {
         bind(&mut harness, Command::SendReviewNotes, Key::U);
         let workspace = harness.state().workspace.clone().unwrap();
         let note = |sent| diff::Note {
+            source: None,
             path: "file".into(),
             line: 1,
             text: "Name the unit".into(),
@@ -8028,7 +8095,7 @@ mod tests {
         assert!(matches!(app.front_tab(), Some(Tab::Image(path)) if path.ends_with("dot.PNG")));
         // It is no document: nothing to save, and the editor holds only text.
         assert!(app.explorer.as_ref().unwrap().documents.is_empty());
-        assert!(app.pictures.values().all(|read| read.is_ok()));
+        assert!(app.pictures.values().all(|view| view.error.is_none()));
         assert_eq!(app.pictures.len(), 1);
         assert_eq!(app.error, None);
 
@@ -8976,7 +9043,7 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.state().quick_edit.is_none());
         assert_eq!(harness.state().settings.quick_commands[0].name(), "Say hi");
-        harness.get_by_label("Command").click();
+        harness.get_by_label("More quick commands").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");
         Ok(())

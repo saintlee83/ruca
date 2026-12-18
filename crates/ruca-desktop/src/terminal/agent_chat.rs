@@ -154,7 +154,6 @@ impl Terminal {
     }
 
     pub(crate) fn show_chat(&mut self, workspace: &Path) -> io::Result<()> {
-        #[cfg(target_os = "macos")]
         if self.pasted.as_ref().is_some_and(|images| images.waiting()) {
             return Err(io::Error::other(
                 "Wait for the image paste to finish before switching to chat.",

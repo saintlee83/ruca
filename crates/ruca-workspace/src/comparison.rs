@@ -1,6 +1,9 @@
 //! Read-only branch comparisons. Only fully qualified local and remote-tracking
 //! branch names from the picker can become overrides. Resolve to immutable
 //! object IDs before diffing so abbreviated names cannot select a same-named tag.
+pub mod file;
+pub mod history;
+
 use crate::{Changes, changes::bounded_output, git, invalid};
 use std::{
     io::{self, BufRead, BufReader},
@@ -21,6 +24,8 @@ pub enum Scope {
     #[default]
     WorkingTree,
     Committed,
+    /// NUL-delimited numstat records, so a large first patch cannot hide later files.
+    CommittedFiles,
 }
 
 fn root(worktree: &Path) -> io::Result<PathBuf> {
@@ -202,13 +207,16 @@ pub fn defaults(worktree: &Path, upstream: bool) -> io::Result<Defaults> {
     })
 }
 
-struct Comparison {
-    reference: String,
-    merge_base: String,
-    head: String,
+/// Fixed endpoints attached to a branch comparison and its file tabs.
+/// The branch can move or disappear between listing a file and opening it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Revision {
+    pub reference: String,
+    pub merge_base: String,
+    pub head: String,
 }
 
-fn comparison(path: &Path, base: &Base) -> io::Result<Comparison> {
+fn comparison(path: &Path, base: &Base) -> io::Result<Revision> {
     let (reference, tip) = resolve(path, base)?;
     let head = line(
         path,
@@ -222,7 +230,7 @@ fn comparison(path: &Path, base: &Base) -> io::Result<Comparison> {
             "These branches have multiple merge bases. Choose another branch.",
         ));
     }
-    Ok(Comparison {
+    Ok(Revision {
         reference,
         merge_base,
         head,
@@ -236,14 +244,69 @@ pub fn validate(worktree: &Path, reference: &str) -> io::Result<()> {
 
 /// Return the effective branch name together with the exact patch for this read.
 pub fn read(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(String, Changes)> {
+    snapshot(worktree, base, scope).map(|(revision, changes)| (revision.reference, changes))
+}
+
+fn diff(path: &Path) -> Command {
+    let mut git = command(path);
+    git.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"]);
+    git
+}
+
+fn range(git: &mut Command, target: &Revision, scope: Scope) {
+    if scope == Scope::CommittedFiles {
+        git.args(["--numstat", "-z", "--find-renames"]);
+    }
+    git.arg(&target.merge_base);
+    if scope != Scope::WorkingTree {
+        git.arg(&target.head);
+    }
+}
+
+pub fn snapshot(worktree: &Path, base: &Base, scope: Scope) -> io::Result<(Revision, Changes)> {
     let path = root(worktree)?;
     let target = comparison(&path, base)?;
-    let mut git = command(&path);
-    git.args(["diff", "--no-ext-diff", "--no-textconv", "--no-color"])
-        .arg(target.merge_base);
-    if scope == Scope::Committed {
-        git.arg(target.head);
-    }
+    let mut git = diff(&path);
+    range(&mut git, &target, scope);
     git.arg("--");
-    Ok((target.reference, bounded_output(git)?))
+    Ok((target, bounded_output(git)?))
+}
+
+/// The Changes viewer retains checks only for identical sections. Include
+/// complete blob IDs and stable file boundaries regardless of a user's
+/// abbreviated IDs, display prefixes or submodule log format. The CLI and
+/// commit-message generation keep their usual patch format.
+pub fn review_patch(
+    worktree: &Path,
+    view: crate::ChangeView,
+    base: &Base,
+    scope: Scope,
+) -> io::Result<(Option<Revision>, Changes)> {
+    use crate::ChangeView;
+    if view == ChangeView::Summary {
+        return file::status(worktree).map(|changes| (None, changes));
+    }
+    if view == ChangeView::Branch && scope == Scope::CommittedFiles {
+        return snapshot(worktree, base, scope).map(|(revision, list)| (Some(revision), list));
+    }
+    let path = root(worktree)?;
+    let mut git = diff(&path);
+    git.args([
+        "--full-index",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--submodule=short",
+    ]);
+    let revision = if view == ChangeView::Branch {
+        let target = comparison(&path, base)?;
+        range(&mut git, &target, scope);
+        Some(target)
+    } else {
+        if view == ChangeView::Staged {
+            git.arg("--cached");
+        }
+        None
+    };
+    git.arg("--");
+    Ok((revision, bounded_output(git)?))
 }

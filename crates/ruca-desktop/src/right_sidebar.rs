@@ -1,18 +1,19 @@
-//! The right sidebar: an activity bar over the explorer or the source control panel.
+//! The right sidebar: a top or side activity bar and its active panel.
+
+mod activity_bar;
 
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
 use crate::review::Activation;
-use crate::shortcuts::{self, Command};
+use crate::shortcuts::Command;
 use crate::sidebar::Prompt;
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT};
 use crate::workbench::agent_drop::SessionTarget;
 use eframe::egui::{
-    self, Align, Frame, Layout, Margin, Rect, Response, Sense, Ui, WidgetInfo, WidgetType, pos2,
-    vec2,
+    self, Align, Frame, Layout, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use std::io;
 use std::path::{Path, PathBuf};
@@ -69,15 +70,6 @@ fn items(git: bool) -> Vec<Item> {
 fn arranged(mut items: Vec<Item>, order: &[String]) -> Vec<Item> {
     items.sort_by_key(|item| order.iter().position(|k| k == item.4).unwrap_or(usize::MAX));
     items
-}
-
-/// What the activity bar's menu or a drag asked of the tab order.
-enum Arrange {
-    Move(&'static str, isize),
-    Drop(&'static str, usize),
-    Hide(&'static str),
-    Show(&'static str),
-    Reset,
 }
 
 /// The payload of a tree row being dragged: its path in the workspace.
@@ -194,40 +186,6 @@ pub(super) fn explorer_row_menu(
     ask
 }
 
-/// The payload of a tab being dragged along the activity bar.
-#[derive(Clone, Copy)]
-struct ActivityDrag(&'static str);
-
-fn activity_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::click_and_drag());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, label));
-    if ui.is_rect_visible(rect) {
-        let p = theme::palette(ui.ctx());
-        let hot = response.hovered() || response.has_focus();
-        // Orca's E′: the selected tab as a 28-point pill, like the strip's.
-        let pill = Rect::from_center_size(rect.center(), vec2(28.0, 28.0));
-        if active {
-            ui.painter()
-                .rect_filled(pill, theme::CARD_RADIUS, p.tab_active);
-        } else if hot {
-            ui.painter()
-                .rect_filled(pill, theme::CARD_RADIUS, p.pill_hover());
-        }
-        icons::paint(
-            ui.painter(),
-            Rect::from_center_size(rect.center(), vec2(16.0, 16.0)),
-            icon,
-            if active || hot {
-                p.foreground
-            } else {
-                p.muted_foreground
-            },
-        );
-    }
-    response.on_hover_text(label)
-}
-
 impl Desktop {
     pub(crate) fn right_sidebar(&mut self, ctx: &egui::Context) {
         let Some(path) = self.workspace.clone() else {
@@ -239,6 +197,22 @@ impl Desktop {
             self.activity = Activity::Explorer;
         }
         let checks = self.checks_status(ctx);
+        let side = self.settings.activity_bar_side;
+        // Reserve the outer column separately. The panel keeps its own
+        // saved width through position changes and its left edge resizes it.
+        if side {
+            egui::SidePanel::right("side-activities")
+                .frame(controls::surface(p.frame()))
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_width(40.0)
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                        self.activity_bar(ui, git, checks, true);
+                    });
+                });
+        }
         // Orca's E′: on the shell frame, with no line at its edge or under its tabs, and none
         // under the pointer either: only the cursor says the edge resizes.
         controls::quiet_top_edge(ctx, |own| {
@@ -272,143 +246,17 @@ impl Desktop {
                                 }
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add_space(8.0);
-                                    // Orca's order, or the user's; its search lives in the Explorer.
-                                    let all = arranged(items(git), &self.settings.activity_order);
-                                    let hidden = &self.settings.activity_hidden;
-                                    let shown_items: Vec<Item> = all
-                                        .iter()
-                                        .copied()
-                                        .filter(|item| !hidden.iter().any(|h| h == item.4))
-                                        .collect();
-                                    // What does not fit goes in Orca's More sidebar tabs.
-                                    let room =
-                                        ((ui.available_width() - 40.0) / 36.0).floor().max(1.0)
-                                            as usize;
-                                    let (fits, over) = if shown_items.len() > room {
-                                        shown_items.split_at(room.saturating_sub(1))
+                                    if side {
+                                        if let Some(item) =
+                                            items(git).iter().find(|item| item.0 == self.activity)
+                                        {
+                                            let title = egui::RichText::new(item.2.to_uppercase())
+                                                .size(11.0)
+                                                .strong();
+                                            ui.add(egui::Label::new(title).truncate());
+                                        }
                                     } else {
-                                        (&shown_items[..], &[][..])
-                                    };
-                                    let ctx = ui.ctx().clone();
-                                    let (mut arrange, mut picked) = (None, None);
-                                    let mut rects = vec![];
-                                    for (at, (activity, icon, label, command, key)) in
-                                        fits.iter().copied().enumerate()
-                                    {
-                                        let shown = self.activity == activity;
-                                        let indicator =
-                                            checks.filter(|_| activity == Activity::Checks);
-                                        let label = indicator.map_or(label, |dot| dot.label());
-                                        let tip = match command {
-                                            Some(command) => shortcuts::tip(
-                                                &ctx,
-                                                &self.settings.shortcuts,
-                                                label,
-                                                command,
-                                            ),
-                                            None => label.to_owned(),
-                                        };
-                                        let response = activity_button(ui, icon, label, shown);
-                                        if let Some(dot) = indicator {
-                                            dot.paint(ui, response.rect, shown);
-                                        }
-                                        rects.push(response.rect);
-                                        // Dragged onto another place among the tabs.
-                                        if response.drag_started() {
-                                            response.dnd_set_drag_payload(ActivityDrag(key));
-                                        }
-                                        // Orca's tab menu.
-                                        response.context_menu(|ui| {
-                                            if at > 0 && ui.button("Move left").clicked() {
-                                                arrange = Some(Arrange::Move(key, -1));
-                                                ui.close();
-                                            }
-                                            if at + 1 < fits.len()
-                                                && ui.button("Move right").clicked()
-                                            {
-                                                arrange = Some(Arrange::Move(key, 1));
-                                                ui.close();
-                                            }
-                                            if shown_items.len() > 1 && ui.button("Hide").clicked()
-                                            {
-                                                arrange = Some(Arrange::Hide(key));
-                                                ui.close();
-                                            }
-                                            let missing: Vec<_> = all
-                                                .iter()
-                                                .filter(|i| hidden.iter().any(|h| h == i.4))
-                                                .collect();
-                                            if !missing.is_empty() {
-                                                ui.separator();
-                                            }
-                                            for item in missing {
-                                                if ui.button(format!("Show {}", item.2)).clicked() {
-                                                    arrange = Some(Arrange::Show(item.4));
-                                                    ui.close();
-                                                }
-                                            }
-                                            ui.separator();
-                                            if ui.button("Reset tab order").clicked() {
-                                                arrange = Some(Arrange::Reset);
-                                                ui.close();
-                                            }
-                                        });
-                                        if response.on_hover_text(tip).clicked() {
-                                            picked = Some(activity);
-                                        }
-                                    }
-                                    if !over.is_empty() {
-                                        let more = controls::small_icon_button(
-                                            ui,
-                                            Icon::Ellipsis,
-                                            "More sidebar tabs",
-                                        );
-                                        let overflow = checks.filter(|_| {
-                                            over.iter().any(|item| item.0 == Activity::Checks)
-                                        });
-                                        if let Some(dot) = overflow
-                                            && dot != crate::checks_panel::Status::Passing
-                                        {
-                                            dot.paint(ui, more.rect, false);
-                                        }
-                                        egui::Popup::menu(&more).show(|ui| {
-                                            for (activity, _, label, ..) in over.iter().copied() {
-                                                let indicator = overflow
-                                                    .filter(|_| activity == Activity::Checks);
-                                                if ui
-                                                    .button(
-                                                        indicator.map_or(label, |dot| dot.label()),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    picked = Some(activity);
-                                                    ui.close();
-                                                }
-                                            }
-                                        });
-                                    }
-                                    // A dragged tab lands where the pointer is.
-                                    if let Some(pointer) = ui.ctx().pointer_interact_pos()
-                                        && let Some(dragged) =
-                                            egui::DragAndDrop::payload::<ActivityDrag>(ui.ctx())
-                                        && ui.input(|i| i.pointer.any_released())
-                                    {
-                                        let place = rects
-                                            .iter()
-                                            .filter(|r| r.center().x < pointer.x)
-                                            .count();
-                                        if rects
-                                            .iter()
-                                            .any(|r| r.expand2(vec2(0.0, 4.0)).contains(pointer))
-                                        {
-                                            arrange = Some(Arrange::Drop(dragged.0, place));
-                                        }
-                                    }
-                                    if let Some(activity) = picked {
-                                        self.show_activity(activity);
-                                    }
-                                    if let Some(arrange) = arrange {
-                                        self.arrange_activities(&all, arrange);
+                                        self.activity_bar(ui, git, checks, false);
                                     }
                                 });
                             });
@@ -423,12 +271,22 @@ impl Desktop {
                                 Activity::Checks => self.checks_panel(ui),
                                 Activity::Agents => self.agents_panel(ui, &path),
                                 Activity::SourceControl => {
+                                    let active_file = self.benches.get(&path).and_then(|tabs| {
+                                        match tabs.front() {
+                                            Some(Tab::Diff(view)) => Some(view.as_ref()),
+                                            _ => None,
+                                        }
+                                    });
                                     match self.review.panel(
                                         ui,
                                         &path,
                                         &self.store,
                                         &mut self.settings.source_control_tree,
+                                        active_file,
                                     ) {
+                                        Some(Activation::Diff(request)) => {
+                                            self.open_change(ui.ctx(), &path, request)
+                                        }
                                         Some(Activation::Changes) => self
                                             .benches
                                             .entry(path.clone())
@@ -741,34 +599,6 @@ impl Desktop {
                 Prompt::Trash(path)
             });
         }
-    }
-
-    /// Keeps the tab order or the hidden tabs as the menu or a drag asked.
-    fn arrange_activities(&mut self, all: &[Item], arrange: Arrange) {
-        let mut order: Vec<String> = all.iter().map(|item| item.4.to_owned()).collect();
-        let hidden = &mut self.settings.activity_hidden;
-        match arrange {
-            Arrange::Move(key, by) => {
-                if let Some(at) = order.iter().position(|k| k == key) {
-                    let to = (at as isize + by).clamp(0, order.len() as isize - 1) as usize;
-                    let moved = order.remove(at);
-                    order.insert(to, moved);
-                }
-            }
-            Arrange::Drop(key, place) => {
-                if let Some(at) = order.iter().position(|k| k == key) {
-                    let moved = order.remove(at);
-                    order.insert(place.min(order.len()), moved);
-                }
-            }
-            Arrange::Hide(key) => hidden.push(key.to_owned()),
-            Arrange::Show(key) => hidden.retain(|h| h != key),
-            Arrange::Reset => {
-                order.clear();
-                hidden.clear();
-            }
-        }
-        self.settings.activity_order = order;
     }
 
     /// Shows `activity`. Orca's Explorer tab goes back to the tree: its search is cleared.

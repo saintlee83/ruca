@@ -1,0 +1,403 @@
+//! Submission context belongs to a worktree. Keep it separate from the message
+//! currently in the editor and from the next stage of Commit & Push / Sync.
+use super::{Entry, Icon, Job, Op, Operation, Status, Ui, Uuid, controls, egui};
+use crate::{Desktop, Page, right_sidebar::Activity};
+use regex::Regex;
+use std::{path::Path, sync::LazyLock};
+
+type Files = Vec<(String, String)>;
+
+enum Attempt {
+    Commit(String, Files),
+    Push(String, Files),
+}
+
+pub(super) struct Context {
+    pub branch: Option<String>,
+    commit: Option<Attempt>,
+    push: Option<Attempt>,
+}
+
+impl Context {
+    pub fn capture(op: &Op, message: &str, status: Option<&Status>) -> Self {
+        let files = |list: &[Entry]| -> Files {
+            list.iter()
+                .map(|e| (e.path.clone(), e.code.to_string()))
+                .collect()
+        };
+        let branch = match op {
+            Op::Switch(name) | Op::CreateBranch(name) | Op::Track(name, _) => Some(name.clone()),
+            _ => None,
+        };
+        let commit = matches!(op, Op::Commit | Op::CommitThen(_)).then(|| {
+            Attempt::Commit(
+                message.to_owned(),
+                status.map(|s| files(&s.staged)).unwrap_or_default(),
+            )
+        });
+        let push = match op {
+            Op::Remote(then) | Op::CommitThen(then)
+                if then.iter().any(|op| matches!(op, Operation::Push { .. })) =>
+            {
+                Some(Attempt::Push(
+                    status.map(|s| s.branch.clone()).unwrap_or_default(),
+                    status
+                        .map(|s| [files(&s.staged), files(&s.unstaged)].concat())
+                        .unwrap_or_default(),
+                ))
+            }
+            _ => None,
+        };
+        Self {
+            branch,
+            commit,
+            push,
+        }
+    }
+}
+
+/// A remote failure is distinct from an error producing the local commit.
+/// Only a failed push may use the push-recovery recipe.
+pub(super) enum Outcome {
+    Done(String),
+    RemoteError(Operation, String),
+}
+
+#[derive(Default)]
+pub(super) struct Actions {
+    pub message: String,
+    pub drafting: Option<(String, Job<String>)>,
+    pending: Option<(Context, Job<Outcome>)>,
+    latest: Option<Result<String, String>>,
+    committed_before_error: bool,
+    failure: Option<Failure>,
+    details: bool,
+    fix: bool,
+}
+
+impl Actions {
+    pub fn park(&mut self) {
+        self.details = false;
+        self.fix = false;
+        self.drafting = None;
+        self.latest = None;
+        self.committed_before_error = false;
+        // A completed switch can refresh its owner's status, but must never
+        // navigate from a workspace the user visited in the meantime.
+        if let Some((context, _)) = &mut self.pending {
+            context.branch = None;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.message.is_empty() && self.pending.is_none() && self.failure.is_none()
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        self.details
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn start(&mut self, context: Context, job: Job<Outcome>) {
+        self.latest = None;
+        self.committed_before_error = false;
+        self.details = false;
+        self.fix = false;
+        if context.commit.is_some() || context.push.is_some() || context.branch.is_some() {
+            self.failure = None;
+        }
+        self.drafting = None;
+        self.pending = Some((context, job));
+    }
+
+    pub fn poll_draft(&mut self) {
+        if let Some((initial, job)) = &self.drafting
+            && let Some(result) = job.poll()
+        {
+            if &self.message == initial {
+                match result {
+                    Ok(message) => self.message = message,
+                    Err(e) => self.latest = Some(Err(e.to_string())),
+                }
+            }
+            self.drafting = None;
+        }
+    }
+
+    pub fn poll(&mut self) -> Option<Context> {
+        let result = self.pending.as_ref()?.1.poll()?;
+        let (mut context, _) = self.pending.take()?;
+        let committed = context.commit.is_some() && result.is_ok();
+        // A successful commit owns only the draft submitted with it. A
+        // subsequent failed transfer must not encourage a duplicate commit.
+        if committed
+            && let Some(Attempt::Commit(submitted, _)) = &context.commit
+            && submitted == &self.message
+        {
+            self.message.clear();
+        }
+        let (attempt, error) = match result {
+            Ok(Outcome::Done(text)) => {
+                self.latest = Some(Ok(text));
+                return Some(context);
+            }
+            Ok(Outcome::RemoteError(op, error)) => {
+                let push = matches!(op, Operation::Push { .. });
+                (context.push.take().filter(|_| push), error)
+            }
+            Err(error) => (context.commit.take(), error.to_string()),
+        };
+        context.branch = None;
+        if let Some(attempt) = attempt {
+            self.failure = Some(Failure::new(attempt, &error, committed));
+        } else {
+            self.committed_before_error = committed;
+            self.latest = Some(Err(error));
+        }
+        Some(context)
+    }
+
+    pub fn notice(&mut self, ui: &mut Ui, worktree: &Path) {
+        if self.committed_before_error {
+            ui.label("The commit succeeded locally.");
+        }
+        match &self.latest {
+            Some(Ok(text)) if !text.is_empty() => {
+                ui.label(egui::RichText::new(text).size(12.0).weak());
+            }
+            Some(Err(error)) if error == ruca_workspace::index::remote::PULL_DIVERGED => {
+                super::pull_policy::show(ui, worktree);
+            }
+            Some(Err(error)) => {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    egui::RichText::new(error).size(12.0),
+                );
+            }
+            _ => {}
+        }
+        let Some(failure) = &self.failure else { return };
+        let mut dismiss = false;
+        ui.push_id(failure.id, |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(ui.visuals().error_fg_color, failure.title());
+                if let Some(kind) = failure.kind {
+                    ui.weak(kind);
+                }
+                dismiss = controls::small_icon_button(ui, Icon::Close, "Dismiss failure").clicked();
+            });
+            if failure.committed {
+                ui.label("The commit succeeded locally.");
+            }
+            ui.add(
+                egui::Label::new(egui::RichText::new(&failure.summary).monospace().size(12.0))
+                    .wrap(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                self.fix = controls::ghost_button(ui, true, "AI Fix").clicked();
+                let draft_changed = matches!(&failure.attempt, Attempt::Commit(original, _) if original != &self.message);
+                if failure.expanded || draft_changed {
+                    self.details |= controls::ghost_button(ui, true, "Details").clicked();
+                } else {
+                    failure.copy(ui);
+                }
+            });
+        });
+        if dismiss {
+            self.failure = None;
+            self.details = false;
+        }
+    }
+}
+
+struct Failure {
+    id: Uuid,
+    attempt: Attempt,
+    summary: String,
+    output: String,
+    kind: Option<&'static str>,
+    expanded: bool,
+    committed: bool,
+}
+
+fn clean(raw: &str) -> String {
+    static ANSI: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?:\x1b\]|\u{9d})[^\x07\x1b\u{9c}]*(?:\x07|\x1b\\|\u{9c}|$)|(?:\x1b\[|\u{9b})[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]"
+    ).unwrap()
+    });
+    ANSI.replace_all(raw, "")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+impl Failure {
+    fn new(attempt: Attempt, raw: &str, committed: bool) -> Self {
+        static LINT: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)\b(?:eslint|oxlint|lint-staged|lint)\b").unwrap());
+        static HOOK: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)\b(?:pre-commit|precommit|pre-push|husky)\b").unwrap()
+        });
+        let output = clean(raw);
+        let commit = matches!(attempt, Attempt::Commit(..));
+        let (summary, kind) = if LINT.is_match(&output) {
+            (
+                if commit {
+                    "Lint failed during commit."
+                } else {
+                    "Lint failed during push."
+                }
+                .to_owned(),
+                Some("Lint"),
+            )
+        } else if HOOK.is_match(&output) {
+            (
+                if commit {
+                    "Pre-commit hook failed."
+                } else {
+                    "Pre-push hook failed."
+                }
+                .to_owned(),
+                Some("Hook"),
+            )
+        } else {
+            let first = output.lines().next().unwrap_or(if commit {
+                "Commit failed."
+            } else {
+                "Push failed."
+            });
+            let mut compact = first.chars().take(160).collect::<String>();
+            if compact.len() < first.len() {
+                compact.push('…');
+            }
+            (compact, None)
+        };
+        let expanded =
+            !output.is_empty() && !output.split_whitespace().eq(summary.split_whitespace());
+        Self {
+            id: Uuid::new_v4(),
+            attempt,
+            summary,
+            output,
+            kind,
+            expanded,
+            committed,
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self.attempt {
+            Attempt::Commit(..) => "Commit blocked",
+            Attempt::Push(..) => "Push blocked",
+        }
+    }
+
+    fn copy(&self, ui: &mut Ui) {
+        if controls::ghost_button(ui, true, "Copy error").clicked() {
+            let text = if self.output.is_empty() {
+                &self.summary
+            } else {
+                &self.output
+            };
+            crate::toast::copy(ui.ctx(), text, "error");
+        }
+    }
+
+    fn prompt(&self, path: &Path) -> (&'static str, String) {
+        let path = path.display().to_string();
+        match &self.attempt {
+            Attempt::Commit(message, staged) => (
+                "fixCommitFailure",
+                crate::recipes::fix_commit(&path, message, staged, &self.summary, &self.output),
+            ),
+            Attempt::Push(branch, changed) => (
+                "fixPushFailure",
+                crate::recipes::fix_push(&path, branch, changed, &self.summary, &self.output),
+            ),
+        }
+    }
+
+    fn dialog(&self, ctx: &egui::Context, message: &mut String, fix: &mut bool) -> bool {
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new(("failure", self.id)))
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 64.0).clamp(240.0, 640.0));
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.heading(match self.attempt {
+                    Attempt::Commit(..) => "Commit Failed",
+                    Attempt::Push(..) => "Push Failed",
+                });
+                ui.label(&self.summary);
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.screen_rect().height() - 230.0).clamp(60.0, 460.0))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&self.output).monospace())
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+                ui.horizontal_wrapped(|ui| {
+                    self.copy(ui);
+                    if let Attempt::Commit(original, _) = &self.attempt
+                        && original != message
+                    {
+                        if message.is_empty() {
+                            if controls::ghost_button(ui, true, "Restore message").clicked() {
+                                message.clone_from(original);
+                                close = true;
+                            }
+                        } else if controls::ghost_button(ui, true, "Copy attempted message")
+                            .clicked()
+                        {
+                            crate::toast::copy(ctx, original, "commit message");
+                        }
+                    }
+                    *fix = controls::primary_button(ui, true, "Fix with AI").clicked();
+                    close |= controls::ghost_button(ui, true, "Close").clicked();
+                });
+            });
+        close || modal.should_close()
+    }
+}
+
+impl Desktop {
+    /// Process these controls after the agent picker, so the key or click that
+    /// asks for AI assistance cannot also confirm an agent launch.
+    pub(crate) fn review_recovery_dialog(&mut self, ctx: &egui::Context) {
+        let state = &mut self.review.actions;
+        if self.page != Page::Workbench
+            || !self.right_sidebar_open
+            || self.activity != Activity::SourceControl
+            || self.workspace != self.review.worktree
+        {
+            state.details = false;
+            state.fix = false;
+            return;
+        }
+        let (Some(worktree), Some(failure)) = (&self.workspace, &state.failure) else {
+            return;
+        };
+        if state.details && failure.dialog(ctx, &mut state.message, &mut state.fix) {
+            state.details = false;
+        }
+        if std::mem::take(&mut state.fix) {
+            state.details = false;
+            let (action, prompt) = failure.prompt(worktree);
+            self.open_agent_action(worktree.clone(), action, &prompt);
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

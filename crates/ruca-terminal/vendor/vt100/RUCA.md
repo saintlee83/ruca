@@ -9,6 +9,7 @@ match arm in src/perform.rs without changing its behavior. Cargo excludes this d
 Ruca carries these local changes to the parser.
 
 - Adjust the normal grid’s retained row limit without losing decoder state, modes, cursor position or alternate screen contents.
+- Expose a read-only cell on the live drawing grid so a preview can show the latest output while the source pane stays scrolled back.
 - Read a bounded tail and live rows of either grid without moving the viewport. The capture path remembers the original wrap column, including continuations before wide characters. The wire formatter keeps its existing behavior.
 - Reuse the wide-glyph wrap path when a presentation selector widens the last cell. Save that glyph before scrolling, including on one-row grids. When a pane is only one column wide, keep the text in that cell without a continuation.
 - Notify the PTY and desktop when an application sends RIS (ESC c) so they can clear their keyboard mode stacks.

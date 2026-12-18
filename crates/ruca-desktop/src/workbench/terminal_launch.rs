@@ -192,6 +192,7 @@ impl Desktop {
             replaces: false,
             source,
             title: None,
+            quick: None,
             result,
         });
     }
@@ -260,6 +261,12 @@ impl Desktop {
                         plan.remap(&launch.workspace, &tabs.list[index].key(), &next.key());
                     }
                     tabs.replace_tab(index, next);
+                    if let Some(command) = launch.quick
+                        && let Tab::Terminal(split) = &mut tabs.list[index]
+                    {
+                        let pane = split.focused_mut();
+                        pane.quick(&command.text, command.append_enter);
+                    }
                 }
             }
             LaunchTarget::Split { pane, down } => {
@@ -303,6 +310,7 @@ impl Desktop {
 mod tests {
     mod agent_rows;
     mod close_focus;
+    mod preview;
     mod shortcut_notices;
     use super::*;
     use crate::{Page, Store, shortcuts::Command, tabs::Tabs};

@@ -9,7 +9,9 @@ pub(crate) use disk_change::DiskChange;
 #[cfg(test)]
 mod editor_tests;
 mod editor_view;
+mod file_diff;
 mod preview_find;
+mod quick;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
@@ -50,12 +52,16 @@ pub(crate) use terminal_launch::LaunchTarget;
 /// The largest file the editor colors.
 const HIGHLIGHT_LIMIT: usize = 256 * 1024;
 
+mod picture;
+
 /// Whether the path names a picture the window can show instead of opening it as text.
 pub(crate) fn is_picture(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
-        ["png", "jpg", "jpeg", "bmp", "ico", "tif", "tiff", "svg"]
-            .iter()
-            .any(|known| e.eq_ignore_ascii_case(known))
+        [
+            "png", "jpg", "jpeg", "bmp", "ico", "tif", "tiff", "svg", "gif", "webp",
+        ]
+        .iter()
+        .any(|known| e.eq_ignore_ascii_case(known))
     })
 }
 
@@ -574,7 +580,7 @@ impl Desktop {
             .retain(|path, note| documents.iter().any(|d| &d.path == path && note.owns(d)));
         tabs.retain(|tab| match tab {
             Tab::File(path) => documents.iter().any(|d| &d.path == path),
-            Tab::Changes => git,
+            Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_) => git,
             _ => true,
         });
         for document in documents {
@@ -651,6 +657,9 @@ impl Desktop {
             Some(Tab::Terminal(_)) => self.remove_terminal_tab(workspace, index, true),
             Some(_) => {
                 let closed = tabs.close(index);
+                if matches!(closed, Tab::Graph) {
+                    self.graphs.remove(workspace);
+                }
                 tabs.remember_closed(closed);
             }
             None => {}
@@ -766,67 +775,6 @@ impl Desktop {
             .filter(here)
             .cloned()
             .collect()
-    }
-
-    /// Orca's Command button beside the + menu, shown once there is a quick command: each to
-    /// run, copy, edit or delete, and a way to add another.
-    fn quick_commands_menu(&mut self, ui: &mut Ui, workspace: &Path) {
-        ui.set_min_width(260.0);
-        let commands = self.quick_commands_here();
-        let terminal = self.benches.get(workspace).is_some_and(|tabs| {
-            matches!(tabs.front(), Some(Tab::Terminal(split)) if !split.focused().ended && !split.focused().chat_visible())
-        });
-        let (mut run, mut edit, mut remove) = (None, None, None);
-        for command in &commands {
-            ui.horizontal(|ui| {
-                let at = self
-                    .settings
-                    .quick_commands
-                    .iter()
-                    .position(|c| c == command);
-                ui.add_enabled_ui(terminal, |ui| {
-                    if controls::small_icon_button(ui, Icon::Play, "Run").clicked() {
-                        run = Some(command.clone());
-                    }
-                });
-                ui.label(command.name()).on_hover_text(&command.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if controls::small_icon_button(ui, Icon::Trash2, "Delete").clicked() {
-                        remove = at;
-                    }
-                    if controls::small_icon_button(ui, Icon::Pencil, "Edit").clicked() {
-                        edit = at;
-                    }
-                    let copy = format!("Copy {}", command.name());
-                    if controls::small_icon_button(ui, Icon::Copy, &copy).clicked() {
-                        crate::toast::copy(ui.ctx(), command.text.clone(), "command");
-                    }
-                });
-            });
-        }
-        ui.separator();
-        if controls::menu_item(ui, Icon::Plus, "Add command…").clicked() {
-            self.quick_edit = Some((None, crate::state::QuickCommand::default()));
-            ui.close();
-        }
-        if let Some(command) = run
-            && let Some(Tab::Terminal(split)) = self.benches.get_mut(workspace).and_then(|tabs| {
-                let front = tabs.front;
-                tabs.list.get_mut(front)
-            })
-        {
-            split
-                .focused_mut()
-                .quick(&command.text, command.append_enter);
-            ui.close();
-        }
-        if let Some(at) = edit {
-            self.quick_edit = Some((Some(at), self.settings.quick_commands[at].clone()));
-            ui.close();
-        }
-        if let Some(at) = remove {
-            self.settings.quick_commands.remove(at);
-        }
     }
 
     /// Orca's Customize for the + menu: what the row shows, in what order, and what it hides.
@@ -1206,7 +1154,8 @@ impl Desktop {
                 };
                 // Leave the trigger outside the scrolling area, beside short
                 // strips and always reachable on a completely full strip.
-                let slot = if second { 36.0 } else { 68.0 };
+                let commands = quick::Button::for_strip(self, ui, &workspace, second);
+                let slot = 36.0 + commands.width();
                 let room = (ui.available_width() - slot).max(0.0);
                 let strip = egui::ScrollArea::horizontal()
                     .id_salt(("tabs", &workspace, second))
@@ -1233,12 +1182,18 @@ impl Desktop {
                     self.detach_pane(&workspace, *pane);
                 }
                 strip_overflow(ui, strip);
-                self.strip_actions(ui, &workspace, second);
+                self.strip_actions(ui, &workspace, second, commands);
             });
         });
     }
 
-    fn strip_actions(&mut self, ui: &mut Ui, workspace: &Path, second: bool) {
+    fn strip_actions(
+        &mut self,
+        ui: &mut Ui,
+        workspace: &Path,
+        second: bool,
+        commands: quick::Button,
+    ) {
         let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
         let mut button = ui.new_child(
             egui::UiBuilder::new()
@@ -1248,34 +1203,7 @@ impl Desktop {
         );
         let trigger = controls::icon_button(&mut button, Icon::Plus, "New tab");
         self.create_menu(&trigger, workspace, second);
-        if !second {
-            // Orca's Command button: the quick commands, run in the front terminal. With none
-            // saved it is hidden, and the slot holds Orca's Pane Actions to add one.
-            let empty = self.quick_commands_here().is_empty();
-            let (rect, _) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::hover());
-            let mut button = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("command-slot", empty))
-                    .max_rect(rect)
-                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-            );
-            if empty {
-                let actions = controls::icon_button(&mut button, Icon::Ellipsis, "Pane Actions");
-                egui::Popup::menu(&actions)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        if controls::menu_item(ui, Icon::Plus, "Add command…").clicked() {
-                            self.quick_edit = Some((None, crate::state::QuickCommand::default()));
-                            ui.close();
-                        }
-                    });
-            } else {
-                let commands = controls::icon_button(&mut button, Icon::Play, "Command");
-                egui::Popup::menu(&commands)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| self.quick_commands_menu(ui, workspace));
-            }
-        }
+        commands.show(self, ui, workspace, second);
     }
 
     fn tab_buttons(&mut self, ui: &mut Ui, second: bool, room: f32) {
@@ -1306,7 +1234,7 @@ impl Desktop {
         let mut dragged = None;
         let mut dropped = false;
         let mut rename = None;
-        let mut keep_preview = false;
+        let mut keep_preview = None;
         let fronts = tabs.group_fronts();
         // The places of the tabs this strip shows, in its order.
         let visible = &strip;
@@ -1319,7 +1247,7 @@ impl Desktop {
                 Tab::NewSession => (Icon::Plus, "Close tab"),
                 Tab::Chat | Tab::Draft(_) | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
                 Tab::Browser | Tab::BrowserPage(_) => (Icon::Globe, "Close tab"),
-                Tab::Changes => (Icon::Diff, "Close tab"),
+                Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_) => (Icon::Diff, "Close tab"),
                 Tab::Graph => (Icon::GitBranch, "Close tab"),
                 Tab::Conflicts => (Icon::Diff, "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
@@ -1387,7 +1315,8 @@ impl Desktop {
                     agent,
                     pinned: i < tabs.pinned,
                     color: tabs.colors.get(&tab.key()).and_then(|hex| parse_hex(hex)),
-                    preview: file.is_some() && tabs.preview.as_ref() == file,
+                    preview: (file.is_some() && tabs.preview.as_ref() == file)
+                        || matches!(tab, Tab::Diff(view) if view.preview),
                     progress: match tab {
                         Tab::Terminal(split) => split
                             .leaves()
@@ -1400,6 +1329,7 @@ impl Desktop {
                     tooltip: state,
                     program: match tab {
                         Tab::Terminal(split) => Some(split.focused().title.clone()),
+                        Tab::Diff(view) => Some(view.target.path.clone()),
                         _ => file.map(|path| path.display().to_string()),
                     },
                     working,
@@ -1425,8 +1355,10 @@ impl Desktop {
             // A preview becomes permanent first. Double-clicking a file's
             // icon alone must never start an on-disk rename.
             if response.double_clicked() {
-                if file.is_some() && tabs.preview.as_ref() == file {
-                    keep_preview = true;
+                if (file.is_some() && tabs.preview.as_ref() == file)
+                    || matches!(tab, Tab::Diff(view) if view.preview)
+                {
+                    keep_preview = Some(i);
                 } else if tab.accepts_title()
                     || (editable_file && event == TabEvent::DoubleClickTitle)
                 {
@@ -1539,8 +1471,14 @@ impl Desktop {
             tabs.edit_tab_title(index, self.explorer.as_ref());
             ui.ctx().request_repaint();
         }
-        if keep_preview && let Some(tabs) = self.benches.get_mut(&workspace) {
-            tabs.preview = None;
+        if let Some(index) = keep_preview
+            && let Some(tabs) = self.benches.get_mut(&workspace)
+        {
+            if let Some(Tab::Diff(view)) = tabs.list.get_mut(index) {
+                view.preview = false;
+            } else {
+                tabs.preview = None;
+            }
         }
         if let Some(index) = close {
             self.close_or_ask(&workspace, index);
@@ -1917,7 +1855,9 @@ impl Desktop {
                     ..Default::default()
                 },
             ),
-            Some(Tab::Changes) => (p.editor_surface, egui::Margin::ZERO),
+            Some(Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_)) => {
+                (p.editor_surface, egui::Margin::ZERO)
+            }
             _ => (p.background, egui::Margin::ZERO),
         };
         let edge = if groups {
@@ -2161,19 +2101,41 @@ impl Desktop {
                 }
             }
             Some(Tab::Graph) => {
+                use crate::history::{CommitDiff, Graph, Open};
                 let graph = self
                     .graphs
                     .entry(path.clone())
-                    .or_insert_with(|| crate::history::History::open_graph(&path, ui.ctx()));
-                graph.show(ui, self.settings.split_diff);
-                if let Some(prompt) = graph.take_explain() {
-                    self.open_agent_action(path.clone(), "explainChanges", &prompt);
+                    .or_insert_with(|| Graph::open(&path, ui.ctx()));
+                match graph.show(ui, focused, &self.workspaces) {
+                    Some(Open::Commit(id)) => {
+                        let tabs = self.benches.get_mut(&path).unwrap();
+                        tabs.focus(index);
+                        tabs.reveal(Tab::CommitDiff(CommitDiff::new(id)));
+                    }
+                    Some(Open::File(request)) => {
+                        self.benches.get_mut(&path).unwrap().focus(index);
+                        self.open_change(ui.ctx(), &path, request);
+                    }
+                    Some(Open::Explain(prompt)) => {
+                        self.open_agent_action(path, "explainChanges", &prompt)
+                    }
+                    Some(Open::Workspace(target)) => {
+                        self.next = Some(Navigation::Workspace(target))
+                    }
+                    Some(Open::Changed) => self.review.invalidate(),
+                    None => {}
                 }
             }
-            Some(Tab::Changes) => {
+            Some(Tab::CommitDiff(view)) => {
+                view.show(ui, &path, &mut self.settings.split_diff, focused);
+            }
+            Some(tab @ (Tab::Changes | Tab::Diff(_))) => {
                 // The choice of columns is a setting: it outlives the window.
                 self.review.split = self.settings.split_diff;
-                let ask = self.review.show(ui, &path, &running);
+                let ask = match tab {
+                    Tab::Diff(view) => self.review.show_file(ui, &path, view, focused, &running),
+                    _ => self.review.show(ui, &path, &running, focused),
+                };
                 self.settings.split_diff = self.review.split;
                 match ask {
                     Some(crate::review::Ask::Paste(id, text)) => {
@@ -2309,10 +2271,12 @@ impl Desktop {
         // shortcuts that bypass egui's modal hit testing.
         let focused = focused && !self.disk_change.comparing();
         let mut save = false;
-        let untitled = self
+        let tabs = self
             .workspace
             .as_ref()
-            .and_then(|w| self.benches.get(w))
+            .and_then(|w| self.benches.get_mut(w));
+        let untitled = tabs
+            .as_deref()
             .and_then(|tabs| tabs.untitled.get(&doc.path))
             .is_some_and(|note| note.owns(doc));
         let markdown = doc
@@ -2320,6 +2284,17 @@ impl Desktop {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
         let mut preview = markdown && self.previews.contains(&doc.path);
+        let mut front_visible = tabs
+            .as_deref()
+            .is_none_or(|tabs| !tabs.hidden_front_matter.contains(&doc.path));
+        let front_owner = id.with("front-matter-owner");
+        let fields = [
+            id.with("source"),
+            preview_find::body(id),
+            preview_find::field(id),
+            ui.make_persistent_id("find-query"),
+            ui.make_persistent_id("find-replacement"),
+        ];
         // `editor.markdownPreview`, read here so a terminal keeps the same keys for paste.
         let mut toggle = focused
             && markdown
@@ -2358,6 +2333,21 @@ impl Desktop {
                 }
                 // Orca's More actions.
                 let more = controls::small_icon_button(ui, Icon::Ellipsis, "More actions");
+                // Retain the source or preview Find field while its menu owns focus.
+                if markdown && focused && (more.is_pointer_button_down_on() || more.clicked()) {
+                    let owner = ui.memory(|m| {
+                        m.focused()
+                            .filter(|active| fields.contains(active))
+                            .or_else(|| {
+                                fields
+                                    .into_iter()
+                                    .find(|&field| m.had_focus_last_frame(field))
+                            })
+                    });
+                    if owner.is_some() || ui.input(|i| i.pointer.any_pressed()) {
+                        ui.data_mut(|d| d.insert_temp(front_owner, owner));
+                    }
+                }
                 egui::Popup::menu(&more)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
@@ -2370,6 +2360,33 @@ impl Desktop {
                                     self.side_previews.insert(doc.path.clone());
                                 } else {
                                     self.side_previews.remove(&doc.path);
+                                }
+                            }
+                            if (preview || side)
+                                && crate::markdown::split_front_matter(&doc.text).0.is_some()
+                                && ui.checkbox(&mut front_visible, "Front Matter").changed()
+                                && let Some(tabs) = tabs
+                            {
+                                if front_visible {
+                                    tabs.hidden_front_matter.remove(&doc.path);
+                                } else {
+                                    tabs.hidden_front_matter.insert(doc.path.clone());
+                                }
+                                ui.close();
+                                if focused {
+                                    let owner = ui
+                                        .data_mut(|d| {
+                                            d.remove_temp::<Option<egui::Id>>(front_owner)
+                                        })
+                                        .flatten()
+                                        .unwrap_or_else(|| {
+                                            if preview {
+                                                preview_find::body(id)
+                                            } else {
+                                                id.with("source")
+                                            }
+                                        });
+                                    ui.memory_mut(|m| m.request_focus(owner));
                                 }
                             }
                         }
@@ -2512,7 +2529,7 @@ impl Desktop {
             let path = doc.path.clone();
             let (front, body) = crate::markdown::split_front_matter(&doc.text);
             let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
-            let front = front.map(str::to_owned);
+            let front = front.filter(|_| front_visible).map(str::to_owned);
             let dir = path.parent().map(Path::to_owned).unwrap_or_default();
             let source_body = body.to_owned();
             if toc > 0.0 {
@@ -2582,7 +2599,11 @@ impl Desktop {
                     &root,
                     &dir,
                     &mut self.md_images,
-                    |picture| explorer?.picture(picture).ok(),
+                    |picture| {
+                        let explorer = explorer?;
+                        let revision = crate::image_decode::Revision::read(&explorer.root, picture);
+                        Some((explorer.picture(picture).ok()?, revision))
+                    },
                 );
                 let scroll_to = view.md_scroll_to.take();
                 let cache = &mut self.markdown;
@@ -2593,7 +2614,12 @@ impl Desktop {
                     scroll_to,
                 };
                 let mut draw = |ui: &mut Ui| {
-                    content.show(ui, id, focused, cache);
+                    if content.show(ui, id, focused, cache)
+                        && let Some(tabs) = self.benches.get_mut(&root)
+                    {
+                        tabs.hidden_front_matter.insert(path.clone());
+                        ui.ctx().request_repaint();
+                    }
                 };
                 if preview {
                     draw(ui);
@@ -3003,6 +3029,7 @@ impl Desktop {
                             .clicked()
                         {
                             selection_note = Some(crate::diff::Note {
+                                source: None,
                                 path: doc.path.display().to_string(),
                                 line,
                                 text: typed.trim().to_owned(),
@@ -3062,101 +3089,6 @@ impl Desktop {
         {
             self.review.notes.entry(workspace).or_default().push(note);
             crate::toast::info(ui.ctx(), "Added review note");
-        }
-    }
-
-    /// Shows a picture of the workspace, scaled down to fit when it is larger than the pane.
-    fn picture(&mut self, ui: &mut Ui, workspace: &Path, file: &Path) {
-        let p = theme::palette(ui.ctx());
-        let Some(explorer) = &self.explorer else {
-            return;
-        };
-        let uri = format!("bytes://{}", workspace.join(file).display());
-        // Orca's viewer: fit to the pane, or a scale of the picture's own size.
-        let zoom = &mut self.picture_zoom;
-        let mut copy = false;
-        controls::toolbar(ui, p.card, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if controls::ghost_button(ui, true, "Reload").clicked() {
-                    self.pictures.remove(&uri);
-                    ui.ctx().forget_image(&uri);
-                }
-                copy = controls::ghost_button(ui, true, "Copy as PNG").clicked();
-                if controls::small_icon_button(ui, Icon::Plus, "Zoom in").clicked() {
-                    *zoom = Some((zoom.unwrap_or(1.0) * 1.25).min(16.0));
-                }
-                let shown = zoom.map_or_else(|| "Fit".to_owned(), |z| format!("{:.0}%", z * 100.0));
-                ui.label(RichText::new(shown).size(12.0).weak());
-                if controls::small_icon_button(ui, Icon::Minus, "Zoom out").clicked() {
-                    *zoom = Some((zoom.unwrap_or(1.0) / 1.25).max(0.05));
-                }
-                if controls::ghost_button(ui, true, "Actual Size").clicked() {
-                    *zoom = Some(1.0);
-                }
-                if controls::ghost_button(ui, zoom.is_some(), "Fit").clicked() {
-                    *zoom = None;
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(file.display().to_string())
-                                .font(theme::mono(12.0))
-                                .color(p.muted_foreground),
-                        )
-                        .truncate(),
-                    );
-                });
-            });
-        });
-        let read = self.pictures.entry(uri.clone()).or_insert_with(|| {
-            let bytes = explorer.picture(file).map_err(|e| e.to_string())?;
-            Ok(bytes.into())
-        });
-        match read {
-            Ok(bytes) => {
-                if copy {
-                    match image::load_from_memory(bytes) {
-                        Ok(decoded) => {
-                            let rgba = decoded.to_rgba8();
-                            let size = [rgba.width() as usize, rgba.height() as usize];
-                            ui.ctx()
-                                .copy_image(egui::ColorImage::from_rgba_unmultiplied(size, &rgba));
-                            crate::toast::info(ui.ctx(), "Copied picture".to_owned());
-                        }
-                        Err(e) => self.error = Some(format!("Could not copy the picture: {e}")),
-                    }
-                }
-                // Command with the wheel zooms; dragging pans.
-                let wheel = ui.input(|i| (i.modifiers.command, i.smooth_scroll_delta.y));
-                if wheel.0 && wheel.1 != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
-                    let factor = if wheel.1 > 0.0 { 1.1 } else { 1.0 / 1.1 };
-                    *zoom = Some((zoom.unwrap_or(1.0) * factor).clamp(0.05, 16.0));
-                }
-                let zoom = *zoom;
-                egui::ScrollArea::both()
-                    .id_salt(&uri)
-                    .auto_shrink([false, false])
-                    .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                    .show(ui, |ui| {
-                        let image = egui::Image::from_bytes(uri.clone(), bytes.clone())
-                            .alt_text(file.display().to_string());
-                        match zoom {
-                            None => {
-                                ui.centered_and_justified(|ui| {
-                                    ui.add(
-                                        image
-                                            .fit_to_original_size(1.0)
-                                            .max_size(ui.available_size()),
-                                    );
-                                });
-                            }
-                            Some(scale) => {
-                                ui.add(image.fit_to_original_size(scale));
-                            }
-                        }
-                    });
-            }
-            Err(error) => controls::empty_state(ui, error),
         }
     }
 
@@ -3343,8 +3275,8 @@ impl Desktop {
             })
     }
 
-    /// Command with plus, minus or zero sizes the focused terminal,
-    /// the chat composer and transcript, or the whole window.
+    /// Command with plus, minus or zero sizes a focused picture, terminal
+    /// or chat. The whole window takes the shortcut otherwise.
     fn zoom_keys(&mut self, ctx: &egui::Context) {
         let command = egui::Modifiers::COMMAND;
         let step = ctx.input_mut(|i| {
@@ -3367,6 +3299,13 @@ impl Desktop {
             return;
         };
         let terminal = self.terminal_has_keyboard();
+        if !terminal
+            && self.page == Page::Workbench
+            && let (Some(workspace), Some(Tab::Image(file))) = (&self.workspace, self.front_tab())
+            && picture::zoom_key(ctx, workspace, file, step)
+        {
+            return;
+        }
         let input = match self.front_tab() {
             Some(Tab::Draft(_) | Tab::Conversation(..)) => self.tab_content_input(),
             Some(Tab::Chat) => self

@@ -446,6 +446,7 @@ impl Desktop {
                                             }
                                         }
                                         card.context_menu(|ui| {
+                                            self.preview_menu(ui, &item.workspace.path);
                                             for target in columns(&items) {
                                                 if target == item.status {
                                                     continue;
