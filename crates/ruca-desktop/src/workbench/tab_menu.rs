@@ -28,7 +28,7 @@ pub(super) enum Action {
 /// Follow Orca's tab reference format so recipients can identify a tab
 /// without relying on a display title. Never turn a line break in a filename
 /// into another reference field.
-fn reference(tab: &Tab, workspace: &Path, workspace_chat: Option<Uuid>) -> String {
+pub(crate) fn reference(tab: &Tab, workspace: &Path, workspace_chat: Option<Uuid>) -> String {
     let escaped = |s: &str| s.replace('\r', "\\r").replace('\n', "\\n");
     let kind = match tab {
         Tab::Terminal(_) | Tab::Starting(_) => "terminal",

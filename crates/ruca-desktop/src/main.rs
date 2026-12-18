@@ -2072,17 +2072,17 @@ impl Desktop {
             .any(|terminal| !terminal.ended)
     }
 
-    /// Whether a terminal of the workspace is at work, and whether one holds output that
-    /// nobody has looked at.
+    /// Workspace activity includes every live terminal and open native chat,
+    /// including the rows currently folded away on a card.
     fn session_marks(&self, workspace: &Path) -> (bool, bool) {
-        let terminals = || {
-            let tabs = self.benches.get(workspace).into_iter();
-            tabs.flat_map(|tabs| tabs.terminals())
-                .flat_map(|split| split.leaves())
+        let Some(tabs) = self.benches.get(workspace) else {
+            return (false, false);
         };
+        let (working, unread) = self.native_session_marks(workspace);
+        let terminals = || tabs.terminals().flat_map(|split| split.leaves());
         (
-            terminals().any(|terminal| terminal.working),
-            terminals().any(|terminal| self.inbox.unread(terminal)),
+            working || terminals().any(|terminal| terminal.working),
+            unread || terminals().any(|terminal| self.inbox.unread(terminal)),
         )
     }
 

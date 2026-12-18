@@ -8,6 +8,9 @@ use std::{ffi::OsString, io, path::PathBuf};
 pub struct Snapshot {
     pub cwd: PathBuf,
     pub provider: &'static str,
+    /// A local, unbound conversation can use the same validated provider
+    /// thread as Continue in CLI. This reference never contains prompt text.
+    pub terminal: Option<crate::TerminalChat>,
     /// Keep an empty conversation as the baseline for its first completion.
     pub turn: Option<u64>,
     pub state: String,
@@ -36,7 +39,11 @@ impl Chats {
         let mut q = self
             .db
             .prepare_cached(
-                "SELECT c.cwd,c.provider,t.number,coalesce(t.state,''),t.finished
+                "SELECT c.cwd,c.provider,t.number,coalesce(t.state,''),t.finished,
+                    CASE WHEN t.number IS NOT NULL AND typeof(c.thread) = 'text'
+                      AND length(CAST(c.thread AS BLOB)) <= 45
+                      AND NOT EXISTS(SELECT 1 FROM chat_provider_accounts h WHERE h.chat=c.id)
+                    THEN c.thread END
              FROM chats c LEFT JOIN turns t ON c.id=t.chat
              WHERE c.id=? AND NOT EXISTS(SELECT 1 FROM chat_imports i WHERE i.chat=c.id)
              ORDER BY t.number DESC LIMIT 1",
@@ -50,16 +57,19 @@ impl Chats {
                     r.get(2)?,
                     r.get(3)?,
                     r.get(4)?,
+                    r.get::<_, Option<String>>(5)?,
                 ))
             })
             .optional()
             .map_err(db_err)?;
-        let Some((cwd, provider, turn, state, finished_ms)) = row else {
+        let Some((cwd, provider, turn, state, finished_ms, thread)) = row else {
             return Ok(None);
         };
+        let provider = Provider::parse(&provider)?;
         Ok(Some(Snapshot {
             cwd: serde_json::from_slice::<OsString>(&cwd)?.into(),
-            provider: Provider::parse(&provider)?.name(),
+            provider: provider.name(),
+            terminal: thread.and_then(|thread| crate::TerminalChat::new(id, provider, &thread)),
             turn,
             state,
             finished_ms,
@@ -71,6 +81,43 @@ impl Chats {
 mod tests {
     use super::*;
     use crate::Store;
+
+    #[test]
+    fn workspace_card_terminal_reference_needs_a_local_unbound_provider_thread() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().canonicalize()?;
+        let store = Store::at(&folder.join("profile"))?;
+        let chats = store.chats()?;
+        let chat = chats.create(&folder, Provider::Codex)?;
+        let terminal = || {
+            chats
+                .activity_snapshot(chat, &folder)
+                .map(|s| s.and_then(|row| row.terminal))
+        };
+        let thread = Uuid::new_v4().to_string();
+        chats
+            .db
+            .execute(
+                "UPDATE chats SET thread=? WHERE id=?",
+                rusqlite::params![thread, chat.to_string()],
+            )
+            .map_err(db_err)?;
+        assert!(terminal()?.is_none());
+        chats.db.execute("INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,'completed','test',1)",rusqlite::params![chat.to_string(),Uuid::new_v4().to_string()]).map_err(db_err)?;
+        assert_eq!(
+            terminal()?,
+            crate::TerminalChat::new(chat, Provider::Codex, &thread)
+        );
+        chats
+            .db
+            .execute(
+                "INSERT INTO chat_provider_accounts(chat, account) VALUES(?,1)",
+                [chat.to_string()],
+            )
+            .map_err(db_err)?;
+        assert!(terminal()?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn background_activity_reconciles_lost_workers_only_in_the_owning_workspace() -> io::Result<()>

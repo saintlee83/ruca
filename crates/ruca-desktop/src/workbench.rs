@@ -25,6 +25,7 @@ mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
+pub(crate) use tab_menu::reference as tab_reference;
 pub(crate) use tab_rename::TabRename;
 pub(crate) use tab_switcher::TabSwitcher;
 
