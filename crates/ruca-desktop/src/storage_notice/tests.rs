@@ -27,6 +27,45 @@ fn choose_the_lower_of_ten_gib_and_five_percent_without_overflow() {
 }
 
 #[test]
+fn primary_and_linked_checkouts_are_checked_independently_of_the_new_workspace_location()
+-> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = Desktop::new(Store::new(temp.path().join("profile")))?;
+    let path = temp.path().join("primary");
+    let linked = temp.path().join("linked");
+    let elsewhere = temp.path().join("new-workspaces");
+    let other = temp.path().join("other");
+    let project = |path: &Path| ruca_workspace::Project {
+        path: path.to_owned(),
+        name: "sample".into(),
+        kind: ProjectKind::Git,
+    };
+    app.projects = vec![project(&path), project(&other)];
+    app.project = Some(project(&path));
+    app.settings.workspace_directory = elsewhere.display().to_string();
+    app.workspaces = [(&path, true), (&linked, false)]
+        .into_iter()
+        .map(|(path, is_main)| ruca_workspace::Workspace {
+            path: path.clone(),
+            is_main,
+            branch: None,
+            head: None,
+        })
+        .collect();
+    let roots = app.disk_roots();
+    assert_eq!(
+        roots,
+        BTreeSet::from([path.clone(), linked, elsewhere, other])
+    );
+    let reading = first_low(&roots, Instant::now(), |root| {
+        Some(space(500 * GIB, if root == path { GIB } else { 100 * GIB }))
+    })
+    .unwrap();
+    assert_eq!(reading.at, path);
+    Ok(())
+}
+
+#[test]
 fn skip_unavailable_roots_stop_at_first_low_and_drop_late_results() {
     let roots: BTreeSet<_> = ["a", "b", "c", "d"]
         .into_iter()

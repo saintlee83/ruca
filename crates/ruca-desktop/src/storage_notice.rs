@@ -108,6 +108,9 @@ impl Desktop {
             .iter()
             .filter(|p| p.kind == ProjectKind::Git && local(&p.path))
         {
+            // The primary checkout can be on another volume, even before
+            // the background listing for an inactive project has arrived.
+            roots.insert(project.path.clone());
             let dir = self.settings.workspace_directory.trim();
             let root = if dir.is_empty() {
                 self.store.profile_dir().to_owned()
@@ -122,11 +125,7 @@ impl Desktop {
             } else {
                 self.listings.get(&project.path).map(|l| &l.workspaces)
             };
-            for w in workspaces
-                .into_iter()
-                .flatten()
-                .filter(|w| !w.is_main && local(&w.path))
-            {
+            for w in workspaces.into_iter().flatten().filter(|w| local(&w.path)) {
                 roots.insert(w.path.clone());
             }
         }
