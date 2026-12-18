@@ -489,3 +489,96 @@ fn shell_heredoc_quotes_cannot_hide_following_commands_or_expose_comment_bracket
     let index = Index::build(code, Syntax::Shell);
     assert_eq!(index.pair(code.rfind('(').unwrap()), None);
 }
+
+#[test]
+fn csharp_holes_and_escaped_braces_keep_their_own_string_rules() {
+    let cases = [
+        r#"var text = $"literal [none] {{hidden}} {items[0]}";"#,
+        r#"var text = $@"한글 ""[none]"" {items[0]} C:\";"#,
+        r#"var text = @$"{items[0]} ""[none]""";"#,
+        r#"var text = $"{format($"{items[0]} [none]")}";"#,
+        r#"var text = $$"""[none] {literal} {{items[0]}}""";"#,
+    ];
+    for code in cases {
+        let mut tokens = vec![];
+        Syntax::CSharp.scan(code, |at, c| tokens.push((at as usize, c)));
+        let at = |part: &str| code[..code.find(part).unwrap()].chars().count();
+        assert!(
+            !tokens.contains(&(at("[none]"), b'[')),
+            "{code}: {tokens:?}"
+        );
+        for literal in ["{literal}", "{{hidden}}"] {
+            if code.contains(literal) {
+                assert!(!tokens.contains(&(at(literal), b'{')), "{code}");
+            }
+        }
+        let pos = at("[0]");
+        assert_eq!(
+            Index::build(code, Syntax::CSharp).pair(pos),
+            Some([pos, pos + 2]),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn expanding_shell_documents_keep_commands_and_parameters_but_not_ordinary_quotes() {
+    for (marker, terminator, expands) in [
+        ("EOF", "EOF", true),
+        ("-EOF", "\tEOF", true),
+        ("'EOF'", "EOF", false),
+        ("\"EOF\"", "EOF", false),
+        (r"\EOF", "EOF", false),
+        ("E'OF'", "EOF", false),
+    ] {
+        let code = format!(
+            "cat <<{marker}\nit's literal ) 한글 \"$(date)\" ${{value}} $((1+(2))) \\$(escaped)\n{terminator}\necho $(after)\n"
+        );
+        let at = |s: &str| code[..code.find(s).unwrap()].chars().count();
+        let mut tokens = vec![];
+        Syntax::Shell.scan(&code, |i, c| tokens.push((i as usize, c)));
+        for token in ["(date)", "{value}", "(2)"] {
+            assert_eq!(
+                tokens.contains(&(at(token), token.as_bytes()[0])),
+                expands,
+                "{code}: {tokens:?}"
+            );
+        }
+        assert!(!tokens.contains(&(at("(escaped)"), b'(')));
+        let pos = at("(after)");
+        assert_eq!(
+            Index::build(&code, Syntax::Shell).pair(pos),
+            Some([pos, pos + 6])
+        );
+    }
+}
+
+#[test]
+fn a_quoted_and_expanding_heredoc_on_one_command_can_have_different_delimiters() {
+    let text =
+        "cat <<'ONE' <<-TWO\n$(hidden)\nONE\n\t$(printf \"%s\" \"${x}\")\n\tTWO\nafter (pair)";
+    let mut opens = vec![];
+    Syntax::Shell.scan(text, |i, c| {
+        if c == b'(' || c == b'{' {
+            opens.push(i as usize)
+        }
+    });
+    assert_eq!(
+        opens,
+        ["(printf", "{x}", "(pair)"].map(|s| text.find(s).unwrap())
+    );
+}
+
+#[test]
+fn swift_interpolation_keeps_a_nested_call_in_the_index() {
+    let text = r#"let value = "skip [none] \(format(items[0]))""#;
+    let at = text.find("[0]").unwrap();
+    assert_eq!(
+        Index::build(text, Syntax::Swift).pair(at),
+        Some([at, at + 2])
+    );
+    assert_eq!(
+        Index::build(text, Syntax::Swift).pair(text.find("[none]").unwrap()),
+        None
+    );
+}

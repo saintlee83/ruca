@@ -1,6 +1,8 @@
 //! Only code delimiters reach the bracket index. Keep lexical state across
 //! lines without a second syntax-highlighting pass over the whole document.
+mod templates;
 use std::path::Path;
+use templates::{HereDoc, Literal};
 
 #[derive(Clone, Copy, Default, Hash, PartialEq)]
 pub(super) enum Syntax {
@@ -121,10 +123,22 @@ impl Syntax {
     }
 
     pub fn scan(self, source: &str, mut emit: impl FnMut(u32, u8)) {
+        self.scan_segment(source, 0, false, &mut emit);
+    }
+
+    // An expanding heredoc is a bounded literal segment. Only an outer
+    // source segment can start one, so input cannot grow the call stack.
+    fn scan_segment(
+        self,
+        source: &str,
+        mut character: u32,
+        body: bool,
+        emit: &mut impl FnMut(u32, u8),
+    ) {
         let bytes = source.as_bytes();
-        let (mut at, mut character) = (0, 0);
+        let mut at = 0;
         let mut expansions = Vec::new();
-        let mut resume = None;
+        let mut resume = body.then_some(Literal::Here);
         let mut heredocs = Vec::new();
         let mut arithmetic = 0usize;
         let mut plain_until = 0;
@@ -149,43 +163,45 @@ impl Syntax {
                 character += (at - start) as u32;
                 continue;
             }
-            if at >= plain_until && self == Self::Shell && resume.is_none() {
+            if !body && at >= plain_until && self == Self::Shell && resume.is_none() {
                 match c {
                     b'(' if arithmetic > 0 || bytes.get(at + 1) == Some(&b'(') => arithmetic += 1,
                     b')' => arithmetic = arithmetic.saturating_sub(1),
                     b'<' if arithmetic == 0 && (at == 0 || bytes[at - 1] != b'<') => {
-                        if let Some(marker) = heredoc(&source[at..]) {
+                        if let Some((marker, length)) = HereDoc::parse(&source[at..]) {
                             heredocs.push(marker);
+                            character += source[at..at + length].chars().count() as u32;
+                            at += length;
+                            continue;
                         }
                     }
                     b'\n' if !heredocs.is_empty() => {
-                        if let Some(end) = heredoc_end(source, at + 1, &mut heredocs) {
-                            character += source[at..end].chars().count() as u32;
-                            at = end;
-                            continue;
+                        at += 1;
+                        character += 1;
+                        for doc in heredocs.drain(..) {
+                            let rest = &source[at..];
+                            let Some((end, next)) = doc.body(rest) else {
+                                plain_until = bytes.len();
+                                break;
+                            };
+                            if doc.expand {
+                                self.scan_segment(&rest[..end], character, true, emit);
+                            }
+                            character += rest[..next].chars().count() as u32;
+                            at += next;
                         }
-                        plain_until = bytes.len();
+                        continue;
                     }
                     _ => {}
                 }
             }
             if at >= plain_until && (resume.is_some() || matches!(c, b'`' | b'\'' | b'"')) {
-                let literal = resume.take().map(|delimiter| (delimiter, at)).or_else(|| {
-                    let width = match (self, c) {
-                        (Self::JavaScript, b'`') | (Self::Shell, b'"') => 1,
-                        (Self::Python, b'\'' | b'"') if formatted(&source[..at]) => {
-                            if bytes[at..].starts_with(&[c; 3]) {
-                                3
-                            } else {
-                                1
-                            }
-                        }
-                        _ => return None,
-                    };
-                    Some(((c, width), at + width))
-                });
+                let literal = resume
+                    .take()
+                    .map(|delimiter| (delimiter, at))
+                    .or_else(|| Literal::open(self, source, at));
                 if let Some((delimiter, start)) = literal {
-                    match template(bytes, start, delimiter, self) {
+                    match delimiter.next(bytes, start) {
                         Ok((end, opening)) => {
                             if let Some(opening) = opening {
                                 expansions.push((opening, 0usize, delimiter));
@@ -349,75 +365,6 @@ fn formatted(before: &str) -> bool {
         _ => return false,
     };
     !before[..before.len() - n].ends_with(|c: char| c.is_alphanumeric() || c == '_')
-}
-
-// Stop at the opening bracket so the ordinary code scanner can process
-// the expression. Its closing bracket resumes this exact string delimiter.
-fn template(
-    bytes: &[u8],
-    mut at: usize,
-    (quote, width): (u8, usize),
-    language: Syntax,
-) -> Result<(usize, Option<u8>), Plain> {
-    let python = language == Syntax::Python;
-    while at < bytes.len() {
-        match bytes[at] {
-            c if c == quote && bytes[at..].starts_with(&[quote; 3][..width]) => {
-                return Ok((at + width, None));
-            }
-            b'\n' | b'\r' if python && width == 1 => return Err(Plain(at)),
-            c @ (b'{' | b'}') if python && bytes.get(at + 1) == Some(&c) => at += 2,
-            b'{' if python => return Ok((at, Some(b'{'))),
-            b'$' if !python => match bytes.get(at + 1) {
-                Some(b'{') => return Ok((at + 1, Some(b'{'))),
-                Some(b'(') if language == Syntax::Shell => return Ok((at + 1, Some(b'('))),
-                _ => at += 1,
-            },
-            b'\\' if python && bytes.get(at + 1) == Some(&b'{') => at += 1,
-            b'\\' => at += 2,
-            _ => at += 1,
-        }
-    }
-    Err(Plain(bytes.len()))
-}
-
-// A shell reads heredocs after the rest of the command, in declaration order.
-// Here strings (<<<) and arithmetic shifts have no following document.
-fn heredoc(rest: &str) -> Option<(&str, bool)> {
-    let tail = rest.strip_prefix("<<")?;
-    if tail.starts_with('<') {
-        return None;
-    }
-    let tabs = tail.starts_with('-');
-    let word = tail
-        .strip_prefix('-')
-        .unwrap_or(tail)
-        .trim_start_matches([' ', '\t']);
-    let marker = match word.chars().next()? {
-        q @ ('\'' | '"') => word[1..].split([q, '\r', '\n']).next()?,
-        _ => word
-            .strip_prefix('\\')
-            .unwrap_or(word)
-            .split([' ', '\t', '\r', '\n', ';', '|', '&', '(', ')', '<', '>'])
-            .next()?,
-    };
-    (!marker.is_empty()).then_some((marker, tabs))
-}
-
-fn heredoc_end(source: &str, mut at: usize, markers: &mut Vec<(&str, bool)>) -> Option<usize> {
-    let mut lines = source[at..].split_inclusive('\n');
-    for (marker, tabs) in markers.drain(..) {
-        lines.find(|line| {
-            at += line.len();
-            let line = line.trim_end_matches(['\r', '\n']);
-            (if tabs {
-                line.trim_start_matches('\t')
-            } else {
-                line
-            }) == marker
-        })?;
-    }
-    Some(at)
 }
 
 // A quote in a YAML plain scalar is ordinary text. Only recognize quoted
