@@ -141,6 +141,7 @@ pub(super) struct Pulls {
 enum Read {
     List,
     Pull(u64),
+    ReturnToPull(u64),
 }
 
 enum Reply {
@@ -176,7 +177,7 @@ impl Pulls {
         let request = self.search.as_ref().map(Search::request);
         let repo = match read {
             Read::List => None,
-            Read::Pull(n) => self
+            Read::Pull(n) | Read::ReturnToPull(n) => self
                 .detail
                 .as_ref()
                 .map(|detail| detail.revision().repo.clone())
@@ -192,8 +193,10 @@ impl Pulls {
                 Some((query, page)) => query.read(&path, page).map(Reply::Tasks),
                 None => pull_details::list(&path).map(|(repo, rows)| Reply::List(repo, rows)),
             },
-            Read::Pull(number) => pull_details::Header::read(&path, number, repo.as_deref())
-                .map(|header| Reply::Pull(Box::new(header))),
+            Read::Pull(number) | Read::ReturnToPull(number) => {
+                pull_details::Header::read(&path, number, repo.as_deref())
+                    .map(|header| Reply::Pull(Box::new(header)))
+            }
         }));
     }
 
@@ -290,7 +293,10 @@ impl Pulls {
     /// Draws the pane. Reports a page to open in the browser.
     pub fn show(&mut self, ui: &mut egui::Ui, split: bool) -> Option<String> {
         if self.refresh_on_return(ui.ctx()) {
-            self.reload(ui.ctx());
+            let read = self.detail.as_ref().map_or(Read::List, |detail| {
+                Read::ReturnToPull(detail.revision().number)
+            });
+            self.load(read, ui.ctx());
         }
         let p = theme::palette(ui.ctx());
         if let Some(job) = &self.pending {
@@ -318,12 +324,14 @@ impl Pulls {
                     self.rows = page.rows.iter().filter_map(Row::task).collect();
                 }
                 Ok(Reply::Pull(header)) => {
-                    let tab = self
-                        .detail
-                        .as_ref()
-                        .map(|detail| detail.tab)
-                        .unwrap_or_default();
-                    self.detail = Some(detail::Detail::new(*header, tab));
+                    self.detail = Some(match self.detail.take() {
+                        Some(previous) if matches!(self.read, Some(Read::ReturnToPull(_))) => {
+                            previous.on_return(*header)
+                        }
+                        other => {
+                            detail::Detail::new(*header, other.map(|d| d.tab).unwrap_or_default())
+                        }
+                    });
                 }
                 Ok(Reply::Draft(draft)) => self.draft = Some(draft),
                 Ok(Reply::Created(number)) => {

@@ -47,6 +47,24 @@ impl Detail {
         &self.header.revision
     }
 
+    /// Comments and runs can change even when the patch is identical.
+    /// A new head or base invalidates the patch, never the user's path choice.
+    pub(super) fn on_return(self, header: Header) -> Self {
+        if header.revision.repo != self.header.revision.repo
+            || header.revision.number != self.header.revision.number
+        {
+            return Self::new(header, Tab::default());
+        }
+        let same_revision = self.header.revision == header.revision;
+        let mut updated = Self::new(header, self.tab);
+        updated.files = if same_revision {
+            self.files
+        } else {
+            self.files.for_new_revision()
+        };
+        updated
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -312,6 +330,20 @@ mod tests {
                     url: None,
                 },
             )
+    }
+
+    #[test]
+    fn returning_to_the_same_revision_preserves_the_selected_file_and_folded_tree() {
+        let mut ui = window();
+        ui.get_by_label("src/b.rs:2").click();
+        ui.run_steps(3);
+        ui.get_by_label("Collapse all").click();
+        ui.run_steps(3);
+        let previous = std::mem::replace(&mut ui.state_mut().detail, sample('d'));
+        ui.state_mut().detail = previous.on_return(sample('a').header);
+        ui.run_steps(3);
+        ui.get_by_label("src/b.rs");
+        ui.get_by_label("Expand all");
     }
 
     #[test]

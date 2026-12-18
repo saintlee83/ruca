@@ -71,6 +71,24 @@ fn tree(rows: &[Value]) -> Vec<Node> {
 }
 
 impl Files {
+    pub(super) fn for_new_revision(self) -> Self {
+        let focus = self.focus.or_else(|| {
+            self.data
+                .rows
+                .get(self.selected)?
+                .get("filename")?
+                .as_str()
+                .map(str::to_owned)
+        });
+        Self {
+            focus,
+            hidden: self.hidden,
+            folded: self.folded,
+            split: self.split,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn settled(&self) -> bool {
         self.data.settled()
     }
@@ -90,6 +108,18 @@ impl Files {
     pub fn reveal(&mut self, file: String) {
         self.focus = Some(file);
         self.hidden = false;
+    }
+
+    fn resolve_selection(&mut self) {
+        if let Some(file) = &self.focus
+            && let Some(index) = self
+                .data
+                .rows
+                .iter()
+                .position(|row| row["filename"] == file.as_str())
+        {
+            self.select(index);
+        }
     }
 
     fn select(&mut self, index: usize) {
@@ -197,15 +227,7 @@ impl Files {
         if self.data.rows.len() != old || self.tree.is_empty() {
             self.tree = tree(&self.data.rows);
         }
-        if let Some(file) = &self.focus
-            && let Some(index) = self
-                .data
-                .rows
-                .iter()
-                .position(|row| row["filename"] == file.as_str())
-        {
-            self.select(index);
-        }
+        self.resolve_selection();
         let mut url = None;
         let marks = viewed.marks(rev);
         let total = header.item["changed_files"]
@@ -310,5 +332,34 @@ impl Files {
             patch.show(ui);
         });
         url
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_new_revision_discards_stale_patch_data_and_restores_by_path_after_paging() {
+        let mut files = Files::fixture(vec![
+            json!({"filename":"one"}),
+            json!({"filename":"src/two"}),
+        ]);
+        files.select(1);
+        files.hidden = true;
+        files.split = true;
+        files.folded.insert("other".into());
+        files.patch = Some((1, DiffView::new("stale".into())));
+        let mut next = files.for_new_revision();
+        assert!(next.patch.is_none() && next.data.rows.is_empty() && !next.data.loaded);
+        assert!(next.hidden && next.split && next.folded.contains("other"));
+        next.data.rows = vec![json!({"filename":"new"}), json!({"filename":"one"})];
+        next.resolve_selection();
+        assert_eq!(next.focus.as_deref(), Some("src/two"));
+        next.data.rows.push(json!({"filename":"src/two"}));
+        next.resolve_selection();
+        assert_eq!(next.selected, 2);
+        assert!(next.focus.is_none());
     }
 }
