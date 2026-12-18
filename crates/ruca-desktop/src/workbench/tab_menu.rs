@@ -389,7 +389,7 @@ pub(super) fn show(
                     strip,
                     index,
                     chords,
-                    file.is_some() || matches!(tab, Tab::Diff(_)),
+                    file.is_some() || matches!(tab, Tab::Diff(_) | Tab::CommitDiff(_)),
                 )
                 .or(action);
                 if let Tab::Diff(view) = tab {

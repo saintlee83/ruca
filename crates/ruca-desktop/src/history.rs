@@ -1,5 +1,8 @@
 //! The commits of the checked-out branch, newest first, and the diff of one of them.
 
+mod graph;
+pub(crate) use graph::{CommitDiff, Graph, Open};
+
 use crate::controls::{self, RowFill};
 use crate::diff::DiffView;
 use crate::job::Job;
@@ -47,6 +50,38 @@ enum GraphAction {
     Revert(String),
 }
 
+impl GraphAction {
+    fn start(self, worktree: &Path, ctx: &egui::Context) -> Job<String> {
+        use ruca_workspace::index::{BranchAction, change_branch};
+        let path = worktree.to_owned();
+        Job::start(ctx, move || match self {
+            GraphAction::Checkout(commit) => {
+                change_branch(&path, BranchAction::Detach { commit: &commit })
+                    .map(|_| format!("Checked out {}.", &commit[..commit.len().min(8)]))
+            }
+            GraphAction::Branch(name, commit) => {
+                change_branch(
+                    &path,
+                    BranchAction::Create {
+                        name: &name,
+                        start: &commit,
+                    },
+                )?;
+                change_branch(&path, BranchAction::Switch { name: &name })?;
+                Ok(format!("Created {name}."))
+            }
+            GraphAction::CherryPick(commit) => {
+                change_branch(&path, BranchAction::CherryPick { commit: &commit })
+                    .map(|_| format!("Cherry-picked {}.", &commit[..commit.len().min(8)]))
+            }
+            GraphAction::Revert(commit) => {
+                change_branch(&path, BranchAction::Revert { commit: &commit })
+                    .map(|_| format!("Reverted {}.", &commit[..commit.len().min(8)]))
+            }
+        })
+    }
+}
+
 /// Reads the log lines `inspect_git` prints: commit, author date, author and subject.
 fn parse(text: &str) -> Vec<Commit> {
     text.lines()
@@ -89,8 +124,8 @@ fn parse_graph(text: &str) -> Vec<Commit> {
 
 /// Paints one line of the graph's drawing from `left`, with the lines above and below it to
 /// tell whether a lane reaches the commit or leaves it.
-fn lanes(ui: &egui::Ui, left: f32, rect: egui::Rect, [above, line, below]: [&str; 3]) {
-    let p = theme::palette(ui.ctx());
+fn lanes(painter: &egui::Painter, left: f32, rect: egui::Rect, [above, line, below]: [&str; 3]) {
+    let p = theme::palette(painter.ctx());
     let stroke = egui::Stroke::new(1.5_f32, p.muted_foreground);
     let (top, middle, bottom) = (rect.top(), rect.center().y, rect.bottom());
     let sign = |row: &str, column: Option<usize>| {
@@ -102,7 +137,7 @@ fn lanes(ui: &egui::Ui, left: f32, rect: egui::Rect, [above, line, below]: [&str
         let (before, after) = (here - LANE, here + LANE);
         let (left, right) = (column.checked_sub(1), Some(column + 1));
         let join = |from, to| {
-            ui.painter().line_segment([from, to], stroke);
+            painter.line_segment([from, to], stroke);
         };
         match drawn {
             b'|' => join(pos2(here, top), pos2(here, bottom)),
@@ -124,7 +159,7 @@ fn lanes(ui: &egui::Ui, left: f32, rect: egui::Rect, [above, line, below]: [&str
                 if down {
                     join(pos2(here, middle), pos2(here, bottom));
                 }
-                ui.painter().circle_filled(pos2(here, middle), 3.5, p.link);
+                painter.circle_filled(pos2(here, middle), 3.5, p.link);
             }
             _ => {}
         }
@@ -187,44 +222,9 @@ impl History {
         pane
     }
 
-    /// Orca's Git Graph tab: every branch, drawn as a graph.
-    pub fn open_graph(path: &Path, ctx: &egui::Context) -> Self {
-        let mut pane = Self::open(path, ctx);
-        pane.graph = true;
-        pane.load(None, ctx);
-        pane
-    }
-
-    /// Runs one of Orca's commit actions off the UI thread; the list is read again after.
     fn act(&mut self, ctx: &egui::Context, action: GraphAction) {
-        use ruca_workspace::index::{BranchAction, change_branch};
-        let path = self.path.clone();
         self.notice = None;
-        self.action = Some(Job::start(ctx, move || match action {
-            GraphAction::Checkout(commit) => {
-                change_branch(&path, BranchAction::Detach { commit: &commit })
-                    .map(|_| format!("Checked out {}.", &commit[..commit.len().min(8)]))
-            }
-            GraphAction::Branch(name, commit) => {
-                change_branch(
-                    &path,
-                    BranchAction::Create {
-                        name: &name,
-                        start: &commit,
-                    },
-                )?;
-                change_branch(&path, BranchAction::Switch { name: &name })?;
-                Ok(format!("Created {name}."))
-            }
-            GraphAction::CherryPick(commit) => {
-                change_branch(&path, BranchAction::CherryPick { commit: &commit })
-                    .map(|_| format!("Cherry-picked {}.", &commit[..commit.len().min(8)]))
-            }
-            GraphAction::Revert(commit) => {
-                change_branch(&path, BranchAction::Revert { commit: &commit })
-                    .map(|_| format!("Reverted {}.", &commit[..commit.len().min(8)]))
-            }
-        }));
+        self.action = Some(action.start(&self.path, ctx));
     }
 
     fn load(&mut self, commit: Option<String>, ctx: &egui::Context) {
@@ -404,14 +404,14 @@ impl History {
                                 // A line that only joins lanes needs half the room.
                                 let size = egui::vec2(ui.available_width(), height / 2.0);
                                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                                lanes(ui, rect.left() + 10.0, rect, around);
+                                lanes(ui.painter(), rect.left() + 10.0, rect, around);
                                 continue;
                             }
                             let short = &row.id[..row.id.len().min(8)];
                             let label = format!("{short} {}", row.summary);
                             let (rect, response) =
                                 controls::row(ui, height, false, true, fill, &label);
-                            lanes(ui, rect.left() + 10.0, rect, around);
+                            lanes(ui.painter(), rect.left() + 10.0, rect, around);
                             let middle = rect.center().y;
                             let mut x = rect.left() + 10.0 + drawn;
                             for (text, font, color) in [

@@ -186,6 +186,9 @@ impl View {
             .rsplit('/')
             .next()
             .unwrap_or(&self.target.path);
+        if let Source::Commit(id) = &self.target.source {
+            return format!("{name} ({})", id.get(..8).unwrap_or(id));
+        }
         format!("{name} ({})", self.scope())
     }
 
@@ -195,6 +198,7 @@ impl View {
             Source::Unstaged => "Unstaged",
             Source::Untracked => "Untracked",
             Source::Committed(_) => "Committed",
+            Source::Commit(_) => "Commit",
         }
     }
 
@@ -272,6 +276,9 @@ impl Review {
         ui.push_id((path, file.key.clone()), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(file.scope());
+                if let Source::Commit(id) = &file.target.source {
+                    ui.monospace(id.get(..10).unwrap_or(id)).on_hover_text(id);
+                }
                 if let Source::Committed(revision) = &file.target.source {
                     ui.weak(format!(
                         "{} · {}…{}",
