@@ -304,7 +304,13 @@ fn icon_button_sized(
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     if ui.is_rect_visible(rect) {
-        let p = theme::palette(ui.ctx());
+        let mut p = theme::palette(ui.ctx());
+        // A pane (such as a chat matching the terminal) may be painted
+        // with a different foreground than the surrounding window.
+        if let Some(ink) = ui.visuals().override_text_color {
+            p.foreground = ink;
+            p.muted_foreground = ui.visuals().weak_text_color();
+        }
         let hot = enabled && (response.hovered() || response.has_focus());
         if hot {
             ui.painter().rect_filled(rect, 4, p.wash(0.1));

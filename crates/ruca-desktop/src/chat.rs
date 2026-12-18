@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod appearance;
 mod composer;
 mod find;
 pub(crate) mod hidden;
@@ -84,6 +85,7 @@ pub(super) struct Chat {
     loaded: bool,
     before: Option<u64>,
     transcript: transcript::Transcript,
+    appearance: Option<appearance::Resolved>,
     error: Option<String>,
     markdown: egui_commonmark::CommonMarkCache,
     pub(crate) file_action: Option<FileAction>,
@@ -320,6 +322,7 @@ impl Default for Chat {
             loaded: false,
             before: None,
             transcript: Default::default(),
+            appearance: None,
             error: None,
             markdown: Default::default(),
             file_action: None,
@@ -578,8 +581,7 @@ impl Chat {
         }
     }
 
-    /// `width` is Orca's chat Width setting: comfortable, wide or full; `details` the row
-    /// under the composer, none while its setting hides it.
+    #[cfg(test)]
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -588,12 +590,33 @@ impl Chat {
         width: &mut String,
         details: Option<&Details>,
     ) {
+        self.show_styled(
+            ui,
+            sessions,
+            cwd,
+            width,
+            &mut appearance::Preferences::default(),
+            details,
+        );
+    }
+
+    pub(super) fn show_styled(
+        &mut self,
+        ui: &mut egui::Ui,
+        sessions: &Store,
+        cwd: &Path,
+        width: &mut String,
+        preferences: &mut appearance::Preferences,
+        details: Option<&Details>,
+    ) {
         let pane_height = ui.available_height();
-        let content_width = match width.as_str() {
-            "wide" => 960.0,
-            "full" => f32::INFINITY,
-            _ => CONTENT_WIDTH,
-        };
+        let style = preferences.resolve(ui.ctx(), width);
+        let content_width = style.width;
+        if self.appearance.as_ref() != Some(&style) {
+            self.find.restyle();
+            self.transcript.reflow();
+            self.appearance = Some(style.clone());
+        }
         self.poll_send();
         if self.transcript.begin(ui, self.current) {
             self.updated = None;
@@ -714,22 +737,7 @@ impl Chat {
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Orca's Chat settings: the transcript's width.
-                let gear = controls::small_icon_button(ui, Icon::Settings, "Chat settings");
-                egui::Popup::menu(&gear)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        ui.label(RichText::new("Width").size(11.0).weak());
-                        for (value, label) in [
-                            ("comfortable", "Comfortable"),
-                            ("wide", "Wide"),
-                            ("full", "Full"),
-                        ] {
-                            if ui.radio(width.as_str() == value, label).clicked() {
-                                *width = value.to_owned();
-                            }
-                        }
-                    });
+                preferences.gear(ui, width);
                 if controls::small_icon_button(ui, Icon::List, "Your messages").clicked() {
                     self.rail = !self.rail;
                 }
@@ -845,9 +853,10 @@ impl Chat {
         let mut chosen_model: Option<Option<String>> = None;
         let mut chosen_effort = None;
         let mut chosen_permission: Option<Option<String>> = None;
+        let p = style.palette;
         // The composer stays at the bottom edge; the conversation scrolls above it.
         egui::TopBottomPanel::bottom(ui.id().with("chat-composer"))
-            .frame(Frame::new().inner_margin(Margin {
+            .frame(Frame::new().fill(p.background).inner_margin(Margin {
                 left: 16,
                 right: 16,
                 top: 8,
@@ -855,7 +864,9 @@ impl Chat {
             }))
             .show_separator_line(false)
             .show_inside(ui, |ui| {
-                controls::column(ui, CONTENT_WIDTH, |ui| {
+                style.apply(ui);
+                ui.visuals_mut().override_text_color = Some(style.prompt_ink);
+                controls::column(ui, content_width, |ui| {
                     // Orca's send failure: its first line, the rest under Details, Copy error,
                     // and Retry once a send failed.
                     if let Some(e) = self.error.clone() {
@@ -1461,8 +1472,9 @@ impl Chat {
                 });
         }
         egui::CentralPanel::default()
-            .frame(Frame::NONE)
+            .frame(Frame::new().fill(p.background))
             .show_inside(ui, |ui| {
+                style.apply(ui);
                 let jump = std::mem::take(&mut self.jump_latest);
                 // An explicit Find jump must win over following new output.
                 let finding = self.find.destination().is_some() || self.replies.jumping();
@@ -1557,7 +1569,7 @@ impl Chat {
                                 let mut toggle_prompt = false;
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                     Frame::new()
-                                        .fill(p.wash(0.07))
+                                        .fill(p.wash(if p.dark { 0.07 } else { 0.04 }))
                                         .corner_radius(12)
                                         .inner_margin(Margin::symmetric(12, 8))
                                         .show(ui, |ui| {
@@ -1578,7 +1590,13 @@ impl Chat {
                                                     ui,
                                                     t.number,
                                                     find::Body::Prompt(&shown_prompt),
-                                                    |ui| ui.label(&shown_prompt),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(&shown_prompt)
+                                                                .color(style.prompt_ink)
+                                                                .line_height(Some(style.leading)),
+                                                        )
+                                                    },
                                                 );
                                                 self.replies.reveal(
                                                     ui,
@@ -1682,7 +1700,8 @@ impl Chat {
                                     }
                                 }
                                 if !t.answer.is_empty() {
-                                    let message = message::Message::new(t.session);
+                                    let message =
+                                        message::Message::new(t.session, style.leading, p);
                                     let answer = self.find.message(
                                         ui,
                                         t.number,
@@ -2046,7 +2065,7 @@ fn is_active(turn: &Turn) -> bool {
 
 /// Orca's round composer button: filled while it can act.
 fn round_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> egui::Response {
-    let p = theme::palette(ui.ctx());
+    let p = appearance::palette(ui);
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -2071,7 +2090,7 @@ fn round_button(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> eg
 
 /// Orca's "Worked for 1m 12s" line over a turn's steps, with the chevron that folds them.
 fn worked(ui: &mut egui::Ui, turn: &Turn, open: bool) -> egui::Response {
-    let p = theme::palette(ui.ctx());
+    let p = appearance::palette(ui);
     let text = match turn.finished_ms {
         Some(end) => format!("Worked for {}", span(end.saturating_sub(turn.created_ms))),
         None => "Working".to_owned(),
@@ -2079,7 +2098,7 @@ fn worked(ui: &mut egui::Ui, turn: &Turn, open: bool) -> egui::Response {
     let galley = controls::truncated(
         ui,
         &text,
-        theme::sans(14.0),
+        appearance::activity_font(ui),
         p.muted_foreground,
         f32::INFINITY,
     );
@@ -2130,7 +2149,7 @@ fn listed(step: &steps::Step, turn: &Turn) -> bool {
 /// its icon sit between two short rules that fade in toward it; one that failed is red, wraps
 /// and gives the provider's words on hover, and the one running pulses.
 fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, why: Option<&str>) {
-    let p = theme::palette(ui.ctx());
+    let p = appearance::palette(ui);
     let ink = if failed {
         p.destructive
     } else if running {
@@ -2148,11 +2167,12 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
     };
     // Two 28pt rules, 10pt apart from what they hold, and a 12pt icon 6pt before the label.
     let room = (ui.available_width() - 94.0).max(40.0);
+    let mut font = appearance::activity_font(ui);
+    font.size *= 12. / 14.;
     let galley = if failed {
-        ui.painter()
-            .layout(label.to_owned(), theme::sans(12.0), ink, room)
+        ui.painter().layout(label.to_owned(), font, ink, room)
     } else {
-        controls::truncated(ui, label, theme::sans(12.0), ink, room)
+        controls::truncated(ui, label, font, ink, room)
     };
     let width = galley.size().x + 94.0;
     let size = egui::vec2(ui.available_width(), galley.size().y + 8.0);
@@ -2193,7 +2213,7 @@ fn compaction_row(ui: &mut egui::Ui, label: &str, failed: bool, running: bool, w
 
 /// One tool call: what was done, then to what, in code type.
 fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
-    let p = theme::palette(ui.ctx());
+    let p = appearance::palette(ui);
     // Orca's compaction row, with the sizes Claude gave, or the compaction that failed and why.
     match step.action.as_str() {
         steps::COMPACTED if step.target.is_empty() => {
@@ -2274,12 +2294,16 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
         } else {
             p.muted_foreground
         };
-        ui.label(RichText::new(&step.action).size(14.0).color(ink));
+        ui.label(
+            RichText::new(&step.action)
+                .font(appearance::activity_font(ui))
+                .color(ink),
+        );
         if !step.target.is_empty() {
             ui.add(
                 egui::Label::new(
                     RichText::new(&step.target)
-                        .font(theme::mono(13.0))
+                        .font(egui::TextStyle::Monospace.resolve(ui.style()))
                         .color(p.foreground),
                 )
                 .truncate(),
@@ -2302,7 +2326,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(output)
-                        .font(theme::mono(12.0))
+                        .font(egui::TextStyle::Monospace.resolve(ui.style()))
                         .color(p.muted_foreground),
                 );
             });
@@ -2346,7 +2370,7 @@ pub(crate) struct Details {
 /// Draws Orca's details row: each part, its icon and text, is named for what it copies when
 /// clicked, with more on hover.
 fn details_row(ui: &mut egui::Ui, details: &Details, cwd: &Path) {
-    let ink = theme::palette(ui.ctx()).muted_foreground;
+    let ink = ui.visuals().weak_text_color();
     let name = &details.name;
     let kind = details.kind.map(|k| format!(" · {k}")).unwrap_or_default();
     let folder = (
@@ -2360,7 +2384,7 @@ fn details_row(ui: &mut egui::Ui, details: &Details, cwd: &Path) {
     let identity = match (&details.branch, &details.head) {
         (Some(branch), _) => Some((
             Icon::GitBranch,
-            RichText::new(branch).font(theme::mono(11.0)),
+            RichText::new(branch).monospace().size(11.),
             branch.clone(),
             branch.clone(),
             branch.clone(),
@@ -2370,7 +2394,7 @@ fn details_row(ui: &mut egui::Ui, details: &Details, cwd: &Path) {
             let label = format!("Commit {short} (not a branch)");
             Some((
                 Icon::GitCommit,
-                RichText::new(&label).font(theme::mono(11.0)),
+                RichText::new(&label).monospace().size(11.),
                 label,
                 head.clone(),
                 format!("Detached HEAD at {short}. You are viewing a commit, not a branch."),

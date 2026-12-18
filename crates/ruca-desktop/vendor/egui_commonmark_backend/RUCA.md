@@ -10,9 +10,11 @@ The local patch in `src/misc.rs` lets a viewer supply two optional renderers.
 The chat viewer needs the original link destination and styled text at the
 clicked widget, and the language and exact contents of each code block
 before layout. Keeping the full CommonMark parse preserves reference links,
-lists, quotes and tables. Other viewers use the upstream rendering path.
+lists, quotes and tables. The chat viewer also supplies a local
+`commonmark.prose-line-height` UI tag for wrapped paragraphs and lists.
+Headings, code and viewers without this tag keep their original spacing.
 
 For an update, verify the new registry archive against Cargo.lock, replace
-the upstream files, reapply only the renderer hooks and update the source
+the upstream files, reapply the renderer hooks and prose spacing and update the source
 revision and digest here. Run the desktop chat, preview and Find tests.
-Remove the patch and workspace exclusion when upstream supports both hooks.
+Remove the patch and workspace exclusion when upstream supports the hooks and configurable line height.

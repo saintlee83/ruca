@@ -177,7 +177,7 @@ fn snippet(quote: &Quote) -> &str {
 
 /// The compact line for a sent or queued message keeps the full quote on hover.
 pub(super) fn summary(ui: &mut Ui, quote: &Quote) {
-    let ink = theme::palette(ui.ctx()).muted_foreground;
+    let ink = ui.visuals().weak_text_color();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.add(icons::widget(Icon::Reply, 12.0, ink));
@@ -194,7 +194,7 @@ enum Strip {
 }
 
 fn strip(ui: &mut Ui, quote: &Quote, live: bool) -> Strip {
-    let ink = theme::palette(ui.ctx());
+    let ink = super::appearance::palette(ui);
     let mut action = Strip::None;
     egui::Frame::new()
         .fill(ink.wash(0.06))
