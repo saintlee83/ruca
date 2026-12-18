@@ -2156,6 +2156,47 @@ ruca-remote --pairing-file "$LINK" run --worktree "$W" decide "$BOT" "$GATE" --r
 `output` returns at most 64 KiB per call. While `more` is true, pass `next`
 as the next UTF-8 byte offset. The response carries the worker state.
 
+`run --worktree "$W" session-address "$SESSION"` resolves an original run
+worker session UUID to its conversation inside that workspace. To inspect
+an existing worker's original saved task text or answer, grant
+`--share-run-transcript RUN:TASK` alongside a workspace permission. Use
+`run --worktree "$W" transcript "$RUN" "$TASK" prompt` or replace `prompt`
+with `answer`. The same UTF-8 chunk rules apply. Answer-only permissions do
+not grant access to the saved prompt.
+
+### Hand off a saved bot task
+
+The host owner first approves a direction with
+`ruca-session bot allow-handoff --from "$SENDER" --to "$RECIPIENT"`.
+Choose an existing parent task conversation belonging to the sender, a
+saved prompt on the recipient and a fresh UUID for the handoff. Both bots
+must belong to the same registered run workspace for paired handoffs.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-runs "$W" \
+  --allow-run-handoff "$REQUEST" "$SENDER" "$PARENT" "$RECIPIENT" audit \
+  --run-session-worker /absolute/path/to/ruca-session \
+  --share-handoff-output "$REQUEST"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" dispatch "$REQUEST" --dry-run
+ruca-remote --pairing-file "$LINK" run --worktree "$W" dispatch "$REQUEST"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" request-show "$REQUEST"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" session-workers "$PARENT"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" outcome "$REQUEST" --offset 0
+```
+
+The runtime can inspect the slot with `dispatch-show REQUEST`. Dispatch
+checks the original grant, saved prompt, recipient role and memory before
+admission. Only one child and initial turn are recorded per request. A
+retry returns the original receipt. A delegated child cannot dispatch again.
+The worker uses the recipient's own context. The parent transcript stays
+with the sender.
+
+For an existing request, `--share-run-handoff REQUEST` allows metadata
+without launching work. `--share-handoff-output REQUEST` also permits the
+initial completed answer in pages up to 64 KiB. These grants omit raw
+worker errors, prompts and later messages. Revoking the direction invalidates
+the old request grants even if the direction is later enabled again.
+
 ### Shared agent conversations
 
 Use `--share-agent-chat CHAT_UUID` to share the title, provider, prompt and

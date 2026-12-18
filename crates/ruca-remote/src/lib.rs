@@ -3575,10 +3575,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 agent_chat::CAPABILITY,
                 "Host did not advertise Ruca chat access",
             )),
-            RuntimeRequest::Run(_) => Some((
-                orchestration::CAPABILITY,
-                "The runtime does not share Ruca runs",
-            )),
+            RuntimeRequest::Run(request) => {
+                use orchestration::Command::*;
+                Some((
+                    match request.command {
+                        Dispatch { .. }
+                        | DispatchShow { .. }
+                        | RequestShow { .. }
+                        | SessionWorkers { .. }
+                        | Outcome { .. } => orchestration::HANDOFF,
+                        Transcript { .. } => orchestration::TRANSCRIPT,
+                        _ => orchestration::CAPABILITY,
+                    },
+                    "The runtime does not share this run operation",
+                ))
+            }
             RuntimeRequest::Schedule(_) => Some((
                 schedules::CAPABILITY,
                 "The host does not share bot schedules",

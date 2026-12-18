@@ -13,6 +13,23 @@ fn settlement(task: &Task) -> Option<String> {
 }
 
 impl Runs<'_> {
+    /// Resolve an original worker session to its conversation only in this workspace.
+    pub fn session_address(&self, session: Uuid) -> io::Result<Uuid> {
+        let id: String = self
+            .db()
+            .query_row(
+                "SELECT w.chat FROM turns t JOIN run_workers w ON w.turn=t.number AND w.chat=t.chat
+             JOIN run_tasks k ON k.id=w.task JOIN local_runs r ON r.id=k.run
+             WHERE t.session=? AND r.workspace=?",
+                params![session.to_string(), self.workspace],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or(io::ErrorKind::NotFound)?;
+        id.parse().map_err(io::Error::other)
+    }
+
     pub fn worker_dock(&self, run: Uuid, before: Option<u64>, limit: u16) -> io::Result<Value> {
         self.show(run)?;
         self.reconcile_run(run)?;

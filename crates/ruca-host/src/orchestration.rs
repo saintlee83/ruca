@@ -1,5 +1,6 @@
 //! Scoped access to local run plans. Only existing, individually selected tasks
 //! and gate choices may start provider workers.
+mod handoffs;
 use crate::{
     chat_store::Pinned,
     executable::Executable,
@@ -26,6 +27,11 @@ use uuid::Uuid;
 
 #[derive(clap::Args)]
 pub(super) struct RunOptions {
+    #[command(flatten)]
+    handoffs: Box<handoffs::Options>,
+    /// Share only the saved prompt and answer of this exact launched run task.
+    #[arg(long,value_name="RUN:TASK",value_parser=parse_pair)]
+    share_run_transcript: Vec<(Uuid, Uuid)>,
     /// Share run, task and gate metadata for this registered workspace.
     #[arg(long, value_name = "PATH")]
     share_runs: Vec<PathBuf>,
@@ -66,6 +72,8 @@ struct Scope {
 }
 
 pub(super) struct Grants {
+    handoffs: handoffs::Access,
+    transcripts: BTreeSet<(Uuid, Uuid)>,
     scopes: Vec<Scope>,
     store: Pinned,
     worker: Option<Executable>,
@@ -78,7 +86,14 @@ const UNAVAILABLE: Fault = ("runs_unavailable", "The selected run store is unava
 pub(super) fn handles(method: &str) -> bool {
     matches!(
         method,
-        "orchestration.runList"
+        "orchestration.dispatch"
+            | "orchestration.dispatchShow"
+            | "orchestration.requestShow"
+            | "orchestration.sessionAddress"
+            | "orchestration.sessionWorkers"
+            | "orchestration.workerTranscript"
+            | "bots.request.outcome"
+            | "orchestration.runList"
             | "orchestration.runCurrent"
             | "orchestration.runShow"
             | "orchestration.runCreate"
@@ -131,7 +146,9 @@ impl Grants {
             .collect::<Vec<_>>();
         if paths.is_empty() {
             ensure!(
-                o.start_run_task.is_empty()
+                o.handoffs.empty()
+                    && o.share_run_transcript.is_empty()
+                    && o.start_run_task.is_empty()
                     && o.decide_run_gate.is_empty()
                     && o.run_session_worker.is_none(),
                 "Select a registered run workspace first"
@@ -139,7 +156,7 @@ impl Grants {
             return Ok(None);
         }
         ensure!(
-            o.start_run_task.len() + o.decide_run_gate.len() <= 128,
+            o.start_run_task.len() + o.decide_run_gate.len() + o.share_run_transcript.len() <= 128,
             "Select at most 128 tasks and gates"
         );
         let mut scopes = Vec::new();
@@ -163,6 +180,16 @@ impl Grants {
         }
         let mut pinned = Pinned::open(store.profile_dir())?;
         let chats = pinned.initial();
+        let handoffs = handoffs::Access::open(chats, &scopes, *o.handoffs)?;
+        for &(run, task) in &o.share_run_transcript {
+            ensure!(
+                scopes.iter().any(|s| chats
+                    .runs(&s.grant.share.session_cwd)
+                    .and_then(|runs| runs.worker(run, task))
+                    .is_ok()),
+                "Choose an existing dispatched task for transcript sharing"
+            );
+        }
         for &(bot, gate) in &o.decide_run_gate {
             let cwd = chats.bot(bot)?.cwd;
             ensure!(
@@ -205,6 +232,8 @@ impl Grants {
             .transpose()?;
         Ok(Some(Self {
             scopes,
+            handoffs,
+            transcripts: o.share_run_transcript.into_iter().collect(),
             store: pinned,
             worker,
             starts: o.start_run_task.into_iter().collect(),
@@ -214,6 +243,12 @@ impl Grants {
 
     pub(super) fn capabilities(&self) -> Vec<Value> {
         let mut caps = vec![json!(CAPABILITY)];
+        if self.handoffs.enabled() {
+            caps.push(json!(ruca_remote::orchestration::HANDOFF));
+        }
+        if !self.transcripts.is_empty() {
+            caps.push(json!(ruca_remote::orchestration::TRANSCRIPT));
+        }
         for (allowed, name) in [
             (self.scopes.iter().any(|s| s.plan), "plan"),
             (self.scopes.iter().any(|s| s.stop), "stop"),
@@ -245,8 +280,23 @@ impl Grants {
             .find(|s| s.grant.share.matches(key))
             .ok_or(DENIED)?;
         let cmd: Command = serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
+        let handoff = matches!(
+            cmd,
+            Dispatch { .. }
+                | DispatchShow { .. }
+                | RequestShow { .. }
+                | SessionWorkers { .. }
+                | Outcome { .. }
+        );
         let allowed = match &cmd {
+            Dispatch { .. }
+            | DispatchShow { .. }
+            | RequestShow { .. }
+            | SessionWorkers { .. }
+            | Outcome { .. } => self.handoffs.enabled(),
+            Transcript { run, dispatch, .. } => self.transcripts.contains(&(*run, *dispatch)),
             List { .. }
+            | SessionAddress { .. }
             | Current {}
             | Show { .. }
             | Tasks { .. }
@@ -269,6 +319,9 @@ impl Grants {
         let _guard = scope.grant.hold_registration(store).map_err(failure)?;
         scope.grant.active(store)?;
         let cwd = &scope.grant.share.session_cwd;
+        if handoff {
+            return self.handoffs.query(&chats, cwd, &cmd, self.worker.as_ref());
+        }
         match &cmd {
             Pending { bot }
             | Gates { bot, .. }
@@ -307,9 +360,45 @@ fn gate_card(detail: gates::Detail) -> Value {
     json!({"gate":detail.gate,"choices":detail.saved_prompts.keys().collect::<Vec<_>>()})
 }
 
+fn text_page(text: &str, offset: usize) -> io::Result<Value> {
+    if !text.is_char_boundary(offset) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let end = text.floor_char_boundary(offset.saturating_add(64 * 1024));
+    Ok(json!({"text":&text[offset..end],"offset":offset,"next":end,"more":end<text.len()}))
+}
+
 fn execute(chats: &Chats, runs: Runs<'_>, cmd: Command, worker: &Path) -> io::Result<Value> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
     Ok(match cmd {
+        Dispatch { .. }
+        | DispatchShow { .. }
+        | RequestShow { .. }
+        | SessionWorkers { .. }
+        | Outcome { .. } => return Err(invalid()),
+        Transcript {
+            run,
+            dispatch,
+            part,
+            offset,
+        } => {
+            use ruca_remote::orchestration::Part;
+            let worker = runs.worker(run, dispatch)?;
+            let mut page = text_page(
+                match part {
+                    Part::Prompt => &worker.prompt,
+                    Part::Answer => &worker.answer,
+                },
+                offset,
+            )?;
+            page["turn"] = json!(worker.task.turn);
+            page["state"] = json!(worker.task.worker_state);
+            page["part"] = json!(part);
+            page
+        }
+        SessionAddress { session_id } => {
+            json!({"conversationId":runs.session_address(session_id)?})
+        }
         List { before, limit } => json!({"runs":runs.list(before,limit)?}),
         Current {} => json!({"run":runs.current()?}),
         Show { run } => json!({"run":runs.show(run)?}),

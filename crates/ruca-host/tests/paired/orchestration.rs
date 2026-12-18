@@ -297,6 +297,193 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(fs::read_to_string(root.join("count"))?, "run\nrun\n");
+    let parent: Uuid = serde_json::from_value(launched["worker"]["chat"].clone())?;
+    let worker_session = runs.worker(run, task)?.session;
+    assert_eq!(
+        result(
+            &mut peer,
+            "orchestration.sessionAddress",
+            json!({"worktree":root,"sessionId":worker_session})
+        )
+        .await?["conversationId"],
+        parent.to_string()
+    );
+    assert_eq!(
+        peer.call(
+            "orchestration.sessionAddress",
+            json!({"worktree":root,"sessionId":Uuid::new_v4()})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    let recipient = register(&chats, &root, "recipient")?;
+    chats.allow_handoff(bot, recipient)?;
+    chats.save_prompt(recipient, "audit", "only the target saved prompt")?;
+    let request = Uuid::new_v4();
+    let slot = profile.join("slot");
+    let mobile = profile.join("mobile");
+    let mut owner = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    owner
+        .env(
+            "PATH",
+            std::env::join_paths([bin.as_path(), Path::new("/bin"), Path::new("/usr/bin")])?,
+        )
+        .arg("--share-runs")
+        .arg(&root)
+        .arg("--allow-run-handoff")
+        .args([
+            &request.to_string(),
+            &bot.to_string(),
+            &parent.to_string(),
+            &recipient.to_string(),
+            "audit",
+        ])
+        .arg("--run-session-worker")
+        .arg(&worker)
+        .arg("--share-run-transcript")
+        .arg(format!("{run}:{task}"));
+    let _slot = start_command(owner, &profile, "127.0.0.1:0", &slot, Some(&mobile), &[])?;
+    let mut approved = Peer::open(&slot).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let transcript = "orchestration.workerTranscript";
+    let prompt = json!({"worktree":root,"run":run,"dispatch":task,"part":"prompt"});
+    assert_eq!(
+        peer.call(transcript, prompt.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        result(&mut approved, transcript, prompt).await?["text"],
+        "private saved content"
+    );
+    let dispatch = "orchestration.dispatch";
+    let send = json!({"worktree":root,"task":request});
+    for client in [&mut phone, &mut peer] {
+        assert_eq!(
+            client.call(dispatch, send.clone()).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    let preview = inspect(
+        Offer::read_file(&slot)?,
+        RuntimeRequest::Run(Box::new(Request {
+            worktree: root.to_str().unwrap().into(),
+            command: Run::Dispatch {
+                task: request,
+                dry_run: true,
+            },
+        })),
+    )
+    .await?;
+    assert_eq!(preview["result"]["dispatch"]["state"], "ready", "{preview}");
+    assert!(!preview.to_string().contains("target saved prompt"));
+    assert!(chats.handoffs(parent, 10)?.is_empty());
+    assert_eq!(
+        approved
+            .call(
+                dispatch,
+                json!({"worktree":root,"task":request,"prompt":"injected"})
+            )
+            .await?["error"]["code"],
+        "invalid_params"
+    );
+    chats.save_prompt(recipient, "audit", "changed")?;
+    assert_eq!(
+        approved.call(dispatch, send.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    chats.save_prompt(recipient, "audit", "only the target saved prompt")?;
+    chats.rename_bot(recipient, "changed role")?;
+    assert_eq!(
+        approved.call(dispatch, send.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    chats.rename_bot(recipient, "recipient")?;
+    let receipt = result(&mut approved, dispatch, send.clone()).await?;
+    assert!(receipt["dispatch"]["turn"].is_number());
+    assert_eq!(
+        result(&mut approved, dispatch, send.clone()).await?["dispatch"]["turn"],
+        receipt["dispatch"]["turn"]
+    );
+    let answer = "bots.request.outcome";
+    let query = json!({"worktree":root,"messageId":request});
+    assert_eq!(
+        approved.call(answer, query.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let reader = profile.join("reader");
+    let mut share = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    share
+        .arg("--share-runs")
+        .arg(&root)
+        .arg("--share-handoff-output")
+        .arg(request.to_string());
+    let _read = start_command(share, &profile, "127.0.0.1:0", &reader, None, &[])?;
+    let mut reader = Peer::open(&reader).await?;
+    assert_eq!(
+        reader.call(dispatch, send.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let outcome = result(&mut reader, answer, query.clone()).await?;
+        if outcome["settled"] == true {
+            assert_eq!(outcome["answer"], "결과 verified", "{outcome}");
+            break;
+        }
+        anyhow::ensure!(Instant::now() < until, "Handoff failed");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let request_show = json!({"worktree":root,"request":request});
+    let summary = result(
+        &mut approved,
+        "orchestration.requestShow",
+        request_show.clone(),
+    )
+    .await?;
+    assert_eq!(summary["request"]["state"], "completed");
+    assert!(!summary.to_string().contains("verified"));
+    assert_eq!(
+        result(
+            &mut reader,
+            "orchestration.sessionWorkers",
+            json!({"worktree":root,"session":parent})
+        )
+        .await?["workers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let input = fs::read_to_string(root.join("input"))?;
+    assert!(
+        input.contains("only the target saved prompt") && !input.contains("private saved content")
+    );
+    assert_eq!(fs::read_to_string(root.join("count"))?, "run\nrun\nrun\n");
+    chats.save_prompt(recipient, "audit", "next task")?;
+    assert_eq!(
+        result(&mut reader, answer, query.clone()).await?["answer"],
+        "결과 verified"
+    );
+    chats.revoke_handoff(bot, recipient)?;
+    chats.allow_handoff(bot, recipient)?;
+    assert_eq!(
+        reader.call(answer, query).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        approved.call(dispatch, send).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        approved
+            .call("orchestration.requestShow", request_show)
+            .await?["error"]["code"],
+        "permission_denied"
+    );
     let stop = json!({"worktree":root,"run":run});
     assert_eq!(
         result(&mut peer, "orchestration.runStop", stop).await?["run"]["state"],

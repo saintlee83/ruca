@@ -2,6 +2,14 @@
 use serde_json::Value;
 use uuid::Uuid;
 
+pub const HANDOFF: &str = "ruca.runs.handoff.v1";
+pub const TRANSCRIPT: &str = "ruca.runs.transcript.v1";
+#[derive(Clone, Copy, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Part {
+    Prompt,
+    Answer,
+}
 pub const CAPABILITY: &str = "ruca.runs.v1";
 
 #[derive(clap::Args)]
@@ -28,6 +36,22 @@ fn page() -> u16 {
 }
 
 crate::rpc_commands::rpc_commands! {
+    /// Inspect a fixed bot delegation before launching its saved task.
+    DispatchShow=>"orchestration.dispatchShow"{task:Uuid}
+    /// Start or replay the one host-approved handoff by request UUID.
+    Dispatch=>"orchestration.dispatch"{task:Uuid,#[arg(long)]#[serde(default)]dry_run:bool}
+    /// Read a submitted handoff's exact receipt and current state.
+    RequestShow=>"orchestration.requestShow"{request:Uuid}
+    /// Find the conversation of a known local run worker session.
+    SessionAddress=>"orchestration.sessionAddress"{session_id:Uuid}
+    /// List approved handoff workers for the original parent conversation.
+    SessionWorkers=>"orchestration.sessionWorkers"{session:Uuid}
+    /// Read the recipient's first completed answer by handoff request UUID.
+    Outcome=>"bots.request.outcome"{message_id:Uuid,#[arg(long,default_value_t=0)]#[serde(default)]offset:usize}
+    /// Read the selected run worker's original saved prompt or answer.
+    Transcript=>"orchestration.workerTranscript"{
+        run:Uuid,dispatch:Uuid,part:Part,#[arg(long,default_value_t=0)]#[serde(default)]offset:usize,
+    }
     /// List workspace runs, newest first.
     List => "orchestration.runList" {
         #[arg(long)] before:Option<u64>,
