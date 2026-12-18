@@ -244,6 +244,8 @@ fn startup_directory_must_still_be_in_the_original_workspace() -> io::Result<()>
     let root = workspace.canonicalize()?;
     let old = child.canonicalize()?;
     assert_eq!(reopen_cwd(&workspace, &old)?, old);
+    // An unregistered Agents folder can still use Windows' verbatim path.
+    assert_eq!(reopen_cwd(&root, &old)?, old);
     assert_eq!(reopen_cwd(&workspace, &tmp.path().canonicalize()?)?, root);
     fs::remove_dir(&child)?;
     assert_eq!(reopen_cwd(&workspace, &old)?, root);

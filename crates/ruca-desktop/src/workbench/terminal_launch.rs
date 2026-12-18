@@ -12,6 +12,35 @@ pub(crate) enum LaunchTarget {
     Split { pane: Uuid, down: bool },
 }
 
+struct Placement {
+    workspace: PathBuf,
+    directory: StartDirectory,
+    beside: Option<(Uuid, bool)>,
+    second: bool,
+}
+
+enum StartDirectory {
+    Exact(PathBuf),
+    Inherit {
+        startup: PathBuf,
+        reported: Option<PathBuf>,
+    },
+}
+
+impl StartDirectory {
+    /// Run on the launch worker. A reported folder or workspace can be on
+    /// a disconnected volume and the pane may have moved in the meantime.
+    fn resolve(self, workspace: &Path) -> io::Result<PathBuf> {
+        match self {
+            Self::Exact(cwd) => Ok(cwd),
+            Self::Inherit { startup, reported } => match reported {
+                Some(dir) if dir.is_dir() => Ok(dir),
+                _ => super::terminal_reopen::reopen_cwd(workspace, &startup),
+            },
+        }
+    }
+}
+
 impl LaunchTarget {
     pub(crate) fn index(self, tabs: &crate::tabs::Tabs) -> Option<usize> {
         tabs.list.iter().position(|tab| match self {
@@ -36,11 +65,33 @@ impl Desktop {
         workspace: PathBuf,
         second: bool,
     ) {
+        self.new_terminal_at(ctx, workspace.clone(), workspace, second);
+    }
+
+    /// Explorer selects an initial directory. Both explicit entry points
+    /// honor the terminal application and the built-in shell settings.
+    pub(crate) fn new_terminal_at(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        cwd: PathBuf,
+        second: bool,
+    ) {
         #[cfg(target_os = "macos")]
-        if self.open_external_terminal(ctx, &workspace) {
+        if self.open_external_terminal(ctx, &cwd) {
             return;
         }
-        self.start_terminal_in_group(ctx, workspace, vec![], None, second, None);
+        self.launch_terminal(
+            ctx,
+            Placement {
+                workspace,
+                directory: StartDirectory::Exact(cwd),
+                beside: None,
+                second,
+            },
+            vec![],
+            None,
+        );
     }
 
     pub(crate) fn start_session(
@@ -103,6 +154,47 @@ impl Desktop {
         second: bool,
         source: Option<TerminalChat>,
     ) {
+        // A shell without OSC 7 can still have started in an Explorer
+        // subfolder. Reuse it only while the original path remains valid.
+        let inherited = beside.filter(|_| source.is_none()).and_then(|(pane, _)| {
+            let terminal = self
+                .benches
+                .get(&workspace)?
+                .terminals()
+                .flat_map(|s| s.leaves())
+                .find(|t| t.id() == pane)?;
+            Some(StartDirectory::Inherit {
+                startup: terminal.startup_cwd().to_owned(),
+                reported: terminal.reported_dir(),
+            })
+        });
+        let directory = inherited.unwrap_or_else(|| StartDirectory::Exact(workspace.clone()));
+        self.launch_terminal(
+            ctx,
+            Placement {
+                workspace,
+                directory,
+                beside,
+                second,
+            },
+            argv,
+            source,
+        );
+    }
+
+    fn launch_terminal(
+        &mut self,
+        ctx: &egui::Context,
+        place: Placement,
+        argv: Vec<OsString>,
+        source: Option<TerminalChat>,
+    ) {
+        let Placement {
+            workspace,
+            directory,
+            beside,
+            second,
+        } = place;
         if let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.initial_shell = false;
         }
@@ -118,17 +210,6 @@ impl Desktop {
             argv
         };
         let sessions = self.sessions.clone();
-        // Splits inherit the last reported working directory of the source pane.
-        let reported = beside.filter(|_| source.is_none()).and_then(|(pane, _)| {
-            self.benches
-                .get(&workspace)?
-                .terminals()
-                .flat_map(|s| s.leaves())
-                .find(|t| t.id() == pane)?
-                .reported_dir()
-                .filter(|dir| dir.is_dir())
-        });
-        let cwd = reported.unwrap_or_else(|| workspace.clone());
         let owner = workspace.clone();
         let rows = self.settings.scrollback_rows;
         #[cfg(test)]
@@ -145,6 +226,7 @@ impl Desktop {
                 if let Some(id) = fixture {
                     return Terminal::attach(sessions.open(id)?);
                 }
+                let cwd = directory.resolve(&owner)?;
                 if let Some(source) = source {
                     let session =
                         sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;
@@ -316,6 +398,7 @@ mod tests {
     mod agent_rows;
     mod close_focus;
     mod divider_state;
+    mod explorer_shell;
     mod preview;
     mod shortcut_notices;
     use super::*;

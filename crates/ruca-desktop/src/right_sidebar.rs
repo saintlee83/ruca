@@ -1110,22 +1110,12 @@ impl Desktop {
             RowAsk::DeleteMany(paths) => self.prompt = Some(Prompt::TrashMany(paths)),
             RowAsk::AddProject(path) => self.next = Some(Navigation::AddProject(path)),
             RowAsk::Terminal(folder) => {
-                #[cfg(target_os = "macos")]
-                if self.open_external_terminal(ctx, &folder) {
-                    return;
-                }
-                // A shell that starts in the folder: a session starts in its workspace.
-                let argv = [
-                    "/bin/sh",
-                    "-c",
-                    "cd \"$1\" && exec \"${SHELL:-/bin/sh}\"",
-                    "sh",
-                ]
-                .into_iter()
-                .map(std::ffi::OsString::from)
-                .chain([folder.into_os_string()])
-                .collect();
-                self.start_terminal(ctx, workspace.to_owned(), argv, None);
+                self.new_terminal_at(
+                    ctx,
+                    workspace.to_owned(),
+                    folder,
+                    self.active_group(workspace),
+                );
             }
             RowAsk::Browser(file) => self.open_page(&file, ctx),
             RowAsk::Preview(file) => {
