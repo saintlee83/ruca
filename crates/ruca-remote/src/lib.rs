@@ -752,6 +752,19 @@ pub enum RuntimeRequest {
         archived: bool,
         limit: u16,
     },
+    GitFetch {
+        worktree: String,
+        branch: String,
+    },
+    WorktreePrefetch {
+        repo: String,
+        branch: String,
+    },
+    ReviewBase {
+        repo: String,
+        number: u32,
+        gitlab: bool,
+    },
     GitDraftModels {
         worktree: String,
     },
@@ -1574,7 +1587,12 @@ impl RuntimeRequest {
         }
         if matches!(
             self,
-            Self::RepoClone { .. } | Self::GitDraft { .. } | Self::GitDraftModels { .. }
+            Self::GitFetch { .. }
+                | Self::WorktreePrefetch { .. }
+                | Self::ReviewBase { .. }
+                | Self::RepoClone { .. }
+                | Self::GitDraft { .. }
+                | Self::GitDraftModels { .. }
         ) {
             return Duration::from_secs(135);
         }
@@ -1759,6 +1777,34 @@ impl RuntimeRequest {
             ),
             Self::Projects => ("project.list", None),
             Self::ProjectSetups => ("projectHostSetup.list", None),
+            Self::GitFetch { worktree, branch } => (
+                "git.fetch",
+                Some(
+                    serde_json::json!({"worktree":worktree,"pushTarget":{"remoteName":"origin","branchName":branch}}),
+                ),
+            ),
+            Self::WorktreePrefetch { repo, branch } => (
+                "worktree.prefetchCreateBase",
+                Some(
+                    serde_json::json!({"repo":repo,"baseBranch":format!("refs/remotes/origin/{branch}")}),
+                ),
+            ),
+            Self::ReviewBase {
+                repo,
+                number,
+                gitlab: true,
+            } => (
+                "worktree.resolveMrBase",
+                Some(serde_json::json!({"repo":repo,"mrIid":number})),
+            ),
+            Self::ReviewBase {
+                repo,
+                number,
+                gitlab: false,
+            } => (
+                "worktree.resolvePrBase",
+                Some(serde_json::json!({"repo":repo,"prNumber":number})),
+            ),
             Self::GitDraftModels { worktree } => (
                 "git.discoverCommitMessageModels",
                 Some(serde_json::json!({"worktree":worktree,"agentId":"ollama"})),
@@ -3205,6 +3251,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return self.skills(*request).await;
         }
         let approval = match &request {
+            RuntimeRequest::GitFetch { .. }
+            | RuntimeRequest::WorktreePrefetch { .. }
+            | RuntimeRequest::ReviewBase { .. } => Some((
+                "ruca.git.fetchHead.v1",
+                "Host did not approve remote head retrieval",
+            )),
             RuntimeRequest::GitDraftModels { .. }
             | RuntimeRequest::GitDraft { .. }
             | RuntimeRequest::GitCancelDraft { .. } => Some((

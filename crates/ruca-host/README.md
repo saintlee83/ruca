@@ -2287,3 +2287,28 @@ still needs the ordinary scheduler service.
 that saved task. Use `schedule plan --creation-key UUID --bot BOT_UUID --saved SAVED_NAME --rrule EXPRESSION --timezone ZONE`.
 The host saves a disabled plan. The operator can review it with
 `ruca-session bot schedules`. Planning alone cannot start or enable a job.
+
+### Fetch an approved worktree base
+
+```sh
+ruca-host --pairing-file "$LINK" \
+  --allow-fetch-branch "$PROJECT" "$ORIGIN" main \
+  --allow-fetch-review "$PROJECT" "$ORIGIN" pr 7 \
+  --allow-fetch-review "$PROJECT" "$ORIGIN" mr 9
+ruca-remote --pairing-file "$LINK" git-fetch --worktree "$PROJECT" --branch main
+ruca-remote --pairing-file "$LINK" worktree-prefetch --repo "$PROJECT" --branch main
+ruca-remote --pairing-file "$LINK" worktree-review-base --repo "$PROJECT" --pr 7
+ruca-remote --pairing-file "$LINK" worktree-review-base --repo "$PROJECT" --mr 9
+```
+
+The operator supplies the primary checkout and its exact direct origin URL.
+Choose a public HTTPS repository or a trusted local primary checkout. Each
+grant selects one branch or review number. The server fetches only that
+advertised head. It uses a private Git directory and the selected repository's
+object store. Neither the current branch, the index nor `FETCH_HEAD` is changed.
+
+Branch updates fast-forward `refs/remotes/origin/BRANCH` only. Review heads
+are recorded separately under `refs/ruca/reviews/`. Results include the
+reference and the verified commit for a subsequent worktree operation.
+A deleted review or a changed origin is an error. Failed fetches may leave
+unreferenced objects. Worktree creation requires its own approval.

@@ -12,6 +12,7 @@ pub(crate) mod commit;
 mod compare;
 pub(crate) mod conflict;
 pub(crate) mod drafts;
+pub(crate) mod fetch;
 mod history;
 mod index_edit;
 mod local;

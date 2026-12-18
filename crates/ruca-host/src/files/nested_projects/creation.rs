@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
-pub(crate) use clone::Clones;
+pub(crate) use clone::{Clones, Source as ApprovedSource};
 use ruca_workspace::{PreparedProject, ProjectKind, Store, repo_registration::Registration};
 use same_file::Handle;
 use serde::Deserialize;

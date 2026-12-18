@@ -6,7 +6,7 @@ use crate::child_tree;
 use ruca_workspace::CloneTargetNames;
 use std::{process::Stdio, time::Duration};
 
-struct Source {
+pub(crate) struct Source {
     requested: String,
     origin: String,
     local: Option<Checkout>,
@@ -40,7 +40,42 @@ fn local_checkout(path: &Path, private: &[Handle]) -> io::Result<Checkout> {
 }
 
 impl Source {
-    fn check(&self, private: &[Handle]) -> Result<(), Fault> {
+    pub(crate) fn capture(requested: String, dest: &Path, private: &[Handle]) -> Result<Self> {
+        let (origin, local) = if Path::new(&requested).is_absolute() {
+            ensure!(
+                !requested.chars().any(char::is_control),
+                "Invalid clone source"
+            );
+            let path = ruca_workspace::canonical_path(Path::new(&requested))?;
+            ensure!(
+                !dest.starts_with(&path) && !path.starts_with(dest),
+                "Keep the clone separate from the source"
+            );
+            let pin = local_checkout(&path, private)?;
+            (
+                path.to_str()
+                    .context("Use a UTF-8 clone source")?
+                    .to_owned(),
+                Some(pin),
+            )
+        } else {
+            ensure!(
+                clone_target::valid_https(&requested),
+                "Choose a credential-free HTTPS URL or an absolute local checkout"
+            );
+            (requested.clone(), None)
+        };
+        Ok(Self {
+            requested,
+            origin,
+            local,
+        })
+    }
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub(crate) fn check(&self, private: &[Handle]) -> Result<(), Fault> {
         if let Some(pin) = &self.local
             && local_checkout(Path::new(&self.origin), private)
                 .as_ref()
@@ -51,14 +86,12 @@ impl Source {
         }
         Ok(())
     }
-    fn prepare(&self, store: &Store) -> Result<PreparedProject, Fault> {
-        let prepared = PreparedProject::new(store, ProjectKind::Folder).map_err(|_| FAILED)?;
-        let path = prepared.staging_path();
+    pub(crate) fn git(&self, cwd: &Path) -> Result<tokio::process::Command, Fault> {
         let search = ruca_workspace::diagnostics::search_path().map_err(|_| FAILED)?;
         let git = ruca_workspace::diagnostics::locate("git", &search).ok_or(FAILED)?;
         let mut cmd = child_tree::command(&git).map_err(|_| FAILED)?;
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        cmd.current_dir(path.parent().ok_or(FAILED)?)
+        cmd.current_dir(cwd)
             .env_clear()
             .env("PATH", search)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -83,21 +116,31 @@ impl Source {
                 "http.followRedirects=false",
                 "-c",
                 "core.fsmonitor=false",
-                "clone",
-                "--no-local",
-                "--no-recurse-submodules",
-                "--template=",
-                "--quiet",
-                "--",
-            ])
-            .arg(&self.origin)
-            .arg("project");
+                "-c",
+                "submodule.recurse=false",
+            ]);
         #[cfg(windows)]
         for key in ["SystemRoot", "WINDIR", "TEMP", "TMP"] {
             if let Some(v) = std::env::var_os(key) {
                 cmd.env(key, v);
             }
         }
+        Ok(cmd)
+    }
+    fn prepare(&self, store: &Store) -> Result<PreparedProject, Fault> {
+        let prepared = PreparedProject::new(store, ProjectKind::Folder).map_err(|_| FAILED)?;
+        let path = prepared.staging_path();
+        let mut cmd = self.git(path.parent().ok_or(FAILED)?)?;
+        cmd.args([
+            "clone",
+            "--no-local",
+            "--no-recurse-submodules",
+            "--template=",
+            "--quiet",
+            "--",
+        ])
+        .arg(&self.origin)
+        .arg("project");
         let (_, _, ok) = tokio::runtime::Handle::current()
             .block_on(child_tree::capture(cmd, false, 0, Duration::from_secs(120)))
             .map_err(|_| FAILED)?;
@@ -139,38 +182,8 @@ impl Clones {
         for a in args.chunks_exact(3) {
             let requested = a[0].clone();
             let dest = ruca_workspace::canonical_path(Path::new(&a[1]))?.join(&a[2]);
-            let (origin, local) = if Path::new(&requested).is_absolute() {
-                ensure!(
-                    !requested.chars().any(char::is_control),
-                    "Invalid clone source"
-                );
-                let path = ruca_workspace::canonical_path(Path::new(&requested))?;
-                ensure!(
-                    !dest.starts_with(&path) && !path.starts_with(&dest),
-                    "Keep the clone separate from the source"
-                );
-                let pin = local_checkout(&path, &destinations.roots.private)?;
-                (
-                    path.to_str()
-                        .context("Use a UTF-8 clone source")?
-                        .to_owned(),
-                    Some(pin),
-                )
-            } else {
-                ensure!(
-                    clone_target::valid_https(&requested),
-                    "Choose a credential-free HTTPS URL or an absolute local checkout"
-                );
-                (requested.clone(), None)
-            };
-            sources.insert(
-                dest,
-                Source {
-                    requested,
-                    origin,
-                    local,
-                },
-            );
+            let source = Source::capture(requested, &dest, &destinations.roots.private)?;
+            sources.insert(dest, source);
         }
         Ok(Self {
             destinations,

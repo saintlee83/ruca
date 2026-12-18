@@ -861,6 +861,29 @@ enum Action {
         #[arg(long)]
         worktree: String,
     },
+    /// Update one approved origin tracking branch without switching the checkout.
+    GitFetch {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        branch: String,
+    },
+    /// Refresh one approved origin branch as the base for a new worktree.
+    WorktreePrefetch {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        branch: String,
+    },
+    /// Fetch the approved GitHub PR or GitLab MR head and print its exact commit.
+    WorktreeReviewBase {
+        #[arg(long)]
+        repo: String,
+        #[arg(long,conflicts_with="mr",required_unless_present="mr",value_parser=clap::value_parser!(u32).range(1..))]
+        pr: Option<u32>,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+        mr: Option<u32>,
+    },
     /// Check availability of the Ollama model selected by this host.
     GitDraftModels {
         #[arg(long)]
@@ -2615,6 +2638,15 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitConflictOperation { worktree } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::ConflictOperation,
+        },
+        Action::GitFetch { worktree, branch } => RuntimeRequest::GitFetch { worktree, branch },
+        Action::WorktreePrefetch { repo, branch } => {
+            RuntimeRequest::WorktreePrefetch { repo, branch }
+        }
+        Action::WorktreeReviewBase { repo, pr, mr } => RuntimeRequest::ReviewBase {
+            repo,
+            number: pr.or(mr).expect("Clap requires a PR or MR number"),
+            gitlab: mr.is_some(),
         },
         Action::GitDraftModels { worktree } => RuntimeRequest::GitDraftModels { worktree },
         Action::GitDraft {

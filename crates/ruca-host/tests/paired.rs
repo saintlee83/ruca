@@ -1496,6 +1496,8 @@ mod published_artifacts;
 
 #[path = "paired/drafts.rs"]
 mod drafts;
+#[path = "paired/fetch.rs"]
+mod fetch;
 #[path = "paired/preflight.rs"]
 mod preflight;
 #[path = "paired/schedules.rs"]

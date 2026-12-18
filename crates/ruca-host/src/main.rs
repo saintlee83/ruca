@@ -536,6 +536,12 @@ struct Args {
     /// Permit bounded byte-range reads in this registered worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_binary_files: Vec<PathBuf>,
+    /// Fetch one branch from the exact configured origin, fast-forwarding its tracking ref only.
+    #[arg(long,num_args=3,value_names=["PROJECT","ORIGIN","BRANCH"],action=clap::ArgAction::Append)]
+    allow_fetch_branch: Vec<String>,
+    /// Fetch one GitHub PR or GitLab MR head into an isolated review ref.
+    #[arg(long,num_args=4,value_names=["PROJECT","ORIGIN","KIND","NUMBER"],action=clap::ArgAction::Append)]
+    allow_fetch_review: Vec<String>,
     /// Let clients send staged and branch diffs from this worktree to one local Ollama model.
     #[arg(long,num_args=3,value_names=["WORKTREE","PORT","MODEL"],action=clap::ArgAction::Append)]
     allow_git_draft: Vec<String>,
@@ -862,6 +868,7 @@ struct Host {
     watches: files::watch::Grants,
     formatters: files::format::Grants,
     directory_pages: Arc<files::pages::Cache>,
+    fetches: git_inspection::fetch::Grants,
     drafts: git_inspection::drafts::Grants,
     git: git_inspection::Grants,
     git_links: git_inspection::Grants,
@@ -2643,6 +2650,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                     return Err(shares::DENIED);
                 }
+                if matches!(
+                    method.as_str(),
+                    "git.fetch"
+                        | "worktree.prefetchCreateBase"
+                        | "worktree.resolvePrBase"
+                        | "worktree.resolveMrBase"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.fetches.query(&worker.store, &method, &params);
+                }
                 if method == "worktree.create" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3461,6 +3480,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("git.remoteFileUrl.v1"),
                         ]);
                     }
+                    if worker.fetches.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.git.fetchHead.v1"));
+                    }
                     if worker.drafts.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -4018,6 +4043,12 @@ async fn serve_with_token(
     credentials.extend(pending_ssh.credentials().map(Some));
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
+    let fetches = git_inspection::fetch::Grants::open(
+        &store,
+        &args.allow_fetch_branch,
+        &args.allow_fetch_review,
+        credentials,
+    )?;
     let drafts = git_inspection::drafts::Grants::open(&store, &args.allow_git_draft, credentials)?;
     let cleanup =
         git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
@@ -4653,6 +4684,7 @@ async fn serve_with_token(
         watches,
         formatters,
         directory_pages,
+        fetches,
         drafts,
         git,
         git_links,
