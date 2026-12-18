@@ -3378,6 +3378,7 @@ impl Desktop {
         self.markdown_dialog(ctx);
         self.jump_palette(ctx);
         self.quick_open(ctx);
+        self.terminal_preview(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
         self.finish_terminal_keys(ctx);
