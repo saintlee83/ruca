@@ -28,7 +28,7 @@ PAGES = [
 ]
 ASSETS = (
     "Cargo.toml", "LICENSE", ".cargo/config.toml", "packaging/smoke-backend.py", "crates/ruca-desktop/assets/Geist-OFL.txt",
-    "crates/ruca-desktop/assets/Geist.ttf", "docs/guide.css", "crates/ruca-desktop/assets/ruca.png",
+    "crates/ruca-desktop/assets/Geist.ttf", "docs/guide.css",
     *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "docs/assets/readme").glob("*")
             if p.suffix in {".png", ".svg", ".webp"}),
     *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "crates/ruca-desktop/assets/agents").glob("*.png")),
