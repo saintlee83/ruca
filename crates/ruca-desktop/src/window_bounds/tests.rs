@@ -99,6 +99,31 @@ fn any_current_display_can_restore_the_saved_window_including_negative_origins()
 }
 
 #[test]
+fn the_minimum_size_keeps_a_visible_position_on_a_secondary_display() {
+    let displays = [
+        screen(0., 0., 1512., 982., 1.),
+        screen(-1920., 0., 1920., 1080., 1.),
+    ];
+    for size in [[760., 600.], [800., 480.], [760., 480.]] {
+        let state = WindowState {
+            size: Some(size),
+            ..saved(-960., 75.)
+        };
+        for coords in [Coordinates::Pixels, Coordinates::Points] {
+            let place = frame().placement(state, coords, &displays);
+            assert_eq!(place.position, Some((pos2(-960., 75.), 1.)));
+            assert_eq!(place.size, Vec2::from(size));
+            assert!(
+                frame()
+                    .placement(state, coords, &displays[..1])
+                    .position
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
 fn at_least_half_the_minimum_must_overlap_one_work_area_on_both_axes() {
     let live = screen(0., 0., 1512., 982., 1.);
     for ((x, y), trusted) in [
@@ -327,7 +352,11 @@ fn nonfinite_or_partial_bounds_are_never_given_to_the_os() {
             ..valid
         },
         WindowState {
-            size: Some([760., 600.]),
+            size: Some([759., 600.]),
+            ..valid
+        },
+        WindowState {
+            size: Some([900., 479.]),
             ..valid
         },
         WindowState {

@@ -112,8 +112,8 @@ impl Frame {
             return fallback;
         };
         if coordinates == Coordinates::SizeOnly
-            || size.x <= self.minimum.x
-            || size.y <= self.minimum.y
+            || size.x < self.minimum.x
+            || size.y < self.minimum.y
         {
             return fallback;
         }
