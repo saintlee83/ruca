@@ -292,6 +292,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
+    mod agent_rows;
     mod close_focus;
     use super::*;
     use crate::{Page, Store, shortcuts::Command, tabs::Tabs};

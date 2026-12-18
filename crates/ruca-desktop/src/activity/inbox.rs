@@ -20,6 +20,10 @@ pub(crate) struct Inbox {
 }
 
 impl Inbox {
+    pub(crate) fn unread(&self, pane: &crate::terminal::Terminal) -> bool {
+        pane.unseen || pane.rung || self.marked_unread.contains(&pane.id())
+    }
+
     pub(crate) fn toggle(&mut self, show: bool) {
         self.focus = show;
         self.kept.clear();

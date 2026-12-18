@@ -1344,7 +1344,10 @@ impl Desktop {
             let (working, unseen) = match tab {
                 Tab::Terminal(split) => (
                     split.leaves().iter().any(|terminal| terminal.working),
-                    split.leaves().iter().any(|terminal| terminal.unseen),
+                    split
+                        .leaves()
+                        .iter()
+                        .any(|terminal| self.inbox.unread(terminal)),
                 ),
                 _ => (false, false),
             };
@@ -1355,8 +1358,8 @@ impl Desktop {
             // Orca's words for an agent's state.
             let state = match (rung, unseen, working) {
                 (true, ..) => Some("Needs attention".to_owned()),
-                (_, true, _) => Some("Done".to_owned()),
                 (.., true) => Some("Working".to_owned()),
+                (_, true, _) => Some("Done".to_owned()),
                 _ => None,
             };
             let edit = editor.as_mut().filter(|edit| edit.key == tab.key());

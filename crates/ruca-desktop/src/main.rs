@@ -1991,7 +1991,7 @@ impl Desktop {
         };
         (
             terminals().any(|terminal| terminal.working),
-            terminals().any(|terminal| terminal.unseen),
+            terminals().any(|terminal| self.inbox.unread(terminal)),
         )
     }
 

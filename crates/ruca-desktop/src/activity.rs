@@ -54,7 +54,7 @@ enum Ask {
 }
 
 /// Orca's word for what an agent's terminal is doing.
-fn status(terminal: &crate::terminal::Terminal) -> &'static str {
+pub(crate) fn status(terminal: &crate::terminal::Terminal) -> &'static str {
     if terminal.rung {
         "Needs attention"
     } else if terminal.working && !terminal.ended {
@@ -85,9 +85,7 @@ impl Desktop {
                         agent,
                         title: terminal.label().to_owned(),
                         status: status(terminal),
-                        unread: terminal.unseen
-                            || terminal.rung
-                            || self.inbox.marked_unread.contains(&terminal.id()),
+                        unread: self.inbox.unread(terminal),
                         quiet_since: terminal.idle_since,
                     });
                 }
@@ -425,7 +423,14 @@ impl Desktop {
         let Some(pane) = pane else {
             return;
         };
-        let Some(tabs) = self.benches.get_mut(&workspace) else {
+        self.focus_agent_pane(&workspace, pane);
+    }
+
+    pub(crate) fn focus_agent_pane(&mut self, workspace: &std::path::Path, pane: Uuid) {
+        if self.workspace.as_deref() != Some(workspace) {
+            return;
+        }
+        let Some(tabs) = self.benches.get_mut(workspace) else {
             return;
         };
         // A tab can move while the modal is open. Locate it by the stable pane ID.
@@ -433,19 +438,24 @@ impl Desktop {
         tabs.focus(at);
         if let Some(Tab::Terminal(split)) = tabs.list.get_mut(at) {
             for leaf in split.leaves_mut() {
+                leaf.last_active = leaf.id() == pane;
                 if leaf.id() == pane {
                     leaf.unseen = false;
                     leaf.rung = false;
+                    leaf.attention = false;
                     leaf.grab_focus();
                     self.inbox.keep_opened(pane);
                 } else {
                     leaf.expanded = false;
+                    // Focusing the tab can have queued focus for a sibling.
+                    leaf.focused = false;
+                    leaf.defer_focus();
                 }
             }
         }
     }
 
-    fn mark_threads(&mut self, panes: &[Uuid], read: bool) {
+    pub(crate) fn mark_threads(&mut self, panes: &[Uuid], read: bool) {
         // A visible terminal drops its automatic unread flag on every paint.
         // An explicit Activity mark lasts until the user reads or opens that row.
         let panes: std::collections::HashSet<_> = panes.iter().copied().collect();
@@ -466,6 +476,7 @@ impl Desktop {
                 terminal.unseen = !read;
                 if read {
                     terminal.rung = false;
+                    terminal.attention = false;
                 }
             }
         }
