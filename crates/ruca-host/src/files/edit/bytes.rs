@@ -1,5 +1,6 @@
 //! Guard an explicitly approved binary replacement by the original file identity, version and SHA.
-use super::{Comparison, Dir, Fault, Handle, UNREADABLE, replace_existing};
+use super::{Comparison, Dir, Fault, UNREADABLE, replace_existing};
+use crate::files::read_baseline::Pin;
 use cap_fs_ext::MetadataExt;
 use ring::digest::{Context, SHA256};
 use ruca_transport::catalog::UPLOAD_MAX_BYTES;
@@ -36,7 +37,7 @@ pub(super) fn digest(mut file: &File) -> Result<[u8; 32], Fault> {
 pub(in crate::files) fn replace(
     dir: &Dir,
     name: &str,
-    original: &Handle,
+    original: &Pin,
     expected: &str,
     staged: super::staged::Input<'_>,
     recheck: impl Fn() -> Result<(), Fault>,
@@ -56,7 +57,7 @@ pub(in crate::files) fn replace(
         name,
         recheck,
         |current| {
-            if current != original {
+            if original != current {
                 return Ok(Comparison::Conflict("changed"));
             }
             let version = crate::files::stat::version(current.as_file())?;

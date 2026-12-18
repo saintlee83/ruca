@@ -2,6 +2,7 @@
 """Run the packaged command-line tools and a paired file round-trip on this OS."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -60,6 +61,42 @@ def select_archive(path):
     if len(matches) != 1:
         raise ValueError(f"Expected one native {os_name}-{arch} archive in {path}, found {len(matches)}. Supply the archive path.")
     return matches[0]
+
+
+def verify_transfers(root, note, result):
+    """Exercise replacement, interrupted upload and receipt replay using the shipped CLIs."""
+    tree = note.parent
+    initial = set(tree.iterdir())
+    source = root / "input.dat"
+    path = ["--worktree", str(tree), "--path", note.name]
+    baseline = result("file-signature", *path)["diskSignature"]
+    # Split a multi-byte scalar across the first 384 KiB chunk boundary.
+    text = b"a" * (384 * 1024 - 1) + "한글\n".encode("utf-8")
+    source.write_bytes(text)
+    result("write-file", *path, "--expected-signature", baseline, "--input", str(source), "--staged")
+    if note.read_bytes() != text:
+        raise RuntimeError("Chunked UTF-8 save did not preserve the input")
+    blob = tree / "payload.bin"
+    original = bytes(range(256)) * 2048
+    source.write_bytes(original)
+    upload = ["upload-file", "--resumable", "--worktree", str(tree), "--path", blob.name, "--input", str(source)]
+    partial = result(*upload, "--stage-bytes", "12345")
+    if partial["bytesReceived"] != 12345 or blob.exists():
+        raise RuntimeError("Incomplete upload was published or returned a different offset")
+    completed = result(*upload)
+    if completed["resumedFrom"] != 12345 or blob.read_bytes() != original:
+        raise RuntimeError("Resumed binary upload did not match the original")
+    replacement = b"\x00\xff" + original[::-1]
+    source.write_bytes(replacement)
+    replace = [*upload, "--replace-sha256", hashlib.sha256(original).hexdigest()]
+    receipt = result(*replace)
+    replay = result(*replace)
+    digest = hashlib.sha256(replacement).hexdigest()
+    if (receipt["sha256"] != digest or replay["sha256"] != digest
+            or replay["resumedFrom"] != len(replacement) or blob.read_bytes() != replacement):
+        raise RuntimeError("Guarded binary replacement or receipt replay failed")
+    if set(tree.iterdir()) != initial | {blob}:
+        raise RuntimeError("File transfers left unexpected staging files in the checkout")
 
 
 def smoke(archive):
@@ -125,6 +162,7 @@ def smoke(archive):
         host = subprocess.Popen([
             exe("ruca-host"), "--listen", "127.0.0.1:0", "--pairing-file", str(link),
             "--edit-files", str(tree), "--create-files", str(tree),
+            "--resumable-upload-files", str(tree), "--replace-upload-files", str(tree),
             "--control-agent-chat", chat, "--chat-session-worker", exe("ruca-session"),
             "--share-plugin", "preferences", "--google-token-stdin", "--share-gmail-search", "alerts", "label:alerts",
             "--share-managed-runtime", str(managed), "--offer-managed-release", str(feed), str(public),
@@ -199,6 +237,7 @@ def smoke(archive):
             conflict = remote(*write, data=b"stale\n", check=False)
             if conflict.returncode == 0 or note.read_bytes() != b"updated\n":
                 raise RuntimeError("Conflict check failed for the packaged remote editor")
+            verify_transfers(root, note, result)
         finally:
             host.terminate()
             try:
@@ -206,7 +245,7 @@ def smoke(archive):
             except subprocess.TimeoutExpired:
                 host.kill()
                 host.wait()
-    print(f"{archive.name}: 10 executables, signed backend install, pairing, plugin and Google grants, queue holds, titles, catalog and guarded file writes passed")
+    print(f"{archive.name}: 10 executables, signed backend install, pairing, plugin and Google grants, queue holds, titles, catalog, guarded text saves and resumable binary replacement passed")
 
 
 if __name__ == "__main__":

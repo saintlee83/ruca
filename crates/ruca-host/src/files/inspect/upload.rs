@@ -1,5 +1,6 @@
 //! A stage belongs to its authenticated socket. Dropping the socket closes the private file.
 use super::{Scope, nested, parts};
+use crate::files::read_baseline::Pin;
 use crate::{
     Host,
     files::{DENIED, Fault, INVALID, UNREADABLE, create},
@@ -49,7 +50,7 @@ struct Upload {
     parent: Dir,
     file: File,
     editable: bool,
-    original: Option<same_file::Handle>,
+    original: Option<Pin>,
     size: u64,
     received: u64,
     hash: Context,
@@ -210,7 +211,7 @@ impl Session {
             let original = match parent.symlink_metadata(name) {
                 Ok(_) if edit.is_some() => {
                     let file = crate::files::single_regular(&parent, name, false)?;
-                    Some(crate::files::read_baseline::pin(&parent, name, &file)?)
+                    Some(crate::files::read_baseline::hold(&parent, name, &file)?)
                 }
                 Ok(_) => return Err(create::creation_fault(io::ErrorKind::AlreadyExists.into())),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,

@@ -17,9 +17,11 @@ use std::{
 };
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
-    GetFinalPathNameByHandleW, ReplaceFileW, SetFileInformationByHandle,
+    DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileDispositionInfo, FileDispositionInfoEx, GetFinalPathNameByHandleW, ReplaceFileW,
+    SetFileInformationByHandle,
 };
 
 const BACKUP: &str = "original";
@@ -70,6 +72,25 @@ fn remove_owned(dir: &Dir, name: &str, expected: &Handle) -> Result<(), Fault> {
     let handle = Handle::from_file(file.into_std()).map_err(|_| REVIEW)?;
     if &handle != expected {
         return Err(REVIEW);
+    }
+    // Reads and resumable upload receipts can still pin the old file.
+    // Unlink its backup on closing this verified handle, while retaining
+    // access through those pins. Never override read-only attributes.
+    let unlink = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    // SAFETY: the verified handle has DELETE access, and unlink is live
+    // and correctly sized for FileDispositionInfoEx.
+    if unsafe {
+        SetFileInformationByHandle(
+            handle.as_file().as_raw_handle(),
+            FileDispositionInfoEx,
+            (&raw const unlink).cast(),
+            std::mem::size_of_val(&unlink) as u32,
+        )
+    } != 0
+    {
+        return Ok(());
     }
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
     // SAFETY: the verified handle has DELETE access. Windows receives a
@@ -230,6 +251,7 @@ impl<'a> Stage<'a> {
         }
         // An original handle may defer deletion until its last close.
         remove_owned(self.dir(), BACKUP, &original)?;
+        read_baseline::retire(&original);
         drop(original);
         self.retain = false;
         Ok(())

@@ -9,13 +9,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+mod held;
+#[cfg(windows)]
+pub(super) use held::{Pin, hold, retire};
+#[cfg(not(windows))]
+pub(super) type Pin = Handle;
+#[cfg(not(windows))]
+pub(super) use pin as hold;
+
 const TTL: Duration = Duration::from_secs(120);
 const MAX_READS: usize = 16;
 
 pub(super) struct Version {
     workspace: String,
     path: String,
-    file: Handle,
+    file: Pin,
     bytes: [u8; 32],
     at: Instant,
 }
@@ -46,7 +55,7 @@ impl Reads {
         file: &File,
         content: &[u8],
     ) -> Result<(), Fault> {
-        let identity = pin(directory, leaf, file)?;
+        let identity = hold(directory, leaf, file)?;
         let mut entries = self.0.lock().unwrap();
         if entries.len() == MAX_READS {
             entries.pop_front();

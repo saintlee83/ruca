@@ -297,6 +297,8 @@ The client negotiates the original `files.write.staged.v1` capability and sends 
 
 A changed Windows save holds the original file handle and lock through the final rename. It checks the original bytes, file identity, owner, group, DACL, link count and available streams before publishing the staged file. On a volume that explicitly lacks named streams, an unsupported stream query can pass this check.
 
+The host closes read and upload receipts for the displaced file only after it verifies the new bytes and backup and requests removal of the backup by handle. Other readers can delay cleanup of the staging directory. The host never recursively deletes a recovery directory. [Windows file disposition](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex)
+
 The former rename-only implementation failed on some Wine filesystems when the target was still open. Wine can move the old name to the backup before publishing a replacement. Programs watching the directory can briefly see the original name absent. An interrupted replacement may require local recovery. Native NTFS behavior should also be tested on Windows. [Wine replacement behavior](https://github.com/wine-mirror/wine/blob/wine-11.0/dlls/kernelbase/file.c#L2776-L2806) · [Packaged smoke test](../../packaging/smoke-backend.py)
 
 ## Read worktree PTY and agent summaries
