@@ -3,13 +3,21 @@ use super::Reader;
 use eframe::egui::{self, Context, Id};
 use std::{io, sync::Arc};
 
-type Claim = Box<dyn FnOnce() -> io::Result<Option<Reader>> + Send>;
+pub(crate) type Claim = Box<dyn FnOnce() -> io::Result<Option<Reader>> + Send>;
+
+// A chat can replace its provider or draft without replacing the input
+// widget. Bind that ownership at capture, before dispatch on the next pass.
+#[derive(Clone, Copy, PartialEq)]
+struct Target {
+    input: Id,
+    draft: Option<Id>,
+}
 
 #[derive(Default)]
 struct Frame {
-    target: Option<Id>,
-    next: Option<Id>,
-    pending: Option<(Id, Claim)>,
+    target: Option<Target>,
+    next: Option<Target>,
+    pending: Option<(Target, Claim)>,
     #[cfg(test)]
     fixture: Option<Reader>,
 }
@@ -29,7 +37,7 @@ pub(super) fn encoded(bytes: Vec<u8>) -> Reader {
 }
 
 #[cfg(test)]
-pub(in crate::terminal) fn inject(ctx: &Context, read: Reader) {
+pub(crate) fn inject(ctx: &Context, read: Reader) {
     state(ctx, |s| s.fixture = Some(read));
 }
 
@@ -76,7 +84,9 @@ pub(super) fn explicit(_ctx: &Context) -> io::Result<Option<Reader>> {
 }
 
 pub(crate) fn install_image_paste(ctx: &Context) {
-    egui_winit::clipboard::on_non_text_paste(ctx, |ctx| capture(ctx, || probe(ctx)));
+    egui_winit::clipboard::on_non_text_paste(ctx, |ctx| {
+        crate::right_sidebar::file_copy::accepts_non_text(ctx) || capture(ctx, || probe(ctx))
+    });
 }
 
 fn focused(ctx: &Context) -> Option<Id> {
@@ -90,7 +100,21 @@ fn capture(ctx: &Context, probe: impl FnOnce() -> io::Result<Option<Claim>>) -> 
     let Some(input) = focused(ctx) else {
         return false;
     };
-    if !state(ctx, |s| s.target == Some(input) && s.pending.is_none()) {
+    let Some(target) = state(ctx, |s| {
+        s.target.filter(|t| t.input == input && s.pending.is_none())
+    }) else {
+        return false;
+    };
+    // A file selection may also advertise an image thumbnail. Do not turn
+    // copied files into chat images. Linux rejects text/uri-list at discovery.
+    #[cfg(all(target_os = "macos", not(test)))]
+    if target.draft.is_some() && super::macos::has_files() {
+        return false;
+    }
+    #[cfg(all(windows, not(test)))]
+    if target.draft.is_some()
+        && clipboard_win::raw::is_format_avail(clipboard_win::formats::CF_HDROP)
+    {
         return false;
     }
     let request: Claim = match probe() {
@@ -98,37 +122,80 @@ fn capture(ctx: &Context, probe: impl FnOnce() -> io::Result<Option<Claim>>) -> 
         Ok(None) => return false,
         Err(err) => Box::new(move || Err(err)),
     };
-    state(ctx, |s| s.pending = Some((input, request)));
+    state(ctx, |s| s.pending = Some((target, request)));
     true
 }
 
 pub(in crate::terminal) fn arm(ctx: &Context, input: Id) {
-    state(ctx, |s| s.next = Some(input));
+    state(ctx, |s| s.next = Some(Target { input, draft: None }));
+}
+
+pub(crate) fn arm_chat(ctx: &Context, input: Id, draft: Id) {
+    state(ctx, |s| {
+        s.next = Some(Target {
+            input,
+            draft: Some(draft),
+        })
+    });
 }
 
 pub(crate) fn finish_paste_frame(ctx: &Context) {
     let focused = focused(ctx);
     state(ctx, |s| {
-        s.target = s.next.take().filter(|id| Some(*id) == focused);
+        s.target = s.next.take().filter(|target| Some(target.input) == focused);
         s.pending = None;
     });
 }
 
-pub(super) fn claim(ctx: &Context, input: Id) -> io::Result<Option<Reader>> {
-    if focused(ctx) != Some(input) {
-        return Ok(None);
+/// Take only the matching command, without reading the image yet. A full
+/// composer can consume its marker and decline the transfer.
+fn request(ctx: &Context, target: Target) -> Option<Claim> {
+    if focused(ctx) != Some(target.input) {
+        return None;
     }
-    let request = state(ctx, |s| {
-        if s.pending.as_ref().is_some_and(|(owner, _)| *owner == input) {
-            s.pending.take()
+    state(ctx, |s| {
+        if s.pending
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == target)
+        {
+            s.pending.take().map(|(_, read)| read)
         } else {
             None
         }
-    });
-    match request {
-        Some((_, read)) => read(),
-        None => Ok(None),
+    })
+}
+
+pub(crate) fn chat_request(ctx: &Context, input: Id, draft: Id) -> Option<Claim> {
+    request(
+        ctx,
+        Target {
+            input,
+            draft: Some(draft),
+        },
+    )
+}
+
+pub(super) fn claim(ctx: &Context, input: Id) -> io::Result<Option<Reader>> {
+    request(ctx, Target { input, draft: None }).map_or(Ok(None), |read| read())
+}
+
+/// eframe's RequestPaste handles text alone. Give an armed editor an image
+/// marker only if the explicit menu command actually holds an image.
+#[cfg(target_os = "macos")]
+pub(crate) fn menu_image(ctx: &Context) -> bool {
+    if !state(ctx, |s| s.target.is_some_and(|t| t.draft.is_some())) {
+        return false;
     }
+    let accepted = capture(ctx, || {
+        let Some(offer) = explicit(ctx)? else {
+            return Ok(None);
+        };
+        Ok(Some(Box::new(move || Ok(Some(offer)))))
+    });
+    if accepted {
+        ctx.input_mut(|i| i.events.push(egui::Event::Paste(String::new())));
+    }
+    accepted
 }
 
 #[cfg(any(target_os = "macos", test))]

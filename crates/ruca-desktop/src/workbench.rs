@@ -3,6 +3,7 @@
 pub(crate) mod agent_drop;
 mod agent_fork;
 pub(crate) use agent_fork::AgentFork;
+mod brackets;
 mod create_menu;
 mod disk_change;
 pub(crate) use disk_change::DiskChange;
@@ -2814,7 +2815,7 @@ impl Desktop {
                     && ui.memory(|m| m.has_focus(id.with("source")))
                     && !egui::Popup::is_any_open(ui.ctx())
                     && markdown_notes::shortcut(ui);
-                let output = egui::TextEdit::multiline(text)
+                let mut output = egui::TextEdit::multiline(text)
                     .id(id.with("source"))
                     .code_editor()
                     .frame(false)
@@ -2828,6 +2829,11 @@ impl Desktop {
                     .desired_rows(rows)
                     .layouter(&mut layouter)
                     .show(ui);
+                let pair = if focused && reveal.is_none() && !focus {
+                    brackets::interact(ui, &mut output, &doc.path)
+                } else {
+                    None
+                };
                 let response = output.response.labelled_by(title);
                 if focused && response.changed() {
                     edited = true;
@@ -2842,27 +2848,6 @@ impl Desktop {
                 }
                 let text = doc.text.as_str();
                 let origin = output.galley_pos.to_vec2();
-                // Orca's bracket matching: the bracket by the cursor and its partner, boxed.
-                if let Some(range) = output.state.cursor.char_range()
-                    && let Some((a, b)) = find::bracket_pair(&doc.text, range.primary.index)
-                {
-                    use egui::text::CCursor;
-                    for at in [a, b] {
-                        let left = output.galley.pos_from_cursor(CCursor::new(at));
-                        let right = output.galley.pos_from_cursor(CCursor::new(at + 1));
-                        let rect = egui::Rect::from_min_max(
-                            left.min,
-                            pos2(right.min.x.max(left.min.x + 4.0), left.max.y),
-                        )
-                        .translate(origin);
-                        ui.painter().rect_stroke(
-                            rect,
-                            2.0,
-                            (1.0, p.muted_foreground.gamma_multiply(0.7)),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                }
                 let clip = ui.clip_rect();
                 // The galley counts characters, the matches bytes.
                 let (mut byte, mut chars) = (0, 0);
@@ -2914,6 +2899,28 @@ impl Desktop {
                                     }
                                 }
                             });
+                        }
+                        // A glyph belongs to one visual row even when its trailing
+                        // cursor would wrap to the next. Paint below Find and selection.
+                        if let Some(pair) = pair {
+                            for at in pair {
+                                if let Some(glyph) =
+                                    at.checked_sub(start).and_then(|i| row.glyphs.get(i))
+                                {
+                                    let bounds = glyph.logical_rect().translate(rect.min.to_vec2());
+                                    shapes.push(egui::Shape::rect_filled(
+                                        bounds,
+                                        2.,
+                                        p.ring.gamma_multiply(0.12),
+                                    ));
+                                    shapes.push(egui::Shape::rect_stroke(
+                                        bounds,
+                                        2.,
+                                        (1., p.ring.gamma_multiply(0.72)),
+                                        egui::StrokeKind::Inside,
+                                    ));
+                                }
+                            }
                         }
                         // Orca's Show Whitespace: a dot for a space, an arrow for a tab.
                         if show_whitespace {
@@ -3372,6 +3379,7 @@ impl Desktop {
                 Command::ToggleSidebar
                     | Command::OpenTasks
                     | Command::ToggleBoard
+                    | Command::ToggleSleeping
                     | Command::NewWorkspace
                     | Command::HistoryBack
                     | Command::HistoryForward
@@ -3412,6 +3420,11 @@ impl Desktop {
                 }
             }
             Command::JumpPalette => self.palette = Some(String::new()),
+            Command::ToggleSleeping => {
+                self.settings.hide_sleeping_workspaces = !self.settings.hide_sleeping_workspaces;
+                self.scroll_to_current = true;
+                ctx.request_repaint();
+            }
             Command::FocusWorkspaces => {
                 self.page = Page::Workbench;
                 self.sidebar_open = true;

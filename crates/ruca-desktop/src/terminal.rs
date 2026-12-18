@@ -4,7 +4,7 @@ mod cells;
 pub(crate) mod claude_panel;
 mod context;
 mod fonts;
-mod image_paste;
+pub(crate) mod image_paste;
 pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod keyboard;
 mod ligatures;

@@ -209,6 +209,8 @@ pub enum Command {
     Ports,
     /// `workspace.openBoard`
     ToggleBoard,
+    /// `sidebar.sleepingWorkspaces.toggle`
+    ToggleSleeping,
     /// `view.tasks`
     OpenTasks,
     /// `sourceControl.sendReviewNotes`
@@ -221,6 +223,7 @@ pub enum Command {
 /// Orca's commands with no keys until the user gives them some.
 const UNBOUND: &[Command] = &[
     Command::ToggleBoard,
+    Command::ToggleSleeping,
     Command::OpenTasks,
     Command::SendReviewNotes,
     Command::SwitchInputSource,
@@ -327,6 +330,7 @@ impl Command {
             Self::CollapseProjects => "Collapse or expand all projects",
             Self::Ports => "Show ports",
             Self::ToggleBoard => "Toggle workspace board",
+            Self::ToggleSleeping => "Toggle sleeping workspaces",
             Self::OpenTasks => "Open tasks",
             Self::SendReviewNotes => "Send review notes to agent",
             Self::SwitchInputSource => "Switch input source / language (native)",
@@ -1012,6 +1016,7 @@ mod tests {
             titles,
             [
                 "Toggle workspace board",
+                "Toggle sleeping workspaces",
                 "Open tasks",
                 "Send review notes to agent",
                 "Switch input source / language (native)",

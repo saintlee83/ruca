@@ -248,7 +248,21 @@ impl Desktop {
     }
 
     pub fn finish_navigation(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) {
+        let requested = ctx.input(|i| i.viewport().close_requested());
+        // Let the transfer finish or roll back before closing this process or
+        // starting its replacement. The queued close re-enters the normal path.
+        if self.file_copy.pasting() {
+            if requested {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if !matches!(self.next, Some(Navigation::Restart)) {
+                    self.next = Some(Navigation::Close);
+                }
+            }
+            if matches!(self.next, Some(Navigation::Close | Navigation::Restart)) {
+                return;
+            }
+        }
+        if requested {
             let dirty = self.has_edits();
             #[cfg(target_os = "macos")]
             if !dirty {

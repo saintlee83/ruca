@@ -6,6 +6,15 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, ns_string};
 use std::io;
 
+#[cfg(not(test))]
+pub(super) fn has_files() -> bool {
+    // SAFETY: this AppKit symbol is available on all supported macOS versions.
+    let file = unsafe { objc2_app_kit::NSPasteboardTypeFileURL };
+    NSPasteboard::generalPasteboard()
+        .availableTypeFromArray(&NSArray::from_slice(&[file]))
+        .is_some()
+}
+
 pub(super) fn version() -> Option<isize> {
     let board = NSPasteboard::generalPasteboard();
     let change = board.changeCount();
