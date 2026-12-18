@@ -2,7 +2,7 @@
 
 **This audit covers 90 headless workflows.** 0 have no dedicated entry point, 73 are partially supported, 17 are supported within the documented scope, and 0 need more evidence. In total, 73 headless workflows have known gaps. Shared workflows require both a host and a client. They include browser automation from the CLI, mobile streaming of remote terminals, and push notifications.
 
-The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 430 of those names. The other 729 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
+The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 446 of those names. The other 713 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
 
 ## Counting method
 
@@ -203,7 +203,7 @@ Upstream links point to a representative RPC declaration or implementation outsi
 
 ## Paired RPC inventory
 
-The unassessed column counts names in unverified rows or names without a workflow assignment. This count is independent of whether the paired name matches. Host dispatch entries unique to the fork are `activity.list`, `artifacts.readChunk`, `artifacts.show`, `github.prMergeQueueStatus`, `ruca.agentSession.enqueue`, `ruca.agentSession.queue`, `ruca.bots.avatar.clear`, `ruca.bots.groups.threads`, `ruca.bots.memory.list`, `ruca.bots.upNext.list`, `ruca.clipboard.release`, `ruca.files.copyDirectory`, `ruca.files.deleteDirectory`, `ruca.files.diskSignature`, `ruca.files.renameDirectory`, `ruca.host.terminalCapabilities`, `ruca.jira.cancelStream`, `ruca.orchestration.gateShow`, `ruca.orchestration.pending`, `ruca.orchestration.workerDockUnsubscribe`, `ruca.peerMail`, `ruca.ssh.readDirectory`, `terminal.subscribeBytes`.
+The unassessed column counts names in unverified rows or names without a workflow assignment. This count is independent of whether the paired name matches. Host dispatch entries unique to the fork are `activity.list`, `artifacts.readChunk`, `artifacts.show`, `github.prMergeQueueStatus`, `ruca.agentSession.enqueue`, `ruca.agentSession.queue`, `ruca.bots.avatar.clear`, `ruca.bots.groups.threads`, `ruca.bots.memory.list`, `ruca.bots.upNext.list`, `ruca.clipboard.release`, `ruca.files.copyDirectory`, `ruca.files.deleteDirectory`, `ruca.files.diskSignature`, `ruca.files.renameDirectory`, `ruca.files.uploadProgress`, `ruca.host.terminalCapabilities`, `ruca.jira.cancelStream`, `ruca.orchestration.gateShow`, `ruca.orchestration.pending`, `ruca.orchestration.workerDockUnsubscribe`, `ruca.peerMail`, `ruca.ssh.readDirectory`, `terminal.subscribeBytes`.
 
 | Upstream namespace | Total names | Paired names | Unpaired names | Unassessed |
 | --- | --- | --- | --- | --- |
@@ -216,7 +216,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `agentSessionAttachment` | 6 | 6 | 0 | 0 |
 | `agentTeams` | 2 | 2 | 0 | 0 |
 | `aiVault` | 9 | 7 | 2 | 0 |
-| `artifacts` | 7 | 1 | 6 | 0 |
+| `artifacts` | 7 | 7 | 0 | 0 |
 | `automation` | 7 | 7 | 0 | 0 |
 | `bots` | 139 | 31 | 108 | 0 |
 | `browser` | 122 | 0 | 122 | 0 |
@@ -228,7 +228,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `diagnostics` | 1 | 1 | 0 | 0 |
 | `emulator` | 20 | 0 | 20 | 0 |
 | `environment` | 1 | 1 | 0 | 0 |
-| `files` | 42 | 30 | 12 | 0 |
+| `files` | 42 | 38 | 4 | 0 |
 | `folderWorkspace` | 5 | 5 | 0 | 0 |
 | `git` | 47 | 32 | 15 | 0 |
 | `github` | 54 | 38 | 16 | 0 |
@@ -277,10 +277,10 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `updater` | 4 | 0 | 4 | 0 |
 | `usage` | 1 | 0 | 1 | 0 |
 | `webhooks` | 11 | 8 | 3 | 0 |
-| `workspaceCleanup` | 7 | 3 | 4 | 0 |
+| `workspaceCleanup` | 7 | 5 | 2 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 18 | 6 | 0 |
-| Total | 1159 | 430 | 729 | 36 |
+| Total | 1159 | 446 | 713 | 36 |
 
 ## Reproduce the audit
 
@@ -292,4 +292,4 @@ python3 docs/runtime-coverage.py /path/to/upstream-orca > coverage.json
 python3 docs/runtime-coverage.py /path/to/upstream-orca --markdown > docs/remaining-features.md
 ```
 
-`namespaces` contains totals by namespace, `workflows` contains names and evidence by row, and `unmatched_by_namespace` lists paired name gaps. The audit rejects duplicate upstream declarations, unknown selectors, missing evidence, and duplicate assignments. The paired RPC count comes from static string comparisons and match arms in the specified Rust dispatchers. Parameters, permissions, and behavior on each platform require separate verification.
+`namespaces` contains totals by namespace, `workflows` contains names and evidence by row, and `unmatched_by_namespace` lists paired name gaps. The audit rejects duplicate upstream declarations, unknown selectors, missing evidence, and duplicate assignments. The paired RPC count comes from static string comparisons, match arms and method constants in the specified Rust dispatchers. Parameters, permissions, and behavior on each platform require separate verification.

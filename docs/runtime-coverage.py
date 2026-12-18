@@ -30,7 +30,17 @@ DISPATCHERS = (
     "crates/ruca-host/src/files/inspect.rs",
     "crates/ruca-host/src/files/inspect/preview.rs",
     "crates/ruca-host/src/artifacts.rs",
+    "crates/ruca-host/src/artifacts/publish.rs",
+    "crates/ruca-host/src/files/inspect/resume.rs",
+    "crates/ruca-host/src/files/inspect/terminal_links.rs",
+    "crates/ruca-host/src/history.rs",
 )
+# These constants are used by the method checks. Do not count other
+# strings in the same modules (capabilities, error codes or client calls).
+ROUTE_CONSTANTS = {
+    "crates/ruca-host/src/history.rs": ("READ", "RELEASE"),
+    "crates/ruca-host/src/files/inspect/terminal_links.rs": ("METHODS",),
+}
 SCOPES = {"H": "Headless", "S": "Shared", "A": "App", "U": "Unclassified"}
 STATES = {"Y": "Supported", "P": "Partial", "N": "Unavailable", "U": "Unverified"}
 
@@ -305,7 +315,14 @@ def dispatch_names():
     alternatives = rf'{quoted}(?:\s*\|\s*{quoted})*'
     for filename in DISPATCHERS:
         src = (ROOT / filename).read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
-        cases = re.findall(rf'matches!\(\s*method(?:\.as_str\(\))?\s*,\s*({alternatives})\s*\)', src)
+        # The upload helper takes its method as "m" rather than "method".
+        variable = "m" if filename.endswith("/inspect/resume.rs") else "method"
+        cases = re.findall(rf'matches!\(\s*{variable}(?:\.as_str\(\))?\s*,\s*({alternatives})\s*\)', src)
+        for name in ROUTE_CONSTANTS.get(filename, ()):
+            declaration = re.search(rf'\bconst {name}\s*:[^=]+?=\s*([^;]+);', src)
+            if not declaration:
+                raise ValueError(f"Review missing RPC constant {filename}::{name}")
+            cases.append(declaration[1])
         cases += re.findall(rf'\bmethod\s*==\s*({quoted})', src)
         # Rustfmt aligns a match's closing brace and indents its top-level arms one level.
         blocks = re.finditer(r'^([ \t]*)[^{}\n]*\bmatch method(?:\.as_str\(\))? \{\n(.*?)^\1\}', src, re.M | re.S)
@@ -498,7 +515,7 @@ def document(report, lines):
             "`namespaces` contains totals by namespace, `workflows` contains names and evidence by row, and "
             "`unmatched_by_namespace` lists paired name gaps. "
             "The audit rejects duplicate upstream declarations, unknown selectors, missing evidence, and duplicate assignments. "
-            "The paired RPC count comes from static string comparisons and match arms in the specified Rust dispatchers. "
+            "The paired RPC count comes from static string comparisons, match arms and method constants in the specified Rust dispatchers. "
             "Parameters, permissions, and behavior on each platform require separate verification.", ""]
     return "\n".join(out)
 
