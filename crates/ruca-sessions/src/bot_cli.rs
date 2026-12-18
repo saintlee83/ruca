@@ -210,6 +210,25 @@ pub enum BotAction {
         #[arg(long)]
         occurred_at_ms: Option<u64>,
     },
+    /// Preview upcoming times for an RRULE or cron expression without saving it.
+    SchedulePreview {
+        #[arg(long)]
+        schedule: String,
+        #[arg(long)]
+        timezone: Option<String>,
+        #[arg(long)]
+        after_ms: Option<u64>,
+        #[arg(long,default_value_t=5,value_parser=clap::value_parser!(u8).range(1..=64))]
+        count: u8,
+    },
+    /// Read a time schedule's run history without dispatching any work.
+    ScheduleRuns {
+        schedule: Uuid,
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long, default_value_t = 25)]
+        limit: u16,
+    },
     /// Show schedules, next due times, exact prompts and most recent chat IDs.
     Schedules {
         #[arg(long)]
@@ -401,6 +420,31 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
                 occurred_at_ms
             )?)?
         ),
+        BotAction::SchedulePreview {
+            schedule,
+            timezone,
+            after_ms,
+            count,
+        } => {
+            let expr = calendar_expression(schedule, None, None)?;
+            let preview = ruca_sessions::chat::schedule::preview_calendar(
+                &expr,
+                timezone.as_deref(),
+                after_ms,
+                count,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&preview)?);
+        }
+        BotAction::ScheduleRuns {
+            schedule,
+            before,
+            limit,
+        } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&chats.schedule_runs(schedule, before, limit)?)?
+            );
+        }
         BotAction::Schedules { bot } => {
             println!("{}", serde_json::to_string_pretty(&chats.schedules(bot)?)?)
         }

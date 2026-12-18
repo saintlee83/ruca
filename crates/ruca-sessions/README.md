@@ -498,3 +498,21 @@ After the period expires, reads are immediately invalidated. Active receivers au
 Call logs for local receivers are displayed per minute, including accepted calls and rejected calls, overbudget calls, and duplicate calls. Requests with the same hook, minute, and type are aggregated into a single row, and the most recent 100 aggregated rows per hook are retained. The ID and duplicate count for accepted calls maintain the existing format. Requests rejected at the HTTP layer, those with unknown hooks, and samples reattempted by owners are excluded from aggregation. Aggregation begins from the time of schema 7 upgrade, and prior duplicate requests are not carried back to earlier reception minutes due to insufficient knowledge of the original reception time. Owners are identified as `ruca-session webhook calls --hook HOOK_ID`, and runtime instances with read access are identified as `ruca-remote --environment NAME webhook calls --hook HOOK_ID`.
 
 `ruca-session webhook delete --hook HOOK_ID` removes the registration and event trigger, and cancels pending operations that have not yet been executed. It deletes call logs, differential aggregation, and retention records, while preserving bots, shared prompts, and previous chat history. Deleted keys cannot be reused in other hooks. If you attempt to delete a key with the same ID again, it will confirm the deletion status.
+
+### Preview a calendar and inspect run history
+
+```sh
+ruca-session bot schedule-preview --schedule 'FREQ=MONTHLY;BYMONTHDAY=-1;BYHOUR=9,17' --timezone Asia/Seoul --count 6
+ruca-session bot schedule-runs "$SCHEDULE" --limit 20
+```
+
+A preview returns UTC timestamps and Unix milliseconds without changing a
+schedule. Use `--after-ms` for a specific starting point. Monthly rules
+require `BYMONTHDAY`. Yearly rules also require `BYMONTH`. Negative month
+days count back from the end of the month. Positive month days that do not
+exist are skipped. For example, `FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29` selects
+leap days. Minute and hour lists are supported where those fields apply.
+Day-based rules use the same daylight-saving handling as daily schedules.
+
+Run history lists the first turn's state for each slot, newest first. Pass
+`nextBefore` with `--before` to get the previous page.

@@ -1,6 +1,8 @@
 //! Local interval and calendar jobs. Each claimed slot owns one durable chat before dispatch.
 use super::*;
 mod calendar;
+mod management;
+pub use management::{SchedulePlan, preview_calendar};
 pub(crate) mod guard;
 pub(crate) mod pressure;
 use calendar::Calendar;
@@ -229,10 +231,20 @@ impl Chats {
     }
 
     pub fn schedules(&self, bot: Option<Uuid>) -> io::Result<Vec<Schedule>> {
+        self.schedule_rows(bot, None)
+    }
+    pub fn schedule_by_id(&self, id: Uuid) -> io::Result<Schedule> {
+        self.schedule_rows(None, Some(id))?
+            .pop()
+            .ok_or_else(|| invalid("Unknown time schedule"))
+    }
+    fn schedule_rows(&self, bot: Option<Uuid>, id: Option<Uuid>) -> io::Result<Vec<Schedule>> {
         let mut q=self.db.prepare("SELECT id,bot,name,prompt,interval_ms/1000,next_ms,enabled,
             (SELECT chat FROM scheduled_work WHERE schedule=bot_schedules.id ORDER BY slot DESC LIMIT 1), expression, timezone
-            FROM bot_schedules WHERE ?1 IS NULL OR bot=?1 ORDER BY created DESC,id").map_err(db_err)?;
-        let mut rows = q.query([bot.map(|id| id.to_string())]).map_err(db_err)?;
+            FROM bot_schedules WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR id=?2) ORDER BY created DESC,id").map_err(db_err)?;
+        let mut rows = q
+            .query([bot.map(|id| id.to_string()), id.map(|i| i.to_string())])
+            .map_err(db_err)?;
         let mut jobs = vec![];
         while let Some(r) = rows.next().map_err(db_err)? {
             let uuid = |n| -> io::Result<Uuid> {

@@ -459,6 +459,11 @@ enum Action {
     Chat(ruca_remote::agent_chat::Request),
     /// Plan and inspect runs, workers and approval gates in a shared workspace.
     Run(ruca_remote::orchestration::Request),
+    /// Review and manage selected time schedules for local bots.
+    Schedule {
+        #[command(subcommand)]
+        command: ruca_remote::schedules::Command,
+    },
     /// Inspect and manage explicitly shared bot boards, memories and discussions.
     Bot {
         #[command(subcommand)]
@@ -3022,6 +3027,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Skills(request) => RuntimeRequest::Skills(Box::new(request)),
         Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
+        Action::Schedule { command } => RuntimeRequest::Schedule(Box::new(command)),
         Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
         Action::Webhook { command } => RuntimeRequest::Webhook(command),
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,

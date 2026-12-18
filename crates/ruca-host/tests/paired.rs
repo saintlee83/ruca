@@ -1498,6 +1498,8 @@ mod published_artifacts;
 mod drafts;
 #[path = "paired/preflight.rs"]
 mod preflight;
+#[path = "paired/schedules.rs"]
+mod schedules;
 #[path = "paired/skills.rs"]
 mod skills;
 

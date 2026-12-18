@@ -2263,3 +2263,27 @@ each approved checkout. Closing the connection drops its model request.
 With `--stream`, JSON lines on stderr contain provisional response fragments.
 Use the validated final title and body on stdout. The local owner CLI also
 accepts `ruca git --worktree PATH draft --model MODEL --stream`.
+
+### Time schedules on a paired host
+
+These flags apply to individual stored time schedules. The desktop runtime
+and SSH route can read run states without receiving saved prompts, output or
+provider error messages. The host checks the original bot and its workspace
+registration for each request.
+
+| Host permission | Corresponding commands in `ruca-remote schedule` |
+| --- | --- |
+| `--share-schedule ID` | `list`, `show ID`, `runs ID [--before SLOT_MS]` |
+| `--manage-schedule ID` | Also `set ID --enabled true` or `set ID --enabled false` |
+| `--remove-schedule ID` | Also `remove ID`. Past chats remain in the profile. |
+| `--run-schedule ID --schedule-worker /absolute/path/to/ruca-session` | Also `run-now ID --request-id UUID` |
+
+A manual run requires an enabled, idle schedule whose next slot is in the
+future and a scheduler that is not paused. It leaves the next regular slot
+unchanged. Reusing the request UUID returns the same chat. A scheduled run
+still needs the ordinary scheduler service.
+
+`--plan-schedule BOT_UUID SAVED_NAME` allows a client to propose a calendar for
+that saved task. Use `schedule plan --creation-key UUID --bot BOT_UUID --saved SAVED_NAME --rrule EXPRESSION --timezone ZONE`.
+The host saves a disabled plan. The operator can review it with
+`ruca-session bot schedules`. Planning alone cannot start or enable a job.

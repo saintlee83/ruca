@@ -24,6 +24,7 @@ pub mod bots;
 mod caller_parent;
 pub mod orchestration;
 mod rpc_commands;
+pub mod schedules;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod skills;
 mod worktree_set;
@@ -520,6 +521,7 @@ pub enum RuntimeRequest {
     Skills(Box<skills::Request>),
     Chat(Box<agent_chat::Request>),
     Run(Box<orchestration::Request>),
+    Schedule(Box<schedules::Command>),
     Bot(Box<bots::Command>),
     Webhook(WebhookCommand),
     WorktreeLineageList,
@@ -2158,6 +2160,7 @@ impl RuntimeRequest {
             }
             Self::Chat(request) => request.into_rpc(),
             Self::Run(request) => request.into_rpc(),
+            Self::Schedule(command) => command.rpc(),
             Self::Bot(command) => command.rpc(),
             Self::Webhook(command) => match command {
                 WebhookCommand::Delete { hook } => {
@@ -3253,6 +3256,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Run(_) => Some((
                 orchestration::CAPABILITY,
                 "The runtime does not share Ruca runs",
+            )),
+            RuntimeRequest::Schedule(_) => Some((
+                schedules::CAPABILITY,
+                "The host does not share bot schedules",
             )),
             RuntimeRequest::Bot(_) => {
                 Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))

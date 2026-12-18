@@ -21,6 +21,7 @@ DISPATCHERS = (
     "crates/ruca-host/src/user_webhooks.rs",
     "crates/ruca-host/src/bots.rs",
     "crates/ruca-host/src/skills.rs",
+    "crates/ruca-host/src/schedules.rs",
     "crates/ruca-host/src/agent_chat.rs",
     "crates/ruca-host/src/orchestration.rs",
     "crates/ruca-host/src/files/create.rs",
@@ -33,6 +34,7 @@ STATES = {"Y": "Supported", "P": "Partial", "N": "Unavailable", "U": "Unverified
 
 # Evidence is an owner-visible entry point, an implementation, a documented boundary or a test.
 EVIDENCE = {
+    "paired-schedules": "crates/ruca-host/tests/paired/schedules.rs", "calendar": "crates/ruca-sessions/src/chat/schedule/calendar.rs",
     "paired-drafts": "crates/ruca-host/tests/paired/drafts.rs",
     "paired-skills": "crates/ruca-host/tests/paired/skills.rs", "skill-package": "crates/ruca-workspace/src/managed_skills/package.rs",
     "gitlab-jobs": "crates/ruca-workspace/src/gitlab/selected_item/jobs.rs", "gitlab-retry": "crates/ruca-sessions/src/gitlab_issues.rs",
@@ -200,7 +202,7 @@ HY|Upload agent attachments in chunks and read them|agentSessionAttachment:*|ses
 HP|Import existing chats and verify source and branch lineage|@src/main/native-chat/agent-session-journal/database/journal-database-schema.ts @src/main/opencode/transcripts/opencode-session-history.ts|import,session|Reads Orca journal and provider record logs. The retrieved logs are read-only and the original tool, attachments, and all provider record formats remain intact.
 HP|Search full chat text across the host and prepare session handoffs|aiVault:*|session,vault|Searches saved chat logs using SQLite-based search and exports session handover snapshots at specific points. Runtime ownership and shared runtimes are distinguished by session names or titles derived from the first user message in recorded Claude·Codex sessions. Agreed profiles search the body of paired or SSH-stored conversations and narrow down results by workspace, provider, and date on a per-side basis. Search permissions and indexing configuration changes are independent privileges. Individual shared conversation lists include up to five recent user and response entries, workspace paths, and change verification fingerprints. Conversations separately approved are prepared with handover files on the host and return either the latest message or the full handover instruction. Full exploration of the provider's external storage, typo correction, and all prior execution states remain available.
 HP|Register active bots and run or inspect saved tasks|bots:create,list,update,delete,activity,session.start,work.list|session,events,paired-bots|Owners register bots and saved tasks locally. Paired runtime and SSH clients can list selected bots and inspect recent task titles and states. Registration and full configuration remain local.
-HP|Run calendar and event automations with deduplication|automation:*|session,events,hooks|Supports time zones, supported RRULEs, explicit events, and signed GitHub/Slack/Linear events. There are scope limitations for received event sources and schedule rules.
+HP|Run calendar and event automations with deduplication|automation:*|session,events,hooks,paired-schedules,calendar|Owners can preview time-zone schedules, including monthly and yearly dates, last days of the month and multiple hours. Paired runtimes and SSH can plan disabled jobs for approved saved tasks, view run history, pause, enable or delete selected schedules, and manually dispatch an authorized job once per UUID without shifting the regular cadence. Signed GitHub, Slack and Linear events remain supported. New-per-run workspaces, other trigger sources and full RRULE compatibility remain open.
 HP|Hand off work between authorized bots and track results|orchestration:dispatch,dispatchShow,runList,runShow|delegation,session|Sends a save operation to an authorized target on the same host. Hierarchical delegation and free-form agent-to-agent requests remain.
 HP|Federate orchestration, exchange peer messages, and control remote runs|orchestration:federation*,peer*|peer-mail,delegation|Verifies message delivery sequence between authorized sending hosts and receiving bots, and isolates sending and conversation-specific records during retransmission, restart, or retraction. Remote run leasing, suspension, attachment, and compatibility with the original peer remain intact.
 HP|Query and respond to orchestration approval gates|orchestration:approvalAnswer,ask,gate*,reply,inbox|delegation,session,paired-runs|Local, paired and SSH clients can list questions and request approval for saved tasks. The host can authorize decisions on an existing gate, and separately enable executing its saved choice once. The host rechecks the saved prompt before launch. Federated decisions and approvals inside a provider turn remain open.

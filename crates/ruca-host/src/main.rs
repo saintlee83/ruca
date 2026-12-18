@@ -34,6 +34,7 @@ mod preflight;
 mod project_groups;
 mod relay;
 mod repo_settings;
+mod schedules;
 mod session_handoff;
 mod session_search;
 mod shares;
@@ -88,6 +89,8 @@ use tokio_tungstenite::{
 struct Args {
     #[command(flatten)]
     bots: bots::BotOptions,
+    #[command(flatten)]
+    schedules: schedules::ScheduleOptions,
     #[command(flatten)]
     skills: skills::SkillOptions,
     #[command(flatten)]
@@ -803,6 +806,7 @@ struct Host {
     runs: Option<orchestration::Grants>,
     agent_chats: Option<agent_chat::Grants>,
     skills: skills::Grants,
+    schedules: Option<schedules::Grants>,
     bots: Option<bots::Grants>,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
@@ -1875,6 +1879,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.runs.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
+                if schedules::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.schedules.as_ref().ok_or(shares::DENIED)?.query(
                         &worker.store,
                         &method,
                         params,
@@ -3408,6 +3422,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .extend(runs.capabilities());
                     }
+                    if worker.schedules.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::schedules::CAPABILITY));
+                    }
                     if let Some(bots) = &worker.bots
                         && result["deviceScope"] == "runtime"
                     {
@@ -4496,6 +4516,12 @@ async fn serve_with_token(
         args.check_gitlab_auth.as_deref(),
         [&edits, &uploads, &creates, &transfers],
     )?;
+    let schedules = schedules::Grants::open(
+        &store,
+        args.schedules,
+        credentials,
+        [&edits, &uploads, &creates, &transfers],
+    )?;
     let skills = skills::Grants::open(&store, args.skills, credentials)?;
     let catalog_edits = catalog_edits::Grants::open(&store, args.catalog_edits, credentials)?;
     let agent_chats = agent_chat::Grants::open(
@@ -4523,6 +4549,7 @@ async fn serve_with_token(
     )?;
     let host = Arc::new(Host {
         preflight,
+        schedules,
         skills,
         catalog_edits,
         agent_chats,
