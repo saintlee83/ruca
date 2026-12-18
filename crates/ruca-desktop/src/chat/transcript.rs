@@ -164,6 +164,12 @@ impl Transcript {
         }
     }
 
+    pub(super) fn reflow(&mut self) {
+        if self.view.detached {
+            self.view.restore = self.view.anchor;
+        }
+    }
+
     pub(super) fn reset(&mut self) {
         self.view = Window::default();
     }
@@ -477,7 +483,7 @@ impl Window {
 }
 
 pub(super) fn marker(ui: &mut Ui) {
-    let color = theme::palette(ui.ctx()).primary;
+    let color = super::appearance::palette(ui).primary;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.;
         ui.label(RichText::new("New").strong().size(11.).color(color));
