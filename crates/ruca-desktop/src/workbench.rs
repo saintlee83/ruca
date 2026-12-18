@@ -3969,7 +3969,11 @@ impl Desktop {
                     .max_height(420.0)
                     .show(ui, |ui| {
                         match self.history.show(ui, &self.sessions, &path, || {
-                            crate::terminal_owners::Owners::from_layout(&self.benches, &self.saved)
+                            crate::terminal_owners::Owners::from_layout(
+                                &self.benches,
+                                &self.saved,
+                                &self.legacy_pane_owners,
+                            )
                         }) {
                             Ok(Some(id)) => {
                                 self.attach_session(path.clone(), id, second);

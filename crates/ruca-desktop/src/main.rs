@@ -720,6 +720,7 @@ struct Desktop {
     explorer: Option<Explorer>,
     /// The tab strip of each workspace opened in this window.
     benches: HashMap<PathBuf, tabs::Tabs>,
+    legacy_pane_owners: BTreeMap<ruca_sessions::Uuid, String>,
     sidebar_open: bool,
     right_sidebar_open: bool,
     /// The front tab the strip last showed, to scroll to it when it changes.
@@ -1017,6 +1018,7 @@ impl Desktop {
             workspace: None,
             explorer: None,
             benches: HashMap::new(),
+            legacy_pane_owners: saved.legacy_pane_owners.clone(),
             sidebar_open: !saved.sidebar_hidden,
             right_sidebar_open: !saved.right_sidebar_hidden,
             revealed: None,
@@ -1361,9 +1363,9 @@ impl Desktop {
             }
             return Ok(());
         }
-        let known = self
-            .terminal_owners()
-            .in_workspace(&self.sessions, workspace)?;
+        let owners = self.terminal_owners();
+        let known = owners.in_workspace(&self.sessions, workspace)?;
+        owners.remember_duplicates(&known, workspace, &mut self.legacy_pane_owners);
         let here = workspace.canonicalize()?;
         let mut ended: std::collections::HashSet<_> = known
             .iter()
@@ -1371,10 +1373,7 @@ impl Desktop {
             .map(|s| s.id)
             .collect();
         let mut running = running_sessions(known);
-        let saved = workspace
-            .to_str()
-            .and_then(|key| self.saved.workspaces.get(key))
-            .cloned();
+        let saved = self.saved.workspace_tabs(workspace).cloned();
         let first_visit = saved.is_none();
         let saved = saved.unwrap_or_default();
         let mut list = Vec::new();
@@ -1727,6 +1726,19 @@ impl Desktop {
         };
         // Workspaces not opened in this run keep the strip they had.
         let mut workspaces = self.saved.workspaces.clone();
+        #[cfg(windows)]
+        {
+            let opened: std::collections::HashSet<_> = self
+                .benches
+                .keys()
+                .map(|path| ruca_workspace::simplified_path(path))
+                .collect();
+            workspaces.retain(|key, _| {
+                let path = Path::new(key);
+                self.benches.contains_key(path)
+                    || !opened.contains(ruca_workspace::simplified_path(path))
+            });
+        }
         for (path, tabs) in &self.benches {
             let Some(key) = path.to_str() else { continue };
             // Preserve a pending first visit across restarts until its terminal arrives.
@@ -1836,6 +1848,7 @@ impl Desktop {
                 .collect(),
             settings: self.settings.clone(),
             workspaces,
+            legacy_pane_owners: self.legacy_pane_owners.clone(),
             pane_names,
             review_comparisons: self
                 .review

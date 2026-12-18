@@ -43,6 +43,10 @@ pub struct Saved {
     /// Tab strips by workspace path.
     // shortcut: strips of removed workspaces stay in the file, prune once every project's worktrees are loaded.
     pub workspaces: BTreeMap<String, SavedTabs>,
+    /// Resolved ownership of panes duplicated in pre-ownership layouts.
+    /// A closed pane must not return in a workspace we have not opened yet.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub legacy_pane_owners: BTreeMap<Uuid, String>,
     /// The names the user gave terminal panes, by session.
     // shortcut: the name of a session long gone stays in the file, prune with the strips above.
     pub pane_names: BTreeMap<Uuid, String>,
@@ -607,6 +611,23 @@ pub enum SavedTab {
 }
 
 impl Saved {
+    pub(crate) fn workspace_tabs(&self, workspace: &Path) -> Option<&SavedTabs> {
+        if let Some(tabs) = self.workspaces.get(workspace.to_str()?) {
+            return Some(tabs);
+        }
+        #[cfg(windows)]
+        {
+            // An unregistered folder opened from Agents may have been saved
+            // under its verbatim Windows name before it entered the catalog.
+            let path = ruca_workspace::simplified_path(workspace);
+            self.workspaces.iter().find_map(|(key, tabs)| {
+                (ruca_workspace::simplified_path(Path::new(key)) == path).then_some(tabs)
+            })
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
     /// The remembered state, or the defaults when there is none, and whether a file was there
     /// that could not be read, which must then not be written over.
     pub fn load(profile: &Path) -> (Self, bool) {
