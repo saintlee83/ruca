@@ -189,9 +189,10 @@ cargo run --locked -- worktree list --json
 
 Ruca builds from its own Cargo workspace. Its source and protocol baseline is [Orca 1.4.214 (`5340578`)](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015).
 
-As of December 17, 2026, **198 of 463 [desktop UI tasks](docs/orca-ui-plan.md) were complete (42.8%)**. Another 146 were partially implemented and 119 had yet to start. Each task counts once, regardless of size.
+As of December 18, 2026, **208 of 463 [desktop UI tasks](docs/orca-ui-plan.md) were complete (44.9%)**. Another 136 were partially implemented and 119 had yet to start. Each task counts once, regardless of size.
 
 - [Build and test Ruca](BUILD.md#verification) or [build the offline guide](BUILD.md#build-targets).
+- Learn about [terminal tabs and panes](docs/usage.md#panes-and-tabs) and [agent history and handoff](docs/usage.md#agent-history-and-handoff).
 - Try the [latest desktop features](docs/orca-ui-plan.md#using-the-latest-desktop-features) or check the [feature audit](docs/remaining-features.md) for remaining gaps.
 - Explore [themes and plugins](docs/usage.md#themes-and-plugins), [cloud services](docs/usage.md#cloud-services-and-packages), and [signed updates](crates/ruca-update/README.md).
 
