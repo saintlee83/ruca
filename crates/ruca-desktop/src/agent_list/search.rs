@@ -37,6 +37,11 @@ impl Query {
     }
 
     fn page(&self, store: &Store, cursor: Option<String>) -> io::Result<Page> {
+        let folder = self
+            .folder
+            .as_deref()
+            .map(super::folder_scope)
+            .transpose()?;
         let chats = store.chats()?;
         let mut cursor = cursor;
         let mut restarted = false;
@@ -50,11 +55,7 @@ impl Query {
                 filters: Filters {
                     agents: self.agents.clone(),
                     sort: Some(if self.newest { "newest" } else { "relevance" }.into()),
-                    scope_paths: self
-                        .folder
-                        .iter()
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .collect(),
+                    scope_paths: folder.iter().cloned().collect(),
                     since: None,
                 },
                 supported_agents: None,
@@ -264,6 +265,106 @@ mod tests {
             assert_eq!(&remote["hits"][index], hit);
             assert!(!remote.to_string().contains(&id.to_string()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn local_folder_aliases_match_saved_and_indexed_sessions_without_matching_a_sibling()
+    -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let selected = temp.path().join("Workspace");
+        let sibling = temp.path().join("Workspace-extra");
+        fs::create_dir_all(selected.join("src"))?;
+        fs::create_dir(&sibling)?;
+        #[cfg(unix)]
+        let alias = {
+            let alias = temp.path().join("alias");
+            std::os::unix::fs::symlink(&selected, &alias)?;
+            alias
+        };
+        #[cfg(windows)]
+        let alias = {
+            // A Windows temporary directory can itself contain an 8.3 name.
+            // Use another spelling only when it identifies the exact same folder.
+            let upper = temp.path().join("WORKSPACE");
+            if upper.canonicalize().ok().as_ref() == Some(&selected.canonicalize()?) {
+                upper
+            } else {
+                selected.clone()
+            }
+        };
+        let store = Store::at(&temp.path().join("profile"))?;
+        let chats = store.chats()?;
+        let native = chats.create(&alias, Provider::Codex)?;
+        let direct = fixture(&store, &alias, Provider::Claude, "needle", 1)?;
+        let child = fixture(&store, &alias.join("src"), Provider::Codex, "needle", 2)?;
+        let foreign = fixture(&store, &sibling, Provider::Codex, "needle", 3)?;
+        chats.configure_vault_search(true)?;
+
+        let mut view = View {
+            newest: true,
+            ..Default::default()
+        };
+        let search = |folder: &Path, view: &View| -> io::Result<Vec<ruca_sessions::Uuid>> {
+            Ok(Query::new("needle", folder, false, view)
+                .unwrap()
+                .page(&store, None)?
+                .rows
+                .iter()
+                .map(|row| row.chat)
+                .collect())
+        };
+        assert_eq!(search(&alias, &view)?, [child, direct]);
+        assert_eq!(search(&selected.canonicalize()?, &view)?, [child, direct]);
+        assert_eq!(search(&sibling, &view)?, [foreign]);
+        view.disabled.insert("claude".into());
+        assert_eq!(search(&alias, &view)?, [child]);
+
+        let ctx = Context::default();
+        let mut list = crate::agent_list::AgentList::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(err) = list.refresh(&ctx, &store, &alias, false) {
+                return Err(err);
+            }
+            if !list.loading() {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let ids = list
+            .rows
+            .iter()
+            .map(|row| row.chat)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(ids, [native, direct, child].into_iter().collect());
+        Ok(())
+    }
+
+    #[test]
+    fn an_invalid_local_scope_never_becomes_an_unfiltered_query() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let work = temp.path();
+        let store = Store::at(work)?;
+        fixture(&store, work, Provider::Codex, "needle", 1)?;
+        store.chats()?.configure_vault_search(true)?;
+        let file = work.join("file");
+        fs::write(&file, "not a directory")?;
+        let view = View::default();
+        for folder in [
+            PathBuf::from("relative"),
+            work.join("missing"),
+            work.join(".."),
+            file,
+        ] {
+            let query = Query::new("needle", &folder, false, &view).unwrap();
+            assert!(query.page(&store, None).is_err(), "{folder:?}");
+        }
+        let all = Query::new("needle", work, true, &view)
+            .unwrap()
+            .page(&store, None)?;
+        assert_eq!(all.rows.len(), 1);
         Ok(())
     }
 
