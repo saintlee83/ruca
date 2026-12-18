@@ -295,7 +295,18 @@ fn spaced_frames(text: &str, clicked: usize, exists: impl Fn(&str) -> bool) -> V
             let trimmed = word.trim_end_matches(['.', ':']);
             let location = diagnostic(trimmed).is_some();
             if folder && !trimmed.ends_with(['/', '\\']) {
-                spans.push(first.start()..next.start() + trimmed.len());
+                let word_span = next.start()..next.start() + trimmed.len();
+                // After a complete leaf (even a missing Makefile), a new
+                // slash-qualified word can be a separate link. Keep the
+                // longer reading first for real folders like "My Documents".
+                if spans.len() > before
+                    && word_span.contains(&clicked)
+                    && trimmed.contains(['/', '\\'])
+                    && !trimmed.contains('(')
+                {
+                    spans.push(word_span.clone());
+                }
+                spans.push(first.start()..word_span.end);
                 filename |= FILENAME.is_match(trimmed);
             }
             if location || trimmed != word {

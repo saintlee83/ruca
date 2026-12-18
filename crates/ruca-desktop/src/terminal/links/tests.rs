@@ -207,6 +207,84 @@ fn dotted_folder_names_remain_intact_next_to_separate_existing_files() -> io::Re
 }
 
 #[test]
+fn a_missing_extensionless_frame_does_not_claim_the_next_path() -> io::Result<()> {
+    let joined = "demo (copy)/My Documents/src/main.rs";
+    workspace(
+        &[
+            "src/main.rs",
+            "src/Makefile",
+            "src/한글.rs",
+            "real (copy)/Makefile",
+            "Documents/src/main.rs",
+            joined,
+            "file.rs",
+            "copy",
+        ],
+        |w| {
+            for (left, right, target) in [
+                (
+                    "missing (copy)/Makefile",
+                    "src/main.rs",
+                    file("src/main.rs", 0, 0),
+                ),
+                (
+                    "missing (copy)/README",
+                    "src/Makefile:4",
+                    file("src/Makefile", 4, 1),
+                ),
+                (
+                    "한글 (복사)/설정",
+                    "src/한글.rs:2:3",
+                    file("src/한글.rs", 2, 3),
+                ),
+                (
+                    "real (copy)/Makefile",
+                    "src/main.rs",
+                    file("src/main.rs", 0, 0),
+                ),
+                (
+                    "src/missing (copy)/Makefile",
+                    "src/main.rs:2:3",
+                    file("src/main.rs", 2, 3),
+                ),
+            ] {
+                let row = sample(&format!("{left} {right}"));
+                let span = row.occurrences(right)[0].clone();
+                for col in span.clone() {
+                    assert_eq!(
+                        at(&row, col, Some(w), w.path, true),
+                        Some((span.clone(), target.clone())),
+                        "grid column {col} in {left} {right}"
+                    );
+                }
+                assert!(at(&row, span.start - 1, Some(w), w.path, true).is_none());
+            }
+            let printed = format!("{joined}:2:3");
+            let row = sample(&printed);
+            for col in 0..printed.len() {
+                assert_eq!(
+                    at(&row, col, Some(w), w.path, true),
+                    Some((0..printed.len(), file(joined, 2, 3)))
+                );
+            }
+            for bad in [
+                "missing (copy)/src/main.rs",
+                "missing (copy)/ src/main.rs",
+                "missing (copy)/Makefile file.rs",
+                "missing (copy)/Makefile .git/src/main.rs",
+                "missing (copy)/Makefile ../src/main.rs",
+            ] {
+                let row = sample(bad);
+                assert!(
+                    at(&row, bad.len() - 1, Some(w), w.path, true).is_none(),
+                    "{bad}"
+                );
+            }
+        },
+    )
+}
+
+#[test]
 fn rejected_spaced_directory_cannot_reopen_its_suffix_in_the_pane() -> io::Result<()> {
     workspace(
         &["name (copy)/app.js", "name", "copy", "app.js", "file.rs"],
