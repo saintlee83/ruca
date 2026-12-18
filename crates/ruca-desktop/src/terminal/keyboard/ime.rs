@@ -13,11 +13,21 @@ enum Mark {
     Cleared,
 }
 
+/// The physical confirmation may fall on either side of the discarded
+/// commit, even across intervening redraws and the adapter's final clear.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Confirmation {
+    #[default]
+    None,
+    ConsumedBeforeCommit,
+    AwaitingEnter,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Composition {
     mark: Mark,
     cancelled: bool,
-    confirmed: bool,
+    confirmation: Confirmation,
 }
 
 impl Composition {
@@ -32,21 +42,27 @@ impl Composition {
         }
     }
 
+    fn guarding(self) -> bool {
+        self.cancelled || self.confirmation == Confirmation::AwaitingEnter
+    }
+
     fn confirmation_pending(self, paired: bool) -> bool {
-        self.cancelled && !self.confirmed && (self.mark == Mark::Candidate || paired)
+        self.confirmation == Confirmation::AwaitingEnter
+            || (self.cancelled
+                && self.confirmation == Confirmation::None
+                && (self.mark == Mark::Candidate || paired))
     }
 
     /// Process a batch once, in platform order. The adapter appends a
     /// Disabled to every Commit, sometimes ahead of its physical Enter.
     fn filter(&mut self, events: &mut Vec<Event>) {
         if events.is_empty()
-            || (!self.cancelled
+            || (!self.guarding()
                 && self.mark == Mark::None
                 && !events.iter().any(|event| matches!(event, Event::Ime(_))))
         {
             return;
         }
-        let mut after_commit = false;
         let mut source = std::mem::take(events).into_iter().peekable();
         events.reserve(source.len());
         while let Some(event) = source.next() {
@@ -68,9 +84,16 @@ impl Composition {
             match &event {
                 Event::Ime(ImeEvent::Enabled) => {
                     *self = Self::default();
-                    after_commit = false;
                 }
                 Event::Ime(ImeEvent::Preedit(text)) => {
+                    // A nonempty prediction can start without Enabled.
+                    // Another empty clear cannot start a new composition.
+                    if self.confirmation == Confirmation::AwaitingEnter {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        self.confirmation = Confirmation::None;
+                    }
                     self.mark = if text.is_empty() {
                         Mark::Cleared
                     } else {
@@ -90,8 +113,10 @@ impl Composition {
                 }
                 Event::Ime(ImeEvent::Commit(_)) => {
                     let old = std::mem::take(self);
-                    after_commit = old.cancelled && !old.confirmed;
                     if old.cancelled {
+                        if old.confirmation != Confirmation::ConsumedBeforeCommit {
+                            self.confirmation = Confirmation::AwaitingEnter;
+                        }
                         continue;
                     }
                 }
@@ -100,22 +125,28 @@ impl Composition {
                     pressed: true,
                     modifiers,
                     ..
-                } if modifiers.is_none() && (after_commit || self.confirmation_pending(paired)) => {
-                    self.confirmed = self.cancelled;
-                    after_commit = false;
+                } if modifiers.is_none() && self.confirmation_pending(paired) => {
+                    self.confirmation = if self.cancelled {
+                        Confirmation::ConsumedBeforeCommit
+                    } else {
+                        Confirmation::None
+                    };
                     continue;
                 }
                 // A second Enter belongs to the user, but a delayed IME
                 // commit still belongs to the old field.
                 Event::Key {
-                    key: Key::Enter, ..
-                } => (),
+                    key: Key::Enter,
+                    modifiers,
+                    ..
+                } if modifiers.is_none() => (),
                 Event::Text(_)
                 | Event::Paste(_)
                 | Event::Cut
                 | Event::Key { pressed: true, .. } => {
-                    after_commit = false;
-                    if self.mark == Mark::Cleared {
+                    if self.mark == Mark::Cleared
+                        || self.confirmation == Confirmation::AwaitingEnter
+                    {
                         *self = Self::default();
                     } else if self.cancelled {
                         self.mark = Mark::None;
@@ -184,7 +215,7 @@ impl Stream {
 // here, and window events even if no grid will draw in the unfocused pass.
 fn begin(ctx: &Context) {
     let mut stream = Stream::get(ctx);
-    if stream.owner.is_none() && !stream.composition.cancelled {
+    if stream.owner.is_none() && !stream.composition.guarding() {
         return;
     }
     // TextEdit resolves pointer focus before reading the batch. Even IME
@@ -206,7 +237,7 @@ fn begin(ctx: &Context) {
         })
     });
     if away
-        || stream.composition.cancelled
+        || stream.composition.guarding()
         || ctx.input(|i| {
             i.events
                 .iter()
@@ -246,7 +277,7 @@ pub(super) fn finish(ctx: &Context) -> bool {
     if drawn.is_some() && current.is_none() {
         stream.composition.leave();
     }
-    if current.is_none() && !stream.composition.cancelled {
+    if current.is_none() && !stream.composition.guarding() {
         stream.composition = Composition::default();
     }
     let changed = current != stream.owner || current != drawn;

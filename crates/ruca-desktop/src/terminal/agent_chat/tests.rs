@@ -679,6 +679,7 @@ fn shortcut_to_a_linked_composer_cannot_redirect_a_terminal_candidate() -> io::R
     let first = left.terminal(&app, "First")?;
     let mut second = right.terminal(&app, "Second")?;
     second.show_chat(&path)?;
+    second.linked_chat.as_mut().unwrap().draft = "existing ".into();
     app.benches.insert(
         path,
         Tabs::new(
@@ -715,16 +716,21 @@ fn shortcut_to_a_linked_composer_cannot_redirect_a_terminal_candidate() -> io::R
         Some(right.pane(&h).input_id())
     );
     let draft = |h: &Window| right.pane(h).linked_chat.as_ref().unwrap().draft.clone();
-    assert!(draft(&h).is_empty());
+    assert_eq!(draft(&h), "existing ");
     h.input_mut().events.extend([
         Event::Ime(Disabled),
         Event::Ime(Commit("한".into())),
         Event::Ime(Disabled),
     ]);
     h.run_steps(2);
-    assert!(draft(&h).is_empty());
+    assert_eq!(draft(&h), "existing ");
+    // The discarded native commit may precede its Enter by several frames.
+    h.run_steps(4);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(draft(&h), "existing ");
     text(&mut h, "fresh");
-    assert_eq!(draft(&h), "fresh");
+    assert_eq!(draft(&h), "existing fresh");
     assert!(left.input().is_empty() && right.input().is_empty());
     Ok(())
 }

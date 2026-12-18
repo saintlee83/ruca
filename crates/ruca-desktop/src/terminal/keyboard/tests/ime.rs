@@ -610,6 +610,10 @@ fn a_cancelled_prediction_cannot_swallow_independent_enter_presses() -> io::Resu
     h.input_mut().events.extend(native_commit("한"));
     h.run_steps(2);
     assert_eq!(right.bytes(), b"\r");
+    // The confirmation came before Commit. Do not arm it a second time.
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(right.bytes(), b"\r\r");
     Ok(())
 }
 
@@ -669,5 +673,78 @@ fn an_initial_candidate_and_window_blur_can_share_the_first_frame() -> io::Resul
     assert!(left.bytes().is_empty());
     type_line(&mut h, "ok");
     assert_eq!(left.bytes(), b"ok\r");
+    Ok(())
+}
+
+#[test]
+fn the_native_confirmation_can_arrive_after_one_or_more_quiet_frames() -> io::Result<()> {
+    for delay in [1, 6, 8] {
+        let root = tempfile::tempdir()?;
+        let (mut h, left, right) = window(root.path(), true)?;
+        right.click(&mut h);
+        h.input_mut().events.push(Event::Text("pending".into()));
+        h.run_steps(2);
+        left.click(&mut h);
+        left.composing(&mut h);
+        right.click(&mut h);
+        h.input_mut().events.extend(native_commit("한"));
+        h.run_steps(delay);
+        if delay == 8 {
+            h.input_mut()
+                .events
+                .push(Event::Ime(Preedit(String::new())));
+            h.run_steps(1);
+        }
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(right.bytes(), b"pending", "delay={delay}");
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(right.bytes(), b"pending\r");
+        assert!(left.bytes().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn independent_input_ends_a_pending_confirmation_before_the_next_enter() -> io::Result<()> {
+    for (batch, expected) in [
+        (vec![Event::Text("typed".into())], "typed\r"),
+        (vec![Event::Paste("pasted".into())], "pasted\r"),
+        (
+            vec![
+                stroke(Key::ArrowLeft, NONE, 1),
+                stroke(Key::ArrowLeft, NONE, 3),
+            ],
+            "\x1b[D\r",
+        ),
+        (
+            vec![stroke(Key::Enter, SHIFT, 1), stroke(Key::Enter, SHIFT, 3)],
+            "\x1b\r\r",
+        ),
+        (
+            vec![
+                Event::Ime(Enabled),
+                Event::Ime(Preedit("새".into())),
+                Event::Ime(Commit("새".into())),
+                Event::Ime(Disabled),
+            ],
+            "새\r",
+        ),
+        (vec![Event::Ime(Commit("새".into()))], "새\r"),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (mut h, left, right) = window(root.path(), true)?;
+        left.composing(&mut h);
+        right.click(&mut h);
+        h.input_mut().events.extend(native_commit("한"));
+        h.run_steps(3);
+        h.input_mut().events.extend(batch);
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(right.bytes(), expected.as_bytes(), "{expected:?}");
+        assert!(left.bytes().is_empty());
+    }
     Ok(())
 }
