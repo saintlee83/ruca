@@ -50,6 +50,39 @@ pub(super) fn get(db: &Connection, chat: Uuid, id: Uuid) -> io::Result<Attachmen
     .map_err(db_err)?
     .ok_or_else(|| invalid("Unknown attachment in this chat"))
 }
+/// Read the original bytes without applying any provider's format rules.
+/// Check lengths before allocating and borrow each SQLite blob in place.
+pub(super) fn verified_bytes(db: &Connection, item: &Attachment) -> io::Result<Vec<u8>> {
+    if !item.ready || item.received != item.size || item.size > MAX_BYTES {
+        return Err(invalid(
+            "Attachment is incomplete or exceeds the storage limit.",
+        ));
+    }
+    let expected = item.size as usize;
+    let mut bytes = Vec::with_capacity(expected);
+    let mut query = db
+        .prepare("SELECT pos,data FROM chat_attachment_chunks WHERE id=? ORDER BY pos")
+        .map_err(db_err)?;
+    let mut rows = query.query([item.id.to_string()]).map_err(db_err)?;
+    while let Some(row) = rows.next().map_err(db_err)? {
+        let offset: usize = row.get(0).map_err(db_err)?;
+        let chunk = row
+            .get_ref(1)
+            .map_err(db_err)?
+            .as_blob()
+            .map_err(io::Error::other)?;
+        if offset != bytes.len() || chunk.is_empty() || chunk.len() > expected - bytes.len() {
+            return Err(invalid("Invalid stored attachment chunks"));
+        }
+        bytes.extend_from_slice(chunk);
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    if bytes.len() != expected || item.sha256 != Some(hex::encode(digest)) {
+        return Err(invalid("Stored attachment integrity check failed"));
+    }
+    Ok(bytes)
+}
+
 pub(super) fn schema(db: &Connection) -> io::Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS chat_attachments(id TEXT PRIMARY KEY,chat TEXT NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,received INTEGER NOT NULL DEFAULT 0,ready INTEGER NOT NULL DEFAULT 0,sha TEXT,updated INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS attachments_by_chat ON chat_attachments(chat,id);
@@ -306,6 +339,24 @@ impl Chats {
             .map_err(db_err)?;
         tx.commit().map_err(db_err)
     }
+    /// A local viewer may support formats that are not eligible for turns.
+    /// Read one completed attachment in a single, chat-scoped snapshot.
+    pub fn verified_attachment(
+        &self,
+        chat: Uuid,
+        id: Uuid,
+        limit: u64,
+    ) -> io::Result<(Attachment, Vec<u8>)> {
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let item = get(&tx, chat, id)?;
+        if item.size > limit {
+            return Err(invalid("Attachment exceeds the preview size limit."));
+        }
+        let bytes = verified_bytes(&tx, &item)?;
+        tx.commit().map_err(db_err)?;
+        Ok((item, bytes))
+    }
+
     pub fn read_attachment(
         &self,
         chat: Uuid,

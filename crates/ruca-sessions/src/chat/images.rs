@@ -1,5 +1,5 @@
 //! Only image IDs explicitly selected for a manual turn are delivered to its provider.
-use super::{Provider, Uuid, attachments, db_err, invalid};
+use super::{Provider, Uuid, attachments, invalid};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader, Limits};
 use rusqlite::Connection;
@@ -25,23 +25,7 @@ fn load(db: &Connection, chat: Uuid, id: Uuid, remaining: u64) -> io::Result<Ima
     if !item.ready || item.size == 0 || item.size > remaining {
         return Err(invalid("Choose completed images totaling at most 8 MiB"));
     }
-    let mut bytes = Vec::with_capacity(item.size as usize);
-    let mut query = db
-        .prepare("SELECT pos,data FROM chat_attachment_chunks WHERE id=? ORDER BY pos")
-        .map_err(db_err)?;
-    let mut rows = query.query([id.to_string()]).map_err(db_err)?;
-    while let Some(row) = rows.next().map_err(db_err)? {
-        let offset: usize = row.get(0).map_err(db_err)?;
-        let chunk: Vec<u8> = row.get(1).map_err(db_err)?;
-        if offset != bytes.len() || chunk.len() > item.size as usize - offset {
-            return Err(invalid("Invalid stored attachment chunks"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
-    if bytes.len() != item.size as usize || item.sha256 != Some(hex::encode(digest)) {
-        return Err(invalid("Stored attachment integrity check failed"));
-    }
+    let bytes = attachments::verified_bytes(db, &item)?;
     let format = match image::guess_format(&bytes) {
         Ok(f @ (ImageFormat::Jpeg | ImageFormat::Png)) => f,
         _ => return Err(invalid("Choose a PNG or JPEG image")),

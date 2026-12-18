@@ -302,6 +302,7 @@ fn notes_action_expands_only_the_active_worktrees_notes() -> io::Result<()> {
     h.state_mut().review.notes.insert(
         path.clone(),
         vec![Note {
+            selected_text: None,
             start_line: None,
             source: None,
             path: "file".into(),

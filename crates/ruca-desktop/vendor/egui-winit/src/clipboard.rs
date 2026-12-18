@@ -97,6 +97,61 @@ pub fn uses_wayland(ctx: &egui::Context) -> bool {
     ctx.data(|data| data.get_temp(id)).unwrap_or_default()
 }
 
+/// An explicit in-window file copy can leave pre-existing Wayland text in
+/// place. Compare with that text on paste without storing clipboard contents.
+#[derive(Default)]
+pub struct TextFingerprint {
+    key: std::collections::hash_map::RandomState,
+    value: std::sync::OnceLock<u64>,
+}
+
+fn fingerprint_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("clipboard-text-fingerprint", ctx.viewport_id()))
+}
+
+impl TextFingerprint {
+    /// Schedule a single read at the end of this platform frame. Replacing
+    /// or dropping the request cancels it before any native clipboard access.
+    pub fn request(ctx: &egui::Context) -> std::sync::Arc<Self> {
+        let stamp = std::sync::Arc::new(Self::default());
+        let id = fingerprint_id(ctx);
+        ctx.data_mut(|d| d.insert_temp(id, std::sync::Arc::downgrade(&stamp)));
+        stamp
+    }
+
+    fn hash(&self, text: &str) -> u64 {
+        use std::hash::{BuildHasher as _, Hasher as _};
+        let mut hasher = self.key.build_hasher();
+        // Normalize CRLF exactly as paste_event does, without another copy.
+        for line in text.split_inclusive('\n') {
+            if let Some(body) = line.strip_suffix('\n') {
+                hasher.write(body.strip_suffix('\r').unwrap_or(body).as_bytes());
+                hasher.write_u8(b'\n');
+            } else {
+                hasher.write(line.as_bytes());
+            }
+        }
+        hasher.finish()
+    }
+
+    pub fn matches(&self, text: &str) -> bool {
+        self.value
+            .get()
+            .is_some_and(|value| *value == self.hash(text))
+    }
+}
+
+#[doc(hidden)]
+pub fn capture_requested_text(ctx: &egui::Context, read: impl FnOnce() -> Option<String>) {
+    let id = fingerprint_id(ctx);
+    let request = ctx.data_mut(|d| d.remove_temp::<std::sync::Weak<TextFingerprint>>(id));
+    if let Some(stamp) = request.and_then(|weak| weak.upgrade()) {
+        let _ = stamp
+            .value
+            .set(stamp.hash(read().as_deref().unwrap_or_default()));
+    }
+}
+
 /// Opt in to an ordered non-text paste event. The handler returns
 /// true only when a focused widget can handle the otherwise discarded paste.
 pub fn on_non_text_paste(ctx: &egui::Context, handler: fn(&egui::Context) -> bool) {

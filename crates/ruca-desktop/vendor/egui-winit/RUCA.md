@@ -19,6 +19,12 @@ An opted-in terminal can consume the matching physical key, repeat flag and
 event-time modifiers for one frame. Editors still receive ordinary Copy/Cut
 events. No clipboard contents are captured by this hook.
 
+If Wayland has no native file clipboard backend, an explicit Explorer
+copy requests a single keyed fingerprint of the text already on the
+clipboard. Only the fingerprint survives the platform frame. A later
+text paste can invalidate the in-window file reference without retaining
+the previous text or polling the clipboard.
+
 The local edits are the hooks in src/clipboard.rs, their calls in src/lib.rs
 and the license paths in Cargo.toml. Cargo excludes this dependency from
 the workspace. Remove the patch when upstream exposes ordered non-text

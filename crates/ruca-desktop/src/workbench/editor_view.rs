@@ -40,7 +40,6 @@ pub(super) fn scroll<R>(
 pub(super) struct View {
     pub find: Option<find::Find>,
     pub kept_selection: Option<egui::text::CCursorRange>,
-    pub selection_note: String,
     pub md_toc: bool,
     pub md_scroll_to: Option<usize>,
 }
@@ -50,7 +49,6 @@ impl View {
         Self {
             find: app.find.take(),
             kept_selection: app.kept_selection.take(),
-            selection_note: std::mem::take(&mut app.selection_note),
             md_toc: std::mem::take(&mut app.md_toc),
             md_scroll_to: app.md_scroll_to.take(),
         }
@@ -59,7 +57,6 @@ impl View {
     fn install(self, app: &mut Desktop) {
         app.find = self.find;
         app.kept_selection = self.kept_selection;
-        app.selection_note = self.selection_note;
         app.md_toc = self.md_toc;
         app.md_scroll_to = self.md_scroll_to;
     }

@@ -779,6 +779,7 @@ struct Desktop {
     /// When every terminal was last looked at, and whether any was still running then.
     polled_at: std::time::Instant,
     sessions_live: bool,
+    sleeping: sidebar::sleeping::Presence,
     /// Whether the window follows changes made on disk; flow tests change files themselves
     /// and turn it on only to check this.
     follows_disk: bool,
@@ -869,6 +870,7 @@ struct Desktop {
     tree_anchor: Option<PathBuf>,
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
+    file_copy: right_sidebar::file_copy::FileCopy,
     /// The explorer's last rename or move, as where it is now and where it was, in the
     /// workspace it was made in.
     tree_undo: Option<(PathBuf, PathBuf, PathBuf)>,
@@ -882,7 +884,6 @@ struct Desktop {
     side_previews: std::collections::HashSet<PathBuf>,
     md_images: HashMap<String, image_decode::Link>,
     /// Orca's review note being written on a Markdown selection.
-    selection_note: String,
     /// The editor header's name being edited in place.
     header_rename: Option<String>,
     /// The Explorer row whose name is being edited in place, and what is typed.
@@ -1065,6 +1066,7 @@ impl Desktop {
             visited_at: 0,
             polled_at: std::time::Instant::now(),
             sessions_live: false,
+            sleeping: Default::default(),
             follows_disk: !cfg!(test),
             watched: None,
             watch: None,
@@ -1129,7 +1131,6 @@ impl Desktop {
             agent_fork: None,
             renaming_entry: None,
             header_rename: None,
-            selection_note: String::new(),
             md_toc: false,
             md_scroll_to: None,
             side_previews: Default::default(),
@@ -1139,6 +1140,7 @@ impl Desktop {
             tree_anchor: None,
             tree_scroll: None,
             tree_keys: false,
+            file_copy: Default::default(),
             tree_undo: None,
             deleting_group: None,
             nested: None,
@@ -1267,6 +1269,9 @@ impl Desktop {
             self.plus_files = None;
             self.renaming_entry = None;
             self.tree_scroll = None;
+            self.tree_selection.clear();
+            self.tree_anchor = None;
+            self.tree_keys = false;
         }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
@@ -2494,7 +2499,9 @@ impl Desktop {
                         if !query.is_empty()
                             && let Some(project) = &project
                         {
-                            let id = egui::Id::new("create-from-refs");
+                            // Two repositories can match the same search text
+                            // with completely different base branches.
+                            let id = egui::Id::new(("create-from-refs", &project.path));
                             let cached: Option<(String, Vec<String>)> = ui.data(|d| d.get_temp(id));
                             let refs = match cached {
                                 Some((asked, refs)) if asked == query => refs,
@@ -3265,6 +3272,7 @@ impl Desktop {
         ctx.input(|i| self.taps.step(i));
         self.autosave(ctx);
         self.follow_disk(ctx);
+        self.poll_file_paste(ctx);
         self.poll_sessions(ctx);
         self.poll_chat_activity(ctx);
         self.finish_creation(ctx);
@@ -3378,6 +3386,7 @@ impl Desktop {
         self.new_bot_dialog(ctx);
         // Pull requests are read whether or not the sidebar shows: Checks needs them too.
         self.load_listings(ctx);
+        self.refresh_sleeping_filter(ctx);
         self.dispatch_automations(ctx);
         // The Open in menus are drawn by free functions; they read the apps from the context.
         let apps = sidebar::OpenIn {
@@ -3460,6 +3469,7 @@ impl Desktop {
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
         self.finish_terminal_keys(ctx);
+        self.file_copy.finish_frame(ctx);
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -3472,8 +3482,9 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
-    #[cfg(target_os = "macos")]
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.file_copy.finish_writes();
+        #[cfg(target_os = "macos")]
         lifecycle::record(c"shutdown callback");
     }
 
@@ -5719,6 +5730,7 @@ mod tests {
                 project: project.clone(),
                 name: project.name.clone(),
                 base: String::new(),
+                base_picker: Default::default(),
                 formatter: sidebar::FormatterFields {
                     program: program.display().to_string(),
                     include: include.into(),
@@ -7365,6 +7377,7 @@ mod tests {
         bind(&mut harness, Command::SendReviewNotes, Key::U);
         let workspace = harness.state().workspace.clone().unwrap();
         let note = |sent| diff::Note {
+            selected_text: None,
             start_line: None,
             source: None,
             path: "file".into(),
@@ -8011,6 +8024,7 @@ mod tests {
                 project: project.clone(),
                 name: "Renamed".into(),
                 base: base.into(),
+                base_picker: Default::default(),
                 formatter: Default::default(),
                 presets: vec![],
                 shared: vec![],

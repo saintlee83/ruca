@@ -108,6 +108,14 @@ impl Desktop {
     /// A send can finish after switching groups or workspaces, moving the tab, or closing it.
     /// Keep the same pane on success and keep the draft untouched on failure.
     pub(crate) fn finish_chat_drafts(&mut self, ctx: &eframe::egui::Context) {
+        let frame = ctx.cumulative_frame_nr();
+        for chat in self
+            .chat_panes
+            .values_mut()
+            .chain(self.conversations.values_mut())
+        {
+            chat.pictures.release_hidden(frame);
+        }
         for tabs in self.benches.values_mut() {
             let ready: Vec<_> = tabs
                 .chat_drafts

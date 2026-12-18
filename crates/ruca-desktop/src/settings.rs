@@ -3,6 +3,7 @@
 mod integrations;
 mod scrollback;
 mod visit;
+pub(crate) mod worktree_base;
 use crate::Desktop;
 use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
@@ -607,9 +608,8 @@ impl Desktop {
         }
         field(ui, "Display name", &mut page.name, "");
         if git {
-            let hint = "the repository's default branch";
-            field(ui, "Default worktree base", &mut page.base, hint);
-            quiet(ui, "New worktrees start from this branch.");
+            page.base_picker
+                .show(ui, &self.store, &page.project, &mut page.base);
         }
         section(ui, "Formatter command");
         let hint = "the full path of a program that formats what it reads";
