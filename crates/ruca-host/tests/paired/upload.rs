@@ -239,3 +239,100 @@ async fn staged_binary_upload_verifies_chunks_scopes_and_exclusive_commit() -> R
     assert!(upload("new.bin", None).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn inline_binary_create_never_replaces_or_consumes_an_open_stage() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let home = tempdir()?;
+    let dir = tempdir()?;
+    let root = dir.path();
+    Store::new(home.path().into()).add_as(root, ProjectKind::Folder)?;
+    let link = home.path().join("runtime");
+    let mobile = home.path().join("mobile");
+    let _host = start(
+        home.path(),
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[("--upload-files", root)],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let method = "files.writeBase64";
+    let send = |path: &str, content: &str| json!({"worktree":root,"relativePath":path,"contentBase64":content});
+    assert_eq!(
+        phone.call(method, send("denied", "")).await?["error"]["code"],
+        "permission_denied"
+    );
+    for bad in [
+        send("invalid", "?"),
+        send("invalid", "a"),
+        send("../escape", ""),
+        send(".hidden", ""),
+        send(
+            "oversize",
+            &STANDARD.encode(vec![0; UPLOAD_CHUNK_BYTES + 1]),
+        ),
+        json!({"worktree":root,"relativePath":"invalid"}),
+        json!({"worktree":root,"relativePath":"invalid","contentBase64":"","createOnly":false}),
+        json!({"worktree":root,"relativePath":"invalid","contentBase64":"","expectedSha256":"0".repeat(64)}),
+        json!({"worktree":root,"relativePath":"invalid","contentBase64":"YQ==","expectedSshTargetId":"other"}),
+    ] {
+        assert_eq!(peer.call(method, bad).await?["ok"], false);
+    }
+    assert_eq!(fs::read_dir(root)?.count(), 0);
+    let stage = peer
+        .call(
+            "files.saveBegin",
+            json!({"worktree":root,"relativePath":"long","totalBytes":0}),
+        )
+        .await?["result"]["saveId"]
+        .clone();
+    assert_eq!(
+        peer.call(method, send("other", "YQ==")).await?["error"]["code"],
+        "upload_busy"
+    );
+    assert_eq!(
+        peer.call("files.saveCommit", json!({"saveId":stage}))
+            .await?["ok"],
+        true
+    );
+    assert_eq!(
+        peer.call(method, send("zero", "")).await?["result"]["bytesWritten"],
+        0
+    );
+    assert_eq!(
+        peer.call(method, send("one", "YQ")).await?["result"]["bytesWritten"],
+        1
+    );
+    assert_eq!(
+        peer.call(method, send("one", "Yg==")).await?["error"]["code"],
+        "already_exists"
+    );
+    assert_eq!(fs::read(root.join("one"))?, b"a");
+    let input = home.path().join("payload");
+    let payload: Vec<_> = (0..UPLOAD_CHUNK_BYTES).map(|i| i as u8).collect();
+    fs::write(&input, &payload)?;
+    let put = |expected| {
+        create(
+            Offer::read_file(&link).unwrap(),
+            Route::Direct,
+            root.to_str().unwrap(),
+            "binary",
+            &input,
+            expected,
+        )
+    };
+    let wrong = "0".repeat(64);
+    assert!(put(Some(wrong.as_str())).await.is_err());
+    assert!(!root.join("binary").exists());
+    assert_eq!(put(None).await?["result"]["bytesWritten"], payload.len());
+    assert_eq!(fs::read(root.join("binary"))?, payload);
+    assert!(put(None).await.is_err());
+    Ok(())
+}

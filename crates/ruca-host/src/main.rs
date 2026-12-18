@@ -1430,7 +1430,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             }
         } else if matches!(
             method.as_str(),
-            "files.saveBegin" | "files.saveChunk" | "files.saveCommit" | "files.saveAbort"
+            "files.saveBegin"
+                | "files.saveChunk"
+                | "files.saveCommit"
+                | "files.saveAbort"
+                | "files.writeBase64"
         ) {
             if caller.is_some() || (worker.uploads.is_empty() && worker.edits.is_empty()) {
                 Err(shares::DENIED)
@@ -3543,10 +3547,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .push(json!(ruca_transport::catalog::RESUMABLE_UPLOAD));
                     }
                     if !worker.uploads.is_empty() && result["deviceScope"] == "runtime" {
-                        result["capabilities"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!(ruca_transport::catalog::UPLOAD_NEW));
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!(ruca_transport::catalog::UPLOAD_NEW),
+                            json!(ruca_transport::catalog::UPLOAD_INLINE),
+                        ]);
                     }
                     if !worker.transfers.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]

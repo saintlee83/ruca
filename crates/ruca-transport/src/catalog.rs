@@ -201,6 +201,7 @@ pub const COPY_DIRECTORY: &str = "ruca.files.copyDirectory.v1";
 pub const FOLDER_UPLOAD: &str = "ruca.files.folderUpload.v1";
 pub const RESUMABLE_UPLOAD: &str = "ruca.files.resumableUpload.v1";
 pub const UPLOAD_NEW: &str = "files.upload.new.v1";
+pub const UPLOAD_INLINE: &str = "files.writeBase64.createOnly.v1";
 pub const UPLOAD_CHUNK_BYTES: usize = 384 * 1024;
 pub const UPLOAD_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
