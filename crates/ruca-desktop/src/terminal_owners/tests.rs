@@ -244,6 +244,53 @@ fn a_missing_launch_directory_does_not_claim_a_detached_legacy_pane() -> io::Res
     Ok(())
 }
 
+#[test]
+fn closing_a_legacy_split_never_gives_its_child_to_a_stale_saved_copy() -> io::Result<()> {
+    for reopen in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = ruca_workspace::canonical_path(temp.path())?;
+        let a = root.join("original");
+        let b = root.join("incidental");
+        fs::create_dir(&a)?;
+        fs::create_dir(&b)?;
+        let profile = root.join("profile");
+        let mut app = Desktop::new(Store::new(profile.clone()))?;
+        let first = Running::start(&app, &a)?;
+        let child = Running::start(&app, &b)?;
+        let (split, _) = Split::Leaf(first.id).insert(&|_| true, false, child.id);
+        for (path, shape) in [(&a, split), (&b, Split::Leaf(child.id))] {
+            app.saved.workspaces.insert(
+                path.to_str().unwrap().into(),
+                SavedTabs {
+                    tabs: vec![SavedTab::Terminal(shape)],
+                    ..Default::default()
+                },
+            );
+        }
+        app.restore_sessions(&a)?;
+        assert_eq!(ids(&app, &a), [first.id, child.id]);
+        app.sleep_workspace(&a);
+        assert!(child.stopped());
+        child
+            .db
+            .execute("UPDATE session SET state='stopped'", [])
+            .unwrap();
+        if reopen {
+            app.save_state(&eframe::egui::Context::default());
+            drop(app);
+            app = Desktop::new(Store::new(profile))?;
+        }
+        app.restore_sessions(&b)?;
+        assert!(ids(&app, &b).is_empty(), "stale tab after restart={reopen}");
+        assert!(
+            app.terminal_owners()
+                .in_workspace(&app.sessions, &b)?
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_redirected_workspace_cannot_publish_a_pane_under_its_replacement() -> io::Result<()> {
@@ -283,5 +330,42 @@ fn an_unregistered_folder_recognizes_its_verbatim_path_without_duplicate_tabs() 
         app.restore_sessions(&key)?;
         assert!(ids(&app, &key).is_empty());
     }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_verbatim_saved_layout_restores_as_one_split_under_the_catalog_spelling() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let folder = temp.path().canonicalize()?.join("from-chat");
+    fs::create_dir(&folder)?;
+    let key = ruca_workspace::canonical_path(&folder)?;
+    let profile = temp.path().join("desktop");
+    let mut app = Desktop::new(Store::new(profile.clone()))?;
+    let first = Running::record(&app, &folder, Some(&folder))?;
+    let child = Running::record(&app, &folder, Some(&folder))?;
+    let (split, _) = Split::Leaf(first.id).insert(&|_| true, true, child.id);
+    app.saved.workspaces.insert(
+        folder.to_str().unwrap().into(),
+        SavedTabs {
+            tabs: vec![SavedTab::Chat, SavedTab::Terminal(split)],
+            front: 1,
+            group: vec![first.id.to_string()],
+            active_panes: [(child.id, true)].into(),
+            ..Default::default()
+        },
+    );
+    app.restore_sessions(&key)?;
+    let tabs = &app.benches[&key];
+    assert_eq!(tabs.front, 1);
+    assert!(tabs.in_group(1));
+    assert_eq!(tabs.terminals().count(), 1);
+    assert_eq!(tabs.terminals().next().unwrap().focused().id(), child.id);
+    app.save_state(&eframe::egui::Context::default());
+    drop(app);
+    let mut app = Desktop::new(Store::new(profile))?;
+    assert_eq!(app.saved.workspaces.len(), 1);
+    app.restore_sessions(&folder)?;
+    assert_eq!(app.benches[&folder].terminals().count(), 1);
     Ok(())
 }

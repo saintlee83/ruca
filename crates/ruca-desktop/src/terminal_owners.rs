@@ -4,7 +4,7 @@ use crate::{Desktop, split::Split, state::SavedTab};
 use ruca_sessions::{Info, Store, Uuid};
 use ruca_workspace::simplified_path;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     path::{Path, PathBuf},
 };
@@ -17,7 +17,7 @@ pub(crate) struct Owners {
 
 impl Desktop {
     pub(crate) fn terminal_owners(&self) -> Owners {
-        Owners::from_layout(&self.benches, &self.saved)
+        Owners::from_layout(&self.benches, &self.saved, &self.legacy_pane_owners)
     }
 }
 
@@ -25,6 +25,7 @@ impl Owners {
     pub(crate) fn from_layout(
         benches: &HashMap<PathBuf, crate::tabs::Tabs>,
         saved: &crate::state::Saved,
+        legacy: &BTreeMap<Uuid, String>,
     ) -> Self {
         let mut owners = Owners::default();
         for (path, tabs) in benches {
@@ -50,7 +51,32 @@ impl Owners {
                 }
             }
         }
+        for (id, key) in legacy {
+            owners.saved.insert(*id, vec![(PathBuf::from(key), false)]);
+        }
         owners
+    }
+
+    /// Keep the winning assignment even after its tab closes, without
+    /// modifying a running worker's database or an unvisited tab strip.
+    pub(crate) fn remember_duplicates(
+        &self,
+        known: &[Info],
+        workspace: &Path,
+        legacy: &mut BTreeMap<Uuid, String>,
+    ) {
+        let Some(key) = workspace.to_str() else {
+            return;
+        };
+        for info in known {
+            if self
+                .saved
+                .get(&info.id)
+                .is_some_and(|claims| claims.len() > 1)
+            {
+                legacy.insert(info.id, key.to_owned());
+            }
+        }
     }
 
     /// Older versions could save a second, single-pane tab at the launch

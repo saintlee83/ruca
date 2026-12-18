@@ -108,10 +108,8 @@ impl Desktop {
         }
         // A saved split can contain PTYs started in a subdirectory. Check its
         // stable IDs until that workspace has been restored into this window.
-        workspace
-            .path
-            .to_str()
-            .and_then(|key| self.saved.workspaces.get(key))
+        self.saved
+            .workspace_tabs(&workspace.path)
             .is_some_and(|saved| {
                 saved.tabs.iter().any(|tab| match tab {
                     SavedTab::Chat
