@@ -40,6 +40,9 @@ impl FileIdentity {
     }
 }
 
+pub(crate) const DISK_CONFLICT: &str =
+    "This file changed on disk since your edits. Use the banner to compare, reload, or overwrite.";
+
 pub struct Document {
     pub path: PathBuf,
     pub text: String,
@@ -153,21 +156,29 @@ impl Document {
         })
     }
 
-    /// Orca's Keep My Edits: the version on disk becomes the one the edits started from, so
-    /// the next save writes them over it.
-    pub fn adopt_disk(&mut self, root: &Dir) -> io::Result<()> {
-        let file = regular_file(root, &self.path, false)?;
-        let raw = read_text(&file)?;
-        // The disk's version is read in its own line endings, which may be new ones.
-        self.disk_crlf = raw.contains("\r\n") && !raw.replace("\r\n", "").contains('\n');
-        let text = if self.disk_crlf {
-            raw.replace("\r\n", "\n")
-        } else {
-            raw
-        };
-        self.identity = Arc::new(FileIdentity::from_file(file.into_std())?);
-        self.saved = text;
+    /// Two disk reads must agree on the file, its bytes and its line endings.
+    pub(crate) fn same_disk(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.saved == other.saved
+            && self.disk_crlf == other.disk_crlf
+    }
+
+    /// Keep the draft, using exactly the version that was reviewed as its
+    /// new save precondition. Do not re-open a possibly newer file here.
+    pub(crate) fn adopt_disk(&mut self, disk: Self) {
+        self.disk_crlf = disk.disk_crlf;
+        self.identity = disk.identity;
+        self.saved = disk.saved;
         self.stale = false;
+    }
+
+    /// Check before formatting or adding a final newline can change a draft.
+    /// The write itself still checks again under the file lock.
+    pub(crate) fn check_save(&mut self, root: &Dir) -> io::Result<()> {
+        if self.dirty() && (self.stale || self.changed_on_disk(root)) {
+            self.stale = true;
+            return Err(io::Error::other(DISK_CONFLICT));
+        }
         Ok(())
     }
 
@@ -194,7 +205,43 @@ impl Document {
         }
     }
 
+    /// Keep preparation transactional with respect to the draft. A formatter
+    /// may take seconds, and a writer can also race the final locked check.
+    pub(crate) fn save_prepared(
+        &mut self,
+        root: &Dir,
+        final_newline: bool,
+        crlf: Option<bool>,
+        formatted: Option<String>,
+    ) -> io::Result<()> {
+        if formatted.is_some() {
+            self.check_save(root)?;
+        }
+        let original = formatted.map(|text| std::mem::replace(&mut self.text, text));
+        let (before, ending) = (self.text.len(), self.crlf);
+        if self.dirty() {
+            self.prepare(final_newline, crlf);
+        }
+        if let Err(error) = self.save(root) {
+            self.text.truncate(before);
+            self.crlf = ending;
+            if let Some(original) = original {
+                self.text = original;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn save(&mut self, root: &Dir) -> io::Result<()> {
+        let result = self.write_checked(root);
+        if result.is_err() && self.dirty() && self.changed_on_disk(root) {
+            self.stale = true;
+        }
+        result
+    }
+
+    fn write_checked(&mut self, root: &Dir) -> io::Result<()> {
         if !self.dirty() {
             return Ok(());
         }
@@ -227,11 +274,7 @@ impl Document {
             ));
         }
         let current = Handle::from_file(file.into_std())?;
-        let conflict = || {
-            io::Error::other(
-                "The file changed on disk. Your edits are still open; reload the file to use the disk version.",
-            )
-        };
+        let conflict = || io::Error::other(DISK_CONFLICT);
         #[cfg(windows)]
         let same = FileIdentity::read(current.as_file())? == *self.identity;
         #[cfg(unix)]
@@ -279,6 +322,7 @@ impl Document {
         self.identity = Arc::new(identity);
         self.disk_crlf = self.crlf;
         self.saved.clone_from(&self.text);
+        self.stale = false;
         Ok(())
     }
 }
@@ -309,10 +353,32 @@ mod tests {
         assert!(doc.changed_on_disk(&root));
         // Saved as it was, the edits would be refused; kept, they go over the new version.
         assert!(doc.save(&root).is_err());
-        doc.adopt_disk(&root)?;
+        assert!(doc.stale);
+        doc.adopt_disk(Document::open(&root, "file".into())?);
         assert!(doc.dirty() && !doc.stale);
         doc.save(&root)?;
         assert_eq!(fs::read_to_string(tmp.path().join("file"))?, "mine\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_disk_change_during_save_keeps_the_exact_unformatted_draft() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority())?;
+        root.write("file", "base")?;
+        let mut doc = Document::open(&root, "file".into())?;
+        doc.text = "draft".into();
+        doc.check_save(&root)?;
+        root.write("file", "later")?;
+        for formatted in [None, Some("formatted".into())] {
+            assert!(
+                doc.save_prepared(&root, true, Some(true), formatted)
+                    .is_err()
+            );
+            assert_eq!(doc.text, "draft");
+            assert!(!doc.crlf && doc.stale);
+            assert_eq!(root.read_to_string("file")?, "later");
+        }
         Ok(())
     }
 

@@ -739,6 +739,7 @@ struct Desktop {
     reveal_line: Option<(PathBuf, usize)>,
     /// When the editor's text last changed, until those edits are saved by themselves.
     edited_at: Option<std::time::Instant>,
+    disk_change: workbench::DiskChange,
     /// The saved file the editor last drew and the line its cursor was on.
     caret: Option<(PathBuf, u32)>,
     blame: blame::Blame,
@@ -1026,6 +1027,7 @@ impl Desktop {
             shown_file: None,
             reveal_line: None,
             edited_at: None,
+            disk_change: Default::default(),
             caret: None,
             blame: Default::default(),
             usage: Default::default(),
@@ -3076,20 +3078,25 @@ impl Desktop {
             return;
         }
         self.edited_at = None;
-        self.prepare_save();
+        let crlf = self.save_line_endings();
         if let Some(explorer) = &mut self.explorer {
             let mut tabs = self
                 .workspace
                 .as_ref()
                 .and_then(|w| self.benches.get_mut(w));
-            match explorer.save_all(|doc, previous| {
-                if let Some(note) = tabs
-                    .as_mut()
-                    .and_then(|tabs| tabs.untitled.get_mut(&doc.path))
-                {
-                    note.autosaved(doc, previous);
-                }
-            }) {
+            match explorer.save_all(
+                self.settings.final_newline,
+                crlf,
+                self.disk_change.held_buffer(),
+                |doc, previous| {
+                    if let Some(note) = tabs
+                        .as_mut()
+                        .and_then(|tabs| tabs.untitled.get_mut(&doc.path))
+                    {
+                        note.autosaved(doc, previous);
+                    }
+                },
+            ) {
                 Ok(()) => self.review.invalidate(),
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -3306,6 +3313,7 @@ impl Desktop {
             self.right_sidebar(ctx);
         }
         self.workbench(ctx);
+        self.disk_change_dialog(ctx);
         self.history_dialog(ctx);
         self.tab_switcher(ctx);
         self.quick_command_dialog(ctx);
