@@ -891,7 +891,7 @@ pub fn run_pty_worker_if_requested() -> bool {
 
 /// Text for history viewers, without live-terminal control sequences.
 pub fn plain_transcript(bytes: &[u8]) -> String {
-    let stripped = strip_ansi_escapes::strip(bytes);
+    let stripped = strip_ansi_escapes::strip(ruca_terminal::normalize_osc_terminators(bytes));
     String::from_utf8_lossy(&stripped)
         .replace("\r\n", "\n")
         .replace('\r', "\n")

@@ -13,6 +13,7 @@ Ruca carries these local changes to the parser.
 - Read a bounded tail and live rows of either grid without moving the viewport. The capture path remembers the original wrap column, including continuations before wide characters. The wire formatter keeps its existing behavior.
 - Reuse the wide-glyph wrap path when a presentation selector widens the last cell. Save that glyph before scrolling, including on one-row grids. When a pane is only one column wide, keep the text in that cell without a continuation.
 - Notify the PTY and desktop when an application sends RIS (ESC c) so they can clear their keyboard mode stacks.
+- Recognize raw and UTF-8 C1 string terminators inside OSC across reads. The live screen and plain history use the same normalization. Retained raw bytes stay unchanged.
 - Preserve the distinction between the [kitty keyboard query](https://sw.kovidgoyal.net/kitty/keyboard-protocol/#progressive-enhancement) and a zero-flags reply. A child can echo the reply back to the terminal.
 
-When updating, compare src/grid.rs, src/row.rs, src/cell.rs, src/screen.rs, src/parser.rs, src/perform.rs and src/callbacks.rs against upstream. Return to the registry when these features are available. The desktop and terminal tests cover both grids.
+When updating, compare src/grid.rs, src/row.rs, src/cell.rs, src/screen.rs, src/parser.rs, src/osc.rs, src/perform.rs, src/lib.rs and src/callbacks.rs against upstream. Return to the registry when these features are available. The desktop and terminal tests cover both grids.

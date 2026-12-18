@@ -65,6 +65,7 @@ mod theme;
 mod toast;
 mod updates;
 mod watch;
+mod window_bounds;
 mod workbench;
 
 use eframe::egui;
@@ -108,7 +109,7 @@ fn run_desktop() -> eframe::Result {
         eframe::icon_data::from_png_bytes(icon_png).expect("embedded ruca icon must be a PNG");
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_app_id("ruca")
+            .with_app_id(window_bounds::APP_ID)
             .with_icon(icon)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([760.0, 480.0])
@@ -122,7 +123,7 @@ fn run_desktop() -> eframe::Result {
     let store = Store::open_default();
     if let Ok(store) = &store {
         let window = state::Saved::load(store.profile_dir()).0.window;
-        options.viewport = window.restore(options.viewport);
+        window_bounds::install(&mut options, window);
     }
     eframe::run_native(
         "ruca",
@@ -1814,6 +1815,7 @@ impl Desktop {
             }
         }
         let zoom = ctx.zoom_factor();
+        let wayland = egui_winit::clipboard::uses_wayland(ctx);
         state::Saved {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
@@ -1822,7 +1824,11 @@ impl Desktop {
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
             zoom: Some(zoom),
-            window: ctx.input(|i| self.saved.window.seen(i.viewport(), zoom)),
+            window: ctx.input(|i| {
+                self.saved
+                    .window
+                    .seen(i.viewport(), zoom, wayland.then(|| i.screen_rect().size()))
+            }),
             page: self.page,
             task_view: self.tasks.view,
             task_source: self.tasks.source,
