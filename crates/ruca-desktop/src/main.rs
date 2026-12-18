@@ -3469,6 +3469,7 @@ impl Desktop {
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
         self.finish_terminal_keys(ctx);
+        self.sync_window_title(ctx);
         self.file_copy.finish_frame(ctx);
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.

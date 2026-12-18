@@ -12,6 +12,7 @@ use std::{
 
 #[cfg(test)]
 mod tests;
+mod window_title;
 
 #[derive(Default)]
 pub(super) struct Feed {
