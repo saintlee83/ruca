@@ -2,7 +2,11 @@
 use super::{check_oid, checkout};
 use crate::{git, invalid};
 use serde::Serialize;
-use std::{io, path::Path, process::Stdio};
+use std::{
+    io::{self, BufRead, BufReader, Read},
+    path::Path,
+    process::Stdio,
+};
 
 pub(super) fn lines(path: &Path, args: &[&str]) -> io::Result<String> {
     let out = git::git(path)
@@ -104,15 +108,53 @@ pub(super) fn branch(path: &Path) -> io::Result<String> {
     Ok(value)
 }
 
+/// Stable, credential-free text for a rejected fast-forward-only pull.
+pub const PULL_DIVERGED: &str = "Pull needs a Git pull policy for divergent branches.";
+
+/// Match Git's own final diagnostic under LC_ALL=C. Remote output may include
+/// credentials or arbitrary text, so discard it without returning or logging
+/// any bytes. Drain long lines with bounded memory to avoid blocking Git.
+fn refused_fast_forward(mut input: impl BufRead) -> io::Result<bool> {
+    const LIMIT: u64 = 256;
+    let mut line = Vec::new();
+    let mut refused = false;
+    loop {
+        line.clear();
+        let n = input.by_ref().take(LIMIT).read_until(b'\n', &mut line)?;
+        if n == 0 {
+            return Ok(refused);
+        }
+        if n as u64 == LIMIT && !line.ends_with(b"\n") {
+            input.skip_until(b'\n')?;
+            refused = false;
+            continue;
+        }
+        match line.trim_ascii() {
+            b"" => {}
+            b"fatal: Not possible to fast-forward, aborting."
+            | b"fatal: Need to specify how to reconcile divergent branches." => refused = true,
+            _ => refused = false,
+        }
+    }
+}
+
 fn run(path: &Path, args: &[&str]) -> io::Result<()> {
-    // Git errors may contain credentials embedded in fetch/push URLs.
-    let ok = git::git(path)
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let mut cmd = git::git(path);
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_MERGE_AUTOEDIT", "no")
         .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
+        .stdout(Stdio::null());
+    let ok = if args.first() == Some(&"pull") && args.contains(&"--ff-only") {
+        let mut child = cmd.stderr(Stdio::piped()).spawn()?;
+        let denied = refused_fast_forward(BufReader::new(child.stderr.take().unwrap()));
+        let status = child.wait()?;
+        if !status.success() && denied.unwrap_or(false) {
+            return Err(io::Error::other(PULL_DIVERGED));
+        }
+        status
+    } else {
+        cmd.stderr(Stdio::null()).status()?
+    };
     if !ok.success() {
         return Err(io::Error::other(format!(
             "Git {} failed ({ok}). Check the configured destination, credentials, branch history and local status.",
@@ -576,4 +618,30 @@ pub fn sync_fork(path: &Path, expected: &str) -> io::Result<ForkSync> {
     )?;
     result.status = "synced";
     Ok(result)
+}
+
+#[cfg(test)]
+mod pull_policy_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_local_final_git_diagnostic_can_request_pull_policy_guidance() {
+        let refusal = "fatal: Not possible to fast-forward, aborting.";
+        for output in [
+            format!("From local\n{refusal}\r\n"),
+            format!("{}\n{refusal}", "x".repeat(100_000)),
+            "fatal: Need to specify how to reconcile divergent branches.\n".to_owned(),
+        ] {
+            assert!(refused_fast_forward(output.as_bytes()).unwrap());
+        }
+        for output in [
+            format!("remote: {refusal}"),
+            format!("{}{refusal}", "x".repeat(256)),
+            format!("{refusal}\nfatal: authentication failed"),
+            "fatal: Cannot fast-forward to multiple branches.".into(),
+            "error: Your local changes to the following files would be overwritten by merge".into(),
+        ] {
+            assert!(!refused_fast_forward(output.as_bytes()).unwrap());
+        }
+    }
 }
