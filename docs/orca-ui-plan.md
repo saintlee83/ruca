@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 17, 2026, **198 of 463 planned desktop UI tasks were complete (42.8%)**. Another 146 were partially implemented and 119 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 18, 2026, **208 of 463 planned desktop UI tasks were complete (44.9%)**. Another 136 were partially implemented and 119 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -105,10 +105,10 @@ Daily-use workbench chrome, UI-only on top of tabs.rs — 13 tasks (S 8 · M 4 �
 
 - ✓ [S] Show scroll chevrons and a thumb on an overflowing strip, scroll while dragging — `workbench.rs tab_strip`
 - ✓ [S] Show a tab hover card with program and icon — `workbench.rs tab_buttons`
-- ◐ [S] Rename a tab inline on double-click and keep its title — `workbench.rs, state.rs` — Double-click opens the existing rename bar.
+- ✓ [S] Edit a terminal or standalone chat title inline and keep it across moves and restarts — `workbench/tab_rename.rs, tabs.rs, state.rs`. A permanent file tab edits the filename.
 - ✓ [S] Add Tab Color swatches — `workbench.rs, state.rs SavedTabs`
 - ✓ [S] Persist pins, spare pinned tabs from closes and ask Close pinned tab? — `tabs.rs, workbench.rs, state.rs`
-- ◐ [S] Match the tab menu: Split terminal, Move Tab to Split, Copy Tab ID, icons and keys — `workbench.rs tab_buttons` — Move Tab to Split and the left, right and other-tab close actions are available. Some menu icons are pending.
+- ✓ [S] Match the tab menu for supported tab types, including Split terminal, Move Tab to Split, Copy Tab ID, icons and shortcut hints — `workbench/tab_menu.rs`.
 - ✓ [M] Rebuild the + menu: icon row, agent rows with marks, chat and terminal rows, Agent settings — `workbench/create_menu.rs, main.rs offered`
 - ✓ [M] Add the + menu Customize panel (order, hidden, reset) — `workbench.rs, state.rs`
 - ✓ [L] Add the + menu search (tabs, files, URLs, agents) — `workbench.rs, search.rs, browser.rs`
@@ -122,14 +122,14 @@ Daily-use workbench chrome, UI-only on top of tabs.rs — 13 tasks (S 8 · M 4 �
 Completes the workbench layout model before other surfaces open into it — 13 tasks (S 4 · M 8 · L 1)
 
 - ✓ [L] Split the workspace into tab groups with their own strips (chat panes too) — `tabs.rs, workbench.rs, split.rs` — Supports up to two groups, side by side or stacked.
-- ◐ [M] Drag tabs onto group edges to split, and sessions onto panes to resume — `workbench.rs` — Tabs can be dragged to a group edge. Dragging a session onto a pane to resume it is pending.
+- ✓ [M] Drag tabs onto group edges to split, and drag a conversation from Agents onto a group to resume — `workbench.rs, workbench/agent_drop.rs`.
 - ✓ [M] Show the empty-split chooser (search, New Agent, Terminal, Browser, Markdown, Files) — `workbench.rs session_page` — The chooser is the first screen in a workspace with no tabs.
 - ✓ [M] Make the pane header chromeless when untitled with drag handle and Close Pane — `split.rs pane`
 - ✓ [M] Dim inactive panes and add pane opacity, divider and padding settings — `split.rs, terminal.rs, settings.rs`
 - ✓ [M] Drag a pane onto another pane or out into its own tab — `split.rs`
 - ✓ [S] Start a split in the focused pane's OSC 7 directory — `terminal_session.rs Titles, workbench.rs`
-- ◐ [S] Word and complete the terminal right-click menu — `split.rs` — Reset Terminal and Copy Pane ID are pending.
-- ✓ [S] Add case and regex toggles, n/m count and Shift+Enter to terminal search — `split.rs find_bar, terminal.rs`
+- ✓ [S] Target terminal menu commands at the clicked pane, including Reset Terminal, Copy Terminal ID and Copy Pane ID — `split.rs, terminal_session.rs`.
+- ✓ [S] Show case and regex controls in terminal Find, count individual matches and step with Enter and Shift+Enter — `split.rs, terminal/search.rs`.
 - ✓ [S] Show the Terminal exited overlay with Restart and Close — `terminal.rs show`
 - ✓ [M] Restore ended sessions in the layout with restored / started-fresh lines — `main.rs restore_sessions`
 - ✓ [M] Store quick commands with label, action, scope and Append Enter, with Add/Edit dialog — `settings.rs, state.rs`
@@ -142,13 +142,13 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 11 t
 - ✓ [M] Open a link action popover on plain click, with hover hint and middle-click — `terminal.rs resolve, workbench.rs`
 - ✓ [S] Ask once whether terminal links open in Ruca or the system browser; add link routing settings — `workbench.rs, settings.rs, state.rs`
 - ✓ [M] Add OSC 52, double/triple-click selection, middle and right-click paste and interaction settings — `terminal.rs, settings.rs`
-- ✓ [M] Add Option as Alt, Shift+Enter for agents and kitty keyboard protocol — `terminal.rs key_input` — Kitty support covers flag tracking and Shift+Enter. Full CSI u encoding for other keys is pending.
+- ✓ [M] Support Option as Alt, Shift+Enter and negotiated kitty keyboard events for keys exposed by egui — `terminal/keyboard.rs, ruca-terminal/src/keyboard.rs`. Separate modifier-only, keypad and lock-key events depend on the native input backend.
 - ✓ [S] Zoom the focused terminal's font with an overlay, and add UI zoom and font controls — `main.rs zoom, terminal.rs, settings.rs` — Font size changes apply to all terminals together.
-- ✓ [M] Add terminal font family, weight, line height, blinking cursor and Block default — `settings.rs, theme.rs, terminal.rs` — Ruca looks up system fonts by filename.
+- ✓ [M] Configure terminal font family, ligatures, weight, line height and cursor blinking with Block as the default — `settings.rs, terminal/fonts.rs, terminal/ligatures.rs`.
 - ✓ [L] Add terminal themes with overrides and Ghostty/Kitty/Warp imports — `terminal.rs ANSI, theme.rs, settings.rs`
 - ✓ [S] Choose the terminal shell in settings — `settings.rs, workbench.rs`
-- ◐ [M] Add word separators, Option as Alt and live scrollback settings — `settings.rs, terminal_session.rs` — Scrollback changes apply to newly opened panes.
-- ◐ [M] Save pasted or dropped images and show them as pane chips — `split.rs, terminal.rs` — Dropped images work. egui does not expose clipboard images here.
+- ✓ [M] Apply scrollback limits to open and new panes alongside word separators and Option as Alt — `settings/scrollback.rs, terminal_session.rs`.
+- ◐ [M] Save pasted or dropped images and show them as pane chips — `terminal/image_paste.rs, terminal.rs`. File drops work across platforms. Image-only clipboard paste is currently available on macOS.
 - ✓ [L] Blink the cursor and read OSC 9;4 progress — `terminal.rs, terminal_session.rs`
 
 ### 8. New workspace dialog
@@ -308,13 +308,13 @@ Composer behaviour on top of existing queue, attachment and options APIs — 10 
 Agents panel and session moves, built on chat vault and transcript APIs — 10 tasks (S 2 · M 5 · L 3)
 
 - ◐ [M] Page the Agents list by last activity, scan CLI transcripts, add Refresh — `right_sidebar.rs agents_panel` — Uses history in the store. Scanning CLI history files is pending.
-- ◐ [M] Add search sort, Load more, index status and a Session Search settings section — `right_sidebar.rs, settings.rs` — Result sorting is pending.
-- ◐ [M] Add Session History view options — `right_sidebar.rs` — Sorting and folders are available. Group and agent filters are pending.
-- ◐ [L] Add the session row menu, details hover and drag to resume — `right_sidebar.rs` — Drag to resume and Delete are pending.
-- ◐ [M] Add the Hand off to another agent dialog — `chat.rs, split.rs` — The launch dialog receives the last eight turns. Choosing a range is pending.
+- ✓ [M] Sort local session search, load additional matches and show the index status in Agents and Session Search settings — `agent_list/search.rs, settings.rs`.
+- ✓ [M] Group sessions by project, folder or agent, filter by provider and hide empty sessions — `agent_list/view.rs, right_sidebar.rs`.
+- ◐ [L] Add the session row menu, details on hover and drag to resume — `right_sidebar.rs, workbench/agent_drop.rs`. Deleting provider history remains an open decision.
+- ✓ [M] Hand off recent turns or the full transcript from Agents and review the prompt before launching — `launch/handoff.rs`.
 - [L] Add Fork Agent Session into a new worktree — `split.rs, workbench.rs`
 - ✓ [S] Add Continue in terminal for a chat — `chat.rs`
-- ◐ [S] Add Copy Context and the ID copy items to the terminal menu — `split.rs` — Add to chat is available. Ruca has no separate Pane ID or Copy Context action.
+- ✓ [S] Copy the clicked terminal’s context and identifiers — `split.rs, terminal/context.rs`. Copy Session ID requires a known provider session from Continue in CLI.
 - ✓ [M] Add to chat from a terminal or editor selection — `split.rs, workbench.rs, chat.rs`
 - [L] Show a terminal agent as chat and switch back — `chat.rs, tabs.rs`
 
@@ -325,7 +325,7 @@ Makes agent state legible on tabs, cards and a cross-workspace list — 12 tasks
 - ✓ [M] Show agent state dot, progress ring and unread bell on terminal tabs — `workbench.rs tab_button, terminal.rs`
 - ◐ [M] Use Orca's agent status words with tooltips everywhere — `sidebar.rs, workbench.rs` — Tabs and Activity use the new labels. Cards still use their existing summary text.
 - ◐ [M] Notify on agent completion via turn state and add Windows notifications — `main.rs poll_sessions, notify.rs` — Completion notifications cover chat turns. Windows notifications are deferred.
-- ◐ [M] Ask Stop the running command? before closing busy terminals — `workbench.rs close_tab` — Closing a tab prompts for confirmation. Closing an individual split pane does not.
+- ✓ [M] Ask before stopping a busy terminal tab or individual split pane — `workbench/tab_closing.rs`. The confirmation stays with the requested session until answered.
 - [S] Show the one-time Claude diff panel notice — `split.rs`
 - ✓ [S] Add the prompt cache timer — `sidebar.rs, settings.rs`
 - ✓ [M] Add the Activity bell that swaps the sidebar list — `sidebar.rs`
@@ -729,9 +729,11 @@ The table uses **Mod** for Command on macOS and Ctrl on Linux and Windows. These
 | Open Settings again | Search clears and the current section stays selected. Back to app still returns to the view that first opened Settings. |
 | Leave Settings | Back to app restores the originating view and input. Escape clears a nonempty search first. The Shortcuts section asks for a second Escape. |
 | Choose Move Tab to Split from the tab menu | The moved tab takes focus. Ruca supports two groups, either side by side or stacked. |
+| Double-click a terminal or standalone chat title | Enter or clicking away commits. Escape cancels the edit. Clear the title to follow the automatic title again. |
+| Rename a file while Settings opens | The renamed file retains its tab and receives input when Settings closes. |
 | Open **+** on the inactive side | The menu opens there. Escape cancels without switching groups. Pressing Enter in an empty field starts a shell. Down enters the action row, Left and Right select an icon, and Enter runs it. |
 | Search in **+** | Up and Down select results. Enter activates an existing tab where it lives or opens the chosen file in the invoking group. Retry and Open anyway keep that destination. |
-| Press Mod+T, Mod+Shift+B or Mod+Shift+M | The active group gets a new terminal, browser page or Markdown note. Repeated chat and browser creations keep independent state. |
+| Press Mod+T, Mod+Shift+B or Mod+Shift+M | The active group gets a new built-in terminal, browser page or Markdown note. A configured external terminal opens in its own window. Repeated chat and browser creations keep independent state. |
 | Duplicate a browser tab | The copy opens beside the original in the same strip. It uses the committed web address. Unsubmitted address text and access to local files stay with the source. |
 | Open a browser in a split on macOS | Command+Option+B opens the right group or creates it. In a stacked pair, the new page opens in the opposite group without rearranging the split. |
 | Switch or close tabs | Ctrl+Tab stays in the current group. Let go of Ctrl to switch or press Escape to cancel. Mod+W closes the focused terminal pane first. Closing a selected tab prefers the last visited tab in that group, then a neighbor. |
@@ -758,6 +760,21 @@ The [Orca comparison](https://github.com/stablyai/orca/compare/1e63cf00c51...a1f
 | [Composer height](https://github.com/stablyai/orca/commit/ed17837e69d) | Type a multiline chat draft. Its growth limit follows the pane height. |
 
 The original protocol comparison stays pinned to `5340578`. Later renderer changes are tracked independently.
+
+## December 18 desktop verification
+
+The latest [Orca comparison](https://github.com/stablyai/orca/compare/0a6cc07d0d5...056ed2fd807) covers 252 upstream changes. The reference for the protocol audit remains unchanged. The desktop checks below use Ruca’s own PTYs, local conversation store and isolated profiles.
+
+| Interaction | What to check |
+| --- | --- |
+| Restore a split at a saved zoom level | Both groups use the saved scale and font on the first layout. A session notice avoids prompts and the cursor. |
+| Close Find and immediately edit a title | Typing edits the label. Enter returns focus to the original pane. |
+| Reset after a full-screen command | The same shell keeps its history. The worker records where the reset occurred, including repeated resets. |
+| Navigate terminal output | Search a line with two matches, step backward, and open a diagnostic after Korean text. The editor reveals the requested line and column. |
+| Move between conversations | Drag a result from Agents onto the other group. Existing conversations keep their original tabs and an unsaved workspace still asks before navigation. |
+| Hand off an agent session | Choose the destination and range. Cancel at either step to discard the prepared copy. Launch chat opens a draft. |
+
+See [terminal and agent workflows](usage.md#panes-and-tabs) for controls and limitations.
 
 ## Open decisions
 

@@ -118,9 +118,15 @@ Command+T, **New Terminal** in the **+** menu, and blank shells from the workspa
 
 Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. With the built-in terminal, press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
 
+Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
+
 Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. Ruca remembers the active pane and its expanded state in each split terminal tab. After a restart, only the selected tab receives keyboard focus. **Show Beside** keeps a second tab visible without moving it to a separate group.
 
 Reopen a closed tab with Command+Shift+T on macOS or Ctrl+Shift+T elsewhere. Reopening a closed terminal starts a fresh shell. Its previous command and output stay out of the new shell. [Settings and tab workflows](orca-ui-plan.md#settings-and-tab-workflows)
+
+A busy pane asks for confirmation before closing. Cancel returns to the same pane. **Stop and close** or **Stop agent** affects the selected session. If a full-screen program left the cursor hidden or the mouse in application mode, choose **Reset Terminal** to recover the normal grid while keeping the shell and scrollback. For an older worker, the reset applies to the current view only.
+
+**Copy Tab ID** copies a structured reference. In a pane’s menu, **Copy Terminal ID** identifies its PTY and **Copy Pane ID** identifies that pane within its tab. **Copy Session ID** appears when Continue in CLI supplied a verified provider session ID. **Copy Context** copies a bounded tail of rendered output, including up to 800 rows of history. Check for private text before sharing.
 
 ### Terminal fonts and colors
 
@@ -128,9 +134,17 @@ In **Settings → Terminal**, leave **Font family** empty for JetBrains Mono or 
 
 The bundled Symbols Nerd Font Mono supplies missing prompt icons, including Apple, Linux and the clock. Powerlevel10k chooses the symbols for each shell. A remote shell may show a different operating system. Open a fresh terminal after updating Ruca to pick up its color environment. Shell startup files can still turn color off.
 
+**Settings → Terminal → Scrollback rows** applies immediately to all Ruca panes. Choose 5k, 10k, 25k, 50k or **Custom**. Commit a custom value from 1,000 to 50,000 with Enter or by moving focus. Lowering the limit discards older rows in the view. Raising it provides room for future output.
+
+On macOS, paste a clipboard image with Command+V or the terminal’s **Paste** action. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. Linux and Windows support dropping image files into the terminal.
+
 ### Terminal activity
 
-Search terminal output or Command-click a path or URL to open it. A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. The status bar shows CPU and memory use, **Ports** lists listening processes, and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, a pane going quiet can trigger a desktop notification while the app is in the background.
+Press Command+F on macOS or Ctrl+F elsewhere to find text in the current terminal. Use **Aa** for case-sensitive matches and `.*` for regular expressions. Enter moves forward, Shift+Enter moves back, and Escape returns to the pane. Each match counts separately even on the same line.
+
+Command-click a path on macOS or Ctrl-click elsewhere to open a workspace file. Locations such as `src/main.rs:24:7`, grep context lines and Git rename summaries can take you to the source. Relative paths use the shell’s most recent valid directory report.
+
+A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. The status bar shows CPU and memory use, **Ports** lists listening processes, and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, a pane going quiet can trigger a desktop notification while the app is in the background.
 
 ### Tasks and automations
 
@@ -143,6 +157,14 @@ In **Tasks**, choose GitHub, GitLab, Linear, or Jira. Choose **Start** on a GitH
 Open Settings from the gear menu, or press Command+Comma on macOS. Reopening Settings clears the search while keeping your section. **Back to app** returns to the original page and restores input focus. During text composition the input method handles Enter and Escape.
 
 Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`.
+
+### Agent history and handoff
+
+Open **Agents** in the right sidebar. **View options** groups local history by project, folder or agent. Select providers, hide empty sessions, or switch between the current folder and all folders. Search uses titles when indexing is off. Enable message indexing to sort matches by relevance or newest activity. Use **Show more sessions** or **Load more matches** for the next 25 results.
+
+Drag a conversation onto a workbench group to resume it without sending text to the underlying shell. An open conversation returns to its existing tab. A session from another folder opens in its original workspace after any unsaved changes are handled.
+
+To pass context to another agent, open the row menu and choose **Hand off to agent**. Check the destination workspace and select an agent. **Latest status** takes the most recent 1–32 completed or imported turns, eight by default, up to 2,048 characters per message. **Full transcript** includes unfinished turns and can consume more credits. **Review prompt** prepares a local snapshot and shows what will be shared. Review the permissions and prompt before launching. **Launch chat** opens an unsent draft. Cancel discards the prepared preview.
 
 ### Sessions and bots
 
