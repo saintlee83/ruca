@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub const REMOVE_EMPTY: &str = "ruca.bots.deleteEmpty.v1";
 pub const CAPABILITY: &str = "ruca.bots.profiles.v1";
 #[derive(clap::Args, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +27,8 @@ crate::rpc_commands::rpc_commands! {
     Create=>"bots.create"{slot:Uuid,#[command(flatten)]role:Role}
     /// Replace a complete role at its reviewed revision.
     Update=>"bots.update"{bot_id:Uuid,#[arg(long)]revision:String,#[command(flatten)]role:Role}
+    /// Remove one approved, unused bot registration at the owner's reviewed revision.
+    DeleteEmptyBot=>"bots.delete"{bot_id:Uuid,#[arg(long)]revision:String}
     /// Create a group containing exactly the approved local bots.
     CreateGroup=>"bots.groups.create"{slot:Uuid,#[arg(long)]name:String}
     /// Rename a group or provide its full new membership at a reviewed revision.

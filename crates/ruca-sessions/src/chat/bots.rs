@@ -2,6 +2,7 @@
 use super::*;
 pub mod avatar;
 pub mod inbox;
+pub mod lifecycle;
 mod profile;
 pub mod suggestions;
 mod tools;
@@ -153,7 +154,9 @@ impl Chats {
                 [id.to_string()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .map_err(db_err)?;
+            .optional()
+            .map_err(db_err)?
+            .ok_or(io::ErrorKind::NotFound)?;
         Ok(Bot {
             id,
             cwd: PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?),

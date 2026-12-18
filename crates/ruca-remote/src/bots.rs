@@ -3,6 +3,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub const START_SESSION: &str = "ruca.bots.newSession.v1";
 pub const CAPABILITY: &str = "ruca.bots.v1";
 
 #[derive(Clone, Copy, Serialize, Deserialize, ValueEnum)]
@@ -57,6 +58,11 @@ crate::rpc_commands::rpc_commands! {
     }
     /// Clear the selected avatar at the displayed version.
     ClearAvatar => "ruca.bots.avatar.clear" { #[arg(long="bot")] bot_id:Uuid, #[arg(long)] version:u64 }
+    /// Open or reuse a dedicated blank bot chat without sending a message.
+    NewSession => "bots.session.start" {
+        #[arg(long="bot")] bot_id:Uuid,
+        #[arg(long)] request_id:Uuid,
+    }
     /// List named conversations without their messages.
     Chats => "bots.chats" {
         #[arg(long="bot")] bot_id: Uuid,

@@ -3734,6 +3734,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 bot_tools::CAPABILITY,
                 "The host has not shared selected Composio tools",
             )),
+            RuntimeRequest::BotAdmin(action)
+                if matches!(**action, bot_admin::Command::DeleteEmptyBot { .. }) =>
+            {
+                Some((
+                    bot_admin::REMOVE_EMPTY,
+                    "Host did not approve unused bot removal",
+                ))
+            }
+            RuntimeRequest::Bot(action) if matches!(**action, bots::Command::NewSession { .. }) => {
+                Some((
+                    bots::START_SESSION,
+                    "Host did not enable blank bot sessions",
+                ))
+            }
             RuntimeRequest::BotAdmin(_) => Some((
                 bot_admin::CAPABILITY,
                 "The host has not shared bot profiles or group administration",

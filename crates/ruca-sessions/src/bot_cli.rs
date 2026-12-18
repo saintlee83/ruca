@@ -85,6 +85,12 @@ pub enum BotAction {
         #[arg(long, value_enum)]
         provider: Provider,
     },
+    /// Review an unused registration. Supply its reviewed role revision to remove it, keeping the folder.
+    RemoveEmpty {
+        id: Uuid,
+        #[arg(long)]
+        revision: Option<String>,
+    },
     /// List registered bots including their roles and workspaces.
     List,
     /// Create or update a named task prompt without running it.
@@ -482,6 +488,15 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
                     }
                 )?
             );
+        }
+        BotAction::RemoveEmpty { id, revision } => {
+            let result = match revision {
+                None => serde_json::to_value(chats.review_bot_removal(id)?)?,
+                Some(version) => {
+                    serde_json::json!({"botId":id,"deleted":true,"folderDeleted":false,"replayed":!chats.remove_empty_bot(id,&version)?})
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&result)?);
         }
         BotAction::List => println!("{}", serde_json::to_string_pretty(&chats.bots()?)?),
         BotAction::SavePrompt { id, name, prompt } => {

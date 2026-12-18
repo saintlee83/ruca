@@ -10,6 +10,11 @@ use std::io;
 
 #[derive(Subcommand)]
 pub enum ThreadCommand {
+    /// Open a fresh blank conversation, reusing an unused blank one when possible.
+    New {
+        #[arg(long)]
+        request_id: Option<Uuid>,
+    },
     /// Open a named thread, creating it on the first call.
     Open {
         #[arg(default_value = "home")]
@@ -25,6 +30,12 @@ pub enum ThreadCommand {
 }
 pub fn thread(chats: &Chats, bot: Uuid, cmd: ThreadCommand) -> io::Result<()> {
     match cmd {
+        ThreadCommand::New { request_id } => println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &chats.start_bot_session(bot, request_id.unwrap_or_else(Uuid::new_v4))?
+            )?
+        ),
         ThreadCommand::Open { name } => println!("{}", chats.open_bot_thread(bot, &name)?),
         ThreadCommand::List { after, limit } => println!(
             "{}",

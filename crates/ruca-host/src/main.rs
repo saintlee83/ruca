@@ -3464,8 +3464,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.linear_views.context_enabled() {
                             caps.push(json!(ruca_remote::linear_change::READ));
                         }
-                        if worker.bot_admin.is_some() {
+                        if let Some(bot_admin) = &worker.bot_admin {
                             caps.push(json!(ruca_remote::bot_admin::CAPABILITY));
+                            if bot_admin.can_remove_bots() {
+                                caps.push(json!(ruca_remote::bot_admin::REMOVE_EMPTY));
+                            }
                         }
                         if worker.cleanup.runnable() {
                             caps.push(json!(ruca_remote::cleanup::ARCHIVE));

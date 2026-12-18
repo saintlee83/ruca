@@ -63,6 +63,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "bots.avatar.upload"
             | "ruca.bots.avatar.clear"
             | "bots.chats"
+            | "bots.session.start"
             | "bots.activity"
             | "bots.chats.own"
             | "bots.chats.search"
@@ -169,6 +170,9 @@ impl Grants {
     pub(super) fn capabilities(&self) -> Vec<Value> {
         let mut caps = vec![json!(ruca_remote::bots::CAPABILITY)];
         let o = &self.options;
+        if !o.edit_bot_board.is_empty() {
+            caps.push(json!(ruca_remote::bots::START_SESSION));
+        }
         for (read, edit, name) in [
             (&o.share_bot_board, &o.edit_bot_board, "board"),
             (&o.share_bot_avatar, &o.edit_bot_avatar, "avatar"),
@@ -214,6 +218,7 @@ impl Grants {
             | SeenThrough { bot_id, .. }
             | Draft { bot_id, .. }
             | Dismiss { bot_id, .. }
+            | NewSession { bot_id, .. }
             | Open { bot_id, .. }
             | BatchStatus { bot_id, .. }
             | BoardOpened { bot_id, .. }
@@ -271,7 +276,10 @@ impl Grants {
             List {} => {
                 let mut rows = Vec::new();
                 for id in &self.bots {
-                    let bot = chats.bot(*id)?;
+                    let bot = match chats.bot(*id) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        row => row?,
+                    };
                     rows.push(json!({"botId":id,"name":bot.role.name,"provider":bot.provider,
                         "avatar":access(*id,&self.options.share_bot_avatar,&self.options.edit_bot_avatar),
                         "board":access(*id,&self.options.share_bot_board,&self.options.edit_bot_board),
@@ -340,6 +348,9 @@ impl Grants {
             } => {
                 chats.resolve_suggestion(bot_id, suggestion_id, false)?;
                 json!({"dismissed":true})
+            }
+            NewSession { bot_id, request_id } => {
+                json!(chats.start_bot_session(bot_id, request_id)?)
             }
             Open { bot_id, name } => json!({"chat":chats.open_bot_thread(bot_id,&name)?}),
             Work { bot_id, limit } => {

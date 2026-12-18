@@ -32,6 +32,9 @@ pub(super) struct Options {
     /// Approve registering one bot for this provider and worktree.
     #[arg(long,num_args=3,value_names=["SLOT_UUID","PROVIDER","WORKTREE"],action=clap::ArgAction::Append)]
     create_bot: Vec<String>,
+    /// Allow removing this unused bot at the reviewed role revision, preserving its folder.
+    #[arg(long,num_args=2,value_names=["BOT_UUID","REVISION"],action=clap::ArgAction::Append)]
+    delete_empty_bot: Vec<String>,
     /// Add a required member to this new group slot. Repeat for the full roster.
     #[arg(long,num_args=2,value_names=["SLOT_UUID","BOT_UUID"],action=clap::ArgAction::Append)]
     create_bot_group: Vec<Uuid>,
@@ -52,6 +55,7 @@ pub(super) struct Grants {
     db: Pinned,
     profiles: BTreeMap<Uuid, bool>,
     groups: BTreeMap<Uuid, BTreeSet<Uuid>>,
+    empty_bots: BTreeMap<Uuid, String>,
     empty_groups: BTreeMap<Uuid, u64>,
     stops: BTreeSet<Uuid>,
     slots: BTreeMap<Uuid, (Provider, PathBuf)>,
@@ -101,6 +105,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "bots.agentChoices"
             | "bots.create"
             | "bots.update"
+            | "bots.delete"
             | "bots.groups.create"
             | "bots.groups.update"
             | "bots.groups.reorder"
@@ -150,6 +155,7 @@ impl Grants {
             + group_slots.len()
             + stops.len()
             + options.manage_bot_group.len()
+            + options.delete_empty_bot.len() / 2
             + options.delete_empty_bot_group.len() / 2;
         if total == 0 {
             return Ok(None);
@@ -199,6 +205,17 @@ impl Grants {
                 "Choose at most 128 eligible members per group"
             );
         }
+        let mut empty_bots = BTreeMap::new();
+        for row in options.delete_empty_bot.chunks_exact(2) {
+            let id = row[0].parse::<Uuid>()?;
+            let review = chats.review_bot_removal(id)?;
+            ensure!(
+                review.empty
+                    && review.revision == row[1]
+                    && empty_bots.insert(id, row[1].clone()).is_none(),
+                "Choose one reviewed revision per unused bot"
+            );
+        }
         let mut empty_groups = BTreeMap::new();
         for row in options.delete_empty_bot_group.chunks_exact(2) {
             let id = row[0].parse::<Uuid>()?;
@@ -217,11 +234,15 @@ impl Grants {
             profiles,
             groups,
             empty_groups,
+            empty_bots,
             stops,
             slots,
             group_slots,
             scopes,
         }))
+    }
+    pub(super) fn can_remove_bots(&self) -> bool {
+        !self.empty_bots.is_empty()
     }
     pub(super) fn query(&self, store: &Store, method: &str, params: Value) -> Result<Value, Fault> {
         let cmd: Command = serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
@@ -251,7 +272,18 @@ impl Grants {
             Roster {} => {
                 let mut bots = vec![];
                 for (id, edit) in &self.profiles {
-                    bots.push(profile(chats.bot(*id).map_err(fault)?, *edit)?);
+                    let bot = match chats.bot(*id) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        row => row.map_err(fault)?,
+                    };
+                    let mut row = profile(bot, *edit)?;
+                    if let Some(version) = self.empty_bots.get(id) {
+                        row["canDeleteEmpty"] = chats
+                            .review_bot_removal(*id)
+                            .is_ok_and(|r| r.empty && r.revision == *version)
+                            .into();
+                    }
+                    bots.push(row);
                 }
                 let mut groups = vec![];
                 for (id, allowed) in &self.groups {
@@ -296,6 +328,13 @@ impl Grants {
                         .map_err(fault)?,
                     true,
                 )?
+            }
+            DeleteEmptyBot { bot_id, revision } => {
+                if self.empty_bots.get(&bot_id) != Some(&revision) {
+                    return Err(DENIED);
+                }
+                let removed = chats.remove_empty_bot(bot_id, &revision).map_err(fault)?;
+                json!({"botId":bot_id,"deleted":true,"folderDeleted":false,"replayed":!removed})
             }
             CreateGroup { slot, name } => {
                 let members = self

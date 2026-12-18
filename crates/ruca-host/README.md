@@ -3190,6 +3190,15 @@ or `plugin update ID --fingerprint NEW_SHA`. Only the owner chooses a
 directory. These approvals are single-use. A changed source fails before
 publication. The new worker is saved disabled, with no automatic activation.
 
+### Start a blank bot chat
+
+A runtime with `--edit-bot-board BOT` can open a dedicated blank chat using
+`ruca-remote --pairing-file "$LINK" bot new-session --bot "$BOT" --request-id "$REQUEST"`.
+The resulting `sessionId` uses the bot's provider. Concurrent opens can
+share an unused blank thread. A repeated request UUID returns its original
+thread even after messages arrive. This command never starts the provider.
+Reading or sending chat content requires separate chat permissions.
+
 ### Bot profile and group administration
 
 `--create-bot SLOT_UUID PROVIDER WORKTREE` authorizes one registration in
@@ -3201,6 +3210,7 @@ not send work to it or share its private information.
 
 | Host option | Permitted operation |
 | --- | --- |
+| `--delete-empty-bot BOT REVISION` | Remove only this reviewed, unused registration while keeping the folder |
 | `--share-bot-profile BOT` | Read that role, including instructions, via `bot-admin roster` |
 | `--edit-bot-profile BOT` | Also replace the role at the reviewed revision, affecting future prompts |
 | `--create-bot-group SLOT_UUID BOT` | Create one group with exactly the configured roster. Repeat for each required member |
@@ -3218,6 +3228,15 @@ ruca-remote --pairing-file "$LINK" bot-admin create-group "$GROUP_SLOT" --name R
 ruca-remote --pairing-file "$LINK" bot-admin update-group "$GROUP" \
   --revision "$REVISION" --member "$BOT_ONE" --member "$BOT_TWO"
 ```
+
+The owner can preview an unused registration with
+`ruca-session bot remove-empty BOT`. Supply the returned role revision to
+`--delete-empty-bot BOT REVISION`. The approved runtime can then run
+`ruca-remote --pairing-file "$LINK" bot-admin delete-empty-bot "$BOT" --revision "$REVISION"`.
+The host rechecks the current role and dependencies in the removal transaction.
+A newly opened chat, saved task, group membership, memory history, tool
+selection or other bot state blocks the removal. A role or board edit grant
+alone cannot remove a bot. There is no folder deletion option.
 
 `bot-admin reorder-group GROUP --revision N --sidebar-order 5` changes a
 single group's position. Ranked groups come first, with the UUID breaking

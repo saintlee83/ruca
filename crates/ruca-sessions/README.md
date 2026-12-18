@@ -310,7 +310,24 @@ the `review` field on each item for batch changes. Repeat `--item` for
 the same UUID and arguments returns the original receipt. The board page
 accepts `--closed`, repeated `--chat`, `--before` and `--limit`.
 
+### Review an unused bot registration
+
+Use `ruca-session bot remove-empty BOT_UUID` to check whether a bot can be
+removed and read its current role revision. After review, pass that value
+to `ruca-session bot remove-empty BOT_UUID --revision REVISION`. Only the
+unused registration is removed. The workspace folder and its files stay in
+place. A thread, task, prompt, membership, handoff, tool selection, avatar,
+memory record or schedule blocks removal. A retry with the same UUID and
+revision confirms the earlier removal. Creation receipts remain bound to
+the original ID.
+
 ### Bot conversations and work items
+
+Use `ruca-session bot thread --bot BOT_UUID new --request-id UUID` to
+open a blank session without sending a prompt. Another request reuses an
+unused blank chat if one exists. A named thread, pending message, upload,
+setting, board item or turn prevents that reuse. Retry the same request UUID
+to find the originally selected chat after a restart.
 
 When you specify a name to open a bot's conversation, reopening the same conversation with the same name returns the same conversation ID. Omitting a name opens `home` conversation. `chat send`·`history`·`cancel` represent regular conversations using the bot's provider, workspace, and role.
 

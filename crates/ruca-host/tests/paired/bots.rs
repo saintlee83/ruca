@@ -895,3 +895,133 @@ async fn group_order_and_empty_removal_preserve_history_and_ignore_delayed_edits
     assert!(chats.delete_empty_group(d.id.parse()?, 1).is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn session_start_and_removal_keep_independent_grants_and_recheck_usage_before_deleting()
+-> Result<()> {
+    use ruca_remote::bot_admin::Command as Admin;
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let work = tmp.path().join("workspace");
+    fs::create_dir(&work)?;
+    fs::write(work.join("work.txt"), "keep my files")?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let owner = register(&chats, &work, "Owner")?;
+    let board = register(&chats, &work, "Board")?;
+    let unused = register(&chats, &work, "Unused")?;
+    let newly_used = register(&chats, &work, "Changed")?;
+    let reviewed = chats.review_bot_removal(unused)?;
+    let changed = chats.review_bot_removal(newly_used)?;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.args([
+        "--edit-bot-board",
+        &owner.to_string(),
+        "--share-bot-board",
+        &board.to_string(),
+        "--share-bot-board",
+        &unused.to_string(),
+        "--share-bot-profile",
+        &unused.to_string(),
+    ]);
+    for approval in [&reviewed, &changed] {
+        cmd.args([
+            "--delete-empty-bot",
+            &approval.bot_id.to_string(),
+            &approval.revision,
+        ]);
+    }
+    let link = profile.join("runtime");
+    let mobile = profile.join("mobile");
+    let _host = start_command(cmd, &profile, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let new = "bots.session.start";
+    let delete = "bots.delete";
+    let key = Uuid::new_v4();
+    let open = |bot| json!({"botId":bot,"requestId":key});
+    let remove = json!({"botId":unused,"revision":reviewed.revision});
+    assert_eq!(
+        phone.call(new, open(owner)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        phone.call(delete, remove.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(new, open(board)).await?["error"]["code"],
+        "permission_denied"
+    );
+    let new_session = || {
+        RuntimeRequest::Bot(Box::new(Bot::NewSession {
+            bot_id: owner,
+            request_id: key,
+        }))
+    };
+    let created = inspect(Offer::read_file(&link)?, new_session()).await?;
+    assert_eq!(created["result"]["created"], true, "{created}");
+    let id = serde_json::from_value(created["result"]["sessionId"].clone())?;
+    assert!(chats.history(id, None, 1)?.is_empty());
+    assert_eq!(chats.bot_threads(owner, None, 10)?.len(), 1);
+    let retry = result(&mut peer, new, open(owner)).await?;
+    assert_eq!(retry["replayed"], true);
+    assert_eq!(retry["sessionId"], created["result"]["sessionId"]);
+    assert_eq!(
+        peer.call("agentSession.ensure", json!({"sessionId":id}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(delete, json!({"botId":owner,"revision":reviewed.revision}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(
+            delete,
+            json!({"botId":unused,"revision":reviewed.revision,"deleteFolder":true})
+        )
+        .await?["error"]["code"],
+        "invalid_params"
+    );
+    assert_eq!(
+        peer.call(delete, json!({"botId":unused,"revision":"wrong"}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    chats.save_prompt(newly_used, "review", "preserve this")?;
+    assert_eq!(
+        peer.call(
+            delete,
+            json!({"botId":newly_used,"revision":changed.revision})
+        )
+        .await?["error"]["code"],
+        "bot_changed"
+    );
+    assert_eq!(chats.prompts(newly_used)?.len(), 1);
+    let removal = RuntimeRequest::BotAdmin(Box::new(Admin::DeleteEmptyBot {
+        bot_id: unused,
+        revision: reviewed.revision,
+    }));
+    let receipt = inspect(Offer::read_file(&link)?, removal).await?;
+    assert_eq!(receipt["result"]["deleted"], true, "{receipt}");
+    assert_eq!(receipt["result"]["folderDeleted"], false);
+    assert_eq!(result(&mut peer, delete, remove).await?["replayed"], true);
+    assert_eq!(
+        result(&mut peer, "bots.roster", json!({})).await?["bots"],
+        json!([])
+    );
+    assert_eq!(
+        result(&mut peer, "bots.list", json!({})).await?["bots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read_to_string(work.join("work.txt"))?, "keep my files");
+    Ok(())
+}
