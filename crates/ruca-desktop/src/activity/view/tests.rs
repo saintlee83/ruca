@@ -1,11 +1,10 @@
 use super::*;
 use egui_kittest::kittest::Queryable;
-use ruca_sessions::Uuid;
 
 fn row(path: &str, agent: &'static str, title: &str) -> Thread {
     Thread {
         workspace: path.into(),
-        pane: Uuid::new_v4(),
+        key: crate::activity::ThreadKey::Terminal(ruca_sessions::Uuid::new_v4()),
         tab: 0,
         agent,
         title: title.into(),
@@ -41,8 +40,8 @@ fn group_identity_and_search_do_not_cross_same_named_worktrees() {
         ..Default::default()
     };
     let mut inbox = Inbox::default();
-    inbox.marked_unread.insert(rows[1].pane);
-    inbox.selected.insert(rows[1].pane);
+    inbox.marked_unread.insert(rows[1].key);
+    inbox.selected.insert(rows[1].key);
     let mut shown = rows.clone();
     assert_ne!(
         view.heading(&shown[0], &places),
@@ -56,15 +55,15 @@ fn group_identity_and_search_do_not_cross_same_named_worktrees() {
     view.scope = Scope::Project;
     assert!(view.prepare(&mut inbox, &mut shown, &places));
     assert_eq!(
-        shown.iter().map(|r| r.pane).collect::<Vec<_>>(),
-        [rows[0].pane, rows[2].pane]
+        shown.iter().map(|r| r.key).collect::<Vec<_>>(),
+        [rows[0].key, rows[2].key]
     );
     assert!(inbox.selected.is_empty());
-    assert!(inbox.marked_unread.contains(&rows[1].pane));
+    assert!(inbox.marked_unread.contains(&rows[1].key));
     view.scope = Scope::Worktree;
     view.prepare(&mut inbox, &mut shown, &places);
     assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].pane, rows[0].pane);
+    assert_eq!(shown[0].key, rows[0].key);
     view.scope = Scope::All;
     view.group = Group::Agent;
     shown = rows.clone();
@@ -78,8 +77,8 @@ fn group_identity_and_search_do_not_cross_same_named_worktrees() {
     shown = rows.clone();
     view.prepare(&mut inbox, &mut shown, &places);
     assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].pane, rows[1].pane);
-    assert_eq!(inbox.cursor, Some(rows[1].pane));
+    assert_eq!(shown[0].key, rows[1].key);
+    assert_eq!(inbox.cursor, Some(rows[1].key));
 }
 
 #[test]
