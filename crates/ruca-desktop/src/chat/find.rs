@@ -132,6 +132,14 @@ pub(super) struct Find {
 }
 
 impl Find {
+    /// A different typeface can move glyphs without changing the body bounds.
+    pub(super) fn restyle(&mut self) {
+        self.layouts.clear();
+        if self.open && self.total() > 0 {
+            self.reveal = true;
+        }
+    }
+
     pub(super) fn open(&mut self) {
         self.focus = true;
         if !self.open {

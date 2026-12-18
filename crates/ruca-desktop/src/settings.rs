@@ -215,6 +215,15 @@ impl Pane {
             ],
             Self::QuickCommands => &["Add Quick Command"],
             Self::Appearance => &[
+                "Chat appearance",
+                "Match terminal interface",
+                "Contrast",
+                "Font family",
+                "Text size",
+                "Code text size",
+                "Line height",
+                "Width",
+                "Reset chat appearance",
                 "Show tasks button",
                 "Show automations button",
                 "Show skills button",
@@ -261,7 +270,23 @@ impl Pane {
         }
     }
 
-    fn matches_setting(setting: &str, wanted: &str) -> bool {
+    fn matches_setting(self, setting: &str, wanted: &str) -> bool {
+        if self == Self::Appearance {
+            let aliases = match setting {
+                "Chat appearance" => "chat ui",
+                "Match terminal interface" => "chat match terminal interface chat terminal colors",
+                "Font family" => "chat font family chat typeface chat typography",
+                "Text size" => "chat text size chat font size chat zoom chat accessibility",
+                "Code text size" => "chat code text size chat code size chat code font size",
+                "Line height" => "chat line height chat line spacing leading",
+                "Contrast" => "chat contrast",
+                "Width" => "chat width comfortable wide full",
+                _ => "",
+            };
+            if !aliases.is_empty() && aliases.contains(wanted) {
+                return true;
+            }
+        }
         #[cfg(target_os = "macos")]
         if setting == crate::workbench::terminal_app::LABEL
             && crate::workbench::terminal_app::matches(wanted)
@@ -289,7 +314,7 @@ impl Pane {
             Self::QuickCommands => "command run quick prompt agent scope enter",
             Self::Appearance => {
                 "theme pack dark light color app rail tab order switch recent tasks automations \
-                 ui zoom scale composer bottom row branch folder"
+                 ui zoom scale composer bottom row branch folder chat appearance font family text size contrast line height width"
             }
             Self::Input => {
                 "editor autosave save wrap lines preview tabs delay format newline end of line eol"
@@ -310,7 +335,7 @@ impl Pane {
             || self
                 .settings()
                 .iter()
-                .any(|s| Self::matches_setting(s, wanted))
+                .any(|s| self.matches_setting(s, wanted))
     }
 
     fn icon(self) -> Icon {
@@ -925,7 +950,7 @@ impl Desktop {
                                 ui.add_space(4.0);
                                 // Orca's single settings the search finds, under their section.
                                 let found = pane.settings().iter().filter(|s| {
-                                    !wanted.is_empty() && Pane::matches_setting(s, &wanted)
+                                    !wanted.is_empty() && pane.matches_setting(s, &wanted)
                                 });
                                 for setting in found {
                                     let (rect, response) =
@@ -2790,20 +2815,12 @@ impl Desktop {
         );
         // Orca's View > Status Bar.
         controls::switch_row(ui, &mut self.settings.status_bar, "Status bar");
-        // Orca's Chat appearance: how wide the transcript runs.
-        section(ui, "Chat");
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Width").size(14.0));
-            let widths = [
-                ("comfortable", "Comfortable"),
-                ("wide", "Wide"),
-                ("full", "Full"),
-            ];
-            if let Some(width) = controls::segmented(ui, self.settings.chat_width.as_str(), &widths)
-            {
-                self.settings.chat_width = width.to_owned();
-            }
-        });
+        section(ui, "Chat appearance");
+        crate::chat::appearance::settings(
+            ui,
+            &mut self.settings.chat_appearance,
+            &mut self.settings.chat_width,
+        );
         // Orca's Chat UI › Behavior: the row under the composer.
         controls::switch_row(
             ui,
