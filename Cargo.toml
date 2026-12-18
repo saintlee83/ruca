@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*"]
-exclude = ["crates/ruca-terminal/vendor/vt100"]
+exclude = ["crates/ruca-terminal/vendor/vt100", "crates/ruca-desktop/vendor/egui-winit"]
 default-members = ["crates/ruca-cli"]
 resolver = "3"
 
@@ -18,3 +18,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 rusqlite = { version = "0.37", features = ["bundled"] }
+
+[patch.crates-io]
+egui-winit = { path = "crates/ruca-desktop/vendor/egui-winit" }

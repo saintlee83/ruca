@@ -1645,8 +1645,6 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.32.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f95d0a91f9cb0dc2e732d49c2d521ac8948e1f0b758f306fb7b14d6f5db3927f"
 dependencies = [
  "accesskit_winit",
  "ahash",
@@ -5086,11 +5084,11 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
- "block2 0.6.2",
  "cap-fs-ext",
  "cap-std",
  "cap-tempfile",
  "eframe",
+ "egui-winit",
  "egui_commonmark",
  "egui_extras",
  "egui_kittest",

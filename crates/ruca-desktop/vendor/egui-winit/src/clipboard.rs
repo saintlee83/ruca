@@ -1,5 +1,28 @@
 use raw_window_handle::RawDisplayHandle;
 
+/// Opt in to an ordered non-text paste event on macOS. The handler returns
+/// true only when a focused widget can handle the otherwise discarded paste.
+#[cfg(target_os = "macos")]
+pub fn on_non_text_paste(ctx: &egui::Context, handler: fn(&egui::Context) -> bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("non-text-paste"), handler));
+}
+
+/// Preserve text paste priority. A single empty Paste marks the exact place
+/// of an accepted non-text request in the input stream.
+#[cfg(target_os = "macos")]
+pub fn paste_event(
+    ctx: &egui::Context,
+    contents: Option<String>,
+    repeat: bool,
+) -> Option<egui::Event> {
+    if let Some(text) = contents.filter(|text| !text.is_empty()) {
+        return Some(egui::Event::Paste(text.replace("\r\n", "\n")));
+    }
+    let handle =
+        ctx.data(|data| data.get_temp::<fn(&egui::Context) -> bool>(egui::Id::new("non-text-paste")))?;
+    (!repeat && handle(ctx)).then(|| egui::Event::Paste(String::new()))
+}
+
 /// Handles interfacing with the OS clipboard.
 ///
 /// If the "clipboard" feature is off, or we cannot connect to the OS clipboard,

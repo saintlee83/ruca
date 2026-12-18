@@ -772,6 +772,13 @@ impl State {
                     self.egui_input.events.push(egui::Event::Copy);
                     return;
                 } else if is_paste_command(self.egui_input.modifiers, active_key) {
+                    #[cfg(target_os = "macos")]
+                    if let Some(paste) =
+                        clipboard::paste_event(&self.egui_ctx, self.clipboard.get(), event.repeat)
+                    {
+                        self.egui_input.events.push(paste);
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     if let Some(contents) = self.clipboard.get() {
                         let contents = contents.replace("\r\n", "\n");
                         if !contents.is_empty() {
