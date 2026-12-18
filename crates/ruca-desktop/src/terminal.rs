@@ -5,12 +5,14 @@ mod image_paste;
 #[cfg(target_os = "macos")]
 pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod ligatures;
+mod search;
 use crate::terminal_session::Attachment;
 use crate::theme;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, register_fonts};
 use ruca_terminal::agents::Agent;
 use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
+use search::Found;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
@@ -33,9 +35,6 @@ fn request_terminal_repaint(ctx: &egui::Context, quiet: Duration) {
 }
 
 type CellPos = (u16, u16);
-/// A search's text, its Case sensitive and Regex choices and the output it read, with the
-/// lines that matched.
-type Found = (String, bool, bool, Option<Instant>, Vec<usize>);
 
 struct Chip {
     path: std::path::PathBuf,
@@ -58,6 +57,7 @@ pub struct Terminal {
     pub created_ms: u64,
     /// The find bar's text while the bar is open.
     pub find: Option<String>,
+    pub(crate) find_focus: bool,
     /// The command the session was started with here; `None` for one found running.
     argv: Option<Vec<OsString>>,
     /// As of the last frame it was shown.
@@ -231,6 +231,7 @@ impl Terminal {
             cwd: info.cwd,
             created_ms: info.created_ms,
             find: None,
+            find_focus: false,
             title: info.title,
             name: None,
             naming: None,
@@ -297,77 +298,6 @@ impl Terminal {
         self.focus = true;
     }
 
-    /// The lines that hold the find text, by the case and regex choices, found again only when
-    /// the text, a choice or the output changes. A pattern that does not read finds nothing.
-    fn matches(&mut self) -> &[usize] {
-        let text = self.find.clone().unwrap_or_default();
-        let key = (
-            text.clone(),
-            self.find_case,
-            self.find_regex,
-            self.session.output_at,
-        );
-        let fresh = self
-            .found
-            .as_ref()
-            .is_some_and(|(t, c, r, at, _)| (t, c, r, at) == (&key.0, &key.1, &key.2, &key.3));
-        if !fresh {
-            let pattern = if self.find_regex {
-                text.clone()
-            } else {
-                regex::escape(&text)
-            };
-            let found = regex::RegexBuilder::new(&pattern)
-                .case_insensitive(!self.find_case)
-                .build()
-                .ok()
-                .filter(|_| !text.is_empty())
-                .map(|re| {
-                    let lines = self.session.lines();
-                    let hits = lines
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, line)| re.is_match(line));
-                    hits.map(|(at, _)| at).collect()
-                })
-                .unwrap_or_default();
-            // New text or choices start over from the newest match.
-            if self
-                .found
-                .as_ref()
-                .is_none_or(|(t, c, r, ..)| (t, c, r) != (&key.0, &key.1, &key.2))
-            {
-                self.find_at = None;
-            }
-            self.found = Some((key.0, key.1, key.2, key.3, found));
-        }
-        self.found.as_ref().map_or(&[], |(.., hits)| hits)
-    }
-
-    /// Orca's count: the match the search is on, from one, and how many there are.
-    pub fn find_count(&mut self) -> (Option<usize>, usize) {
-        let total = self.matches().len();
-        (self.find_at.map(|at| at + 1), total)
-    }
-
-    /// Moves to the older or the newer match, wrapping at the ends, and scrolls it into view.
-    pub fn find_step(&mut self, older: bool) {
-        let hits = self.matches().to_vec();
-        let count = hits.len();
-        if count == 0 {
-            self.find_at = None;
-            return;
-        }
-        let next = match self.find_at {
-            None if older => count - 1,
-            None => 0,
-            Some(at) if older => (at + count - 1) % count,
-            Some(at) => (at + 1) % count,
-        };
-        self.find_at = Some(next);
-        self.session.show_line(hits[next]);
-    }
-
     /// What the pane is called: the name it was given, or else its program.
     /// The name the user gave the pane, else the title its program set, else the program.
     pub fn label(&self) -> &str {
@@ -419,6 +349,8 @@ impl Terminal {
     /// `terminal.clear`: drops the output kept in the pane; the program draws its screen again.
     pub fn clear(&mut self) {
         self.selection = None;
+        self.found = None;
+        self.find_at = None;
         if let Err(err) = self.session.clear() {
             self.error = Some(err.to_string());
         }
@@ -948,7 +880,8 @@ impl Terminal {
         self.session.with_screen(|s| {
             let marks = Marks {
                 selection: self.selection,
-                find: self.find.as_deref().unwrap_or_default(),
+                find: self.found.as_ref(),
+                active: self.find_at,
             };
             paint(&painter, area.min, cell, &font, s, &marks, &colors);
             let (r, c) = s.cursor_position();
@@ -1376,7 +1309,8 @@ fn key_input(key: Key, m: Modifiers, application_cursor: bool) -> Vec<u8> {
 /// What is highlighted on the screen: the selected cells and the find text.
 struct Marks<'a> {
     selection: Option<(CellPos, CellPos)>,
-    find: &'a str,
+    find: Option<&'a Found>,
+    active: Option<usize>,
 }
 
 fn terminal_colors(ui: &Ui) -> Colors {
@@ -1465,7 +1399,7 @@ struct Ink {
     bold: bool,
     underline: bool,
     selected: bool,
-    matched: bool,
+    matched: Option<usize>,
 }
 
 struct Glyph<'a> {
@@ -1569,7 +1503,12 @@ fn paint(
     marks: &Marks,
     colors: &Colors,
 ) {
-    let Marks { selection, find } = *marks;
+    let Marks {
+        selection,
+        find,
+        active,
+    } = *marks;
+    let first = search::first_visible(screen);
     let (rows, cols) = screen.size();
     // A row taller than the font, by the line height, keeps its text in the middle.
     let row_height = painter.ctx().fonts(|f| f.row_height(font));
@@ -1579,11 +1518,11 @@ fn paint(
     let mut run = String::new();
     for r in 0..rows.get() {
         glyphs.clear();
-        let found = if find.is_empty() {
-            vec![]
-        } else {
-            cells::Line::read(screen, r, cols.get()).occurrences(find)
-        };
+        let found = find
+            .and_then(|results| results.pattern.as_ref())
+            .map(|pattern| cells::Line::read(screen, r, cols.get()).matches(pattern))
+            .unwrap_or_default();
+        let earlier = find.map_or(0, |results| results.before(first + usize::from(r)));
         for c in 0..cols.get() {
             let Some(cell) = screen.cell(r, c) else {
                 continue;
@@ -1599,13 +1538,19 @@ fn paint(
             if cell.dim() {
                 fg = fg.gamma_multiply(0.65);
             }
+            let col = usize::from(c);
+            let hit = found.partition_point(|columns| columns.end <= col);
             let matched = found
-                .iter()
-                .any(|columns| columns.contains(&usize::from(c)));
-            if matched {
-                // `--markdown-search-match`, with ink that reads on it in either theme.
-                bg = Color32::from_rgb(0xfa, 0xcc, 0x15);
-                fg = Color32::from_rgb(0x17, 0x17, 0x17);
+                .get(hit)
+                .filter(|columns| columns.contains(&col))
+                .map(|_| earlier + hit);
+            if let Some(index) = matched {
+                bg = if Some(index) == active {
+                    rgb(0xc4580e)
+                } else {
+                    rgb(0x5c4a00)
+                };
+                fg = Color32::WHITE;
             }
             let selected = selection.is_some_and(|(a, b)| a <= (r, c) && (r, c) <= b);
             if selected {

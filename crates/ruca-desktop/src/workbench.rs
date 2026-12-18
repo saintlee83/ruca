@@ -3819,7 +3819,7 @@ impl Desktop {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
                     // Opening takes the keyboard from the terminal so the bar can claim it.
                     let pane = split.focused_mut();
-                    pane.find.get_or_insert_default();
+                    pane.open_find();
                     ui_focus_release(ctx);
                 }
             }

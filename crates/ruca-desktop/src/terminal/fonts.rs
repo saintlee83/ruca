@@ -136,7 +136,8 @@ pub(crate) fn font_preview(ui: &mut egui::Ui) {
         parser.screen(),
         &Marks {
             selection: None,
-            find: "",
+            find: None,
+            active: None,
         },
         &colors,
     );

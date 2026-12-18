@@ -45,15 +45,20 @@ impl Line {
             ..self.bytes.partition_point(|span| span.start < bytes.end)
     }
 
-    pub(super) fn occurrences(&self, text: &str) -> Vec<Range<usize>> {
-        if text.is_empty() {
-            return Vec::new();
-        }
-        self.text
-            .to_ascii_lowercase()
-            .match_indices(&text.to_ascii_lowercase())
-            .map(|(byte, matched)| self.columns(byte..byte + matched.len()))
+    pub(super) fn matches(&self, pattern: &regex::Regex) -> Vec<Range<usize>> {
+        pattern
+            .find_iter(&self.text)
+            .filter(|m| !m.is_empty())
+            .map(|m| self.columns(m.range()))
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn occurrences(&self, text: &str) -> Vec<Range<usize>> {
+        super::Found::new(text, false, false)
+            .pattern
+            .map(|re| self.matches(&re))
+            .unwrap_or_default()
     }
 
     fn word(&self, col: usize, separators: &str) -> Option<Range<usize>> {

@@ -280,9 +280,11 @@ mod tests {
                 selection: Color32::BLUE,
                 ansi: crate::terminal_themes::BUILT_IN[0].ansi,
             };
+            let found = terminal::Found::new(find, false, false);
             let marks = terminal::Marks {
                 selection: select.then_some(((0, 0), (0, 0))),
-                find,
+                find: Some(&found),
+                active: None,
             };
             terminal::paint(
                 &painter,
