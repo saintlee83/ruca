@@ -793,7 +793,8 @@ impl Host {
         .any(|(name, granted)| granted && method.is_none_or(|requested| requested == name))
     }
     fn accepts_large_requests(&self) -> bool {
-        self.formatters.enabled()
+        self.bots.as_ref().is_some_and(|g| g.accepts_avatar())
+            || self.formatters.enabled()
             || self.artifact_publishers.enabled()
             || self.cleanup.enabled()
             || !self.prepare_session_handoff.is_empty()
@@ -1095,6 +1096,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 || (device.is_none()
                     && frame.len() <= EDIT_FRAME
                     && host.scoped_edit_frame(Some(&method)))
+                || (device.is_none()
+                    && method == "bots.avatar.upload"
+                    && host.bots.as_ref().is_some_and(|g| g.accepts_avatar()))
                 || (method == "aiVault.prepareSessionHandoffPrompt"
                     && !host.prepare_session_handoff.is_empty())
                 || (method == "aiVault.listSessions" && !host.share_session_history.is_empty())

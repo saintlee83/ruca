@@ -480,3 +480,99 @@ async fn inbox_scopes_search_acknowledgements_and_unsent_suggestions() -> Result
     assert!(other_page["nextAfter"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn avatar_bytes_have_their_own_grant_and_cannot_revert_a_newer_clear() -> Result<()> {
+    use ruca_sessions::chat::bots::avatar::{Portrait, load_file};
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let edit = register(&chats, tmp.path(), "editor")?;
+    let board = register(&chats, tmp.path(), "board")?;
+    let read = register(&chats, tmp.path(), "reader")?;
+    let runtime = profile.join("link");
+    let mobile = profile.join("mobile");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &runtime,
+        Some(&mobile),
+        false,
+        &[
+            ("--edit-bot-avatar", Path::new(&edit.to_string())),
+            ("--share-bot-avatar", Path::new(&read.to_string())),
+            ("--edit-bot-board", Path::new(&board.to_string())),
+        ],
+    )?;
+    let mut peer = Peer::open(&runtime).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let avatar = "bots.avatar.read";
+    let upload = "bots.avatar.upload";
+    let clear = "ruca.bots.avatar.clear";
+    let selected = json!({"botId":edit});
+    assert_eq!(
+        result(&mut peer, avatar, selected.clone()).await?["version"],
+        0
+    );
+    assert_eq!(
+        phone.call(avatar, selected.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(avatar, json!({"botId":board})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call("bots.activity", selected.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(upload, json!({"botId":read,"version":0,"png":"bad"}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(upload, json!({"botId":edit,"version":0,"png":"bad"}))
+            .await?["ok"],
+        false
+    );
+    assert_eq!(
+        peer.call(avatar, json!({"botId":edit,"output":"/tmp/path"}))
+            .await?["ok"],
+        false
+    );
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/ruca-logo.png");
+    let png = load_file(&fixture)?;
+    let change = json!({"botId":edit,"version":0,"png":png});
+    assert_eq!(
+        result(&mut peer, upload, change.clone()).await?["version"],
+        1
+    );
+    assert_eq!(
+        result(&mut peer, upload, change.clone()).await?["version"],
+        1
+    );
+    let request = RuntimeRequest::Bot(Box::new(Bot::Avatar {
+        bot_id: edit,
+        output: None,
+    }));
+    let reply = inspect(Offer::read_file(&runtime)?, request).await?;
+    let picture: Portrait = serde_json::from_value(reply["result"].clone())?;
+    assert_eq!(picture.version, 1);
+    let saved = tmp.path().join("copy.png");
+    picture.save_new(&saved)?;
+    assert_eq!(fs::read(saved)?, fs::read(fixture)?);
+    assert_eq!(
+        result(&mut peer, clear, json!({"botId":edit,"version":1})).await?["version"],
+        2
+    );
+    assert_eq!(peer.call(upload, change).await?["ok"], false);
+    let empty = result(&mut peer, avatar, selected).await?;
+    assert_eq!(empty["version"], 2);
+    assert!(empty["png"].is_null());
+    Ok(())
+}

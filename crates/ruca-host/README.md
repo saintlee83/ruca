@@ -1976,13 +1976,14 @@ invites cannot use them. Restart the host to change the selection.
 | Read access | Read and write access | Scope |
 | --- | --- | --- |
 | `--share-bot-board BOT` | `--edit-bot-board BOT` | Board contents, links, change log, named chat list and recent task titles and states |
+| `--share-bot-avatar BOT` | `--edit-bot-avatar BOT` | The uploaded PNG and its version |
 | `--share-bot-memory BOT` | `--edit-bot-memory BOT` | Current facts and retained history, including previous text |
 | `--share-bot-group GROUP` | `--annotate-bot-group GROUP` | Group roster, threads, posts and replies |
 
 Each flag accepts one UUID and may be repeated. Memory edits affect the bot's
 future instructions. Group annotation permits new threads and owner notes only.
 These grants do not authorize launching a bot, reading individual chat messages,
-or retrieving saved prompts. Board and memory grants expose the bot's display
+or retrieving saved prompts. Board, avatar and memory grants expose the bot's display
 name and provider in `bot list`. A group grant does not share its members' boards.
 
 ```sh
@@ -2030,6 +2031,26 @@ does not contact a model. `up-next` and `new-suggestions` are read-only.
 `draft` returns the board item's unsent request. `dismiss` hides that revision
 of the item. Neither action runs a worker. A changed item requires a new review.
 The local owner can also use `ruca-session bot inbox --bot ID --help`.
+
+### Bot avatars
+
+Share a bot's picture separately from its messages, memory and board.
+`bot avatar` reports the current version and PNG data. With `--output`,
+the client verifies the declared dimensions and SHA-256 digest, then creates
+a new local file without replacing an existing one. The initial version
+is zero. Both replacement and clearing require the observed version.
+Use a square PNG between 512 and 2000 pixels, at most 2 MiB.
+
+```sh
+ruca-remote --pairing-file "$LINK" bot avatar --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot set-avatar --bot "$BOT" --input photo.png --version "$VERSION"
+ruca-remote --pairing-file "$LINK" bot avatar --bot "$BOT" --output copy.png
+ruca-remote --pairing-file "$LINK" bot clear-avatar --bot "$BOT" --version "$NEW_VERSION"
+```
+
+The owner can also run `ruca-session bot inbox --bot ID avatar` or
+`ruca-session bot inbox --bot ID set-avatar --version VERSION --input photo.png`.
+Use `--clear` in place of the input to clear the avatar locally.
 
 ### Terminal capacity, exit waits and input recovery
 

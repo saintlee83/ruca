@@ -1,5 +1,6 @@
 //! Workspace-bound bots and reusable, explicitly started tasks.
 use super::*;
+pub mod avatar;
 pub mod inbox;
 pub mod suggestions;
 

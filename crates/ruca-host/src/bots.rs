@@ -26,6 +26,12 @@ pub(super) struct BotOptions {
     /// Share and edit a bot's board and open named chats. Never launches tasks.
     #[arg(long, value_name = "BOT_UUID")]
     edit_bot_board: Vec<Uuid>,
+    /// Share this bot's uploaded PNG and avatar version.
+    #[arg(long, value_name = "BOT_UUID")]
+    share_bot_avatar: Vec<Uuid>,
+    /// Also allow a replacement or clear at the observed version.
+    #[arg(long, value_name = "BOT_UUID")]
+    edit_bot_avatar: Vec<Uuid>,
     /// Share current facts and retained change history for a bot.
     #[arg(long, value_name = "BOT_UUID")]
     share_bot_memory: Vec<Uuid>,
@@ -53,6 +59,9 @@ pub(super) fn handles(method: &str) -> bool {
     matches!(
         method,
         "bots.list"
+            | "bots.avatar.read"
+            | "bots.avatar.upload"
+            | "ruca.bots.avatar.clear"
             | "bots.chats"
             | "bots.activity"
             | "bots.chats.own"
@@ -93,6 +102,8 @@ impl Grants {
             .share_bot_board
             .iter()
             .chain(&options.edit_bot_board)
+            .chain(&options.share_bot_avatar)
+            .chain(&options.edit_bot_avatar)
             .chain(&options.share_bot_memory)
             .chain(&options.edit_bot_memory)
             .copied()
@@ -126,6 +137,10 @@ impl Grants {
         }))
     }
 
+    pub(super) fn accepts_avatar(&self) -> bool {
+        !self.options.edit_bot_avatar.is_empty()
+    }
+
     pub(super) fn large_request(&self, method: Option<&str>) -> bool {
         (!self.options.edit_bot_board.is_empty()
             && matches!(
@@ -141,6 +156,7 @@ impl Grants {
         let o = &self.options;
         for (read, edit, name) in [
             (&o.share_bot_board, &o.edit_bot_board, "board"),
+            (&o.share_bot_avatar, &o.edit_bot_avatar, "avatar"),
             (&o.share_bot_memory, &o.edit_bot_memory, "memory"),
             (&o.share_bot_group, &o.annotate_bot_group, "groups"),
         ] {
@@ -158,6 +174,12 @@ impl Grants {
         let o = &self.options;
         match cmd {
             List {} => !self.bots.is_empty(),
+            Avatar { bot_id, .. } => {
+                o.share_bot_avatar.contains(bot_id) || o.edit_bot_avatar.contains(bot_id)
+            }
+            SetAvatar { bot_id, .. } | ClearAvatar { bot_id, .. } => {
+                o.edit_bot_avatar.contains(bot_id)
+            }
             Activity { bot_id, .. }
             | OwnChats { bot_id, .. }
             | Search { bot_id, .. }
@@ -229,6 +251,7 @@ impl Grants {
                 for id in &self.bots {
                     let bot = chats.bot(*id)?;
                     rows.push(json!({"botId":id,"name":bot.role.name,"provider":bot.provider,
+                        "avatar":access(*id,&self.options.share_bot_avatar,&self.options.edit_bot_avatar),
                         "board":access(*id,&self.options.share_bot_board,&self.options.edit_bot_board),
                         "memory":access(*id,&self.options.share_bot_memory,&self.options.edit_bot_memory)}));
                 }
@@ -239,6 +262,15 @@ impl Grants {
                 after,
                 limit,
             } => json!({"chats":chats.bot_threads(bot_id,after.as_deref(),limit)?}),
+            Avatar { bot_id, .. } => json!(chats.bot_avatar(bot_id)?),
+            SetAvatar {
+                bot_id,
+                version,
+                png,
+            } => json!({"version":chats.set_bot_avatar(bot_id,version,Some(&png))?}),
+            ClearAvatar { bot_id, version } => {
+                json!({"version":chats.set_bot_avatar(bot_id,version,None)?})
+            }
             Activity {
                 bot_id,
                 after,

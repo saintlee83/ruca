@@ -2317,6 +2317,13 @@ async fn run(cli: Cli) -> Result<bool> {
 
     use ruca_remote::GitOperation;
     let git_commit = matches!(&cli.query, Action::GitCommit { .. });
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let avatar_output = match &cli.query {
+        Action::Bot {
+            command: ruca_remote::bots::Command::Avatar { output, .. },
+        } => output.clone(),
+        _ => None,
+    };
     let request = match cli.query {
         #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
         Action::AgentTeams(action) => {
@@ -4270,6 +4277,21 @@ async fn run(cli: Cli) -> Result<bool> {
             inspect(offer, request).await?
         }
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Some(path) = avatar_output
+        && reply["ok"] == true
+    {
+        let mut value: ruca_sessions::chat::bots::avatar::Portrait =
+            serde_json::from_value(reply["result"].clone())?;
+        value.save_new(&path)?;
+        value.png = None;
+        serde_json::to_writer_pretty(
+            io::stdout().lock(),
+            &serde_json::json!({"ok":true,"result":value}),
+        )?;
+        println!();
+        return Ok(true);
+    }
     serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
     println!();
     Ok(reply["ok"] == true

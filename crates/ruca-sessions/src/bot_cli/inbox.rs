@@ -7,6 +7,20 @@ use std::io;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
+    /// Inspect the avatar version and optionally save a new PNG file.
+    Avatar {
+        #[arg(long)]
+        output: Option<std::path::PathBuf>,
+    },
+    /// Upload a square PNG or clear the avatar at its observed version.
+    SetAvatar {
+        #[arg(long)]
+        version: u64,
+        #[arg(long, conflicts_with = "clear", required_unless_present = "clear")]
+        input: Option<std::path::PathBuf>,
+        #[arg(long)]
+        clear: bool,
+    },
     /// Show threads and task titles, newest first. Messages are never searched.
     Activity {
         #[arg(long,conflicts_with_all=["query","unseen"])]
@@ -40,6 +54,21 @@ pub enum Command {
 impl Command {
     pub fn run(self, chats: &Chats, bot: Uuid) -> io::Result<()> {
         let value = match self {
+            Self::Avatar { output } => {
+                let mut portrait = chats.bot_avatar(bot)?;
+                if let Some(path) = output {
+                    portrait.save_new(&path)?;
+                    portrait.png = None;
+                }
+                json!(portrait)
+            }
+            Self::SetAvatar { version, input, .. } => {
+                let png = input
+                    .as_deref()
+                    .map(ruca_sessions::chat::bots::avatar::load_file)
+                    .transpose()?;
+                json!({"version":chats.set_bot_avatar(bot,version,png.as_deref())?})
+            }
             Self::Activity {
                 threads,
                 unseen,

@@ -28,9 +28,35 @@ fn page() -> u16 {
     20
 }
 
+fn read_avatar(path: &str) -> Result<String, String> {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        ruca_sessions::chat::bots::avatar::load_file(std::path::Path::new(path))
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = path;
+        Err("Use a desktop runtime connection".into())
+    }
+}
+
 crate::rpc_commands::rpc_commands! {
     /// List only bots selected by the host. Does not include prompts or local paths.
     List => "bots.list" {}
+    /// Read the current avatar and version. Optionally save the PNG to a new local file.
+    Avatar => "bots.avatar.read" {
+        #[arg(long="bot")] bot_id:Uuid,
+        #[arg(long)] #[serde(skip)] output:Option<std::path::PathBuf>,
+    }
+    /// Upload a square PNG, 512 to 2000 pixels and at most 2 MiB.
+    SetAvatar => "bots.avatar.upload" {
+        #[arg(long="bot")] bot_id:Uuid,
+        #[arg(long)] version:u64,
+        #[arg(long="input",value_parser=read_avatar,value_name="PNG")] png:String,
+    }
+    /// Clear the selected avatar at the displayed version.
+    ClearAvatar => "ruca.bots.avatar.clear" { #[arg(long="bot")] bot_id:Uuid, #[arg(long)] version:u64 }
     /// List named conversations without their messages.
     Chats => "bots.chats" {
         #[arg(long="bot")] bot_id: Uuid,
