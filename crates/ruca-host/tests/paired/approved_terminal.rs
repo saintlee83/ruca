@@ -294,3 +294,136 @@ fn approved_program_must_be_outside_the_worktree_and_other_file_mutation_grants(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn agent_launch_and_replay_use_only_the_preselected_executable_and_arguments() -> Result<()> {
+    use ruca_remote::{
+        RuntimeRequest,
+        agents::{Command as Agent, Surface, Target, TargetKind},
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir()?;
+    let dir = temp.path().canonicalize()?;
+    let root = dir.join("checkout");
+    fs::create_dir(&root)?;
+    let home = dir.join("home");
+    let catalog = Store::new(home.clone());
+    catalog.add_as(&root, ProjectKind::Folder)?;
+    let sessions = Sessions::at(&home)?;
+    let program = dir.join("claude");
+    fs::write(
+        &program,
+        "#!/bin/sh\nprintf 'once\\n' >> count\nprintf 'fixture ready\\n'\nIFS= read -r x\n",
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    let start_agent = |link: &Path, share: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        cmd.arg("--terminal-program")
+            .arg(&program)
+            .arg("--terminal-arg=HIDDEN_ARGUMENT")
+            .arg("--start-terminal")
+            .arg(&root);
+        if share {
+            cmd.arg("--share-terminals").arg(&root);
+        }
+        start_command(cmd, &home, "127.0.0.1:0", link, None, &[])
+    };
+    let link = home.join("runtime");
+    let host = start_agent(&link, false)?;
+    let mut peer = Peer::open(&link).await?;
+    let id = Uuid::new_v4();
+    let action = json!({"operationId":id,"agent":"claude","surface":"terminal","target":{"kind":"existing","worktree":root}});
+    assert_eq!(
+        peer.call("agent.launchReplay", action.clone()).await?["error"]["code"],
+        "agent_launch_not_found"
+    );
+    for patch in [
+        json!({"agent":"codex"}),
+        json!({"argv":["other"]}),
+        json!({"surface":"chat"}),
+        json!({"target":{"kind":"existing","worktree":home}}),
+    ] {
+        let mut p = action.clone();
+        p.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert_eq!(peer.call("agent.launch", p).await?["ok"], false);
+    }
+    assert!(sessions.list()?.is_empty());
+    let launch = Agent::Launch {
+        agent: "claude".into(),
+        surface: Surface::Terminal,
+        operation_id: id,
+        target: Target {
+            kind: TargetKind::Existing,
+            worktree: root.to_string_lossy().into_owned(),
+        },
+    };
+    let receipt = inspect(
+        Offer::read_file(&link)?,
+        RuntimeRequest::Agent(Box::new(launch)),
+    )
+    .await?;
+    assert_eq!(receipt["result"]["orcaSessionId"], json!(id), "{receipt}");
+    struct Guard(ruca_sessions::Session);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.stop();
+        }
+    }
+    let child = Guard(sessions.open(id)?);
+    assert_eq!(
+        peer.call("agent.list", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    drop((peer, host));
+    let read = home.join("read");
+    let _server = start_agent(&read, true)?;
+    let mut peer = Peer::open(&read).await?;
+    for method in ["agent.launchReplay", "agent.launch"] {
+        let response = peer.call(method, action.clone()).await?;
+        assert_eq!(response["result"]["orcaSessionId"], json!(id), "{response}");
+    }
+    let end = Instant::now() + Duration::from_secs(6);
+    loop {
+        let shown = peer.call("agent.read", json!({"id":id,"limit":10})).await?;
+        if shown["result"]["entries"]
+            .to_string()
+            .contains("fixture ready")
+        {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < end, "agent screen did not appear: {shown}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let listed = peer.call("agent.list", json!({})).await?;
+    assert_eq!(listed["result"]["agents"][0]["agent"], "claude", "{listed}");
+    let row = &listed["result"]["agents"][0];
+    let pane = json!({"paneKey":row["paneKey"],"worktreeId":row["worktreeId"]});
+    assert_eq!(
+        peer.call("terminal.agentId", pane.clone()).await?["result"]["orcaSessionId"],
+        json!(id)
+    );
+    assert_eq!(
+        peer.call("terminal.resolvePane", pane.clone()).await?["result"]["terminal"]["handle"],
+        json!(id)
+    );
+    assert_eq!(
+        peer.call(
+            "terminal.resolvePane",
+            json!({"paneKey":row["paneKey"],"worktreeId":"other"})
+        )
+        .await?["ok"],
+        false
+    );
+    assert!(!listed.to_string().contains("HIDDEN_ARGUMENT"));
+    assert!(!listed.to_string().contains("fixture ready"));
+    assert_eq!(sessions.list()?.len(), 1);
+    assert_eq!(fs::read_to_string(root.join("count"))?, "once\n");
+    child.0.stop()?;
+    child
+        .0
+        .wait_stopped(Instant::now() + Duration::from_secs(5))?;
+    assert_eq!(peer.call("terminal.resolvePane", pane).await?["ok"], false);
+    Ok(())
+}

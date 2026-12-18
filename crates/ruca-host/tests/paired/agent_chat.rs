@@ -150,6 +150,8 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     let _host = start_command(command, &profile, "127.0.0.1:0", &runtime, None, &[])?;
     let mut peer = Peer::open(&runtime).await?;
     let base = json!({"sessionId":chat});
+    let empty = result(&mut peer, "agent.read", json!({"id":chat})).await?;
+    assert_eq!(empty["entries"], json!([]));
     let model = "agentSession.setOption";
     result(&mut peer, model, json!({"sessionId":chat,"model":"sonnet"})).await?;
     result(
@@ -209,6 +211,11 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
         );
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
+    let last = result(&mut peer, "agent.read", json!({"id":chat,"limit":1})).await?;
+    assert_eq!(last["entries"][0]["text"], "완료 verified");
+    assert_eq!(last["entries"][0]["role"], "assistant");
+    assert_eq!(last["limited"], true);
+    assert_eq!(last["state"], "done");
     let read = "agentSession.item";
     let mut part = json!({"sessionId":chat,"turn":receipt["turn"],"part":"answer","offset":1});
     assert_eq!(peer.call(read, part.clone()).await?["ok"], false);
@@ -306,9 +313,14 @@ async fn one_approved_chat_slot_survives_a_host_restart_without_authorizing_sibl
         RuntimeRequest::ChatCreate(None),
     )
     .await?;
+    let worktree = offered["result"]["slots"][0]["worktreeId"]
+        .as_str()
+        .unwrap();
+    assert!(worktree.starts_with("worktree-"));
+    assert!(!offered.to_string().contains(project.to_str().unwrap()));
     assert_eq!(
         offered["result"],
-        json!({"slots":[{"slot":slot,"provider":"claude","sessionId":null}]})
+        json!({"slots":[{"slot":slot,"provider":"claude","sessionId":null,"worktreeId":worktree}]})
     );
     assert_eq!(
         phone.call(support, json!({})).await?["error"]["code"],
@@ -332,12 +344,51 @@ async fn one_approved_chat_slot_survives_a_host_restart_without_authorizing_sibl
         peer.call(create, json!({"slot":other})).await?["error"]["code"],
         "permission_denied"
     );
+    let launch = json!({"operationId":slot,"agent":"claude","surface":"chat","target":{"kind":"existing","worktree":worktree}});
+    assert_eq!(
+        peer.call("agent.launchReplay", launch.clone()).await?["error"]["code"],
+        "agent_launch_not_found"
+    );
+    assert_eq!(
+        phone.call("agent.launch", launch.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut wrong = launch.clone();
+    wrong["agent"] = "codex".into();
+    assert_eq!(
+        peer.call("agent.launch", wrong).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(chats.list()?.len(), 1);
     let created = inspect(
         Offer::read_file(&runtime)?,
         RuntimeRequest::ChatCreate(Some(slot)),
     )
     .await?;
     let id: Uuid = serde_json::from_value(created["result"]["sessionId"].clone())?;
+    for method in ["agent.launch", "agent.launchReplay"] {
+        let receipt = result(&mut peer, method, launch.clone()).await?;
+        assert_eq!(receipt["orcaSessionId"], json!(id));
+        assert_eq!(receipt["kind"], "chat");
+    }
+    let listed = result(
+        &mut peer,
+        "agent.list",
+        json!({"worktreeId":worktree,"state":"waiting"}),
+    )
+    .await?;
+    assert_eq!(listed["agents"].as_array().unwrap().len(), 1);
+    let selected = listed["agents"][0].clone();
+    assert_eq!(selected["orcaSessionId"], json!(id));
+    assert!(!listed.to_string().contains(project.to_str().unwrap()));
+    assert_eq!(
+        result(&mut peer, "agent.show", json!({"id":id})).await?["places"][0],
+        selected
+    );
+    assert_eq!(
+        peer.call("agent.show", json!({"id":other})).await?["error"]["code"],
+        "permission_denied"
+    );
     assert_ne!(id, slot);
     assert_ne!(id, other);
     assert_eq!(created["result"]["replayed"], false);
@@ -371,6 +422,8 @@ async fn one_approved_chat_slot_survives_a_host_restart_without_authorizing_sibl
         peer.call(show, selected.clone()).await?["error"]["code"],
         "permission_denied"
     );
+    let restored = result(&mut peer, "agent.launchReplay", launch).await?;
+    assert_eq!(restored["orcaSessionId"], json!(id));
     let recovered = result(&mut peer, create, args.clone()).await?;
     assert_eq!(recovered["sessionId"], json!(id));
     assert_eq!(recovered["replayed"], true);

@@ -4,6 +4,7 @@ mod agent_path;
 #[cfg(unix)]
 mod agent_teams;
 mod agent_updates;
+mod agents;
 mod artifacts;
 mod bots;
 mod catalog;
@@ -1761,6 +1762,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.catalog_edits.query(&worker.store, &method, &params);
                 }
+                if agents::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return agents::query(&worker, &method, params);
+                }
                 if agent_chat::handles(&method) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3398,6 +3405,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .extend(worker.skills.capabilities());
+                    }
+                    if result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(agents::capabilities(&worker));
                     }
                     if let Some(chats) = &worker.agent_chats
                         && result["deviceScope"] == "runtime"

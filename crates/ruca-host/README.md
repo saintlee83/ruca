@@ -2553,3 +2553,47 @@ be reused with a different action, target, account or content. An incomplete
 receipt returns `github_change_unconfirmed` without submitting again. Inspect
 the repository before creating a new request. An edit refused before sending
 may have reserved the UUID as well.
+
+### List, launch and recover shared agents
+
+`ruca-remote agent list` includes explicitly shared chats and live terminals
+whose directly launched agent and process identity can be verified. Chat
+access and terminal access retain their own grants. Workspace IDs in this
+list are opaque. Use `--worktree ID` or `--state` to narrow the list.
+A terminal reports an unknown task state because a live process alone cannot
+tell us whether the agent has finished a task.
+
+```sh
+ruca-remote --pairing-file "$LINK" agent list
+ruca-remote --pairing-file "$LINK" agent show "$SESSION"
+ruca-remote --pairing-file "$LINK" agent read "$SESSION" --limit 20
+ruca-remote --pairing-file "$LINK" agent pane "$PANE_KEY" --worktree "$WORKTREE_ID"
+ruca-remote --pairing-file "$LINK" agent terminal-id "$PANE_KEY" --worktree "$WORKTREE_ID"
+```
+
+Use the session ID from `orcaSessionId`. Chat reads return up to 100 recent
+messages, with `limited` and `shortened` indicators when appropriate.
+Use `chat SESSION item TURN answer` for longer content. Terminal reads return
+visible lines of the PTY screen. The CLI never treats those lines as a
+provider transcript. Headless terminal tabs have one leaf. Their pane keys
+use the session UUID for both IDs and stop resolving on exit.
+
+For a chat, choose the host-approved provider, worktree ID and slot from
+`chat-create`. For a terminal, the host must have selected a recognized
+agent executable with `--start-terminal` and `--terminal-program`. Its
+arguments come from the owner. Choose a fresh operation UUID for each new
+terminal. A terminal launch grant alone does not allow reading its screen.
+
+```sh
+ruca-remote --pairing-file "$LINK" agent launch codex --surface chat \
+  --worktree "$WORKTREE_ID" --operation-id "$SLOT_UUID"
+ruca-remote --pairing-file "$LINK" agent launch claude --surface terminal \
+  --worktree "$ROOT" --operation-id "$REQUEST"
+ruca-remote --pairing-file "$LINK" agent replay claude --surface terminal \
+  --worktree "$ROOT" --operation-id "$REQUEST"
+```
+
+After a lost response, `replay` only looks for the matching session and
+checks the original grant. It does not start an agent. A missing receipt
+does not confirm whether an earlier launch started. Inspect the workspace
+before making a new request.

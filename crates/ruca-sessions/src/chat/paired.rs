@@ -4,7 +4,39 @@ use super::{Chats, OptionalExtension, Provider, Uuid, db_err, invalid, params};
 use rusqlite::{Transaction, TransactionBehavior};
 use std::{io, path::Path};
 
+/// A bounded text snapshot. No worker command, tool argument or attachment enters it.
+pub struct AgentTurn {
+    pub number: u64,
+    pub state: String,
+    pub updated: u64,
+    pub prompt: String,
+    pub answer: String,
+}
 impl Chats {
+    pub fn paired_messages(&self, id: Uuid, limit: u16) -> io::Result<Vec<AgentTurn>> {
+        if !(1..=101).contains(&limit) {
+            return Err(invalid("Choose a bounded conversation page"));
+        }
+        self.reconcile(id)?;
+        let mut query=self.db.prepare(
+            "SELECT number,state,coalesce(finished,created),substr(prompt,1,4097),substr(answer,1,4097)
+             FROM turns WHERE chat=? ORDER BY number DESC LIMIT ?"
+        ).map_err(db_err)?;
+        query
+            .query_map(params![id.to_string(), limit], |r| {
+                Ok(AgentTurn {
+                    number: r.get(0)?,
+                    state: r.get(1)?,
+                    updated: r.get(2)?,
+                    prompt: r.get(3)?,
+                    answer: r.get(4)?,
+                })
+            })
+            .map_err(db_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db_err)
+    }
+
     /// Return (conversation, replayed). The owner sets the workspace, its
     /// registration, the provider and the slot UUID, independent of the client.
     pub fn create_paired_chat(
@@ -13,6 +45,19 @@ impl Chats {
         cwd: &Path,
         registration: &str,
         provider: Provider,
+    ) -> io::Result<(Uuid, bool)> {
+        self.paired_slot(slot, cwd, registration, provider, false)
+    }
+
+    /// A replay may only recover an existing slot. Missing sessions cannot
+    /// be substituted by a new conversation after an ambiguous response.
+    pub fn paired_slot(
+        &self,
+        slot: Uuid,
+        cwd: &Path,
+        registration: &str,
+        provider: Provider,
+        replay_only: bool,
     ) -> io::Result<(Uuid, bool)> {
         let root = cwd.canonicalize()?;
         if slot.is_nil() || registration.is_empty() || root != cwd || !root.is_dir() {
@@ -59,6 +104,9 @@ impl Chats {
             self.check_manual(chat)?;
             tx.commit().map_err(db_err)?;
             return Ok((chat, true));
+        }
+        if replay_only {
+            return Err(io::ErrorKind::NotFound.into());
         }
         let id = self.insert_chat(&root, provider)?;
         tx.execute(

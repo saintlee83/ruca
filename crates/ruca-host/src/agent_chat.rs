@@ -171,6 +171,86 @@ impl Grants {
         }))
     }
 
+    pub(super) fn can_create(&self) -> bool {
+        !self.slots.is_empty()
+    }
+    pub(super) fn shared_ids(&self) -> BTreeSet<Uuid> {
+        self.ids.iter().chain(self.opened()).copied().collect()
+    }
+    pub(super) fn agent_record(
+        &self,
+        store: &Store,
+        id: Uuid,
+        limit: Option<u16>,
+    ) -> Result<Value, Fault> {
+        if !self.ids.contains(&id) && !self.opened().any(|other| *other == id) {
+            return Err(DENIED);
+        }
+        let chats = self.db.lock(UNAVAILABLE)?;
+        let info = chats.info(id).map_err(|_| DENIED)?;
+        let scope = self
+            .scopes
+            .iter()
+            .find(|grant| grant.share.session_cwd == info.cwd)
+            .ok_or(DENIED)?;
+        let _hold = scope.hold_registration(store).map_err(|_| DENIED)?;
+        scope.active(store)?;
+        let turns = chats
+            .paired_messages(id, limit.map_or(1, |v| v + 1))
+            .map_err(|_| UNAVAILABLE)?;
+        let state = match turns.first().map(|t| t.state.as_str()) {
+            Some("running" | "queued") => "working",
+            Some("completed") => "done",
+            Some("failed" | "interrupted") => "blocked",
+            Some("canceled") | None => "waiting",
+            _ => "unknown",
+        };
+        let updated = turns.first().map_or(info.created_ms, |t| t.updated);
+        if let Some(limit) = limit {
+            let mut entries = Vec::new();
+            let mut limited = false;
+            let mut budget = 384 * 1024usize;
+            'turns: for turn in turns {
+                for (role, text) in [("assistant", turn.answer), ("user", turn.prompt)] {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if entries.len() >= usize::from(limit) {
+                        limited = true;
+                        break 'turns;
+                    }
+                    let end = text.floor_char_boundary(4096);
+                    let shortened = end < text.len();
+                    limited |= shortened;
+                    let row = json!({"kind":"message","turn":turn.number,"role":role,"text":&text[..end],"shortened":shortened});
+                    let size = serde_json::to_vec(&row).map_err(|_| UNAVAILABLE)?.len();
+                    if size > budget {
+                        limited = true;
+                        break 'turns;
+                    }
+                    budget -= size;
+                    entries.push(row);
+                }
+            }
+            entries.reverse();
+            return Ok(
+                json!({"orcaSessionId":id,"kind":"chat","source":"chat","agent":info.provider,"state":state,
+                "limited":limited,"entries":entries}),
+            );
+        }
+        let last = turns
+            .first()
+            .filter(|t| !t.answer.is_empty())
+            .map(|t| &t.answer[..t.answer.floor_char_boundary(512)]);
+        let title = info
+            .title
+            .as_deref()
+            .map(|t| &t[..t.floor_char_boundary(256)]);
+        Ok(
+            json!({"orcaSessionId":id,"kind":"chat","agent":info.provider,"state":state,"title":title,
+            "lastAssistantMessage":last,"updatedAt":updated,"worktreeId":crate::agents::workspace_id(&scope.share)}),
+        )
+    }
     pub(super) fn large_request(&self, method: Option<&str>) -> bool {
         self.worker.is_some()
             && matches!(
@@ -209,13 +289,14 @@ impl Grants {
             }
             let mut rows = Vec::new();
             for (key, slot) in &self.slots {
-                if self
+                if let Some(scope) = self
                     .scopes
                     .iter()
-                    .any(|g| g.share.session_cwd == slot.cwd && g.active(store).is_ok())
+                    .find(|g| g.share.session_cwd == slot.cwd && g.active(store).is_ok())
                 {
                     rows.push(
-                        json!({"slot":key,"provider":slot.provider,"sessionId":slot.opened.get()}),
+                        json!({"slot":key,"provider":slot.provider,"sessionId":slot.opened.get(),
+                           "worktreeId":crate::agents::workspace_id(&scope.share)}),
                     );
                 }
             }
@@ -227,7 +308,17 @@ impl Grants {
             slot: Uuid,
         }
         let choice: Selection = serde_json::from_value(params).map_err(|_| INVALID)?;
-        let slot = self.slots.get(&choice.slot).ok_or(DENIED)?;
+        self.open_slot(store, choice.slot, None, false)
+    }
+
+    pub(super) fn open_slot(
+        &self,
+        store: &Store,
+        key: Uuid,
+        requested: Option<(&str, &str)>,
+        replay_only: bool,
+    ) -> Result<Value, Fault> {
+        let slot = self.slots.get(&key).ok_or(DENIED)?;
         self.worker.as_ref().ok_or(DENIED)?.check()?;
         let chats = self.db.lock(UNAVAILABLE)?;
         let grant = self
@@ -241,14 +332,35 @@ impl Grants {
             .repo_settings_registration(&grant.project)
             .map_err(|_| DENIED)?
             .ok_or(DENIED)?;
-        let (id, replayed) = chats
-            .create_paired_chat(choice.slot, &slot.cwd, &registration, slot.provider)
-            .map_err(|e| {
-                if e.kind() == io::ErrorKind::InvalidInput {
+        if let Some((agent, worktree)) = requested
+            && (json!(slot.provider) != agent || !crate::agents::matches(&grant.share, worktree))
+        {
+            return Err(DENIED);
+        }
+        let sessions = ruca_sessions::Store::at(store.profile_dir()).map_err(|_| UNAVAILABLE)?;
+        sessions
+            .bind_agent_operation(
+                key,
+                &registration,
+                ruca_sessions::agent_launch::Target::Chat {
+                    cwd: &slot.cwd,
+                    provider: slot.provider,
+                },
+                replay_only,
+            )
+            .map_err(|err| {
+                if requested.is_none() && err.kind() == io::ErrorKind::AlreadyExists {
                     DENIED
                 } else {
-                    UNAVAILABLE
+                    crate::agents::operation_error(err)
                 }
+            })?;
+        let (id, replayed) = chats
+            .paired_slot(key, &slot.cwd, &registration, slot.provider, replay_only)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::InvalidInput => DENIED,
+                io::ErrorKind::NotFound => crate::agents::MISSING,
+                _ => UNAVAILABLE,
             })?;
         grant.active(store)?;
         if *slot.opened.get_or_init(|| id) != id {

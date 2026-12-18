@@ -455,6 +455,11 @@ enum Action {
     /// List, transfer and verify managed agent skills on an approved worktree.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Skills(ruca_remote::skills::Request),
+    /// List, inspect, launch or recover approved provider sessions.
+    Agent {
+        #[command(subcommand)]
+        command: ruca_remote::agents::Command,
+    },
     /// List approved chat slots, or open the one conversation assigned to a slot.
     ChatCreate {
         slot: Option<uuid::Uuid>,
@@ -3160,6 +3165,7 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::ClipboardImage(bytes)
         }
         Action::ReleaseImage { path } => RuntimeRequest::ReleaseImage(path),
+        Action::Agent { command } => RuntimeRequest::Agent(Box::new(command)),
         Action::ChatCreate { slot } => RuntimeRequest::ChatCreate(slot),
         Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),

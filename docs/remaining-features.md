@@ -2,7 +2,7 @@
 
 **This audit covers 90 headless workflows.** 0 have no dedicated entry point, 73 are partially supported, 17 are supported within the documented scope, and 0 need more evidence. In total, 73 headless workflows have known gaps. Shared workflows require both a host and a client. They include browser automation from the CLI, mobile streaming of remote terminals, and push notifications.
 
-The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 448 of those names. The other 711 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
+The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 455 of those names. The other 704 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
 
 ## Counting method
 
@@ -93,7 +93,7 @@ Upstream links point to a representative RPC declaration or implementation outsi
 
 | Workflow | Scope | Status | Current support and gaps | Evidence |
 | --- | --- | --- | --- | --- |
-| Find and launch installed agents and inspect local session status | Headless | Partial | Locates and executes local binaries and reads PTY logs. If both the SSH target and relay host permit diagnostics, reads the agent ID installed from the actual execution path of the target. Stores default agent and disabled agent lists in the host profile. The local CLI automatically selects and applies installation and configuration, while the pairing client queries the installation ID for the entire host or an approved local workspace along with selected settings. Command redirection and replay options for managed guests remain. | [Upstream RPCs (8)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1136) · [ruca-terminal](../crates/ruca-terminal/README.md) · `crates/ruca-sessions/tests/session.rs` |
+| Find and launch installed agents and inspect local session status | Headless | Partial | Locates and executes local binaries and reads PTY logs. If both the SSH target and relay host permit diagnostics, reads the agent ID installed from the actual execution path of the target. Stores default agent and disabled agent lists in the host profile. The local CLI automatically selects and applies installation and configuration, while the pairing client queries the installation ID for the entire host or an approved local workspace along with selected settings. Runtime clients can list and read selected chat messages and verified terminal screens, start a selected agent in a host-approved worktree, and recover a launch by UUID without starting a new worker. Host-controlled CLI arguments, independent read permissions and chat slots prevent a client from changing launch options. Provisioning a new guest or worktree as part of a launch remains open. | [Upstream RPCs (8)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1136) · [ruca-terminal](../crates/ruca-terminal/README.md) · `crates/ruca-sessions/tests/session.rs` · `crates/ruca-host/src/agents.rs` · `crates/ruca-sessions/src/agent_launch.rs` · `crates/ruca-host/tests/paired/approved_terminal.rs` · `crates/ruca-host/tests/paired/agent_chat.rs` |
 | Check and update agent CLI versions and prepare team tmux | Headless | Partial | Checks the installation versions and release statuses of 17 agent CLI versions. Approved installations can be updated with fixed parameters per provider and subscribed to completion or failure notifications. Providers and versions requiring manual updates are indicated with the corresponding procedure. On macOS and Linux, prepares teams for a dedicated tmux server and can create, query, or terminate panels authorized by the owner. Full tmux command compatibility is supported, while other worker types remain. | [Upstream RPCs (5)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1143) · [ruca-terminal](../crates/ruca-terminal/README.md) · `crates/ruca-cli/src/main.rs` · `crates/ruca-host/tests/paired/agent_cli_update.rs` · `crates/ruca-host/tests/paired/agent_teams.rs` |
 | Import, sign in to, and switch managed agent accounts | Headless | Partial | Register a local Codex and Claude dedicated home and select it during conversation generation, allowing continuity with the same account even after a restart. Account deactivation prevents further executions. OAuth login, automatic renewal, and usage tracking remain available. | [Upstream RPCs (47)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1089) · `crates/ruca-sessions/tests/accounts.rs` · [ruca-terminal](../crates/ruca-terminal/README.md) |
 | Create, stop, and reconnect to PTYs and read or send terminal data | Headless | Partial | Local PTYs can be started and stopped, and remote input and query operations can be performed on existing PTYs. Runtime processes with explicit permissions compare the current PTY and active session lists to terminate appropriately while preserving records. Direct connections and SSH/WSL runtime paths create PTYs using the host's specified executable, arguments, and worktree, then reconnect with the same request UUID to locate the same session. The most recent interactive PTY among approved worktrees is selected. If multiple results are returned, a single result is required and any such cases are rejected. Structured agents and PTYs prior to re-registration are excluded from selection. Runtime and SSH users can read bounded plain-text scrollback and wait for a registered interactive PTY to exit. TUI idle detection, remote agent selection and full suspend and resume remain open. | [Upstream RPCs (10)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2062) · `crates/ruca-sessions/tests/session.rs` · [ruca-host](../crates/ruca-host/README.md) · `crates/ruca-host/tests/paired/approved_terminal.rs` · `crates/ruca-host/tests/paired/active_terminal.rs` |
@@ -208,7 +208,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | Upstream namespace | Total names | Paired names | Unpaired names | Unassessed |
 | --- | --- | --- | --- | --- |
 | `accounts` | 47 | 0 | 47 | 0 |
-| `agent` | 5 | 0 | 5 | 0 |
+| `agent` | 5 | 5 | 0 | 0 |
 | `agentActivity` | 2 | 0 | 2 | 0 |
 | `agentCliUpdate` | 3 | 3 | 0 | 0 |
 | `agentHooks` | 1 | 0 | 1 | 0 |
@@ -271,7 +271,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `ssh` | 10 | 10 | 0 | 0 |
 | `stats` | 1 | 1 | 0 | 0 |
 | `status` | 1 | 1 | 0 | 0 |
-| `terminal` | 47 | 20 | 27 | 0 |
+| `terminal` | 47 | 22 | 25 | 0 |
 | `terminalDaemon` | 4 | 2 | 2 | 0 |
 | `ui` | 8 | 0 | 8 | 8 |
 | `updater` | 4 | 0 | 4 | 0 |
@@ -280,7 +280,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `workspaceCleanup` | 7 | 5 | 2 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 18 | 6 | 0 |
-| Total | 1159 | 448 | 711 | 36 |
+| Total | 1159 | 455 | 704 | 36 |
 
 ## Reproduce the audit
 

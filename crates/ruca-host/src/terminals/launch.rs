@@ -11,6 +11,7 @@ use std::{
 
 pub(crate) struct Grant {
     workspace: Share,
+    registration: Option<String>,
     argv: Vec<OsString>,
     approval: LaunchApproval,
     pub(crate) restore: Option<Restore>,
@@ -95,13 +96,81 @@ impl Grant {
                 )?)
             })
             .transpose()?;
+        let registration = if restore.is_none()
+            && argv
+                .first()
+                .and_then(|p| ruca_terminal::agents::agent_id(p))
+                .is_some()
+        {
+            Some(store.grant_repo_settings(&store.get(&workspace.project)?)?)
+        } else {
+            None
+        };
         Ok(Some(Self {
+            registration,
             restore,
             workspace,
             argv,
             approval,
             _program: file,
         }))
+    }
+
+    pub fn agent(&self) -> Option<&'static str> {
+        self.registration.as_ref()?;
+        ruca_terminal::agents::agent_id(self.argv.first()?)
+    }
+    pub fn launch_agent(
+        &self,
+        store: &Store,
+        agent: &str,
+        worktree: &str,
+        operation: Uuid,
+        replay_only: bool,
+    ) -> Result<Value, Fault> {
+        if self.agent() != Some(agent) || !crate::agents::matches(&self.workspace, worktree) {
+            return Err(DENIED);
+        }
+        let registration = self.registration.as_deref().ok_or(DENIED)?;
+        let project = store.get(&self.workspace.project).map_err(|_| DENIED)?;
+        let _active = store
+            .hold_repo_settings_grant(&project, registration)
+            .map_err(|_| DENIED)?
+            .ok_or(DENIED)?;
+        self.workspace.active(store)?;
+        let sessions = Sessions::at(store.profile_dir()).map_err(|_| UNAVAILABLE)?;
+        sessions
+            .bind_agent_operation(
+                operation,
+                registration,
+                ruca_sessions::agent_launch::Target::Terminal {
+                    cwd: &self.workspace.session_cwd,
+                    argv: &self.argv,
+                    approval: &self.approval,
+                },
+                replay_only,
+            )
+            .map_err(crate::agents::operation_error)?;
+        let descriptor = if replay_only {
+            let found = sessions
+                .replay_approved_terminal(
+                    operation,
+                    &self.workspace.session_cwd,
+                    &self.argv,
+                    &self.approval,
+                )
+                .map_err(|_| crate::agents::MISSING)?;
+            json!({"terminal":found.id(),"state":found.info().map_err(|_|UNAVAILABLE)?.state})
+        } else {
+            self.create(
+                store,
+                "",
+                &json!({"worktree":self.workspace.id,"clientMutationId":operation}),
+            )?
+        };
+        Ok(
+            json!({"orcaSessionId":operation,"kind":"terminal","agent":agent,"state":descriptor["state"],"operationId":operation}),
+        )
     }
 
     pub fn records(&self, store: &Store, runtime: &str) -> Result<Value, Fault> {
