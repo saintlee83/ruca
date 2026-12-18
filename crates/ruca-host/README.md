@@ -676,6 +676,43 @@ One path calls `git.stage` or `git.unstage`. Repeated paths call `git.bulkStage`
 
 Use up to 128 literal file names, 4 MiB per file and 16 MiB of file content per request. The index limit is 64 MiB. Directories, links, nested projects, ignored new files, external clean filters, and custom working-tree encodings require the owner’s local Git CLI. Mobile credentials cannot use this grant.
 
+## Discard reviewed working changes
+
+Choose the exact current file versions at host startup. Each approval
+requires an active registered checkout, a literal relative path, and
+either `tracked` or `untracked`. Repeat for up to 16 files.
+
+```sh
+ruca-host --pairing-file "$LINK" \
+  --allow-git-discard "$WORKTREE" src/report.rs tracked \
+  --allow-git-discard "$WORKTREE" scratch.txt untracked
+ruca-remote --pairing-file "$LINK" git-discard --worktree "$WORKTREE" \
+  --path src/report.rs --path scratch.txt
+```
+
+A tracked working change is restored from its current index blob. A
+selected untracked file is moved into private recovery. The index, HEAD
+and unselected files stay intact. The response contains a `recoveryId`.
+Find `origin.json` and the original entries under
+`RUCA_HOME/git-discard-recovery/RECOVERY_ID`. To recover, inspect that map
+and copy the original to an unused name. Recovery requires the same volume
+as the working files. Restored files use private read/write permissions on
+Unix, with the executable bit set for an executable index entry.
+
+The host checks every selected file before moving any of them. A changed
+working file, staged version, branch, registration, parent directory or
+Git lock invalidates the operation. It excludes conflicts, ignored files,
+symlinks, hard links, filters, working-tree encodings, line-ending
+conversions and files over 4 MiB. The containing directory must exist.
+A retry of the exact set returns its receipt during this host process.
+A later attempt to reuse only some of a consumed set fails.
+
+File changes are individually published without overwriting another
+writer. A batch has no filesystem-wide atomic rename. On an interruption
+or a recovery error, check the journal before retrying. Originals that
+could not be restored without hiding another edit stay there. Review and
+remove recovery files locally when no longer needed.
+
 ## Commit the approved staged tree
 
 Inspect the staged changes with `git diff --cached`. On the host, select the active registered worktree. This captures its attached local branch, current parent (or initial branch) and exact staged tree for one commit. The paired desktop supplies the message, using its runtime offer directly or over OpenSSH.

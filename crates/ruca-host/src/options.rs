@@ -358,6 +358,9 @@ pub(super) struct GitOptions {
     /// Allow a runtime credential to stage or unstage named files in this registered Git worktree.
     #[arg(long, value_name = "WORKTREE")]
     pub(super) edit_git_index: Vec<PathBuf>,
+    /// Discard this working file version once. Choose tracked or untracked and retain the original.
+    #[arg(long,num_args=3,value_names=["WORKTREE","FILE","KIND"],action=clap::ArgAction::Append)]
+    pub(super) allow_git_discard: Vec<String>,
     /// Approve one current conflict version and resolution for a runtime client.
     #[arg(long, num_args=3, value_names=["WORKTREE","FILE","RESOLUTION"], action=clap::ArgAction::Append)]
     pub(super) resolve_git_conflict: Vec<String>,

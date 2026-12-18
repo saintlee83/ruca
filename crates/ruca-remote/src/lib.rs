@@ -1224,6 +1224,9 @@ pub enum GitOperation {
     Stage {
         paths: Vec<String>,
     },
+    Discard {
+        paths: Vec<String>,
+    },
     Unstage {
         paths: Vec<String>,
     },
@@ -1357,6 +1360,9 @@ impl GitOperation {
                 "git.bulkStage"
             }
             Self::Stage { paths } => git_index_method(&mut p, paths, "git.stage", "git.bulkStage"),
+            Self::Discard { paths } => {
+                git_index_method(&mut p, paths, "git.discard", "git.bulkDiscard")
+            }
             Self::Unstage { paths } => {
                 git_index_method(&mut p, paths, "git.unstage", "git.bulkUnstage")
             }
@@ -1673,7 +1679,9 @@ impl RuntimeRequest {
             self,
             Self::GitAdvance { .. }
                 | Self::Git {
-                    operation: GitOperation::Checkout { .. } | GitOperation::SwitchBranch { .. },
+                    operation: GitOperation::Checkout { .. }
+                        | GitOperation::SwitchBranch { .. }
+                        | GitOperation::Discard { .. },
                     ..
                 }
         ) {
@@ -3475,6 +3483,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::ReleaseImage(_) => Some((
                 ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD,
                 "Host did not enable temporary image uploads",
+            )),
+            RuntimeRequest::Git {
+                operation: GitOperation::Discard { .. },
+                ..
+            } => Some((
+                "ruca.git.discard.v1",
+                "This host has not approved any working file resets",
             )),
             RuntimeRequest::GitAdvance { .. } => Some((
                 "ruca.git.advance.v1",

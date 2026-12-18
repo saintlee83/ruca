@@ -12,6 +12,7 @@ pub(crate) mod cleanup;
 pub(crate) mod commit;
 mod compare;
 pub(crate) mod conflict;
+pub(crate) mod discard;
 pub(crate) mod drafts;
 pub(crate) mod fetch;
 mod history;

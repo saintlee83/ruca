@@ -2293,3 +2293,6 @@ mod managed;
 
 #[path = "paired/bot_tools.rs"]
 mod bot_tools;
+
+#[path = "paired/discard.rs"]
+mod discard;

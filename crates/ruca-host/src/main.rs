@@ -659,6 +659,7 @@ struct Host {
     git_links: git_inspection::Grants,
     git_index: git_inspection::Grants,
     conflicts: git_inspection::conflict::Grants,
+    discard: git_inspection::discard::Grants,
     commits: git_inspection::commit::Grants,
     branch_creates: git_inspection::BranchWrites,
     branch_switches: git_inspection::BranchWrites,
@@ -2661,6 +2662,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.conflicts.apply(&worker.store, &params);
                 }
+                if matches!(method.as_str(), "git.discard" | "git.bulkDiscard") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.discard.query(&worker.store, &method, &params);
+                }
                 if matches!(method.as_str(), "git.fastForward" | "git.pull") {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3434,6 +3441,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.cleanup.runnable() {
                             caps.push(json!(ruca_remote::cleanup::ARCHIVE));
+                        }
+                        if worker.discard.enabled() {
+                            caps.push(json!("ruca.git.discard.v1"));
                         }
                         if worker.branch_advances.enabled() {
                             caps.push(json!("ruca.git.advance.v1"));
@@ -4314,6 +4324,12 @@ async fn serve_with_token(
     let uploads = shares::Shares::open(&store, &args.upload_files)?;
     let transfers = shares::Shares::open(&store, &args.transfer_files)?;
     let creates = shares::Shares::open(&store, &args.create_files)?;
+    let discard_roots = args
+        .repository
+        .allow_git_discard
+        .chunks_exact(3)
+        .map(|v| PathBuf::from(&v[0]))
+        .collect();
     let conflict_roots = args
         .repository
         .resolve_git_conflict
@@ -4344,6 +4360,7 @@ async fn serve_with_token(
         &args.repository.switch_git_branches,
         &advance_roots,
         &args.repository.edit_git_index,
+        &discard_roots,
         &conflict_roots,
         &args.repository.allow_git_commit,
     ];
@@ -4776,6 +4793,11 @@ async fn serve_with_token(
         &args.repository.allow_git_commit,
         credentials,
     )?;
+    let discard = git_inspection::discard::Grants::open(
+        &store,
+        &args.repository.allow_git_discard,
+        credentials,
+    )?;
     let conflicts = git_inspection::conflict::Grants::open(
         &store,
         &args.repository.resolve_git_conflict,
@@ -5091,6 +5113,7 @@ async fn serve_with_token(
         git_links,
         git_index,
         conflicts,
+        discard,
         commits,
         branch_creates,
         branch_switches,

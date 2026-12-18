@@ -922,6 +922,13 @@ enum Action {
         #[arg(long, value_parser=["all","tracked"])]
         scope: Option<String>,
     },
+    /// Restore approved working files from the index or move selected untracked files into recovery.
+    GitDiscard {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long = "path", required = true, allow_hyphen_values = true)]
+        paths: Vec<String>,
+    },
     /// Unstage one or more exact files, leaving working file contents intact.
     GitUnstage {
         #[arg(long)]
@@ -2822,6 +2829,10 @@ async fn run(cli: Cli) -> Result<bool> {
                 Some(scope) => GitOperation::StageScope { scope },
                 None => GitOperation::Stage { paths },
             },
+        },
+        Action::GitDiscard { worktree, paths } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Discard { paths },
         },
         Action::GitUnstage { worktree, paths } => RuntimeRequest::Git {
             worktree,
