@@ -73,6 +73,14 @@ async fn exact_chat_is_read_only_and_expires_with_its_catalog_registration() -> 
     let queue = inspect(Offer::read_file(&runtime)?, list).await?;
     assert_eq!(queue["result"]["queue"][0]["prompt"], "selected", "{queue}");
     assert!(!queue.to_string().contains("private"));
+    let deny = json!({"sessionId":chat,"messageId":queue["result"]["queue"][0]["id"],"revision":1,"action":"acquire","editId":Uuid::new_v4()});
+    for c in [&mut peer, &mut phone] {
+        assert_eq!(
+            c.call("agentSession.queuedMessageEditHold", deny.clone())
+                .await?["error"]["code"],
+            "permission_denied"
+        );
+    }
     let msg = json!({"sessionId":chat,"requestId":Uuid::new_v4(),"prompt":"deny"});
     for method in ["agentSession.send", "ruca.agentSession.enqueue"] {
         assert_eq!(
@@ -191,8 +199,40 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     assert_eq!(peer.call(send, selected.clone()).await?["ok"], false);
     selected["revision"] = json!(2);
     result(&mut peer, "agentSession.queuedMessageDelete", selected).await?;
-    let edit = json!({"sessionId":chat,"id":second["id"],"revision":2,"prompt":"new text"});
+    let editor = Uuid::new_v4();
+    let hold = RuntimeRequest::Chat(Box::new(Request {
+        chat,
+        command: Chat::Hold {
+            message_id: serde_json::from_value(second["id"].clone())?,
+            action: ruca_remote::agent_chat::HoldAction::Acquire,
+            revision: 2,
+            edit_id: editor,
+        },
+    }));
+    assert_eq!(
+        inspect(Offer::read_file(&runtime)?, hold).await?["result"]["status"],
+        "held"
+    );
+    let q = result(&mut peer, "ruca.agentSession.queue", base.clone()).await?;
+    assert_eq!(q["holds"][0]["id"], second["id"]);
+    assert!(!q.to_string().contains(&editor.to_string()));
+    let mut edit = json!({"sessionId":chat,"id":second["id"],"revision":2,"prompt":"new text"});
+    assert_eq!(
+        peer.call("agentSession.queuedMessageUpdate", edit.clone())
+            .await?["error"]["code"],
+        "chat_edit_held"
+    );
+    assert_eq!(
+        peer.call(
+            send,
+            json!({"sessionId":chat,"id":second["id"],"revision":2})
+        )
+        .await?["error"]["code"],
+        "chat_edit_held"
+    );
+    edit["editId"] = json!(editor);
     result(&mut peer, "agentSession.queuedMessageUpdate", edit).await?;
+    assert!(chats.queue_holds(chat)?.is_empty());
     let reviewed = json!({"sessionId":chat,"id":second["id"],"revision":3});
     let receipt = result(&mut peer, send, reviewed.clone()).await?;
     assert_eq!(result(&mut peer, send, reviewed).await?, receipt);

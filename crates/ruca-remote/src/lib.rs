@@ -3491,6 +3491,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 agent_accounts::CAPABILITY,
                 "Host has not shared named provider accounts",
             )),
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::Hold { .. }
+                        | agent_chat::Command::Edit {
+                            edit_id: Some(_),
+                            ..
+                        }
+                        | agent_chat::Command::Remove {
+                            edit_id: Some(_),
+                            ..
+                        }
+                ) =>
+            {
+                Some((
+                    agent_chat::QUEUE_HOLD,
+                    "This host does not support queue edit holds",
+                ))
+            }
             RuntimeRequest::ChatRecovery => Some((
                 agent_chat::CONTINUE,
                 "The host has not enabled chat continuation",

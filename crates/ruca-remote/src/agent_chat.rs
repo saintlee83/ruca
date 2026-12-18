@@ -1,6 +1,7 @@
 //! Session-specific chat access on paired Ruca hosts.
 use serde_json::Value;
 use uuid::Uuid;
+pub const QUEUE_HOLD: &str = "ruca.agentChat.editHold.v1";
 pub const CONTINUE: &str = "ruca.agentChat.continue.v1";
 pub const CREATE: &str = "ruca.agentChat.create.v1";
 pub const CAPABILITY: &str = "ruca.agentChat.v1";
@@ -28,6 +29,14 @@ impl Request {
 pub enum Part {
     Prompt,
     Answer,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HoldAction {
+    Acquire,
+    Renew,
+    Release,
 }
 
 fn page() -> u16 {
@@ -96,9 +105,15 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long)] prompt:String,
         #[arg(long="image")] #[serde(default)] images:Vec<Uuid>,
     }
+    /// Acquire, renew or release a 45-second edit hold on this queued revision.
+    Hold => "agentSession.queuedMessageEditHold" {
+        message_id:Uuid,#[arg(value_enum)]action:HoldAction,
+        #[arg(long)]revision:u32,#[arg(long)]edit_id:Uuid,
+    }
     /// Edit a pending message at the reviewed revision.
     Edit => "agentSession.queuedMessageUpdate" {
         id:Uuid,
+        #[arg(long)]#[serde(skip_serializing_if="Option::is_none")]edit_id:Option<Uuid>,
         #[arg(long)] revision:u32,
         #[arg(long)] prompt:String,
     }
@@ -112,6 +127,7 @@ crate::rpc_commands::rpc_commands! {
     /// Delete one pending message at the reviewed revision.
     Remove => "agentSession.queuedMessageDelete" {
         id:Uuid,
+        #[arg(long)]#[serde(skip_serializing_if="Option::is_none")]edit_id:Option<Uuid>,
         #[arg(long)] revision:u32,
     }
     /// Submit an existing queued prompt at its reviewed revision.

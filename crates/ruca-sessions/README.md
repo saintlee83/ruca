@@ -436,6 +436,13 @@ Editing the prompt text preserves the image selection. A queued image cannot be 
 
 Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply includes an ID and revision. Use `queue list CHAT`, `queue edit CHAT ID --revision N --prompt "…"` and `queue remove CHAT ID --revision N` while it is pending. `queue send CHAT ID --revision N` starts the reviewed revision when the chat is idle. If the chat is busy the message stays pending. Retrying a successful send returns the same turn number.
 
+To keep a pending message from being sent during an edit, run
+`ruca-session chat queue hold CHAT ID acquire --revision N --edit-id UUID`
+with a fresh v4 UUID. Use `renew` within 45 seconds or `release` to cancel.
+Pass the same `--edit-id UUID` to `edit` or `remove` to finish the edit and
+release the message together. `queue holds CHAT` lists active deadlines.
+Edits after expiry need a fresh review of the current queue.
+
 Use `ruca-session chat queue move CHAT ID --revision N --before OTHER_ID` or
 `--end` to reorder pending prompts. Read the queue again before sending. All
 displaced messages receive new revisions, including the previous first message.

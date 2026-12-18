@@ -3,6 +3,8 @@ use super::{
     params,
 };
 use serde::Serialize;
+mod holds;
+pub use holds::{EditAction, EditHold, is_edit_held};
 use std::{io, path::Path};
 
 #[derive(Serialize)]
@@ -232,10 +234,10 @@ impl Chats {
                     key
                 ],
             )
-            .map_err(db_err)?;
+            .map_err(holds::edit_error)?;
         }
         let next = revision.checked_add(1).ok_or_else(changed)?;
-        tx.commit().map_err(db_err)?;
+        tx.commit().map_err(holds::edit_error)?;
         Ok(next)
     }
 
@@ -251,7 +253,7 @@ impl Chats {
             self.db.execute("UPDATE chat_prompts SET prompt=?1,revision=revision+1 WHERE chat=?2 AND id=?3 AND revision=?4",params![text,chat.to_string(),id.to_string(),revision])
         }else{
             self.db.execute("DELETE FROM chat_prompts WHERE chat=?1 AND id=?2 AND revision=?3",params![chat.to_string(),id.to_string(),revision])
-        }.map_err(db_err)?;
+        }.map_err(holds::edit_error)?;
         if changed != 1 {
             return Err(invalid(
                 "Queued prompt changed, was sent, or belongs to another chat",
@@ -280,6 +282,15 @@ impl Chats {
         if let Some(n) = self.queue_receipt(chat, id)? {
             return Ok(n);
         }
+        let held = || -> io::Result<bool> {
+            Ok(self
+                .queue_holds(chat)?
+                .iter()
+                .any(|row| row.id == id && row.revision == revision))
+        };
+        if held()? {
+            return Err(holds::busy());
+        }
         let queued = self
             .db
             .query_row(
@@ -294,12 +305,16 @@ impl Chats {
                 .queue_receipt(chat, id)?
                 .ok_or_else(|| invalid("Queued prompt has changed or was removed"));
         };
-        self.admit_turn(
+        let result = self.admit_turn(
             chat,
             &queued.prompt,
             worker,
             Admission::Queued(id, revision),
             &queued.image_attachments,
-        )
+        );
+        if matches!(&result,Err(e) if e.kind()==io::ErrorKind::WouldBlock) && held()? {
+            return Err(holds::busy());
+        }
+        result
     }
 }

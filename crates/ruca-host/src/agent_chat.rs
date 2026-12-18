@@ -95,6 +95,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.send"
             | "ruca.agentSession.queue"
             | "ruca.agentSession.enqueue"
+            | "agentSession.queuedMessageEditHold"
             | "agentSession.queuedMessageUpdate"
             | "agentSession.queuedMessageMove"
             | "agentSession.queuedMessageDelete"
@@ -284,6 +285,7 @@ impl Grants {
                 None | Some(
                     "agentSession.send"
                         | "ruca.agentSession.enqueue"
+                        | "agentSession.queuedMessageEditHold"
                         | "agentSession.queuedMessageUpdate"
                         | "agentSession.threadGoal"
                 )
@@ -304,6 +306,7 @@ impl Grants {
         if self.worker.is_some() {
             caps.push(json!("ruca.agentChat.control.v1"));
             caps.push(json!(ruca_remote::agent_chat::CONTINUE));
+            caps.push(json!(ruca_remote::agent_chat::QUEUE_HOLD));
         }
         caps
     }
@@ -451,9 +454,10 @@ impl Grants {
                 .pop()
                 .map(|t| summary(t, false));
             let queue = chats.queue_revisions(id).map_err(|_| UNAVAILABLE)?;
+            let holds = chats.queue_holds(id).map_err(|_| UNAVAILABLE)?;
             let options = chats.options(id, None, None).map_err(|_| UNAVAILABLE)?;
             return Ok(
-                json!({"sessionId":id,"provider":info.provider,"latest":latest,"queue":queue,"options":options,"reasoningEffort":options.reasoning_effort}),
+                json!({"sessionId":id,"provider":info.provider,"latest":latest,"queue":queue,"holds":holds,"options":options,"reasoningEffort":options.reasoning_effort}),
             );
         }
         let chats = self.db.lock(UNAVAILABLE)?;
@@ -545,6 +549,10 @@ impl Grants {
         };
         let response = execute(&chats, store, id, cmd, worker, control, &self.offers).map_err(
             |err| match err.kind() {
+                _ if ruca_sessions::chat::queued::is_edit_held(&err) => (
+                    "chat_edit_held",
+                    "Wait for this edit hold to end before retrying",
+                ),
                 io::ErrorKind::InvalidInput => (
                     "chat_changed",
                     "Check the chat, queue revision, request UUID and turn state",
@@ -708,7 +716,7 @@ fn execute(
                 None => 0,
             };
             let end = queue.len().min(start + usize::from(limit));
-            json!({"queue":&queue[start..end],"nextAfter":(end<queue.len()).then(||queue[end-1].id)})
+            json!({"queue":&queue[start..end],"holds":chats.queue_holds(id)?,"nextAfter":(end<queue.len()).then(||queue[end-1].id)})
         }
         Enqueue {
             request_id,
@@ -728,12 +736,33 @@ fn execute(
             };
             json!({"id":item,"turn":turn,"queued":turn.is_none()})
         }
+        Hold {
+            message_id,
+            revision,
+            edit_id,
+            action,
+        } => {
+            use ruca_remote::agent_chat::HoldAction;
+            use ruca_sessions::chat::queued::EditAction;
+            let action = match action {
+                HoldAction::Acquire => EditAction::Acquire,
+                HoldAction::Renew => EditAction::Renew,
+                HoldAction::Release => EditAction::Release,
+            };
+            let hold = chats.queue_hold(id, message_id, revision, edit_id, action)?;
+            json!({"status":if hold.is_some(){"held"}else{"released"},"hold":hold})
+        }
         Edit {
+            edit_id,
             id: item,
             revision,
             prompt,
         } => {
-            chats.queue_edit(id, item, revision, Some(prompt))?;
+            if let Some(key) = edit_id {
+                chats.queue_edit_held(id, item, revision, key, Some(prompt))?;
+            } else {
+                chats.queue_edit(id, item, revision, Some(prompt))?;
+            }
             json!({"id":item,"revision":u64::from(revision)+1})
         }
         Move {
@@ -747,8 +776,16 @@ fn execute(
             }
             json!({"id":item,"revision":chats.queue_move(id,item,revision,before)?})
         }
-        Remove { id: item, revision } => {
-            chats.queue_edit(id, item, revision, None)?;
+        Remove {
+            id: item,
+            revision,
+            edit_id,
+        } => {
+            if let Some(key) = edit_id {
+                chats.queue_edit_held(id, item, revision, key, None)?;
+            } else {
+                chats.queue_edit(id, item, revision, None)?;
+            }
             json!({"removed":item})
         }
         Submit { id: item, revision } => {

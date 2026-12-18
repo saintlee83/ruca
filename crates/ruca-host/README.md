@@ -2207,6 +2207,23 @@ queue and history before resubmitting. Moving prompts invalidates the
 revisions of all displaced rows. Use `cancel TURN` with the observed turn
 number so a late cancellation cannot interrupt the following message.
 
+To prevent automatic dispatch while editing, reserve a specific queue
+revision on hosts advertising `ruca.agentChat.editHold.v1`. Use a fresh
+private v4 UUID for `EDIT`. The queue response lists held IDs, revisions and
+expiration times in `holds`. It never returns editor IDs.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat "$CHAT" hold "$ITEM" acquire --revision 2 --edit-id "$EDIT"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" hold "$ITEM" renew --revision 2 --edit-id "$EDIT"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" edit "$ITEM" --revision 2 --edit-id "$EDIT" --prompt 'Review tests'
+```
+
+The hold expires 45 seconds after acquisition or renewal. Saving or removing
+the message with the same edit UUID releases it atomically. Use `release` in
+place of `renew` to abandon the edit. Other clients cannot send, remove,
+change or reorder the held message. An older desktop may ask for a manual
+retry after a blocked send. Review the queue again after expiry or a lost reply.
+
 ### Catalog changes from a runtime client
 
 The operator can grant the following rights independently, repeating each
