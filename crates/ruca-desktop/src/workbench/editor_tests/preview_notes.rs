@@ -384,3 +384,41 @@ fn preview_note_shortcut_uses_the_keyboard_selection_and_never_quotes_front_matt
     }
     Ok(())
 }
+
+#[test]
+fn preview_note_reuses_hover_measurement_and_keeps_a_wrapped_selection_on_one_source_line()
+-> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let text = format!("begin {} end", "길게 이어지는 words ".repeat(24));
+    let mut h = split(
+        temp.path(),
+        [("left.txt", "left"), ("wrap.md", &text)],
+        false,
+    )?;
+    click_source(&mut h, "wrap.md");
+    h.state_mut().previews.insert("wrap.md".into());
+    h.run_steps(3);
+    let start = cursor(&h, "wrap.md", &text, 0, 6);
+    let end = cursor(&h, "wrap.md", &text, 0, text.chars().count() - 4);
+    assert!(end.y > start.y);
+    h.input_mut().events.push(Event::PointerMoved(start));
+    h.run_steps(3);
+    add(&mut h);
+    h.get_by_label("wrap.md:1");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(saved(&h).is_empty());
+    drag(&mut h, start, end);
+    add(&mut h);
+    h.get_by_label("wrap.md:1");
+    type_text(&mut h, "하나의 줄");
+    add(&mut h);
+    let [note] = saved(&h) else {
+        panic!("expected one wrapped quote")
+    };
+    assert_eq!(
+        (note.start_line, note.line, note.selected_text.as_deref()),
+        (None, 1, Some(text[6..text.len() - 4].trim()))
+    );
+    Ok(())
+}

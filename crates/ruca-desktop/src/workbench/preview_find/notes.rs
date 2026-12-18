@@ -39,6 +39,10 @@ impl Run {
     }
 }
 
+// Keep at most one measured preview. Unlike persistent UI data, the
+// publisher lets go of its galleys after the first inactive frame.
+type ActiveMap = egui::cache::FramePublisher<(), (Id, Option<Arc<Map>>)>;
+
 struct Map {
     blocks: Vec<Block>,
     runs: Vec<Run>,
@@ -231,10 +235,8 @@ impl Selection {
 #[derive(Default, Clone)]
 struct State {
     document: Option<Id>,
-    stamp: Option<Id>,
     hover: Option<Point>,
     frame: u64,
-    map: Option<Arc<Map>>,
     drag: Option<Point>,
     selected: Option<Selection>,
     draft: Option<NoteDraft>,
@@ -245,8 +247,15 @@ fn button(origin: Vec2, at: Point) -> Rect {
 }
 
 impl State {
-    fn interact(&mut self, ui: &mut Ui, id: Id, shortcut: bool, path: &str, origin: Vec2) {
-        let Some(map) = &self.map else { return };
+    fn interact(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        shortcut: bool,
+        path: &str,
+        origin: Vec2,
+        map: &Map,
+    ) {
         let clip = ui.clip_rect();
         let inside = |pos| clip.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id());
         let pointer = ui
@@ -343,8 +352,7 @@ impl Content<'_> {
         bounds: Rect,
         geometry: &markdown::Geometry,
     ) -> Option<Note> {
-        // Only one preview owns a user selection. Retain at most one set
-        // of measured galleys, even if many large documents are opened.
+        // Only one preview owns a user selection.
         let key = Id::new("focused-markdown-annotation");
         let frame = ui.ctx().cumulative_frame_nr();
         let mut state = ui
@@ -375,29 +383,41 @@ impl Content<'_> {
                 return None;
             }
             let stamp = Id::new((
+                document,
                 self.text,
                 bounds.width().to_bits(),
                 ui.min_rect().height().round().to_bits(),
                 ui.ctx().pixels_per_point().to_bits(),
             ));
-            if state.stamp != Some(stamp) {
-                state.map = Map::measure(ui, id, cache, self, bounds).map(Arc::new);
-                state.stamp = (!ui.ctx().will_discard()).then_some(stamp);
+            let cached = ui.memory_mut(|m| {
+                m.caches
+                    .cache::<ActiveMap>()
+                    .get(&())
+                    .filter(|(key, _)| *key == stamp)
+                    .map(|(_, map)| map.clone())
+            });
+            let map = cached.unwrap_or_else(|| {
                 state.hover = None;
+                Map::measure(ui, id, cache, self, bounds).map(Arc::new)
+            });
+            if !ui.ctx().will_discard() {
+                ui.memory_mut(|m| m.caches.cache::<ActiveMap>().set((), (stamp, map.clone())));
             }
-            if shortcut && state.map.is_none() && !ui.ctx().will_discard() {
+            if let Some(map) = map {
+                state.interact(
+                    ui,
+                    id,
+                    shortcut,
+                    path,
+                    vec2(bounds.left(), geometry.body_top),
+                    &map,
+                );
+            } else if shortcut && !ui.ctx().will_discard() {
                 crate::toast::info(
                     ui.ctx(),
                     "Couldn’t match this selection to the Markdown source.",
                 );
             }
-            state.interact(
-                ui,
-                id,
-                shortcut,
-                path,
-                vec2(bounds.left(), geometry.body_top),
-            );
         }
         if let Some(draft) = &mut state.draft {
             ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A));
@@ -449,4 +469,40 @@ fn preview_note_mismatches_do_not_shift_duplicate_labels_to_another_block() {
             }
         });
     });
+}
+
+#[test]
+fn preview_note_drops_the_measured_document_after_leaving_the_preview() {
+    let ctx = egui::Context::default();
+    let mut cache = CommonMarkCache::default();
+    let source = "# Heading\n\nSome text";
+    let content = Content {
+        source,
+        text: source,
+        path: Some("notes.md"),
+        first_line: 1,
+        front: None,
+        scroll_to: None,
+    };
+    let current = || {
+        ctx.memory_mut(|m| {
+            let (_, map) = m.caches.cache::<ActiveMap>().get(&())?;
+            map.as_ref().map(Arc::downgrade)
+        })
+    };
+    for _ in 0..2 {
+        let input = egui::RawInput {
+            events: vec![Event::PointerMoved(pos2(45., 45.))],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                content.show(ui, Id::new("preview"), true, &mut cache);
+            });
+        });
+    }
+    let measured = current().expect("preview under the pointer");
+    assert!(measured.upgrade().is_some());
+    let _ = ctx.run(Default::default(), |_| {});
+    assert!(measured.upgrade().is_none());
 }
