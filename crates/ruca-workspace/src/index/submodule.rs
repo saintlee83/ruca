@@ -1,5 +1,6 @@
 //! Read an initialized submodule without fetching or initializing it.
 use super::{check_oid, checkout, local_files::components, remote::lines};
+use crate::comparison::file::{Source, SubmoduleView, Target, valid_path};
 use crate::{canonical_path, git, invalid};
 use serde::Serialize;
 use std::{
@@ -11,6 +12,8 @@ use std::{
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
+    #[serde(skip)]
+    commits: Option<(String, String)>,
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     added: Option<u64>,
@@ -51,6 +54,7 @@ fn row(path: &str, code: u8, area: &'static str, old: Option<&str>) -> Entry {
         _ => "modified",
     };
     Entry {
+        commits: None,
         path: path.into(),
         added: None,
         removed: None,
@@ -71,7 +75,12 @@ fn listing(path: &Path, args: &[&str]) -> io::Result<(String, bool)> {
     if out.text.contains('\u{fffd}') {
         return Err(invalid("Submodule status contains non-UTF-8 names"));
     }
-    Ok((out.text, out.truncated))
+    let mut text = out.text;
+    if out.truncated {
+        // Never offer a path whose final record was cut in half.
+        text.truncate(text.rfind('\0').map_or(0, |at| at + 1));
+    }
+    Ok((text, out.truncated))
 }
 fn admin(path: &Path, what: &str) -> io::Result<PathBuf> {
     canonical_path(&path.join(lines(path, &["rev-parse", what])?))
@@ -100,6 +109,66 @@ fn pointer(parent: &Path, p: &str, index: bool) -> io::Result<Option<String>> {
     Ok(None)
 }
 pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Status> {
+    load(worktree, relative, staged, false)
+}
+
+/// Identify parent rows without opening any nested repository.
+pub fn tracked(worktree: &Path, paths: Vec<String>) -> io::Result<HashSet<String>> {
+    let candidates: HashSet<_> = paths.into_iter().filter(|path| valid_path(path)).collect();
+    let mut selected = HashSet::new();
+    let mut read = |args: &[&str]| -> io::Result<()> {
+        let mut git = checkout(worktree)?;
+        git.env("GIT_OPTIONAL_LOCKS", "0")
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "--literal-pathspecs",
+                "ls-files",
+                "--stage",
+                "-z",
+                "--",
+            ])
+            .args(args);
+        let data = crate::changes::bounded_output(git)?;
+        for record in data.text.split_inclusive('\0') {
+            if let Some((meta, path)) = record
+                .strip_suffix('\0')
+                .and_then(|row| row.split_once('\t'))
+                && meta.starts_with("160000 ")
+                && meta.ends_with(" 0")
+                && candidates.contains(path)
+            {
+                selected.insert(path.to_owned());
+            }
+        }
+        Ok(())
+    };
+    // Keep literal argument batches small on Windows and avoid reading the
+    // entire parent index for one changed path in a large checkout.
+    let mut args = vec![];
+    let mut bytes = 0;
+    for path in &candidates {
+        if !args.is_empty() && bytes + path.len() > 12_000 {
+            read(&args)?;
+            args.clear();
+            bytes = 0;
+        }
+        bytes += path.len() + 3;
+        args.push(path.as_str());
+    }
+    if !args.is_empty() {
+        read(&args)?;
+    }
+    Ok(selected)
+}
+
+/// A desktop expansion includes individual untracked files. Only the
+/// requested module is opened and its own nested gitlinks stay collapsed.
+pub fn expanded_status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Status> {
+    load(worktree, relative, staged, true)
+}
+
+fn load(worktree: &Path, relative: &Path, staged: bool, expanded: bool) -> io::Result<Status> {
     checkout(worktree)?;
     let parts = components(relative)?;
     let name = parts.join("/");
@@ -163,7 +232,11 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
             } else {
                 (first, None)
             };
-            entries.push(row(path, code, "unstaged", old));
+            let mut entry = row(path, code, "unstaged", old);
+            if expanded {
+                entry.commits = Some((a.clone(), b.clone()));
+            }
+            entries.push(entry);
         }
         let (stats, cut) = listing(
             &sub,
@@ -218,7 +291,11 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
                 "status",
                 "--porcelain=v1",
                 "-z",
-                "--untracked-files=normal",
+                if expanded {
+                    "--untracked-files=all"
+                } else {
+                    "--untracked-files=normal"
+                },
                 "--renames",
                 "--ignore-submodules=all",
             ],
@@ -237,7 +314,9 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
             } else {
                 None
             };
-            if range.contains(path) {
+            // Nested comparisons carry distinct sources. A file can differ
+            // between commits and also have its own staged and working edits.
+            if !expanded && range.contains(path) {
                 continue;
             }
             let conflict = match (x, y) {
@@ -260,10 +339,22 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
                 entries.push(row(path, x, "untracked", None));
             } else {
                 if x != b' ' {
-                    entries.push(row(path, x, "staged", old));
+                    entries.push(row(
+                        path,
+                        x,
+                        "staged",
+                        old.filter(|_| matches!(x, b'R' | b'C')),
+                    ));
                 }
                 if y != b' ' {
-                    entries.push(row(path, y, "unstaged", old));
+                    // RM is an index rename followed by a working edit at
+                    // the new path. Each side owns its own raw comparison.
+                    entries.push(row(
+                        path,
+                        y,
+                        "unstaged",
+                        old.filter(|_| matches!(y, b'R' | b'C')),
+                    ));
                 }
             }
         }
@@ -332,5 +423,47 @@ pub fn status(worktree: &Path, relative: &Path, staged: bool) -> io::Result<Stat
 impl Entry {
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    pub fn status(&self) -> &str {
+        if self.conflict_kind.is_some() {
+            "conflicted"
+        } else {
+            self.status
+        }
+    }
+
+    pub fn comparison(&self, module: &str, staged: bool) -> Option<Target> {
+        if self.conflict_kind.is_some() {
+            return None;
+        }
+        let view = if let Some((from, to)) = &self.commits {
+            SubmoduleView::Commits {
+                from: from.clone(),
+                to: to.clone(),
+            }
+        } else {
+            match self.area {
+                "untracked" => SubmoduleView::Untracked,
+                "staged" => SubmoduleView::Index,
+                _ => SubmoduleView::Working,
+            }
+        };
+        let target = Target {
+            path: format!("{module}/{}", self.path),
+            old_path: self.old_path.as_ref().map(|old| format!("{module}/{old}")),
+            source: Source::Submodule {
+                root: module.to_owned(),
+                staged,
+                view,
+            },
+        };
+        target.valid().then_some(target)
+    }
+}
+
+impl Status {
+    pub fn truncated(&self) -> bool {
+        self.did_hit_limit
     }
 }

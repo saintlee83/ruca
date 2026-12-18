@@ -5,6 +5,8 @@ pub mod attachments;
 pub mod bots;
 pub mod codex;
 pub mod config;
+mod continuation;
+pub use continuation::InterruptedTurn;
 pub mod delegation;
 pub mod events;
 pub mod external;
@@ -664,6 +666,19 @@ impl Chats {
         admission: Admission,
         images: &[Uuid],
     ) -> io::Result<u64> {
+        self.admit_if_current(id, prompt, worker_exe, admission, images, None)?
+            .ok_or_else(|| invalid("turn is no longer current"))
+    }
+
+    fn admit_if_current(
+        &self,
+        id: Uuid,
+        prompt: &str,
+        worker_exe: &Path,
+        admission: Admission,
+        images: &[Uuid],
+        interrupted: Option<&InterruptedTurn>,
+    ) -> io::Result<Option<u64>> {
         if prompt.trim().is_empty() || prompt.len() > PROMPT_LIMIT {
             return Err(invalid("send a nonempty prompt up to 128 KiB"));
         }
@@ -689,11 +704,18 @@ impl Chats {
         };
         // A suspended scheduler must not submit a stale reservation after a later slot has started.
         let automatic = matches!(admission, Admission::Schedule(_) | Admission::Event);
-        let tx = automatic
+        let tx = (automatic || interrupted.is_some())
             .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
             .transpose()
             .map_err(db_err)?;
         let db = tx.as_deref().unwrap_or(&self.db);
+        // A different client can finish a whole turn between the click and
+        // this insert. Check the exact interrupted turn under the write lock.
+        if let Some(cut) = interrupted
+            && !cut.current(db)?
+        {
+            return Ok(None);
+        }
         let changed=db.execute("INSERT INTO turns(chat,session,prompt,state,created,image_ids)
             SELECT ?1,?2,?3,'queued',?4,?8 WHERE
             NOT EXISTS(SELECT 1 FROM json_each(?8) i WHERE NOT EXISTS(
@@ -713,7 +735,7 @@ impl Chats {
             if revision.is_some()
                 && let Some(n) = self.queue_receipt(id, sid)?
             {
-                return Ok(n);
+                return Ok(Some(n));
             }
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -726,7 +748,11 @@ impl Chats {
         }
         let n = db.last_insert_rowid() as u64;
         if let Some(tx) = tx {
-            let lease = self.prepare_scheduler_lease(&tx)?;
+            let lease = if automatic {
+                self.prepare_scheduler_lease(&tx)?
+            } else {
+                None
+            };
             tx.commit().map_err(db_err)?;
             if lease.is_some() {
                 *self.scheduler_run.borrow_mut() = lease;
@@ -739,7 +765,7 @@ impl Chats {
         {
             lease.monitor.started(sid, child);
         }
-        Ok(n)
+        Ok(Some(n))
     }
 
     fn start_provider_turn(

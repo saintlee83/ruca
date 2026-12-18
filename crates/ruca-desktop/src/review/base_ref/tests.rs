@@ -302,6 +302,7 @@ fn notes_action_expands_only_the_active_worktrees_notes() -> io::Result<()> {
     h.state_mut().review.notes.insert(
         path.clone(),
         vec![Note {
+            start_line: None,
             source: None,
             path: "file".into(),
             line: 1,
@@ -523,3 +524,5 @@ fn committed_numstat_handles_renames_literal_names_binary_and_cutoff_records() {
     );
     assert_eq!((files[2].old, files[2].path), (Some("previous"), "current"));
 }
+
+mod range_tests;

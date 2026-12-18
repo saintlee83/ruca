@@ -199,6 +199,16 @@ impl View {
             Source::Untracked => "Untracked",
             Source::Committed(_) => "Committed",
             Source::Commit(_) => "Commit",
+            Source::Submodule { staged: true, .. } => "Staged submodule",
+            Source::Submodule { view, .. } => {
+                use ruca_workspace::comparison::file::SubmoduleView;
+                match view {
+                    SubmoduleView::Index => "Submodule index",
+                    SubmoduleView::Working => "Submodule changes",
+                    SubmoduleView::Untracked => "Submodule untracked",
+                    SubmoduleView::Commits { .. } => "Submodule commits",
+                }
+            }
         }
     }
 
@@ -236,7 +246,7 @@ impl View {
                     .and_then(|r| r.as_ref().ok())
                     .zip(result.as_ref().ok())
                     .is_some_and(|(view, data)| {
-                        view.matches_patch(&data.text) && self.truncated == data.truncated
+                        !self.truncated && !data.truncated && view.matches_patch(&data.text)
                     });
                 if !same {
                     self.patch = Some(result.map(|data| {
@@ -276,6 +286,10 @@ impl Review {
         ui.push_id((path, file.key.clone()), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(file.scope());
+                if let Source::Submodule { root, .. } = &file.target.source {
+                    ui.weak(root)
+                        .on_hover_text("Read-only submodule comparison");
+                }
                 if let Source::Commit(id) = &file.target.source {
                     ui.monospace(id.get(..10).unwrap_or(id)).on_hover_text(id);
                 }
@@ -308,9 +322,12 @@ impl Review {
                     path_menu(ui, path, &file.target.path);
                 });
             if let Some(notes) = self.notes.get_mut(path) {
-                ask = Self::notes_strip(ui, notes, terminals, Some(&file.target));
+                ask = Self::notes_strip(ui, path, notes, terminals, Some(&file.target));
             }
             if file.pending.is_some() {
+                if let Some(Ok(view)) = &mut file.patch {
+                    view.waiting_for_patch(ui, focused);
+                }
                 // A changed, deleted or restaged file must not offer the old
                 // patch's line actions before its current read has completed.
                 return;

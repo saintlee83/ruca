@@ -1,0 +1,569 @@
+//! Review targets use original patch lines, never wrapped galley rows or
+//! padded split-view rows. Only contiguous lines in the modified hunk can
+//! form a range. Existing single-line and whole-file context actions remain.
+use super::{File, Line, Note, locate};
+use crate::{
+    controls,
+    icons::{self, Icon},
+    theme,
+};
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, Ui, pos2, vec2};
+
+pub(super) const GUTTER: f32 = 26.0;
+
+#[derive(Clone, Copy)]
+struct Point {
+    file: usize,
+    hunk: usize,
+    number: u32,
+}
+
+fn index(text: &str, kinds: &[Line], files: &[File]) -> Vec<Option<Point>> {
+    let mut points = vec![None; kinds.len()];
+    let mut next = files.iter().enumerate().peekable();
+    let mut file = None;
+    let mut hunk = None;
+    for (at, (line, kind)) in text.lines().zip(kinds).enumerate() {
+        if next.peek().is_some_and(|(_, file)| file.0 == at) {
+            file = next.next().map(|(index, _)| index);
+            hunk = None;
+        }
+        match kind {
+            Line::Hunk => {
+                hunk = line
+                    .split(' ')
+                    .nth(2)
+                    .and_then(|range| range.strip_prefix('+'))
+                    .and_then(|range| range.split(',').next()?.parse::<u32>().ok())
+                    .filter(|&number| number > 0)
+                    .map(|number| (at, number));
+            }
+            Line::Added | Line::Context => {
+                if let (Some(file), Some((hunk, number))) = (file, &mut hunk) {
+                    points[at] = Some(Point {
+                        file,
+                        hunk: *hunk,
+                        number: *number,
+                    });
+                    *number = number.saturating_add(1);
+                }
+            }
+            Line::Meta if line.starts_with("diff --git ") => hunk = None,
+            _ => {}
+        }
+    }
+    points
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    first: usize,
+    last: usize,
+}
+
+impl Span {
+    fn contains(self, line: usize) -> bool {
+        (self.first..=self.last).contains(&line)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    anchor: usize,
+    gutter: bool,
+    at_line_start: bool,
+}
+
+impl Drag {
+    fn span(self, mut to: usize, ends_at_start: bool, points: &[Option<Point>]) -> Option<Span> {
+        let mut from = self.anchor;
+        // A text selection ending before the first character of a new
+        // line does not include that line. A gutter drag includes both ends.
+        if !self.gutter {
+            if from < to && ends_at_start {
+                to -= 1;
+            } else if to < from && self.at_line_start {
+                from -= 1;
+                while from > to && points.get(from)?.is_none() {
+                    from -= 1;
+                }
+            }
+        }
+        let anchor = points.get(from)?.as_ref()?;
+        let original = points.get(self.anchor)?.as_ref()?;
+        if original.hunk != anchor.hunk || original.file != anchor.file {
+            return None;
+        }
+        let mut last = from;
+        let mut at = from;
+        while at != to {
+            at = if at < to { at + 1 } else { at - 1 };
+            let Some(point) = points.get(at)?.as_ref() else {
+                continue;
+            };
+            if point.file != anchor.file || point.hunk != anchor.hunk {
+                break;
+            }
+            last = at;
+        }
+        Some(Span {
+            first: from.min(last),
+            last: from.max(last),
+        })
+    }
+}
+
+struct Band {
+    index: Option<usize>,
+    rect: Rect,
+    first: bool,
+}
+
+/// Screen-space mapping of the visible modified column. The surrounding
+/// vertical scroll area owns edge scrolling even for a horizontal child.
+pub(super) struct Surface {
+    clip: Rect,
+    text_left: f32,
+    rows: Vec<Band>,
+}
+
+impl Surface {
+    pub fn new(clip: Rect, text_left: f32) -> Self {
+        Self {
+            clip,
+            text_left,
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn row(&mut self, index: Option<usize>, first: bool, top: f32, bottom: f32) {
+        if bottom > self.clip.top() && top < self.clip.bottom() {
+            self.rows.push(Band {
+                index,
+                rect: Rect::from_x_y_ranges(self.clip.x_range(), top..=bottom),
+                first,
+            });
+        }
+    }
+
+    fn hit(&self, pos: Pos2) -> Option<&Band> {
+        self.clip
+            .contains(pos)
+            .then(|| self.rows.iter().find(|band| band.rect.contains(pos)))
+            .flatten()
+    }
+
+    fn gutter(&self, band: &Band) -> Rect {
+        Rect::from_min_max(
+            band.rect.min,
+            pos2(band.rect.left() + GUTTER - 3.0, band.rect.bottom()),
+        )
+    }
+
+    fn endpoint(&self, pos: Pos2) -> Option<(usize, bool)> {
+        let band = self
+            .rows
+            .iter()
+            .find(|band| pos.y <= band.rect.bottom())
+            .or_else(|| self.rows.last())?;
+        let index = band.index.or_else(|| {
+            self.rows
+                .iter()
+                .rev()
+                .find(|row| row.rect.bottom() <= band.rect.top() && row.index.is_some())?
+                .index
+        })?;
+        Some((index, band.first && pos.x <= self.text_left + 1.0))
+    }
+
+    fn auto_scroll(&self, ui: &Ui, pos: Pos2) {
+        let distance = if pos.y < self.clip.top() + 14.0 {
+            self.clip.top() + 14.0 - pos.y
+        } else if pos.y > self.clip.bottom() - 14.0 {
+            self.clip.bottom() - 14.0 - pos.y
+        } else {
+            return;
+        };
+        let step = distance.clamp(-42.0, 42.0) * ui.input(|i| i.stable_dt.min(0.05)) * 30.0;
+        ui.scroll_with_delta(vec2(0.0, step));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The note body is a draft until submission, including during an edit.
+/// Escape can therefore leave both the old body and its Sent mark intact.
+#[derive(Clone, Default)]
+pub(crate) struct Editor {
+    pub text: String,
+    first_frame: bool,
+    composing: bool,
+}
+
+#[derive(PartialEq)]
+pub(crate) enum Edit {
+    Pending,
+    Submit,
+    Cancel,
+    Blurred,
+}
+
+impl Editor {
+    pub fn new(text: String) -> Self {
+        Self {
+            text,
+            first_frame: true,
+            composing: false,
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, input: egui::Id, width: f32) -> Edit {
+        let owns =
+            self.first_frame || ui.memory(|m| m.has_focus(input) || m.had_focus_last_frame(input));
+        let ime = controls::ime_navigation(ui, &mut self.composing, owns);
+        let cancel = !ime && owns && ui.input(|i| i.key_pressed(Key::Escape));
+        let submit = !ime
+            && owns
+            && ui.input_mut(|i| {
+                let mods = i.events.iter().find_map(|event| match event {
+                    Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some(*modifiers),
+                    _ => None,
+                });
+                mods.is_some_and(|m| {
+                    !m.alt && (!m.shift || m.command || m.ctrl) && i.consume_key(m, Key::Enter)
+                })
+            });
+        let field = ui.add(
+            egui::TextEdit::multiline(&mut self.text)
+                .id(input)
+                .desired_rows(2)
+                .desired_width(width)
+                .hint_text("Note for the agent"),
+        );
+        if std::mem::take(&mut self.first_frame) {
+            field.request_focus();
+        }
+        controls::keep_ime_focus(&field, self.composing);
+        if cancel {
+            Edit::Cancel
+        } else if submit {
+            Edit::Submit
+        } else if field.lost_focus() && !self.composing {
+            Edit::Blurred
+        } else {
+            Edit::Pending
+        }
+    }
+}
+
+struct Draft {
+    id: egui::Id,
+    at: Pos2,
+    note: Note,
+    editor: Editor,
+}
+
+impl Draft {
+    fn show(&mut self, ui: &Ui) -> (bool, bool) {
+        let mut open = true;
+        let mut save = false;
+        egui::Popup::new(self.id, ui.ctx().clone(), self.at, ui.layer_id())
+            .open_bool(&mut open)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(300.0);
+                ui.label(egui::RichText::new(self.note.location()).font(theme::mono(12.0)));
+                let edit = self.editor.show(ui, self.id.with("body"), f32::INFINITY);
+                let submit = edit == Edit::Submit;
+                ui.horizontal(|ui| {
+                    let ready = !self.editor.composing && !self.editor.text.trim().is_empty();
+                    save = (controls::primary_button(ui, ready, "Add note").clicked() || submit)
+                        && ready;
+                    if controls::ghost_button(ui, true, "Cancel").clicked() || save {
+                        ui.close();
+                    }
+                });
+            });
+        (open, save)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    points: Vec<Option<Point>>,
+    drag: Option<Drag>,
+    secondary: Option<usize>,
+    selected: Option<Span>,
+    draft: Option<Draft>,
+    frame: Option<u64>,
+}
+
+impl State {
+    pub fn reset(&mut self) {
+        self.drag = None;
+        self.secondary = None;
+        self.selected = None;
+        self.draft = None;
+    }
+
+    fn target(&self, span: Span, text: &str, kinds: &[Line], files: &[File]) -> Option<Note> {
+        let (path, start_line, line) =
+            if let (Some(start), Some(end)) = (self.points[span.first], self.points[span.last]) {
+                if start.file != end.file || start.hunk != end.hunk {
+                    return None;
+                }
+                (
+                    files[start.file].1.clone(),
+                    (start.number < end.number).then_some(start.number),
+                    end.number,
+                )
+            } else {
+                // A right click still offers whole-file and deleted-line notes.
+                let literal = files
+                    .iter()
+                    .rev()
+                    .find(|file| file.0 <= span.first)
+                    .map(|file| file.1.as_str());
+                let header = text.lines().nth(span.first)?.starts_with("diff --git ");
+                let (path, line) = if header {
+                    (literal?.to_owned(), 0)
+                } else {
+                    locate(text, kinds, span.first, literal)?
+                };
+                (path, None, line)
+            };
+        Some(Note {
+            path,
+            start_line,
+            line,
+            source: None,
+            text: String::new(),
+            sent: false,
+        })
+    }
+
+    fn highlight(&self, ui: &Ui, surface: &Surface) {
+        let Some(span) = self.selected else { return };
+        if self.draft.is_none() && !self.drag.is_some_and(|d| d.gutter) {
+            return;
+        }
+        let p = theme::palette(ui.ctx());
+        for row in &surface.rows {
+            if row
+                .index
+                .is_some_and(|index| span.contains(index) && self.points[index].is_some())
+            {
+                ui.painter().rect_filled(
+                    row.rect.intersect(surface.clip),
+                    0,
+                    p.link.gamma_multiply(0.13),
+                );
+            }
+        }
+    }
+
+    fn begin_frame(&mut self, ui: &Ui, active: bool) {
+        let frame = ui.ctx().cumulative_frame_nr();
+        if self.frame.is_some_and(|old| frame.saturating_sub(old) > 1) || !active {
+            self.reset();
+        }
+        self.frame = Some(frame);
+    }
+
+    /// A dedicated file tab temporarily hides its patch during a refresh.
+    /// Retain only an existing composer while the target is revalidated.
+    pub(super) fn waiting(&mut self, ui: &Ui, active: bool) {
+        self.begin_frame(ui, active);
+        self.drag = None;
+        self.secondary = None;
+        if let Some(draft) = &mut self.draft {
+            draft.editor.first_frame = true;
+        } else {
+            self.selected = None;
+        }
+    }
+
+    pub fn interact(
+        &mut self,
+        ui: &mut Ui,
+        surface: Surface,
+        active: bool,
+        text: &str,
+        kinds: &[Line],
+        files: &[File],
+    ) -> Option<Note> {
+        self.begin_frame(ui, active);
+        if self.points.is_empty() {
+            self.points = index(text, kinds, files);
+        }
+        let p = theme::palette(ui.ctx());
+        let mut request = None;
+        for band in surface.rows.iter().filter(|band| band.first) {
+            let Some(at) = band.index else { continue };
+            let Some(point) = self.points[at] else {
+                continue;
+            };
+            let rect = surface.gutter(band);
+            let response = ui.interact(
+                rect,
+                ui.id().with(("add-diff-note", at)),
+                egui::Sense::click_and_drag(),
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    format!("Add note on {}:{}", files[point.file].1, point.number),
+                )
+            });
+            if response.hovered() || response.has_focus() || ui.rect_contains_pointer(band.rect) {
+                let plus = Rect::from_center_size(rect.center(), vec2(14.0, 14.0));
+                ui.painter().rect_filled(plus, 2.0, p.primary);
+                icons::paint(
+                    ui.painter(),
+                    plus.shrink(1.0),
+                    Icon::Plus,
+                    p.primary_foreground,
+                );
+            }
+            if response.clicked() && !ui.input(|i| i.pointer.primary_released()) {
+                request = Some((
+                    Span {
+                        first: at,
+                        last: at,
+                    },
+                    rect.right_bottom(),
+                ));
+            }
+            response.on_hover_text("Click or drag to add a review note");
+        }
+        if !active || !ui.is_enabled() || ui.memory(|m| m.top_modal_layer().is_some()) {
+            return None;
+        }
+        if self.draft.is_none() {
+            let (pressed, released, right_press, right, pointer, down, cancel) = ui.input(|i| {
+                let button = |which, pressed| {
+                    i.events.iter().rev().find_map(|event| match event {
+                        Event::PointerButton {
+                            pos,
+                            button,
+                            pressed: now,
+                            modifiers,
+                        } if *button == which && *now == pressed => Some((*pos, *modifiers)),
+                        _ => None,
+                    })
+                };
+                (
+                    button(PointerButton::Primary, true),
+                    button(PointerButton::Primary, false),
+                    button(PointerButton::Secondary, true),
+                    button(PointerButton::Secondary, false),
+                    i.pointer.interact_pos(),
+                    i.pointer.primary_down(),
+                    !i.focused || i.key_pressed(Key::Escape),
+                )
+            });
+            if cancel {
+                self.reset();
+                return None;
+            }
+            let owns = |pos| ui.ctx().layer_id_at(pos) == Some(ui.layer_id());
+            if let Some((pos, modifiers)) = pressed {
+                self.selected = None;
+                self.drag = None;
+                if !modifiers.ctrl
+                    && owns(pos)
+                    && let Some(band) = surface.hit(pos)
+                    && let Some(at) = band.index
+                    && self.points[at].is_some()
+                {
+                    self.drag = Some(Drag {
+                        anchor: at,
+                        gutter: surface.gutter(band).contains(pos),
+                        at_line_start: band.first && pos.x <= surface.text_left + 1.0,
+                    });
+                }
+            }
+            if let Some(drag) = self.drag {
+                if let Some(pos) = released.map(|pair| pair.0).or(pointer)
+                    && let Some((at, zero)) = surface.endpoint(pos)
+                {
+                    self.selected = drag.span(at, zero, &self.points);
+                    if released.is_some()
+                        && drag.gutter
+                        && let Some(span) = self.selected
+                    {
+                        request = Some((span, surface.clip.clamp(pos)));
+                    } else if down && drag.gutter {
+                        surface.auto_scroll(ui, pos);
+                    }
+                }
+                if released.is_some() || !down {
+                    self.drag = None;
+                }
+            }
+            if let Some((pos, _)) = right_press {
+                self.secondary = surface
+                    .hit(pos)
+                    .filter(|_| owns(pos))
+                    .and_then(|band| band.index);
+            }
+            if let Some((pos, _)) = right
+                && let Some(pressed) = self.secondary.take()
+                && owns(pos)
+                && let Some(at) = surface.hit(pos).and_then(|band| band.index)
+                && pressed == at
+            {
+                let span = self.selected.filter(|s| s.contains(at)).unwrap_or(Span {
+                    first: at,
+                    last: at,
+                });
+                request = Some((span, pos));
+            }
+            if let Some(span) = self.selected
+                && self.drag.is_none()
+                && !ui.ctx().wants_keyboard_input()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A))
+            {
+                let pos = surface
+                    .rows
+                    .iter()
+                    .find(|band| band.index == Some(span.last))
+                    .map_or(surface.clip.center(), |band| {
+                        pos2(surface.text_left, band.rect.bottom())
+                    });
+                request = Some((span, pos));
+            }
+            if let Some((span, pos)) = request
+                && let Some(note) = self.target(span, text, kinds, files)
+            {
+                self.selected = Some(span);
+                self.draft = Some(Draft {
+                    id: egui::Id::new(ruca_sessions::Uuid::new_v4()),
+                    at: pos,
+                    note,
+                    editor: Editor::new(String::new()),
+                });
+            }
+        }
+        self.highlight(ui, &surface);
+        if self.draft.is_some() {
+            ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A));
+        }
+        let (open, save) = self.draft.as_mut()?.show(ui);
+        if save || !open {
+            let mut draft = self.draft.take()?;
+            self.reset();
+            if save {
+                draft.note.text = draft.editor.text.trim().to_owned();
+                return Some(draft.note);
+            }
+        }
+        None
+    }
+}

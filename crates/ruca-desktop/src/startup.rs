@@ -151,6 +151,7 @@ mod tests {
             source: None,
             title: Some("Agent".to_owned()),
             quick: None,
+            review_notes: None,
             result: Job::start(&ctx, || Err(io::Error::other("test launch"))),
         });
         app.select_project(Some(second.clone()), None);
