@@ -129,6 +129,7 @@ impl Desktop {
                 .filter(|dir| dir.is_dir())
         });
         let cwd = reported.unwrap_or_else(|| workspace.clone());
+        let owner = workspace.clone();
         let rows = self.settings.scrollback_rows;
         #[cfg(test)]
         let fixture = ctx.data_mut(|d| d.remove_temp::<Uuid>(egui::Id::new("next-test-shell")));
@@ -149,7 +150,7 @@ impl Desktop {
                         sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;
                     Terminal::attach_with_scrollback(session, rows)
                 } else {
-                    Terminal::open(&sessions, &cwd, &argv, rows)
+                    Terminal::open(&sessions, &owner, &cwd, &argv, rows)
                 }
             }),
         );
@@ -369,6 +370,35 @@ mod tests {
             .find(|new| !old.iter().any(|old| old.id == new.id))
             .unwrap();
         Terminal::attach(app.sessions.open(record.id)?)
+    }
+
+    #[test]
+    fn attaching_from_history_reveals_the_requested_child_under_an_expanded_sibling()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let mut active = terminal(&app, &path)?;
+        active.expanded = true;
+        active.last_active = true;
+        let other = root.path().join("other");
+        std::fs::create_dir(&other)?;
+        let mut child = terminal(&app, &other)?;
+        child.defer_focus();
+        let id = child.id();
+        let (split, _) = Split::Leaf(active).insert(&|_| true, false, child);
+        app.benches.insert(
+            path.clone(),
+            Tabs::new(vec![Tab::Chat, Tab::Terminal(split)], 0),
+        );
+        app.attach_session(path.clone(), id, false);
+        let tabs = &app.benches[&path];
+        assert_eq!(tabs.list.len(), 2);
+        let Some(Tab::Terminal(split)) = tabs.front() else {
+            panic!("inactive tab")
+        };
+        assert_eq!(split.focused().id(), id);
+        assert!(split.leaves().iter().all(|t| !t.expanded));
+        Ok(())
     }
 
     #[test]

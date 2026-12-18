@@ -711,8 +711,9 @@ impl Desktop {
         let tab = match tabs.closed.pop() {
             Some(ClosedTab::Terminal(snapshot)) => {
                 let rows = self.settings.scrollback_rows;
+                let owner = workspace.to_owned();
                 return self.reopen_terminal(ctx, workspace, snapshot, move |store, cwd, argv| {
-                    Terminal::open(store, cwd, argv, rows)
+                    Terminal::open(store, &owner, cwd, argv, rows)
                 });
             }
             Some(ClosedTab::Tool(tab)) => *tab,
@@ -3881,11 +3882,15 @@ impl Desktop {
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
     fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
-        let tabs = self.benches.entry(workspace).or_default();
-        if let Some(open) = tabs.list.iter().position(|tab| tab.has_session(id)) {
-            tabs.focus(open);
+        if self
+            .benches
+            .get(&workspace)
+            .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.has_session(id)))
+        {
+            self.focus_agent_pane(&workspace, id);
             return;
         }
+        let tabs = self.benches.entry(workspace).or_default();
         match self.sessions.open(id).and_then(|session| {
             Terminal::attach_with_scrollback(session, self.settings.scrollback_rows)
         }) {
@@ -3947,7 +3952,13 @@ impl Desktop {
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| {
-                        match self.history.show(ui, &self.sessions, &path) {
+                        match self.history.show(ui, &self.sessions, &path, || {
+                            crate::terminal_owners::Owners::from_layout(
+                                &self.benches,
+                                &self.saved,
+                                &self.legacy_pane_owners,
+                            )
+                        }) {
                             Ok(Some(id)) => {
                                 self.attach_session(path.clone(), id, second);
                                 self.history_open = None;

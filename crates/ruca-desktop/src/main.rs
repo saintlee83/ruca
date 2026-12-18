@@ -59,6 +59,7 @@ mod status_bar;
 mod storage_notice;
 mod tabs;
 mod terminal;
+mod terminal_owners;
 mod terminal_session;
 mod terminal_themes;
 mod theme;
@@ -678,9 +679,9 @@ struct Creation {
     result: job::Job<(Workspace, Option<ruca_workspace::local_base::Report>)>,
 }
 
-/// The running sessions of `cwd`, oldest first: the tabs a workspace reopens with.
-fn running_in(mut sessions: Vec<ruca_sessions::Info>, cwd: &Path) -> Vec<ruca_sessions::Uuid> {
-    sessions.retain(|s| s.cwd == cwd && s.state == ruca_sessions::State::Running);
+/// Unplaced running sessions reopen in launch order within their own workspace.
+fn running_sessions(mut sessions: Vec<ruca_sessions::Info>) -> Vec<ruca_sessions::Uuid> {
+    sessions.retain(|s| s.state == ruca_sessions::State::Running);
     sessions.sort_by_key(|s| s.created_ms);
     sessions.iter().map(|s| s.id).collect()
 }
@@ -719,6 +720,7 @@ struct Desktop {
     explorer: Option<Explorer>,
     /// The tab strip of each workspace opened in this window.
     benches: HashMap<PathBuf, tabs::Tabs>,
+    legacy_pane_owners: BTreeMap<ruca_sessions::Uuid, String>,
     sidebar_open: bool,
     right_sidebar_open: bool,
     /// The front tab the strip last showed, to scroll to it when it changes.
@@ -1016,6 +1018,7 @@ impl Desktop {
             workspace: None,
             explorer: None,
             benches: HashMap::new(),
+            legacy_pane_owners: saved.legacy_pane_owners.clone(),
             sidebar_open: !saved.sidebar_hidden,
             right_sidebar_open: !saved.right_sidebar_hidden,
             revealed: None,
@@ -1360,25 +1363,16 @@ impl Desktop {
             }
             return Ok(());
         }
-        let known = self.sessions.list()?;
+        let owners = self.terminal_owners();
+        let known = owners.restore(&self.sessions, workspace, &mut self.legacy_pane_owners)?;
         let here = workspace.canonicalize()?;
-        // A pane the saved tabs name is the workspace's wherever it started: a split opens
-        // where the pane beside it last said it was, which may be a folder inside.
-        let ended: Vec<ruca_sessions::Uuid> = known
+        let mut ended: std::collections::HashSet<_> = known
             .iter()
             .filter(|s| s.state != ruca_sessions::State::Running)
             .map(|s| s.id)
             .collect();
-        let live: Vec<ruca_sessions::Uuid> = known
-            .iter()
-            .filter(|s| s.state == ruca_sessions::State::Running)
-            .map(|s| s.id)
-            .collect();
-        let mut running = running_in(known, &here);
-        let saved = workspace
-            .to_str()
-            .and_then(|key| self.saved.workspaces.get(key))
-            .cloned();
+        let mut running = running_sessions(known);
+        let saved = self.saved.workspace_tabs(workspace).cloned();
         let first_visit = saved.is_none();
         let saved = saved.unwrap_or_default();
         let mut list = Vec::new();
@@ -1411,8 +1405,7 @@ impl Desktop {
                                 running.remove(at);
                                 true
                             }
-                            None if live.contains(&id) => true,
-                            None if ended.contains(&id) => false,
+                            None if ended.remove(&id) => false,
                             None => return None,
                         };
                         let mut terminal = Terminal::attach_with_scrollback(
@@ -1740,6 +1733,14 @@ impl Desktop {
         let mut workspaces = self.saved.workspaces.clone();
         for (path, tabs) in &self.benches {
             let Some(key) = path.to_str() else { continue };
+            // If we used an alternate spelling, keep writing that strip.
+            // An independent saved strip under the other name must survive.
+            #[cfg(windows)]
+            let key = self
+                .saved
+                .workspace_key(path)
+                .filter(|name| !self.benches.contains_key(Path::new(name)))
+                .unwrap_or(key);
             // Preserve a pending first visit across restarts until its terminal arrives.
             if tabs.list.iter().all(|tab| matches!(tab, Tab::Starting(_)))
                 && !workspaces.contains_key(key)
@@ -1861,6 +1862,7 @@ impl Desktop {
                 .collect(),
             settings: self.settings.clone(),
             workspaces,
+            legacy_pane_owners: self.legacy_pane_owners.clone(),
             pane_names,
             review_comparisons: self
                 .review
@@ -8853,7 +8855,13 @@ mod tests {
             session("/w", Running, 20),
         ];
         let expected = vec![list[3].id, list[0].id];
-        assert_eq!(running_in(list, Path::new("/w")), expected);
+        let owners = terminal_owners::Owners::default();
+        let here = Path::new("/w");
+        let here_only = list
+            .into_iter()
+            .filter(|info| owners.includes(info, None, here, here))
+            .collect();
+        assert_eq!(running_sessions(here_only), expected);
     }
 
     #[test]

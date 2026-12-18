@@ -207,12 +207,13 @@ pub fn background(ctx: &egui::Context) -> egui::Color32 {
 impl Terminal {
     pub fn open(
         sessions: &ruca_sessions::Store,
+        workspace: &Path,
         cwd: &Path,
         argv: &[OsString],
         scrollback: usize,
     ) -> io::Result<Self> {
         let mut terminal = Self::attach_with_scrollback(
-            sessions.start(cwd, argv, &std::env::current_exe()?)?,
+            sessions.start_for_desktop(workspace, cwd, argv, &std::env::current_exe()?)?,
             scrollback,
         )?;
         terminal.argv = Some(argv.to_vec());
