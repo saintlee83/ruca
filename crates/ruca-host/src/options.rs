@@ -224,6 +224,12 @@ pub(super) struct GitlabOptions {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct SessionOptions {
+    /// Share only the default agent and disabled choices.
+    #[arg(long)]
+    pub(super) share_agent_preferences: bool,
+    /// Permit changing those picker choices after reviewing their revision.
+    #[arg(long)]
+    pub(super) edit_agent_preferences: bool,
     /// Share aggregate provider-reported counts for completed native turns in this worktree.
     #[arg(long, value_name = "WORKTREE")]
     pub(super) share_workspace_usage: Vec<PathBuf>,

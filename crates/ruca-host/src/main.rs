@@ -41,6 +41,7 @@ mod repo_settings;
 mod schedules;
 mod session_handoff;
 mod session_search;
+mod settings;
 mod shares;
 mod shells;
 mod skills;
@@ -657,6 +658,7 @@ struct Host {
     terminal_files: files::terminal_links::Grants,
     worktree_ps: worktree_ps::Grants,
     usage: Option<usage::Grants>,
+    agent_settings: settings::AgentAccess,
     terminal_limit: Option<terminals::policy::Grant>,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
@@ -2666,6 +2668,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.detected_worktrees.detected(&worker.store, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "settings.getAgentLaunch" | "settings.mutateAgentLaunch"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.agent_settings.query(&worker.store, &method, params);
+                }
                 if method == "usage.call" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3199,6 +3210,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.gitlab_quota.is_some() {
                             caps.push(json!("gitlab.rateLimit.v1"));
                         }
+                        caps.extend(worker.agent_settings.capabilities());
                         if worker.share_activity_stats {
                             caps.push(json!("stats.summary.v1"));
                         }
@@ -4795,6 +4807,10 @@ async fn serve_with_token(
         terminal_files,
         worktree_ps,
         usage,
+        agent_settings: settings::AgentAccess::new(
+            args.share_host_diagnostics || args.sessions.share_agent_preferences,
+            args.sessions.edit_agent_preferences,
+        ),
         terminal_limit: (args.share_terminal_limit || args.edit_terminal_limit)
             .then(|| terminals::policy::Grant::new(args.edit_terminal_limit)),
         terminal_controls,

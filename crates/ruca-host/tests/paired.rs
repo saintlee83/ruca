@@ -2274,3 +2274,6 @@ mod file_delete;
 
 #[path = "paired/folder_upload.rs"]
 mod folder_upload;
+
+#[path = "paired/settings.rs"]
+mod settings;

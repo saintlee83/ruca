@@ -2,12 +2,12 @@
 
 **This audit covers 90 headless workflows.** 0 have no dedicated entry point, 73 are partially supported, 17 are supported within the documented scope, and 0 need more evidence. In total, 73 headless workflows have known gaps. Shared workflows require both a host and a client. They include browser automation from the CLI, mobile streaming of remote terminals, and push notifications.
 
-The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 460 of those names. The other 699 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
+The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 462 of those names. The other 697 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
 
 ## Counting method
 
 - The table covers **130 user workflows** with the outcomes and limits described below. Each row represents one user outcome and may include several commands or RPCs. The total number of upstream workflows is unknown.
-- The table assigns 1,159 upstream RPC names. Each RPC belongs to one row at most. The unverified rows and unassigned names leave 36 names without a workflow assessment. The JSON output lists them under `unassessed_method_names`. Upstream implementation outside the RPC catalog provides evidence for 25 workflows, including 7 for cloud operations.
+- The table assigns 1,159 upstream RPC names. Each RPC belongs to one row at most. The unverified rows and unassigned names leave 25 names without a workflow assessment. The JSON output lists them under `unassessed_method_names`. Upstream implementation outside the RPC catalog provides evidence for 25 workflows, including 7 for cloud operations.
 - **Headless** covers project, host, and service tasks that work without a GUI. **Shared** covers work that shares state or display targets across apps, devices, the CLI, and remote hosts. **App** covers workflows whose outcome is a window or screen. Names with insufficient evidence are listed separately.
 - **Supported** means the outcome defined in that row is available. **Partial** describes both support and gaps. **Unavailable** means the Rust fork has no public entry point for the workflow. **Unverified** means the evidence is insufficient to establish equivalent behavior, options, or host support.
 - A generic shell, a provider CLI or OAuth connection, or a declared event name alone is insufficient evidence of service support. Linked tests are evidence for the paths they cover. The generator does not rerun product integration tests.
@@ -17,10 +17,10 @@ The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in
 | Scope | Supported | Partial | Unavailable | Unverified | Workflows |
 | --- | --- | --- | --- | --- | --- |
 | Headless | 17 | 73 | 0 | 0 | 90 |
-| Shared | 0 | 14 | 4 | 3 | 21 |
+| Shared | 0 | 15 | 4 | 2 | 21 |
 | App | 4 | 10 | 4 | 1 | 19 |
 | Unclassified | 0 | 0 | 0 | 0 | 0 |
-| Total | 21 | 97 | 8 | 4 | 130 |
+| Total | 21 | 98 | 8 | 3 | 130 |
 
 ### Headless gaps by area
 
@@ -146,7 +146,7 @@ Upstream links point to a representative RPC declaration or implementation outsi
 | Check for and download signed updates and install them | Headless | Partial | Verifies the manifest signature and byte digest from the admin feed. Automatic installation and restart lifecycle periods remain. | [Upstream RPCs (4)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2197) · `crates/ruca-update/tests/releases.rs` · [Build guide](../BUILD.md) |
 | Diagnose hosts, shells, peers, and remote agents | Headless | Partial | Diagnoses local OS, architecture, Git, OpenSSH, PowerShell, shell, and installed agent. Directly or via SSH-paired runtimes provide OS information and retrieve/update agent ID installed with optional permissions. If both hosts allow diagnosis and target discovery, it verifies target OS, PowerShell, Git Bash, WSL availability, and registered distribution name through an existing SSH connection. When sharing is enabled, the desktop installation name for direct or SSH access is displayed once, and it waits for 60 seconds after the last connection is terminated before attempting reconnection. The account and computer display name declared by pairing or SSH desktop can be queried, switched, or disabled per installation. Desktops owned and granted permissions display the number of observed agent executions, completed execution duration, number of created PRs/MRs, and the timestamp of first record. Guest auto-discovery and project-specific redefinitions remain. Paired clients can check Git, gh and glab installation and separately approved login probes for github.com and gitlab.com. Self-hosted CLI login discovery remains open. | [Upstream RPCs (10)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1763) · [ruca-host](../crates/ruca-host/README.md) · [ruca-terminal](../crates/ruca-terminal/README.md) · `crates/ruca-workspace/src/activity_stats.rs` · `crates/ruca-host/tests/paired/preflight.rs` |
 | Resume runtime automations and report their status | Headless | Partial | Queries the suspension time for scheduled or event-based automatic tasks from the local profile, preserving pending work and resuming operations. For shared pairing or SSH runtimes, queries the owner's specified suspension time. If resumption permission is granted, atomically releases the suspension of the same profile and returns the actual release timestamp. If the scheduler responsible for automatic tasks during OS boot abnormally terminates, it halts the next dispatch on Linux and macOS. Distinguishes between normal shutdown and idle state shutdown during SQLite write contention. If the process tree initiated by a scheduled or event-based task continuously grows, it postpones the next automatic startup. Retains recovery handles for previously approved Codex or Claude terminal sessions from ruca and restarts only one PTY within the same thread. Resource pressure from other terminals, Windows abnormal termination detection, and existing Orca ledger retrieval remain. | [Upstream RPCs (2)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2056) · `crates/ruca-sessions/tests/events.rs` · `crates/ruca-sessions/src/main.rs` · `crates/ruca-host/tests/paired/legacy_restore.rs` · [Usage guide](../crates/ruca-sessions/README.md) |
-| Advertise client events and capabilities and configure app startup | Shared | Unverified | Advertising some features in pairing state. Correspondence for original client events, global execution options, and shortcut command settings is unverified. | [Upstream RPCs (11)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2058) · [ruca-host](../crates/ruca-host/README.md) · `crates/ruca-desktop/src/main.rs` |
+| Advertise client events and capabilities and configure app startup | Shared | Partial | A runtime pairing advertises enabled features. Authorized clients can inspect or update the agent picker using the same profile as the desktop and local CLI. Changes compare the observed revision under the catalog lock. Client event preferences, launch arguments and quick commands remain open. | [Upstream RPCs (11)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2058) · [ruca-host](../crates/ruca-host/README.md) · `crates/ruca-desktop/src/main.rs` · `crates/ruca-workspace/src/agent_preferences.rs` · `crates/ruca-host/tests/paired/settings.rs` |
 | Inspect plugin activation, reload plugins, and review logs | Headless | Partial | Maintains the active state and configuration of the worker theme, enables querying and clearing of worker status and recent execution logs, and provides installation updates via verified fingerprint. The global profile switch disables both worker commands/events and contribution themes, and upon reactivation, restores previous approvals and selections. Continuous host restarts and real-time live reflection in the editor remain. | [Upstream RPCs (5)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1989) · `crates/ruca-cli/tests/worker.rs` · `crates/ruca-cli/src/main.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 
 ### Shared app and host features
@@ -260,10 +260,10 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `projectHostSetup` | 6 | 1 | 5 | 0 |
 | `reference` | 2 | 2 | 0 | 0 |
 | `repo` | 24 | 24 | 0 | 0 |
-| `runtime` | 5 | 2 | 3 | 3 |
+| `runtime` | 5 | 2 | 3 | 0 |
 | `runtimeEnvironment` | 1 | 0 | 1 | 0 |
 | `session` | 16 | 1 | 15 | 0 |
-| `settings` | 8 | 0 | 8 | 8 |
+| `settings` | 8 | 2 | 6 | 0 |
 | `sidebarInputs` | 10 | 0 | 10 | 10 |
 | `sidebarSession` | 1 | 0 | 1 | 1 |
 | `skills` | 18 | 11 | 7 | 0 |
@@ -280,7 +280,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `workspaceCleanup` | 7 | 5 | 2 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 18 | 6 | 0 |
-| Total | 1159 | 460 | 699 | 36 |
+| Total | 1159 | 462 | 697 | 25 |
 
 ## Reproduce the audit
 

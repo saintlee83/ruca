@@ -422,6 +422,11 @@ enum Action {
     Status,
     Repositories,
     Worktrees,
+    /// Read or edit the profile's default and disabled agent choices.
+    AgentSettings {
+        #[command(subcommand)]
+        change: Option<ruca_remote::settings::Change>,
+    },
     /// Show aggregate native-chat token measurements in one approved worktree.
     Usage(ruca_remote::usage::Query),
     /// Read explicitly shared worktree PTY counts and structured provider activity.
@@ -2649,6 +2654,7 @@ async fn run(cli: Cli) -> Result<bool> {
             params: p.params()?,
             unsaved: p.unsaved,
         },
+        Action::AgentSettings { change } => RuntimeRequest::AgentSettings(change),
         Action::Usage(query) => RuntimeRequest::Usage(query),
         Action::WorktreePs {
             limit,

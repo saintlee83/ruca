@@ -2645,3 +2645,23 @@ ruca-session usage --cwd "$ROOT" --days 7 --daily
 
 Compare `measuredTurns` with `completedTurns` before interpreting a total.
 Older turns can lack counters. [Measurement and date rules](../ruca-sessions/README.md#report-native-chat-usage)
+
+### Shared agent picker preferences
+
+The owner can share the profile's default and disabled agent IDs with
+`--share-agent-preferences` or `--share-host-diagnostics`. Only
+`--edit-agent-preferences` permits changes. Read the current revision before
+each edit. A concurrent change from the desktop, the local CLI or another
+runtime client causes a `settings_changed` error.
+
+```sh
+ruca-remote --pairing-file "$LINK" agent-settings
+ruca-remote --pairing-file "$LINK" agent-settings default codex --revision "$REVISION"
+ruca-remote --pairing-file "$LINK" agent-settings availability claude \
+  --enabled false --revision "$NEXT_REVISION"
+```
+
+Choose `auto` for automatic selection or `blank` for an empty terminal.
+Disabling the selected default resets it to automatic. A disabled agent
+cannot be selected as default. This permission does not authorize running
+a command, modifying its arguments or changing provider permission modes.

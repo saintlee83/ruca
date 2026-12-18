@@ -30,6 +30,7 @@ pub mod github_items;
 pub mod orchestration;
 mod rpc_commands;
 pub mod schedules;
+pub mod settings;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod skills;
 pub mod usage;
@@ -627,6 +628,7 @@ pub enum RuntimeRequest {
         length: u32,
         snapshot: Option<String>,
     },
+    AgentSettings(Option<settings::Change>),
     Usage(usage::Query),
     WorktreePs {
         limit: Option<u64>,
@@ -2794,6 +2796,11 @@ impl RuntimeRequest {
             }
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::CleanupPreview { params, .. } => ("workspaceCleanup.preview", Some(params)),
+            Self::AgentSettings(None) => ("settings.getAgentLaunch", Some(serde_json::json!({}))),
+            Self::AgentSettings(Some(change)) => (
+                "settings.mutateAgentLaunch",
+                Some(serde_json::json!(change)),
+            ),
             Self::Usage(query) => (
                 "usage.call",
                 Some(serde_json::json!({"method":usage::METHOD,"params":query})),
@@ -3393,6 +3400,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Agent(command) => Some((
                 command.capability(),
                 "The runtime has not enabled the selected agent operation",
+            )),
+            RuntimeRequest::AgentSettings(change) => Some((
+                if change.is_some() {
+                    settings::EDIT
+                } else {
+                    settings::READ
+                },
+                "The runtime does not grant this agent preference operation",
             )),
             RuntimeRequest::Usage(_) => Some((
                 usage::CAPABILITY,
