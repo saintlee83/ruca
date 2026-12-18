@@ -10,6 +10,7 @@ use std::path::PathBuf;
 pub(crate) struct AgentLaunch {
     workspace: PathBuf,
     recovery: bool,
+    review_notes: Option<crate::review::Delivery>,
     second: Option<bool>,
     query: String,
     /// The agent being set up; none while the list of agents shows.
@@ -26,6 +27,7 @@ impl AgentLaunch {
         Self {
             workspace,
             recovery: false,
+            review_notes: None,
             second: None,
             query: String::new(),
             chosen: None,
@@ -92,6 +94,13 @@ impl Desktop {
         self.agent_launch = Some(launch);
     }
 
+    pub(crate) fn open_review_notes(&mut self, workspace: PathBuf, batch: crate::review::Delivery) {
+        self.open_agent_action(workspace, "reviewNotes", &batch.message());
+        if let Some(launch) = &mut self.agent_launch {
+            launch.review_notes = Some(batch);
+        }
+    }
+
     /// The prompt the launch dialog holds, when it is open.
     #[cfg(test)]
     pub(crate) fn agent_launch_prompt(&self) -> Option<&str> {
@@ -114,7 +123,8 @@ impl Desktop {
 
     pub(crate) fn agent_launch_dialog(&mut self, ctx: &egui::Context) {
         if self.agent_launch.as_ref().is_some_and(|launch| {
-            launch.recovery && self.workspace.as_ref() != Some(&launch.workspace)
+            (launch.recovery || launch.review_notes.is_some())
+                && self.workspace.as_ref() != Some(&launch.workspace)
         }) {
             self.agent_launch = None;
             return;
@@ -318,7 +328,7 @@ impl Desktop {
                 if let Some(flow) = &mut launch.handoff {
                     flow.keep();
                 }
-                let draft = self.open_chat_draft_in_group(workspace, second);
+                let draft = self.open_chat_draft_in_group(workspace.clone(), second);
                 draft.start_with(
                     provider,
                     if codex {
@@ -331,6 +341,10 @@ impl Desktop {
                 );
                 if let Some(choice) = choice {
                     draft.apply_codex_choice(choice);
+                }
+                if let Some(batch) = launch.review_notes {
+                    self.review
+                        .delivered(&workspace, batch.included(&launch.prompt));
                 }
             }
             Go::Agent(id) => {
@@ -355,7 +369,23 @@ impl Desktop {
                         if let Some(flow) = &mut launch.handoff {
                             flow.keep();
                         }
-                        self.start_terminal_in_group(ctx, workspace, argv, None, second, None);
+                        let next = self.session_starts.len();
+                        self.start_terminal_in_group(
+                            ctx,
+                            workspace.clone(),
+                            argv,
+                            None,
+                            second,
+                            None,
+                        );
+                        if let Some(batch) = launch.review_notes
+                            && let Some(start) = self
+                                .session_starts
+                                .get_mut(next)
+                                .filter(|s| s.workspace == workspace)
+                        {
+                            start.review_notes = Some(batch.included(prompt));
+                        }
                     }
                     Err(e) => self.error = Some(e.to_string()),
                 }
