@@ -39,7 +39,7 @@ impl Desktop {
         if self.open_external_terminal(ctx, &workspace) {
             return;
         }
-        self.start_terminal_in_group(ctx, workspace, vec![], None, second);
+        self.start_terminal_in_group(ctx, workspace, vec![], None, second, None);
     }
 
     pub(crate) fn start_session(
@@ -68,7 +68,7 @@ impl Desktop {
             self.open_chat_draft_in_group(workspace, second)
                 .start_new(provider);
         } else {
-            self.start_terminal_in_group(ctx, workspace, argv, None, second);
+            self.start_terminal_in_group(ctx, workspace, argv, None, second, None);
         }
     }
 
@@ -81,7 +81,7 @@ impl Desktop {
         beside: Option<(Uuid, bool)>,
     ) {
         let second = self.active_group(&workspace);
-        self.start_terminal_in_group(ctx, workspace, argv, beside, second);
+        self.start_terminal_in_group(ctx, workspace, argv, beside, second, None);
     }
 
     pub(super) fn configured_shell(&self) -> Result<Vec<OsString>, String> {
@@ -100,6 +100,7 @@ impl Desktop {
         argv: Vec<OsString>,
         beside: Option<(Uuid, bool)>,
         second: bool,
+        provider_session: Option<Uuid>,
     ) {
         if let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.initial_shell = false;
@@ -132,7 +133,11 @@ impl Desktop {
             workspace,
             beside,
             second,
-            Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv, rows)),
+            Job::start(ctx, move || {
+                let mut terminal = Terminal::open(&sessions, &cwd, &argv, rows)?;
+                terminal.provider_session = provider_session;
+                Ok(terminal)
+            }),
         );
         ctx.request_repaint();
     }
@@ -854,6 +859,42 @@ mod tests {
         assert_eq!(copy(&mut h, b), ["작업  ok"]);
         assert!(copy(&mut h, a).is_empty());
         h.get_by_label("No terminal context to copy");
+        Ok(())
+    }
+
+    #[test]
+    fn copy_session_id_requires_an_explicit_handoff_to_this_pane() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, [a, b, _]) = split_window(root.path(), true)?;
+        let path = h.state().workspace.clone().unwrap();
+        let mut leaves = h
+            .state_mut()
+            .benches
+            .get_mut(&path)
+            .unwrap()
+            .terminals_mut()
+            .next()
+            .unwrap()
+            .leaves_mut();
+        let provider = Uuid::new_v4();
+        leaves[0].seed_find_rows(&format!("codex resume {provider}"));
+        leaves[1].provider_session = Some(provider);
+        open_pane_menu(&mut h, a, false);
+        assert!(h.query_by_label("Copy Session ID").is_none());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        open_pane_menu(&mut h, b, true);
+        h.get_by_label("Copy Session ID").click();
+        h.step();
+        assert!(
+            h.output()
+                .platform_output
+                .commands
+                .contains(&egui::OutputCommand::CopyText(provider.to_string()))
+        );
+        h.run_steps(3);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(b));
         Ok(())
     }
 

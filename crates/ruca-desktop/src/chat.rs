@@ -128,7 +128,7 @@ pub(super) struct Chat {
     skill_names: Option<(Instant, PathBuf, Vec<String>)>,
     /// The provider's id for the conversation, and the CLI asked to resume it.
     thread: Option<String>,
-    pub(crate) continue_cli: Option<Vec<std::ffi::OsString>>,
+    pub(crate) continue_cli: Option<CliResume>,
     /// Orca's hidden-character warning: what was taken out of text added to the draft, and
     /// whether the draft has held text since, until dismissed or that draft empties.
     hidden: Option<(hidden::Removal, bool)>,
@@ -697,13 +697,13 @@ impl Chat {
                 // Orca's Continue in CLI: the agent's own CLI, resumed on this conversation.
                 if self.pending.is_none()
                     && !self.pinned
-                    && let Some(argv) = self
+                    && let Some(resume) = self
                         .thread
                         .as_deref()
                         .and_then(|thread| cli_resume(agent, thread))
                     && controls::small_icon_button(ui, Icon::Terminal, "Continue in CLI").clicked()
                 {
-                    self.continue_cli = Some(argv);
+                    self.continue_cli = Some(resume);
                 }
                 if let Some(id) = self
                     .current
@@ -2402,16 +2402,26 @@ pub(crate) fn models(provider: Provider) -> &'static [(&'static str, &'static st
     }
 }
 
+pub(crate) struct CliResume {
+    pub argv: Vec<std::ffi::OsString>,
+    pub session: Option<Uuid>,
+}
+
 /// The command that resumes a conversation in its agent's own CLI.
 // shortcut: the agent is run by its name, take the binary path from the agent settings if one is set there.
-fn cli_resume(provider: Provider, thread: &str) -> Option<Vec<std::ffi::OsString>> {
+fn cli_resume(provider: Provider, thread: &str) -> Option<CliResume> {
     let argv: &[&str] = match provider {
         Provider::Codex => &["codex", "resume", thread],
         Provider::Claude => &["claude", "--resume", thread],
         Provider::Gemini => &["gemini", "--resume", thread],
         _ => return None,
     };
-    Some(argv.iter().map(Into::into).collect())
+    Some(CliResume {
+        argv: argv.iter().map(Into::into).collect(),
+        // These providers use UUIDs for their own thread identities.
+        // Never derive one from a shell prompt or an arbitrary command line.
+        session: thread.parse().ok(),
+    })
 }
 
 /// Orca's line under a model in its picker.
@@ -2454,6 +2464,21 @@ fn permission_label(permission: Option<&str>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_resume_exposes_only_a_known_provider_thread() {
+        let id = Uuid::new_v4();
+        for provider in [Provider::Codex, Provider::Claude, Provider::Gemini] {
+            let resume = cli_resume(provider, &id.to_string()).unwrap();
+            assert_eq!(resume.session, Some(id));
+            assert_eq!(
+                resume.argv.last().unwrap().to_str(),
+                Some(id.to_string().as_str())
+            );
+            assert!(cli_resume(provider, "latest").unwrap().session.is_none());
+        }
+        assert!(cli_resume(Provider::OpenCode, &id.to_string()).is_none());
+    }
 
     #[test]
     fn a_picked_picture_is_stored_whole_with_its_conversation() -> io::Result<()> {

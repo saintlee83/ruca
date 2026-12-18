@@ -46,6 +46,9 @@ struct Chip {
 
 pub struct Terminal {
     session: Attachment,
+    /// Only a known Continue in CLI handoff can supply this provider ID.
+    /// A shell or a reattached session has no such validated association.
+    pub(crate) provider_session: Option<ruca_sessions::Uuid>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -240,6 +243,7 @@ impl Terminal {
             naming: None,
             expanded: false,
             session,
+            provider_session: None,
             argv: None,
             ended: false,
             working: false,

@@ -673,6 +673,14 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
         terminal.grab_focus();
         ui.close();
     }
+    if let Some(id) = terminal.provider_session
+        && controls::menu_item(ui, Icon::Copy, "Copy Session ID").clicked()
+    {
+        ctx.copy_text(id.to_string());
+        crate::toast::info(&ctx, "Session ID copied");
+        terminal.grab_focus();
+        ui.close();
+    }
     if controls::menu_item(ui, Icon::Copy, "Copy Terminal ID").clicked() {
         ctx.copy_text(terminal.id().to_string());
         crate::toast::info(&ctx, "Terminal ID copied");
