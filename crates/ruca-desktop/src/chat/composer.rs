@@ -34,11 +34,18 @@ impl Field {
     }
 }
 
+pub(super) fn has_preedit(ui: &Ui, id: Id) -> bool {
+    ui.data(|d| {
+        d.get_temp::<bool>(id.with("markdown-preedit"))
+            .unwrap_or(false)
+    })
+}
+
 /// An IME can send its Enter in a frame between Preedit and Commit.
 pub(super) fn composing(ui: &Ui, id: Id) -> bool {
     let key = id.with("markdown-preedit");
     let focused = ui.memory(|m| m.has_focus(id));
-    let mut preedit = focused && ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+    let mut preedit = focused && has_preedit(ui, id);
     let mut busy = preedit;
     if focused {
         ui.input(|i| {

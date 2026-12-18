@@ -207,6 +207,9 @@ impl Chat {
         }
         self.find = Default::default();
         let previous = self.current.take();
+        if previous.is_none() {
+            self.pictures.renew_blank();
+        }
         self.switch_draft(previous);
         self.before = None;
         self.turns.clear();
@@ -235,6 +238,9 @@ impl Chat {
         self.reasoning = model_choice::Reasoning::explicit(model.is_some());
         self.bot = None;
         let previous = self.current.take();
+        if previous.is_none() {
+            self.pictures.renew_blank();
+        }
         self.switch_draft(previous);
         // A first read would otherwise open the newest conversation instead.
         self.loaded = true;
@@ -677,12 +683,6 @@ impl Chat {
                 // The explorer's Windows path may omit the verbatim prefix.
                 files: workspace.files.filter(|files| files.path == cwd),
             });
-        let viewing = self.pictures.begin(
-            ui,
-            assets,
-            &self.turns,
-            replyable && !submitting && self.editing.is_none() && self.before.is_none(),
-        );
         let label = |c: &Conversation| {
             let short = &c.id.to_string()[..8];
             match &c.title {
@@ -710,6 +710,23 @@ impl Chat {
             }
         }
         let agent = selected.map_or(self.provider, |c| c.provider);
+        let supports_images = (self.current.is_none() && self.bot.is_none()) || replyable;
+        // The request stays with the specific draft chip. Revalidation
+        // also prevents a reused pane from attaching it to a different host.
+        let paste_owner =
+            (supports_images && self.loaded_workspace.as_deref() == Some(cwd)).then(|| {
+                let account = selected
+                    .and_then(|c| c.account.as_ref())
+                    .map(|a| a.name.as_str());
+                self.pictures.paste_scope(cwd, self.current, agent, account)
+            });
+        self.pictures.keep_pastes(paste_owner);
+        let viewing = self.pictures.begin(
+            ui,
+            assets,
+            &self.turns,
+            replyable && !submitting && self.editing.is_none() && self.before.is_none(),
+        );
         let previous = self.current;
         let p = theme::palette(ui.ctx());
         let mut open_tab = None;
@@ -843,7 +860,6 @@ impl Chat {
 
         // While a turn runs the composer stays open: what is written waits in the queue.
         let queues = active && self.current.is_some();
-        let supports_images = (self.current.is_none() && self.bot.is_none()) || replyable;
         let editable = !viewing
             && self.pending.is_none()
             && (!active || queues)
@@ -1105,6 +1121,9 @@ impl Chat {
                                 ui.memory_mut(|m| m.request_focus(field_id));
                             }
                             let composing = composer::composing(ui, field_id);
+                            let can_paste = editable && ui.is_enabled() && self.editing.is_none();
+                            let image_paste = can_paste && !composing && paste_owner
+                                .is_some_and(|owner| self.pictures.paste(ui, field_id, owner));
                             // Orca's @ picker: the workspace's files matching what follows the @.
                             let mention = mention_query(&self.prompt).map(str::to_lowercase);
                             if mention.is_some() && !self.mentioning {
@@ -1248,13 +1267,19 @@ impl Chat {
                             let submit = composer::show(
                                 ui, field_id, &mut self.prompt, editable, field, composing,
                             );
+                            if can_paste && let Some(owner)=paste_owner
+                                && ui.memory(|m| m.has_focus(field_id))
+                                && !composer::has_preedit(ui, field_id)
+                            {
+                                crate::terminal::image_paste::arm_chat(ui.ctx(), field_id, owner);
+                            }
                             if before_edit.is_some_and(|text|text!=self.prompt) {
                                 self.transcript.dismiss(self.current);
                             }
                             let has_text = !self.prompt.trim().is_empty();
                             let notes_only = self.pictures.has_notes()
                                 && !self.replies.selected(self.current) && !self.goal_mode;
-                            let ready = editable && !continuing && self.pictures.ready()
+                            let ready = editable && !image_paste && !continuing && self.pictures.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || notes_only);
                             send = ready && submit;
