@@ -107,7 +107,9 @@ fn identical_link_labels_retain_the_clicked_target_across_code_and_reference_def
     let text = "[same][web]\n\n```txt\n[web]: https://wrong.invalid\n```\n\n[same][file]\n\n[web]: https://example.invalid/docs?p=1#section\n[file]: src/%ED%95%9C%20%EA%B8%80.md#L2C3";
     let (mut h, path, _) = window(temp.path(), text)?;
     fs::create_dir(path.join("src"))?;
-    let name = Path::new("src/한 글.md");
+    // The Markdown link is a URL. Copy Path uses the platform's separator.
+    let native = Path::new("src").join("한 글.md");
+    let name = native.as_path();
     let original = "one\n한글z\nlast";
     fs::write(path.join(name), original)?;
     h.get_all_by_role_and_label(Role::Link, "same")
