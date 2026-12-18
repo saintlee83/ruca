@@ -1,4 +1,4 @@
-//! Crash-safe creation receipts for paired GitLab issues. Store hashes and immutable issue IDs only.
+//! Crash-safe paired GitLab issue and job receipts. Store hashes and numeric IDs only.
 use crate::{invalid, owner_directory, private};
 use ring::digest::{SHA256, digest};
 use std::{
@@ -26,9 +26,31 @@ impl Attempt {
         title: &str,
         body: &str,
     ) -> io::Result<Self> {
+        Self::reserve_in(
+            profile,
+            "gitlab-issue-requests",
+            scope,
+            operation,
+            title,
+            body,
+        )
+    }
+    /// One durable claim per original project/pipeline/job. A lost reply is
+    /// ambiguous and must not cause a second POST, even after restarting.
+    pub fn reserve_retry(profile: &Path, scope: &str, sha: &str, name: &str) -> io::Result<Self> {
+        Self::reserve_in(profile, "gitlab-job-retries", scope, "retry", sha, name)
+    }
+    fn reserve_in(
+        profile: &Path,
+        folder: &str,
+        scope: &str,
+        operation: &str,
+        title: &str,
+        body: &str,
+    ) -> io::Result<Self> {
         let contents = hash(&[title, body])?;
         let key = hash(&[scope, operation])?;
-        let dir = owner_directory(&profile.join("gitlab-issue-requests"))?;
+        let dir = owner_directory(&profile.join(folder))?;
         let path = dir.join(key);
         let existing = || {
             private::try_lock(&path, false)?.ok_or_else(|| {
@@ -103,6 +125,29 @@ impl Claim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn job_retry_receipts_survive_restart_and_do_not_share_issue_keys() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = dir.path().canonicalize()?;
+        let reserve = |scope, sha| Attempt::reserve_retry(&profile, scope, sha, "unit");
+        let Attempt::New(claim) = reserve("gitlab:project:job", "sha")? else {
+            panic!()
+        };
+        assert!(reserve("gitlab:project:job", "sha").is_err());
+        claim.confirm(27, 3)?;
+        assert!(matches!(
+            reserve("gitlab:project:job", "sha")?,
+            Attempt::Confirmed { id: 27, iid: 3 }
+        ));
+        assert!(reserve("gitlab:project:job", "changed").is_err());
+        assert!(matches!(
+            Attempt::reserve(&profile, "gitlab:project:job", "retry", "sha", "unit")?,
+            Attempt::New(_)
+        ));
+        drop(reserve("another", "sha")?);
+        assert!(matches!(reserve("another", "sha")?, Attempt::Unknown));
+        Ok(())
+    }
     #[test]
     fn a_retry_keeps_the_exact_payload_and_never_reopens_an_uncertain_claim() -> io::Result<()> {
         let dir = tempfile::tempdir()?;

@@ -5,6 +5,8 @@ mod details;
 mod issue_create;
 pub use issue_create::{NewIssue, creation_failure};
 mod issue_edit;
+mod jobs;
+pub use jobs::Job;
 pub use issue_edit::IssueUpdate;
 mod lists;
 pub use lists::{ListKind, ListQuery};

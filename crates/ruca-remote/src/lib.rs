@@ -887,6 +887,23 @@ pub enum RuntimeRequest {
         reference: Option<Value>,
         body: String,
     },
+    GitlabTodos {
+        repo: String,
+        done: bool,
+        page: u32,
+        limit: u32,
+    },
+    GitlabJobTrace {
+        repo: String,
+        job_id: u64,
+        offset: usize,
+        log_excerpt: bool,
+    },
+    GitlabRetryJob {
+        repo: String,
+        job_id: u64,
+        pipeline_id: u64,
+    },
     GitlabRateLimit {
         host: Option<String>,
         force: bool,
@@ -1542,6 +1559,9 @@ impl RuntimeRequest {
                 | Self::GitlabListMrs { .. }
                 | Self::GitlabListWorkItems { .. }
                 | Self::GitlabAddComment { .. }
+                | Self::GitlabTodos { .. }
+                | Self::GitlabJobTrace { .. }
+                | Self::GitlabRetryJob { .. }
                 | Self::GitlabRateLimit { .. }
                 | Self::GitlabListLabels(..)
                 | Self::GitlabListAssignableUsers(..)
@@ -2413,6 +2433,34 @@ impl RuntimeRequest {
                 p[field] = iid.into();
                 (method, Some(p))
             }
+            Self::GitlabTodos {
+                repo,
+                done,
+                page,
+                limit,
+            } => (
+                "gitlab.todos",
+                Some(serde_json::json!({"repo":repo,"done":done,"page":page,"limit":limit})),
+            ),
+            Self::GitlabJobTrace {
+                repo,
+                job_id,
+                offset,
+                log_excerpt,
+            } => (
+                "gitlab.jobTrace",
+                Some(
+                    serde_json::json!({"repo":repo,"jobId":job_id,"offset":offset,"logExcerpt":log_excerpt}),
+                ),
+            ),
+            Self::GitlabRetryJob {
+                repo,
+                job_id,
+                pipeline_id,
+            } => (
+                "gitlab.retryJob",
+                Some(serde_json::json!({"repo":repo,"jobId":job_id,"pipelineId":pipeline_id})),
+            ),
             Self::GitlabRateLimit { host, force } => (
                 "gitlab.rateLimit",
                 Some(serde_json::json!({"host":host,"force":force})),
@@ -3084,6 +3132,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
         }
         let approval = match &request {
+            RuntimeRequest::GitlabTodos { .. } => {
+                Some(("ruca.gitlab.todos.v1", "Host does not share project to-dos"))
+            }
+            RuntimeRequest::GitlabJobTrace { .. } => Some((
+                "ruca.gitlab.jobTrace.v1",
+                "Host does not share GitLab job logs",
+            )),
+            RuntimeRequest::GitlabRetryJob { .. } => Some((
+                "ruca.gitlab.retryJob.v1",
+                "Host did not authorize GitLab job retries",
+            )),
             RuntimeRequest::RepoHidden { .. } | RuntimeRequest::RepoReorder(_) => Some((
                 "ruca.repo.presentation.v1",
                 "Host did not enable project visibility and ordering changes",

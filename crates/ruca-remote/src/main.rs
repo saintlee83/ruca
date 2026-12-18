@@ -1299,6 +1299,37 @@ enum Action {
         #[arg(long)]
         head_sha: String,
     },
+    /// List issue and merge request to-dos for one approved GitLab project.
+    GitlabTodos {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        done: bool,
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        page: u32,
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
+    /// Read one UTF-8 page or the final 16 KiB of an approved GitLab job log.
+    GitlabJobTrace {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        job_id: u64,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, conflicts_with = "offset")]
+        log_excerpt: bool,
+    },
+    /// Retry the exact failed or canceled job selected by the host operator.
+    GitlabRetryJob {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        job_id: u64,
+        #[arg(long)]
+        pipeline_id: u64,
+    },
     /// Read the REST quota of the explicitly shared GitLab account.
     GitlabRateLimit {
         #[arg(long)]
@@ -3364,6 +3395,37 @@ async fn run(cli: Cli) -> Result<bool> {
             },
             pairing_stdin,
         )?,
+        Action::GitlabTodos {
+            repo,
+            done,
+            page,
+            limit,
+        } => RuntimeRequest::GitlabTodos {
+            repo,
+            done,
+            page,
+            limit,
+        },
+        Action::GitlabJobTrace {
+            repo,
+            job_id,
+            offset,
+            log_excerpt,
+        } => RuntimeRequest::GitlabJobTrace {
+            repo,
+            job_id,
+            offset,
+            log_excerpt,
+        },
+        Action::GitlabRetryJob {
+            repo,
+            job_id,
+            pipeline_id,
+        } => RuntimeRequest::GitlabRetryJob {
+            repo,
+            job_id,
+            pipeline_id,
+        },
         Action::GitlabRateLimit { host, force } => RuntimeRequest::GitlabRateLimit { host, force },
         Action::GitlabListLabels { repo } => RuntimeRequest::GitlabListLabels(repo),
         Action::GitlabListAssignableUsers { repo } => {

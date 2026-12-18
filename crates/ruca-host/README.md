@@ -2173,3 +2173,28 @@ enables a fresh `ruca-remote gitlab-diagnose-auth` check for gitlab.com.
 For a shared Codex conversation, `ruca-remote chat CHAT_UUID models` lists
 the host's built-in model and reasoning effort choices. It does not query
 the provider account. `chat CHAT_UUID options` includes the selected effort.
+
+### GitLab project to-dos, job traces and retries
+
+Each grant uses a registered primary checkout and its selected GitLab account.
+The host pins the numeric project ID. The host and repository must still
+match when the request completes.
+
+| Host grant | Paired or SSH command |
+| --- | --- |
+| `--share-gitlab-todos PROJECT` | `gitlab-todos --repo ID [--done] [--page 2]` |
+| `--share-gitlab-job-traces PROJECT` | `gitlab-job-trace --repo ID --job-id N [--log-excerpt]` |
+| `--retry-gitlab-job PROJECT JOB PIPELINE` | `gitlab-retry-job --repo ID --job-id N --pipeline-id P` |
+
+To-do pages include issue and merge request targets only. The host checks
+the project of each returned record. Follow `nextPage` even if a filtered
+page is empty. CI logs can contain secrets. Only enable trace access for
+trusted clients. A trace is limited to 8 MiB of UTF-8. Pages return up to
+256 KiB. Pass `nextOffset` to `--offset` while `more` is true, or use
+`--log-excerpt` for the last 16 KiB.
+
+Retrying a failed or canceled job can incur runner costs and run deployment
+steps. It requires approval of the exact job and pipeline. The runtime
+records an attempt before sending the POST and verifies the replacement's
+project, pipeline, commit and job name. A second call rechecks the replacement
+without reposting. If confirmation was lost, check the pipeline directly.

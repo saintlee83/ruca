@@ -403,6 +403,15 @@ struct Args {
     /// Permit desktop peers to create discussions on verified added lines of this project's MRs.
     #[arg(long, value_name = "PROJECT")]
     comment_gitlab_mr_diffs: Vec<PathBuf>,
+    /// Share issue and MR to-dos for the selected GitLab project.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_todos: Vec<PathBuf>,
+    /// Share CI log text for jobs in this GitLab project. Logs may contain sensitive data.
+    #[arg(long, value_name = "PROJECT")]
+    share_gitlab_job_traces: Vec<PathBuf>,
+    /// Allow one retry of this exact failed or canceled GitLab job.
+    #[arg(long,num_args=3,value_names=["PROJECT","JOB_ID","PIPELINE_ID"],action=clap::ArgAction::Append)]
+    retry_gitlab_job: Vec<String>,
     /// Share the label names of a selected GitLab project.
     #[arg(long, value_name = "PROJECT")]
     share_gitlab_labels: Vec<PathBuf>,
@@ -752,6 +761,9 @@ struct Host {
     gitlab_issue_notes: repo_settings::gitlab_items::Projects,
     gitlab_mr_notes: repo_settings::gitlab_items::Projects,
     gitlab_inline_notes: repo_settings::gitlab_items::Projects,
+    gitlab_todos: repo_settings::gitlab_items::Projects,
+    gitlab_traces: repo_settings::gitlab_items::Projects,
+    gitlab_retries: repo_settings::gitlab_items::Retries,
     gitlab_labels: repo_settings::gitlab_items::Projects,
     gitlab_assignable_users: repo_settings::gitlab_items::Projects,
     github_checks: repo_settings::github::CheckGrants,
@@ -1925,6 +1937,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         worker.hosted_branches.invalidate_project(&params)
                     });
                 }
+                if matches!(
+                    method.as_str(),
+                    "gitlab.todos" | "gitlab.jobTrace" | "gitlab.retryJob"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return match method.as_str() {
+                        "gitlab.todos" => worker.gitlab_todos.todos(&worker.store, &params),
+                        "gitlab.jobTrace" => worker.gitlab_traces.trace(&worker.store, &params),
+                        _ => worker.gitlab_retries.retry(&worker.store, &params),
+                    };
+                }
                 if method == "gitlab.rateLimit" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3089,6 +3114,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.gitlab_retries.enabled() {
+                            caps.push(json!("ruca.gitlab.retryJob.v1"));
+                        }
                         if worker.gitlab_quota.is_some() {
                             caps.push(json!("gitlab.rateLimit.v1"));
                         }
@@ -3171,6 +3199,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             (&worker.gitlab_issue_notes, "gitlab.addIssueComment.v1"),
                             (&worker.gitlab_mr_notes, "gitlab.addMRComment.v1"),
                             (&worker.gitlab_inline_notes, "gitlab.addMRInlineComment.v1"),
+                            (&worker.gitlab_todos, "ruca.gitlab.todos.v1"),
+                            (&worker.gitlab_traces, "ruca.gitlab.jobTrace.v1"),
                             (&worker.gitlab_labels, "gitlab.listLabels.v1"),
                             (&worker.gitlab_merges, "gitlab.mergeMR.v1"),
                             (&worker.gitlab_mr_updates, "gitlab.updateMR.v1"),
@@ -4119,6 +4149,23 @@ async fn serve_with_token(
         1,
     )
     .await?;
+    let gitlab_todos = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_todos,
+        credentials,
+        2,
+    )
+    .await?;
+    let gitlab_traces = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.share_gitlab_job_traces,
+        credentials,
+        2,
+    )
+    .await?;
+    let gitlab_retries =
+        repo_settings::gitlab_items::Retries::open(&store, &args.retry_gitlab_job, credentials)
+            .await?;
     let gitlab_labels = repo_settings::gitlab_items::Projects::open(
         &store,
         &args.share_gitlab_labels,
@@ -4472,6 +4519,9 @@ async fn serve_with_token(
         gitlab_issue_notes,
         gitlab_mr_notes,
         gitlab_inline_notes,
+        gitlab_todos,
+        gitlab_traces,
+        gitlab_retries,
         gitlab_labels,
         gitlab_assignable_users,
         github_field_options,
