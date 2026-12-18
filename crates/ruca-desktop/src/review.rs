@@ -29,9 +29,19 @@ use std::{
 /// Rows painted per section; a larger change set is summarized instead of laid out every frame.
 const MAX_ROWS: usize = 400;
 
+type RequestKey = (PathBuf, ChangeView, Target);
+
+struct DisplayedPatch {
+    generation: u64,
+    request: Option<RequestKey>,
+    revision: Option<Revision>,
+    truncated: bool,
+    view: DiffView,
+}
+
 #[derive(Default)]
 struct Load {
-    requested: Option<(PathBuf, ChangeView, Target)>,
+    requested: Option<RequestKey>,
     pending: Option<Job<(Option<Revision>, Changes)>>,
     revision: Option<Revision>,
     result: Option<io::Result<Changes>>,
@@ -72,14 +82,7 @@ impl Load {
             self.requested = Some(current.clone());
             self.pending = Some(Job::start(ctx, move || {
                 let (path, view, target) = current;
-                if view == ChangeView::Branch {
-                    comparison::snapshot(&path, &target.base, target.scope)
-                        .map(|(revision, patch)| (Some(revision), patch))
-                } else if view == ChangeView::Summary {
-                    comparison::file::status(&path).map(|status| (None, status))
-                } else {
-                    read_changes(&path, view).map(|patch| (None, patch))
-                }
+                comparison::review_patch(&path, view, &target.base, target.scope)
             }));
         }
     }
@@ -700,7 +703,7 @@ pub struct Review {
     status: Load,
     parsed: Option<(u64, Status)>,
     diff: Load,
-    patch: Option<(u64, DiffView)>,
+    patch: Option<DisplayedPatch>,
     /// The draft, submission and recovery context belong to a single worktree.
     actions: recovery::Actions,
     parked: HashMap<PathBuf, recovery::Actions>,
@@ -2390,14 +2393,26 @@ impl Review {
         self.diff.poll(ui.ctx(), worktree, self.view, target);
         match &self.diff.result {
             Some(Ok(data)) => {
-                if self.patch.as_ref().map(|(at, _)| *at) != Some(self.diff.generation) {
+                if self.patch.as_ref().map(|patch| patch.generation) != Some(self.diff.generation) {
                     let mut view = DiffView::new(data.text.clone());
+                    if let Some(old) = &self.patch
+                        && old.request == self.diff.requested
+                        && old.revision == self.diff.revision
+                    {
+                        view.restore_sections(&old.view, old.truncated, data.truncated);
+                    }
                     view.notes = true;
                     // A local preview would show working edits absent from a HEAD patch.
                     if !self.committed_only {
                         view.previews = Some(worktree.to_owned());
                     }
-                    self.patch = Some((self.diff.generation, view));
+                    self.patch = Some(DisplayedPatch {
+                        generation: self.diff.generation,
+                        request: self.diff.requested.clone(),
+                        revision: self.diff.revision.clone(),
+                        truncated: data.truncated,
+                        view,
+                    });
                 }
                 if data.truncated {
                     notice(ui, "Showing the first 256 KiB.");
@@ -2411,9 +2426,21 @@ impl Review {
                             _ => "No unstaged changes.",
                         },
                     );
-                } else if let Some((_, patch)) = &mut self.patch {
+                } else if let Some(DisplayedPatch { view: patch, .. }) = &mut self.patch {
                     patch.split = self.split;
-                    if let Some(note) = patch.show_active(ui, focused) {
+                    let revision = self
+                        .diff
+                        .revision
+                        .as_ref()
+                        .map(|r| (&r.reference, &r.merge_base, &r.head));
+                    let key = (
+                        worktree,
+                        std::mem::discriminant(&self.view),
+                        self.committed_only,
+                        revision,
+                    );
+                    let note = ui.push_id(key, |ui| patch.show_active(ui, focused)).inner;
+                    if let Some(note) = note {
                         self.notes
                             .entry(worktree.to_owned())
                             .or_default()
@@ -2903,3 +2930,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod fold_tests;
