@@ -748,3 +748,5 @@ fn independent_input_ends_a_pending_confirmation_before_the_next_enter() -> io::
     }
     Ok(())
 }
+
+mod plus_menu;
