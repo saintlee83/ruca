@@ -153,13 +153,8 @@ pub(crate) fn terminal(ui: &Ui, rect: Rect, workspace: &Path, pane: Uuid) {
     offer(ui, rect, workspace, Target::Pane(pane));
 }
 
-pub(crate) fn composer(ui: &Ui, workspace: &Path, input: Id, owner: Id) {
-    offer(
-        ui,
-        ui.available_rect_before_wrap(),
-        workspace,
-        Target::Composer { input, owner },
-    );
+pub(crate) fn composer(ui: &Ui, area: Rect, workspace: &Path, input: Id, owner: Id) {
+    offer(ui, area, workspace, Target::Composer { input, owner });
 }
 
 pub(super) fn focus_editor(ui: &Ui, id: Id, preview: bool) {
@@ -176,6 +171,11 @@ fn visible(tabs: &Tabs) -> [Option<usize>; 2] {
         .map_or([Some(tabs.front), tabs.beside()], |(a, b)| {
             [Some(a), Some(b)]
         })
+}
+
+/// Show Beside renders a second editor before it has its own tab strip.
+fn secondary_editor(tabs: &Tabs, index: usize) -> bool {
+    tabs.in_group(index) || (tabs.group.is_none() && tabs.beside() == Some(index))
 }
 
 impl Desktop {
@@ -205,7 +205,7 @@ impl Desktop {
                 Target::Editor {
                     index,
                     key: tab.map(Tab::key),
-                    second: tabs.in_group(index),
+                    second: secondary_editor(tabs, index),
                 },
             );
         }
@@ -287,8 +287,10 @@ impl Desktop {
             Target::Move(folder) => Some(folder.as_path()),
             _ => None,
         };
-        let editor = matches!(target, Target::Editor { .. });
-        let rows = drag.rows.resolve(explorer, workspace, editor, folder)?;
+        let keep_descendants = matches!(target, Target::Editor { .. } | Target::Composer { .. });
+        let rows = drag
+            .rows
+            .resolve(explorer, workspace, keep_descendants, folder)?;
         if let Target::Move(folder) = target {
             for (path, _) in rows {
                 if path.parent() != Some(&folder) {
@@ -315,13 +317,22 @@ impl Desktop {
             Target::Editor { index, key, second } => {
                 if !indices.contains(&Some(index))
                     || tabs.list.get(index).map(Tab::key) != key
-                    || tabs.in_group(index) != second
+                    || secondary_editor(tabs, index) != second
                 {
                     return Ok(());
                 }
+                // Reopening the existing secondary tab must not collapse
+                // Show Beside, even when dropped over the other half.
+                let beside = match tabs.beside().and_then(|i| tabs.list.get(i)) {
+                    Some(Tab::File(path) | Tab::Image(path)) if tabs.group.is_none() => {
+                        Some(path.clone())
+                    }
+                    _ => None,
+                };
                 // Never let one dropped file replace another's preview.
                 for path in files {
-                    self.open_document_in_group(path, second, false, false);
+                    let right = second || beside.as_ref() == Some(&path);
+                    self.open_document_in_group(path, right, false, false);
                     if self.open_failed.is_some() || self.error.is_some() {
                         return Ok(());
                     }

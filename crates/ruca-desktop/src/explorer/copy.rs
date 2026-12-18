@@ -222,13 +222,13 @@ impl DragRows {
     }
 
     /// Verify every source against the open workspace before delivering
-    /// anything. Moves include children implicitly. Editors, in contrast,
-    /// open selected files even when their parent folder was selected.
+    /// anything. Editor and composer targets each need the explicitly
+    /// selected files. Moving or typing a directory includes its children.
     pub fn resolve(
         &self,
         explorer: &Explorer,
         workspace: &Path,
-        editor: bool,
+        keep_descendants: bool,
         into: Option<&Path>,
     ) -> io::Result<Vec<(PathBuf, bool)>> {
         if workspace != explorer.path || Identity::of(&explorer.root.dir_metadata()?) != self.root {
@@ -249,7 +249,7 @@ impl DragRows {
                     "The dragged items changed. Select them again.",
                 ));
             }
-            if editor || !path.parent().is_some_and(|parent| self.includes(parent)) {
+            if keep_descendants || !path.parent().is_some_and(|parent| self.includes(parent)) {
                 result.push((path.clone(), revision.dir));
             }
         }

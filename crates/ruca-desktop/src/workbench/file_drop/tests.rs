@@ -690,3 +690,185 @@ fn explorer_background_and_undo_use_the_literal_source_folder() -> io::Result<()
     assert!(!path.join("child.txt").exists());
     Ok(())
 }
+
+fn beside_fixture(root: &Path) -> io::Result<(Panel, PathBuf)> {
+    let (mut h, path) = fixture(root, false)?;
+    let mut layout = Tabs::new(
+        vec![Tab::File("left.md".into()), Tab::File("right.md".into())],
+        0,
+    );
+    layout.show_beside(1);
+    h.state_mut().benches.insert(path.clone(), layout);
+    h.run_steps(4);
+    assert!(tabs(&h).group.is_none());
+    assert_eq!(tabs(&h).beside(), Some(1));
+    assert!(editor(&h, "left.md").x < editor(&h, "right.md").x);
+    Ok((h, path))
+}
+
+#[test]
+fn drop_review_show_beside_opens_in_the_target_half_and_keeps_multi_file_order() -> io::Result<()> {
+    for right in [false, true] {
+        let root = tempfile::tempdir()?;
+        let (mut h, _) = beside_fixture(root.path())?;
+        select(&mut h, "beta.txt");
+        select(&mut h, "alpha.txt");
+        let to = editor(&h, if right { "right.md" } else { "left.md" });
+        start(&mut h, "alpha.txt", to);
+        assert_eq!(tabs(&h).beside(), Some(1));
+        assert!(tabs(&h).group.is_none());
+        release(&mut h, to);
+        assert_eq!(tabs(&h).list.len(), 4);
+        assert_eq!(tabs(&h).list[2].title(), "beta.txt");
+        assert_eq!(tabs(&h).front().unwrap().title(), "alpha.txt");
+        if right {
+            assert_eq!(tabs(&h).group_fronts(), Some((0, 3)));
+            assert_eq!(tabs(&h).group_indices(true), [1, 2, 3]);
+            assert!(editor(&h, "left.md").x < editor(&h, "alpha.txt").x);
+            let point = editor(&h, "alpha.txt");
+            drop_to(&mut h, "left.md", point);
+            assert_eq!(tabs(&h).front, 0);
+            assert_eq!(tabs(&h).list.len(), 4);
+            assert_eq!(tabs(&h).group_fronts(), Some((0, 3)));
+        } else {
+            assert_eq!(tabs(&h).beside(), Some(1));
+            assert!(tabs(&h).group.is_none());
+            assert!(editor(&h, "alpha.txt").x < editor(&h, "right.md").x);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn drop_review_show_beside_defers_group_creation_through_failure_cancel_and_retry() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = beside_fixture(root.path())?;
+    fs::write(path.join("broken.bin"), b"binary\0data")?;
+    h.state_mut().explorer.as_mut().unwrap().refresh()?;
+    h.run_steps(4);
+    let to = editor(&h, "right.md");
+    let unchanged = |h: &Panel| {
+        assert_eq!(tabs(h).list.len(), 2);
+        assert_eq!(tabs(h).front, 0);
+        assert_eq!(tabs(h).beside(), Some(1));
+        assert!(tabs(h).group.is_none());
+    };
+    start(&mut h, "alpha.txt", to);
+    h.key_press(Key::Escape);
+    release(&mut h, to);
+    unchanged(&h);
+    start(&mut h, "beta.txt", to);
+    fs::remove_file(path.join("beta.txt"))?;
+    release(&mut h, to);
+    unchanged(&h);
+    drop_to(&mut h, "broken.bin", to);
+    unchanged(&h);
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    unchanged(&h);
+    drop_to(&mut h, "broken.bin", to);
+    unchanged(&h);
+    h.get_by_label("Open anyway").click();
+    h.run_steps(5);
+    assert_eq!(tabs(&h).group_fronts(), Some((0, 2)));
+    assert_eq!(tabs(&h).front().unwrap().title(), "broken.bin");
+    assert!(h.state().explorer.as_ref().unwrap().documents[2].read_only);
+    Ok(())
+}
+
+fn background_draft(h: &mut Panel, path: &Path) -> (Uuid, Id, Pos2) {
+    let draft = Uuid::new_v4();
+    let mut layout = Tabs::new(
+        vec![
+            Tab::File("left.md".into()),
+            Tab::Draft(draft),
+            Tab::File("right.md".into()),
+        ],
+        0,
+    );
+    layout.move_to_group(1, true, false, false);
+    layout.focus(0);
+    h.state_mut().benches.insert(path.to_owned(), layout);
+    h.run_steps(5);
+    let input = tabs(h).chat_drafts[&draft].composer_input.unwrap();
+    let to = h.ctx.read_response(input).unwrap().interact_rect.center();
+    (draft, input, to)
+}
+
+#[test]
+fn drop_review_transcript_does_not_accept_a_file_or_focus_the_draft() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(temp.path(), false)?;
+    let (draft, input, to) = background_draft(&mut h, &path);
+    h.state_mut()
+        .benches
+        .get_mut(&path)
+        .unwrap()
+        .chat_drafts
+        .get_mut(&draft)
+        .unwrap()
+        .add_to_composer("existing draft");
+    h.run_steps(3);
+    let transcript = to - vec2(0., 220.);
+    assert!(transcript.y > 200.);
+    drop_to(&mut h, "alpha.txt", transcript);
+    assert_eq!(tabs(&h).front, 0);
+    assert_ne!(h.ctx.memory(|m| m.focused()), Some(input));
+    assert!(h.query_by_label("Remove file alpha.txt").is_none());
+    assert_eq!(tabs(&h).chat_drafts[&draft].composer(), "existing draft");
+    drop_to(&mut h, "alpha.txt", to);
+    assert_eq!(tabs(&h).front, 1);
+    h.get_by_label("Remove file alpha.txt");
+    assert!(h.state().sessions.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn drop_review_composer_keeps_explicit_children_even_when_their_folder_is_selected()
+-> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, path) = fixture(temp.path(), false)?;
+    fs::write(path.join("target/child.md"), "# Child")?;
+    let explorer = h.state_mut().explorer.as_mut().unwrap();
+    explorer.refresh()?;
+    explorer.reveal(Path::new("target/child.md"));
+    let (draft, input, to) = background_draft(&mut h, &path);
+    select(&mut h, "target");
+    select(&mut h, "child.md");
+    select(&mut h, "alpha.txt");
+    let explorer = h.state().explorer.as_ref().unwrap();
+    let rows = DragRows::capture(explorer, &path, &h.state().tree_selection)?;
+    // Terminal paths still coalesce descendants under a selected parent.
+    assert_eq!(
+        rows.resolve(explorer, &path, false, None)?,
+        [(PathBuf::from("target"), true), ("alpha.txt".into(), false)]
+    );
+    drop_to(&mut h, "target", to);
+    let child = h.get_by_label("Remove file child.md").rect();
+    let other = h.get_by_label("Remove file alpha.txt").rect();
+    assert!(child.top() < other.top());
+    assert!(h.query_by_label("Remove file target").is_none());
+    assert_eq!(h.get_all_by_label("Review contents").count(), 2);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+    assert!(h.state().sessions.chats()?.list()?.is_empty());
+    assert_eq!(tabs(&h).chat_drafts[&draft].composer(), "");
+    Ok(())
+}
+
+#[test]
+fn drop_review_existing_beside_files_keep_their_own_half_without_a_duplicate() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, _) = beside_fixture(temp.path())?;
+    let right = editor(&h, "right.md");
+    drop_to(&mut h, "left.md", right);
+    assert_eq!(tabs(&h).front, 0);
+    assert_eq!(tabs(&h).beside(), Some(1));
+    let left = editor(&h, "left.md");
+    drop_to(&mut h, "right.md", left);
+    assert_eq!(tabs(&h).front, 1);
+    assert_eq!(tabs(&h).list.len(), 2);
+    assert_eq!(tabs(&h).group_fronts(), Some((0, 1)));
+    assert!(editor(&h, "left.md").x < editor(&h, "right.md").x);
+    Ok(())
+}

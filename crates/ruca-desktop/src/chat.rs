@@ -960,12 +960,6 @@ impl Chat {
         let mut exit_goal = false;
         let mut edit = None;
         let mut save_edit = false;
-        if editable
-            && self.editing.is_none()
-            && let Some(to) = documents
-        {
-            crate::workbench::file_drop::composer(ui, cwd, field_id, to.id);
-        }
         // A drop belongs to the visible destination under the pointer.
         if editable && supports_images && ui.rect_contains_pointer(ui.max_rect()) {
             let paths: Vec<_> = ui.input(|i| {
@@ -1170,7 +1164,7 @@ impl Chat {
                                 });
                             });
                     }
-                    Frame::new()
+                    let composer = Frame::new()
                         .fill(p.card)
                         .stroke((1.0, p.border))
                         .corner_radius(12)
@@ -1580,6 +1574,12 @@ impl Chat {
                                 },
                             );
                         });
+                    // The transcript and queued messages are outside the input card.
+                    if editable && self.editing.is_none() && let Some(to) = documents {
+                        crate::workbench::file_drop::composer(
+                            ui, composer.response.rect, cwd, field_id, to.id,
+                        );
+                    }
                     // Orca's details row under the composer: where the agent works.
                     if let Some(details) = details {
                         ui.add_space(4.0);
