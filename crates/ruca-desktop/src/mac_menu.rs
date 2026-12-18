@@ -390,6 +390,10 @@ impl Desktop {
             }
             Action::Cut => ctx.send_viewport_cmd(ViewportCommand::RequestCut),
             Action::Copy => ctx.send_viewport_cmd(ViewportCommand::RequestCopy),
+            Action::Paste
+                if state.editing
+                    && !state.blocked
+                    && crate::terminal::image_paste::menu_image(ctx) => {}
             Action::Paste | Action::SelectAll if state.terminal => {
                 let focused = ctx.memory(|m| m.focused());
                 if let Some(tabs) = self
@@ -443,6 +447,11 @@ impl Desktop {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn paste_for_test(app: &mut Desktop, ctx: &Context) {
+    app.apply_menu_action(ctx, Action::Paste);
 }
 
 #[cfg(test)]

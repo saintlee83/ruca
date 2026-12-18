@@ -1,5 +1,5 @@
-//! Image-only clipboard paste. Claim a single ordered request on its live
-//! terminal, then transfer, decode and write off the UI thread.
+//! Image-only clipboard paste. The ordered route is shared by terminals
+//! and native chat. Only terminals need temporary files and PTY writes.
 #[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -15,14 +15,17 @@ use eframe::egui::{self, Context, TextureHandle};
 use image::{ImageEncoder, ImageFormat};
 pub(super) use route::arm;
 #[cfg(test)]
-pub(super) use route::inject;
+pub(crate) use route::inject;
+#[cfg(target_os = "macos")]
+pub(crate) use route::menu_image;
+pub(crate) use route::{arm_chat, chat_request};
 pub(crate) use route::{finish_paste_frame, install_image_paste};
 use std::{io, path::Path};
 use tempfile::TempPath;
 
-type Reader = Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>;
+pub(crate) type Reader = Box<dyn FnOnce() -> io::Result<Vec<u8>> + Send>;
 
-const MAX_BYTES: usize = 64 << 20;
+pub(crate) const MAX_BYTES: usize = 64 << 20;
 const MAX_FILES: usize = 128;
 const MAX_STORAGE: u64 = 256 << 20;
 

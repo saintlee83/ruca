@@ -230,3 +230,31 @@ fn a_full_worker_fifo_refuses_the_combined_path_and_enter_without_adding_a_chip(
     assert_eq!(owner.input(), [b'x'; 32]);
     Ok(())
 }
+
+#[test]
+fn linked_chat_keeps_text_paste_without_arming_raw_terminal_or_native_chat_images() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let owner = Fixture::new(&app, &path)?;
+    let pane = owner.terminal(&app, "linked")?;
+    app.benches
+        .insert(path, Tabs::new(vec![Tab::Terminal(Split::Leaf(pane))], 0));
+    let mut h = terminal_window(app);
+    click(&mut h, "Continue in chat");
+    assert!(owner.pane(&h).chat_visible());
+    image_paste::inject(
+        &h.ctx,
+        Box::new(|| panic!("linked terminal must not claim native image paste")),
+    );
+    assert!(egui_winit::clipboard::paste_event(&h.ctx, None, false).is_none());
+    let text =
+        egui_winit::clipboard::paste_event(&h.ctx, Some("linked draft".into()), false).unwrap();
+    h.input_mut().events.push(text);
+    h.run_steps(3);
+    let terminal = owner.pane(&h);
+    assert_eq!(terminal.linked_chat.as_ref().unwrap().draft, "linked draft");
+    assert!(terminal.images.is_empty() && terminal.pasted.is_none());
+    assert!(owner.input().is_empty());
+    Ok(())
+}
