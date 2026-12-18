@@ -34,7 +34,48 @@ pub struct Ports {
     stopping: Option<Listener>,
 }
 
+mod popover;
+
 impl Ports {
+    fn refresh(
+        &mut self,
+        ctx: &egui::Context,
+        store: &ruca_workspace::Store,
+        refresh: bool,
+        watch: bool,
+    ) {
+        if let Some(job) = &self.job
+            && let Some(result) = job.poll()
+        {
+            self.job = None;
+            match result {
+                Ok((listeners, names)) => {
+                    self.listed = listeners;
+                    self.names = names;
+                    self.error = None;
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        if !watch && !refresh {
+            return;
+        }
+        let due = self.read.is_none_or(|at| at.elapsed() >= EVERY);
+        if self.job.is_none() && (refresh || due) {
+            self.read = Some(Instant::now());
+            let store = store.clone();
+            let root = self.root.clone();
+            self.job = Some(Job::start(ctx, move || {
+                let deadline = Some(Instant::now() + Duration::from_secs(3));
+                let listeners: Vec<Listener> = list(&store, &root, deadline)?.into_iter().collect();
+                let mut pids: Vec<u32> = listeners.iter().map(|l| l.pid).collect();
+                pids.dedup();
+                Ok((listeners, process_names(&pids)))
+            }));
+        }
+        ctx.request_repaint_after(EVERY);
+    }
+
     fn select_root(&mut self, workspace: &Path) {
         let root = if cfg!(windows) {
             workspace
@@ -161,33 +202,7 @@ impl Desktop {
             })
             .inner
         });
-        if let Some(job) = &ports.job
-            && let Some(result) = job.poll()
-        {
-            ports.job = None;
-            match result {
-                Ok((listeners, names)) => {
-                    ports.listed = listeners;
-                    ports.names = names;
-                    ports.error = None;
-                }
-                Err(e) => ports.error = Some(e.to_string()),
-            }
-        }
-        let due = ports.read.is_none_or(|at| at.elapsed() >= EVERY);
-        if ports.job.is_none() && (refresh || due) {
-            ports.read = Some(Instant::now());
-            let store = self.store.clone();
-            let root = ports.root.clone();
-            ports.job = Some(Job::start(ui.ctx(), move || {
-                let deadline = Some(Instant::now() + Duration::from_secs(3));
-                let listeners: Vec<Listener> = list(&store, &root, deadline)?.into_iter().collect();
-                let mut pids: Vec<u32> = listeners.iter().map(|l| l.pid).collect();
-                pids.dedup();
-                Ok((listeners, process_names(&pids)))
-            }));
-        }
-        ui.ctx().request_repaint_after(EVERY);
+        ports.refresh(ui.ctx(), &self.store, refresh, true);
         if let Some(error) = &ports.error {
             Frame::new()
                 .inner_margin(Margin::symmetric(12, 8))

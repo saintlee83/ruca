@@ -137,24 +137,8 @@ impl Desktop {
                         }
                         ui.add_space(10.0);
                     }
-                    // Orca's Ports segment: what the workspace serves, as last read.
-                    let listening = self
-                        .workspace
-                        .as_deref()
-                        .map_or(0, |w| self.ports.live(w).len());
-                    if ports_on && listening > 0 {
-                        let ports = ui.add(
-                            Label::new(
-                                RichText::new(format!("Ports {listening}"))
-                                    .size(12.0)
-                                    .color(p.muted_foreground),
-                            )
-                            .selectable(false)
-                            .sense(Sense::click()),
-                        );
-                        if ports.on_hover_text("Ports").clicked() {
-                            open_ports = true;
-                        }
+                    if ports_on && self.workspace.is_some() {
+                        open_ports = self.ports_segment(ui);
                         ui.add_space(10.0);
                     }
                     if resources_on && !inventory.is_empty() {
@@ -209,6 +193,7 @@ impl Desktop {
                         .reveal(Tab::CommitDiff(crate::history::CommitDiff::new(commit)));
                 }
                 if open_ports {
+                    self.page = crate::Page::Workbench;
                     self.activity = crate::right_sidebar::Activity::Ports;
                     self.right_sidebar_open = true;
                 }
