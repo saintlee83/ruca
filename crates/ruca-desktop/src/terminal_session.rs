@@ -47,6 +47,10 @@ struct Titles(
 );
 
 impl Callbacks for Titles {
+    fn terminal_reset(&mut self, _: &mut Screen) {
+        self.4 = KeyboardModes::default();
+    }
+
     fn set_window_title(&mut self, _: &mut Screen, title: &[u8]) {
         self.0 = String::from_utf8_lossy(title).trim().to_owned();
     }
@@ -496,6 +500,17 @@ mod tests {
         assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("hello"));
         parser.process(b"\x1b]52;c;?\x07");
         assert_eq!(parser.callbacks().3, None);
+    }
+
+    #[test]
+    fn legacy_worker_probes_see_the_mode_at_each_query_and_reset() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let mut parser = Parser::new_with_callbacks(n(3), n(22), 12, Titles::default());
+        parser.process(b"\x1b[>1u\x1b[?u\x1b[?1049h\x1b[>3u\x1b[?u");
+        parser.process(b"\x1bc\x1b[?u\x1b[?1049h\x1b[?u");
+        assert_eq!(parser.callbacks().5, b"\x1b[?1u\x1b[?3u\x1b[?0u\x1b[?0u");
+        assert_eq!(parser.callbacks().4.flags(false), 0);
+        assert_eq!(parser.callbacks().4.flags(true), 0);
     }
 
     #[test]

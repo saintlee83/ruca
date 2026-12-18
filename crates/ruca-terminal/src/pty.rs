@@ -56,6 +56,12 @@ struct Replies {
 }
 
 impl vt100::Callbacks for Replies {
+    fn terminal_reset(&mut self, _: &mut vt100::Screen) {
+        if let Some(modes) = &mut self.keyboard {
+            *modes = KeyboardModes::default();
+        }
+    }
+
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -268,6 +274,11 @@ impl PtySession {
 
     pub fn with_screen<T>(&self, f: impl FnOnce(&vt100::Screen) -> T) -> T {
         f(self.screen.lock().unwrap().screen())
+    }
+
+    /// Reset the emulator and read its resulting grid under the output lock.
+    pub fn reset_input_modes<T>(&self, capture: impl FnOnce(&vt100::Screen) -> T) -> T {
+        self.with_screen_state(true, |screen, _| capture(screen))
     }
 
     /// Capture the screen, keyboard flags and output offset under one lock.
