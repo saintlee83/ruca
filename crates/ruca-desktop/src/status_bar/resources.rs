@@ -15,6 +15,14 @@ mod tests;
 
 const EVERY: Duration = Duration::from_secs(5);
 
+fn popup_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("resource-manager", ctx.viewport_id()))
+}
+
+fn foreground(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
+}
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Request {
     workspace: PathBuf,
@@ -135,13 +143,41 @@ fn figures(rows: impl Iterator<Item = Sample>) -> Option<String> {
 }
 
 impl Usage {
+    pub(crate) fn hide(&mut self, ctx: &egui::Context) {
+        egui::Popup::close_id(ctx, popup_id(ctx));
+        self.suspend();
+    }
+
+    fn suspend(&mut self) {
+        self.scope.clear();
+        self.samples = None;
+        self.asked = None;
+        if let Some((request, job)) = &mut self.job {
+            // Keep ownership until the worker finishes. Even reopening the
+            // same panes must not accept a previous visit's measurement.
+            request.clear();
+            if job.poll().is_some() {
+                self.job = None;
+            }
+        }
+    }
+
     pub(super) fn follow(&mut self, ctx: &egui::Context, profile: &Path, inventory: &[Pane]) {
+        // The closed status segment only needs the in-memory pane count.
+        // Even a read-only session scan can dirty a WAL shared-memory page.
+        if inventory.is_empty() {
+            self.hide(ctx);
+            return;
+        }
+        if !egui::Popup::is_id_open(ctx, popup_id(ctx)) || !foreground(ctx) {
+            self.suspend();
+            return;
+        }
         let mut current: Vec<_> = inventory.iter().map(|p| p.target.clone()).collect();
         current.sort_unstable();
         if self.scope != current {
+            self.suspend();
             self.scope = current;
-            self.asked = None;
-            self.samples = None;
         }
         if let Some((request, job)) = &self.job
             && let Some(result) = job.poll()
@@ -150,9 +186,6 @@ impl Usage {
                 self.samples = Some(result);
             }
             self.job = None;
-        }
-        if self.scope.is_empty() {
-            return;
         }
         let delay = self
             .asked
@@ -178,9 +211,7 @@ impl Usage {
             .samples
             .as_ref()
             .and_then(|result| result.as_ref().ok());
-        let label = samples
-            .and_then(|s| figures(s.values().copied()))
-            .unwrap_or_else(|| format!("PTYs {}", rows.len()));
+        let label = pty_count(rows.len());
         let segment = ui
             .add(
                 Label::new(RichText::new(label).size(12.).color(p.muted_foreground))
@@ -190,12 +221,15 @@ impl Usage {
             .on_hover_text("Resource Manager");
         let mut open = None;
         egui::Popup::menu(&segment)
-            .id(ui.id().with("resource-manager"))
+            .id(popup_id(ui.ctx()))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(414.0_f32.min((ui.ctx().screen_rect().width() - 32.).max(160.)));
                 ui.horizontal(|ui| {
                     ui.strong("Resource Manager");
+                    if let Some(total) = samples.and_then(|s| figures(s.values().copied())) {
+                        ui.weak(total);
+                    }
                     if controls::small_icon_button(
                         ui,
                         crate::icons::Icon::Refresh,
@@ -213,6 +247,9 @@ impl Usage {
                 });
                 ui.separator();
                 match &self.samples {
+                    None if !foreground(ui.ctx()) => {
+                        ui.weak("Resource measurements are paused in the background.");
+                    }
                     None => {
                         ui.weak("Measuring terminal usage…");
                     }
