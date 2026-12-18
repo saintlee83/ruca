@@ -1356,6 +1356,10 @@ impl Desktop {
                             let title = row.title.split_whitespace().collect::<Vec<_>>().join(" ");
                             let (rect, response) =
                                 controls::row(ui, 28.0, false, true, fill, &title);
+                            let response = response.interact(Sense::click_and_drag());
+                            if response.drag_started_by(egui::PointerButton::Primary) {
+                                crate::workbench::agent_drop::begin(&response, workspace, row.chat);
+                            }
                             let middle = rect.center().y;
                             icons::paint_agent(
                                 ui.painter(),
@@ -1508,7 +1512,7 @@ impl Desktop {
 impl Desktop {
     /// The workspace a session's folder is, by the path the app knows it under; the folder
     /// itself when it is none of them. The open one is `open`.
-    fn workspace_of(&self, folder: &Path, open: &Path) -> PathBuf {
+    pub(crate) fn workspace_of(&self, folder: &Path, open: &Path) -> PathBuf {
         let known = std::iter::once(open.to_owned()).chain(
             self.listings
                 .values()

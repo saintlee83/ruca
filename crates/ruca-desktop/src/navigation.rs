@@ -14,6 +14,8 @@ pub enum Navigation {
     Refresh,
     AddProject(PathBuf),
     Workspace(PathBuf),
+    /// Resume only after any edits in the originating workspace have been settled.
+    ResumeConversation(PathBuf, ruca_sessions::Uuid),
     Activity(PathBuf, Option<ruca_sessions::Uuid>),
     /// A workspace of any project.
     Open(Project, PathBuf),
@@ -305,6 +307,7 @@ impl Desktop {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
             Navigation::Activity(path, pane) => self.visit_activity(path, pane),
+            Navigation::ResumeConversation(path, chat) => self.visit_dropped_session(path, chat),
             Navigation::Workspace(path) => {
                 self.page = crate::Page::Workbench;
                 self.select_workspace(path);
