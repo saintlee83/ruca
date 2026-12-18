@@ -435,6 +435,9 @@ impl Review {
                         let (rect, response) = ui.push_id(id, |ui| {
                             controls::row(ui, 24.0, active.is_some(), true, fill, &label)
                         }).inner;
+                        let response = if comparison::file::valid_path(path) {
+                            crate::workbench::file_drop::row(response, worktree, Path::new(path), None)
+                        } else { response };
                         let y = rect.center().y;
                         icons::paint(
                             ui.painter(),

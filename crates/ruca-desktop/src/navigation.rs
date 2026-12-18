@@ -164,8 +164,21 @@ impl Desktop {
             return;
         };
         let tabs = self.benches.entry(workspace.clone()).or_default();
+        // Show Beside has no second strip yet. Promote its visible tab
+        // only after an open succeeds, including Retry and Open anyway.
+        // An existing tab in the first group still belongs to that group.
+        let reveal = |tabs: &mut crate::tabs::Tabs, tab: Tab| {
+            if second
+                && tabs.group.is_none()
+                && let Some(side) = tabs.beside()
+                && tabs.index_of(&tab.key()).is_none_or(|at| at == side)
+            {
+                tabs.move_to_group(side, true, false, false);
+            }
+            tabs.reveal_in_group(tab, second);
+        };
         if crate::workbench::is_picture(&path) {
-            tabs.reveal_in_group(Tab::Image(path), second);
+            reveal(tabs, Tab::Image(path));
             return;
         }
         let Some(e) = self.explorer.as_mut() else {
@@ -243,7 +256,7 @@ impl Desktop {
             } else if !previews && tabs.preview.as_ref() == Some(&path) {
                 tabs.preview = None;
             }
-            tabs.reveal_in_group(Tab::File(path), second);
+            reveal(tabs, Tab::File(path));
         }
     }
 

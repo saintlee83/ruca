@@ -181,6 +181,82 @@ impl Node {
     }
 }
 
+/// A drag pins only the rows the user actually picked. Never scan a
+/// folder or read attachment contents to prepare a drag.
+pub(crate) struct DragRows {
+    root: Identity,
+    items: Vec<(PathBuf, Revision)>,
+}
+
+impl DragRows {
+    pub fn capture(explorer: &Explorer, workspace: &Path, paths: &[PathBuf]) -> io::Result<Self> {
+        if explorer.path != workspace {
+            return Err(io::Error::other("The source workspace changed."));
+        }
+        // Match Orca's workspace file transfer limits before touching disk.
+        let bytes = paths
+            .iter()
+            .map(|p| workspace.as_os_str().len() + 1 + p.as_os_str().len())
+            .sum::<usize>();
+        if paths.is_empty() || paths.len() > 256 || bytes > 256 * 1024 {
+            return Err(io::Error::other(
+                "Choose up to 256 items with at most 256 KiB of paths.",
+            ));
+        }
+        let root = &explorer.root;
+        same_root(root, workspace)?;
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        for path in paths.iter().filter(|p| seen.insert(*p)) {
+            let (dir, name) = split(root, path)?;
+            items.push((path.clone(), Entry::open(&dir, name)?.revision()?));
+        }
+        Ok(Self {
+            root: Identity::of(&root.dir_metadata()?),
+            items,
+        })
+    }
+
+    pub fn includes(&self, folder: &Path) -> bool {
+        self.items.iter().any(|(path, _)| folder.starts_with(path))
+    }
+
+    /// Verify every source against the open workspace before delivering
+    /// anything. Editor and composer targets each need the explicitly
+    /// selected files. Moving or typing a directory includes its children.
+    pub fn resolve(
+        &self,
+        explorer: &Explorer,
+        workspace: &Path,
+        keep_descendants: bool,
+        into: Option<&Path>,
+    ) -> io::Result<Vec<(PathBuf, bool)>> {
+        if workspace != explorer.path || Identity::of(&explorer.root.dir_metadata()?) != self.root {
+            return Err(io::Error::other("The source workspace changed."));
+        }
+        same_root(&explorer.root, workspace)?;
+        if let Some(target) = into {
+            if self.includes(target) {
+                return Err(io::Error::other("A folder cannot be moved into itself."));
+            }
+            folder(&explorer.root, target)?;
+        }
+        let mut result = Vec::new();
+        for (path, revision) in &self.items {
+            let (dir, name) = split(&explorer.root, path)?;
+            if Entry::open(&dir, name)?.revision()? != *revision {
+                return Err(io::Error::other(
+                    "The dragged items changed. Select them again.",
+                ));
+            }
+            if keep_descendants || !path.parent().is_some_and(|parent| self.includes(parent)) {
+                result.push((path.clone(), revision.dir));
+            }
+        }
+        Ok(result)
+    }
+}
+
 pub(crate) struct Selection {
     root: Dir,
     workspace: PathBuf,

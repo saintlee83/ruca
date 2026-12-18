@@ -1243,8 +1243,22 @@ impl Desktop {
                                     ui.add_space(top);
                                     placed = true;
                                 }
-                                let response =
-                                    draw_row(ui, row, at, active == Some(at), &query, fill);
+                                let response = if let Row::Name(path) = row {
+                                    let response = ui
+                                        .push_id((workspace, *path), |ui| {
+                                            draw_row(ui, row, at, active == Some(at), &query, fill)
+                                        })
+                                        .inner;
+                                    // A filtered hit cannot include a hidden tree selection.
+                                    crate::workbench::file_drop::row(
+                                        response,
+                                        workspace,
+                                        path,
+                                        Some(&[]),
+                                    )
+                                } else {
+                                    draw_row(ui, row, at, active == Some(at), &query, fill)
+                                };
                                 if response.clicked() {
                                     picked = Some(at);
                                 }
