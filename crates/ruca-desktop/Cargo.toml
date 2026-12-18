@@ -33,7 +33,10 @@ eframe = { version = "0.32.3", default-features = false, features = ["accesskit"
 egui-winit = { version = "=0.32.3", default-features = false }
 rfd = "0.15"
 egui_extras = { version = "0.32", default-features = false, features = ["image", "svg", "syntect"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "tiff", "gif", "webp"] }
+# Already used by egui_extras. Validate the SVG viewport before rasterizing.
+resvg = { version = "0.45", default-features = false }
+tempfile.workspace = true
 trash = "5"
 ignore = "0.4"
 notify = "8.2.0"
@@ -48,8 +51,22 @@ base64 = "0.22"
 rustybuzz = "0.20.1"
 
 [target.'cfg(windows)'.dependencies]
+clipboard-win = "5.4"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+# Type-check the Linux adapters in the headless macOS test suite.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -59,12 +76,10 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSCell"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSData", "NSArray", "NSValue", "NSDictionary", "NSUserDefaults"] }
-tempfile.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 xattr = "1"
 
 [dev-dependencies]
 rusqlite.workspace = true
-tempfile.workspace = true
 egui_kittest = "0.32"

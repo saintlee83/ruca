@@ -8,9 +8,11 @@ archive. LICENSE-MIT and LICENSE-APACHE came from the same Git revision.
 
 The registry build consumes Command+V and discards the key if the clipboard
 contains no text. The application cannot reconstruct its position among
-earlier and later keystrokes after the next frame starts. On macOS Ruca's
-terminal can opt into an empty paste event in that position and verify its
-target and pasteboard version before saving an image.
+earlier and later keystrokes after the next frame starts. On macOS, Linux
+and Windows, Ruca's terminal can opt into an empty paste event in that
+position and verify its target and clipboard ownership before saving an
+image. The hook records whether a viewport uses Wayland so mixed Linux
+sessions select the renderer’s backend. No native handle is retained.
 
 Copy and Cut also lose their original key and modifiers during translation.
 An opted-in terminal can consume the matching physical key, repeat flag and
