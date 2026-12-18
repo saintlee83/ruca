@@ -2741,3 +2741,36 @@ To cancel from a second connection, run `jira-tasks --site "$SITE" cancel
 fresh request UUID for each generation. One title request can run at a time.
 Disconnecting also drops the model request. Descriptions are limited to
 32,000 UTF-16 units and a title to 255.
+
+### Make targeted Linear changes
+
+Use `linear-change --workspace ORGANIZATION_UUID` over a runtime pairing
+or SSH. The host captures a named account at startup and verifies the
+current viewer, organization, registration and target before each change.
+Read and write permissions are independent.
+
+| Host flag | Commands allowed |
+| --- | --- |
+| `--share-linear-issues ACCOUNT` | `context ISSUE_UUID` |
+| `--share-linear-comments ACCOUNT` as well | `context ISSUE_UUID --comments 1..5` |
+| `--create-linear-issues ACCOUNT TEAM_UUID` | `create` and `task` in that team |
+| `--create-linear-projects ACCOUNT TEAM_UUID` | `project` for that team |
+| `--edit-linear-issue ACCOUNT ISSUE_UUID` | `edit` and `save` on that issue |
+| `--link-linear-issue ACCOUNT ISSUE_UUID` | `link` with a credential-free HTTP(S) URL |
+| `--relate-linear-issues ACCOUNT ISSUE_UUID OTHER_UUID` | `relate` for the ordered pair |
+
+```sh
+ruca-remote --pairing-file "$LINK" linear-change --workspace "$ORG" context "$ISSUE" --comments 3
+ruca-remote --pairing-file "$LINK" linear-change --workspace "$ORG" task \
+  --team "$TEAM" --write-id "$WRITE_ID" --title "Validate new build" --priority 2
+ruca-remote --pairing-file "$LINK" linear-change --workspace "$ORG" save "$ISSUE" \
+  --updated-at "$UPDATED" --clear-estimate --due-date 2027-01-07
+```
+
+Choose a fresh version 4 UUID for each new issue, project, attachment or
+relationship. The service receives this ID. If a reply is lost, the host
+checks for that same record and its requested fields. Inspect the specified
+ID before starting another write. Edits check the observed `updatedAt`
+before sending. A concurrent provider change may still race that check.
+Use `--clear-due-date` and `--clear-estimate` to remove saved fields.
+An edit which already matches the requested values returns `unchanged`.

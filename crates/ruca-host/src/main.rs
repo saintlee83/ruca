@@ -734,6 +734,20 @@ type Socket = ruca_relay_client::Socket;
 impl Host {
     // Use the same grants for the initial WebSocket limit and the authenticated method check.
     fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        if self.linear_views.changes_enabled()
+            && matches!(
+                method,
+                None | Some(
+                    "linear.createIssue"
+                        | "linear.issueCreate"
+                        | "linear.createProject"
+                        | "linear.updateIssue"
+                        | "linear.saveIssue"
+                )
+            )
+        {
+            return true;
+        }
         if self.jira_summary.is_some() && method.is_none_or(|m| m == "jira.generateIssueSummary") {
             return true;
         }
@@ -2357,6 +2371,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         params,
                     );
                 }
+                if matches!(
+                    method.as_str(),
+                    "linear.issueContext"
+                        | "linear.createIssue"
+                        | "linear.issueCreate"
+                        | "linear.createProject"
+                        | "linear.updateIssue"
+                        | "linear.saveIssue"
+                        | "linear.issueAttachLink"
+                        | "linear.issueRelationWrite"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.change(&worker.store, &method, params);
+                }
                 if method == "linear.issueUpdateTask" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3259,6 +3289,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.gitlab_quota.is_some() {
                             caps.push(json!("gitlab.rateLimit.v1"));
+                        }
+                        if worker.linear_views.changes_enabled() {
+                            caps.push(json!(ruca_remote::linear_change::WRITE));
+                        }
+                        if worker.linear_views.context_enabled() {
+                            caps.push(json!(ruca_remote::linear_change::READ));
                         }
                         caps.extend(worker.agent_settings.capabilities());
                         if let Some(quick) = &worker.quick {

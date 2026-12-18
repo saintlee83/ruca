@@ -14,6 +14,7 @@ pub mod history_usage;
 mod hook_source;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod jira_stream;
+pub mod linear_change;
 mod linear_task;
 pub mod linear_views;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -489,6 +490,7 @@ pub enum RuntimeRequest {
     LinearViews(linear_views::Views),
     LinearTeams(linear_views::Teams, Option<String>, bool),
     LinearProjects(linear_views::Projects),
+    LinearChange(Box<linear_change::Request>),
     LinearIssues(linear_views::Issues),
     ProjectGroups,
     ProjectGroupMove {
@@ -1692,6 +1694,7 @@ impl RuntimeRequest {
                 | Self::JiraComment { .. }
                 | Self::JiraCreate(_)
                 | Self::JiraFields { .. }
+                | Self::LinearChange(_)
                 | Self::LinearIssues(_)
                 | Self::LinearTestConnection(_)
         ) {
@@ -1749,6 +1752,7 @@ impl RuntimeRequest {
                 },
                 Some(serde_json::json!({"key":key,"siteId":site,"strict":true})),
             ),
+            Self::LinearChange(q) => q.into_rpc(),
             Self::LinearIssues(q) => q.rpc(),
             Self::LinearSelectWorkspace(id) => (
                 "linear.selectWorkspace",
@@ -3352,6 +3356,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return self.skills(*request).await;
         }
         let approval = match &request {
+            RuntimeRequest::LinearChange(q) => Some((
+                if matches!(q.command, linear_change::Command::Context { .. }) {
+                    linear_change::READ
+                } else {
+                    linear_change::WRITE
+                },
+                "This Linear request was not enabled",
+            )),
             RuntimeRequest::JiraTasks(request) => Some((
                 match request.command {
                     jira_tasks::Command::Image { .. } => jira_tasks::IMAGE,

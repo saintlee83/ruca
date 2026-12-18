@@ -91,7 +91,7 @@ impl IssueFields {
         }
         Ok(v)
     }
-    fn matches(&self, v: &Value) -> bool {
+    pub(super) fn matches(&self, v: &Value) -> bool {
         self.title.as_ref().is_none_or(|s| v["title"] == s.as_str())
             && self.description.as_ref().is_none_or(|s| {
                 v["description"] == s.as_str()
@@ -342,6 +342,15 @@ impl Linear {
         let id = write_id(chosen)?;
         let a = self.selected_issue(source)?;
         let b = self.selected_issue(other)?;
+        self.relate_selected(&a, &b, kind, &id)
+    }
+    pub(super) fn relate_selected(
+        &self,
+        a: &Value,
+        b: &Value,
+        kind: Relation,
+        id: &str,
+    ) -> io::Result<Value> {
         let (source, target, kind) = match kind {
             Relation::BlockedBy => (&b["id"], &a["id"], "blocks"),
             Relation::Blocks => (&a["id"], &b["id"], "blocks"),
@@ -372,6 +381,12 @@ impl Linear {
         link: &str,
         chosen: Option<&str>,
     ) -> io::Result<Value> {
+        Self::validate_link(name, link)?;
+        let id = write_id(chosen)?;
+        let issue = self.selected_issue(issue)?;
+        self.attach_selected(&issue, name, link, &id)
+    }
+    pub(super) fn validate_link(name: &str, link: &str) -> io::Result<()> {
         title(name)?;
         let url = reqwest::Url::parse(link).map_err(|_| invalid("Expected an HTTP(S) link"))?;
         if !matches!(url.scheme(), "http" | "https")
@@ -383,8 +398,15 @@ impl Linear {
         {
             return Err(invalid("Expected an HTTP(S) link without credentials"));
         }
-        let id = write_id(chosen)?;
-        let issue = self.selected_issue(issue)?;
+        Ok(())
+    }
+    pub(super) fn attach_selected(
+        &self,
+        issue: &Value,
+        name: &str,
+        link: &str,
+        id: &str,
+    ) -> io::Result<Value> {
         let input = json!({"id":id,"issueId":issue["id"],"title":name,"url":link});
         self.create_verified(
             ("CreateLink", "attachmentCreate", "attachment"),

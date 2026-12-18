@@ -133,6 +133,8 @@ enum Action {
     /// Read Linear views and their contents from shared organizations.
     #[command(subcommand)]
     LinearViews(ruca_remote::linear_views::Views),
+    /// Read issue context or submit an approved Linear change for one organization.
+    LinearChange(ruca_remote::linear_change::Request),
     /// Search or read issues in explicitly shared Linear organizations.
     #[command(subcommand)]
     LinearIssues(ruca_remote::linear_views::Issues),
@@ -3438,6 +3440,7 @@ async fn run(cli: Cli) -> Result<bool> {
             site,
             key,
         } => RuntimeRequest::JiraIssue(resource, site, key),
+        Action::LinearChange(request) => RuntimeRequest::LinearChange(Box::new(request)),
         Action::LinearIssues(q) => RuntimeRequest::LinearIssues(q),
         Action::LinearProjects(q) => RuntimeRequest::LinearProjects(q),
         Action::LinearTeams {
