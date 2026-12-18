@@ -90,6 +90,8 @@ pub struct Settings {
     pub cursor_shape: String,
     /// Text selected in a terminal goes to the clipboard at once.
     pub copy_on_select: bool,
+    /// Stable view preferences for the local Agents history panel.
+    pub agent_history: crate::agent_list::View,
     /// What new branches are named with in front, such as `feature/`.
     pub branch_prefix: String,
     /// Orca's branch prefix: `git-username`, `custom` for the one above, or `none`.
@@ -391,6 +393,7 @@ impl Default for Settings {
             muted_workspaces: vec![],
             cursor_shape: "block".to_owned(),
             copy_on_select: false,
+            agent_history: Default::default(),
             branch_prefix: String::new(),
             branch_prefix_mode: "custom".to_owned(),
             autosave_delay_ms: 1000,

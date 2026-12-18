@@ -924,11 +924,8 @@ struct Desktop {
     git_warning_dismissed: bool,
     /// Parts of the window that panicked, with what they said, until Retry.
     broken_parts: std::collections::HashMap<&'static str, String>,
-    /// The text searched for in the workspace's sessions, and the turns that hold it.
+    /// The query in the Agents panel. Results belong to the active list request.
     agent_search: String,
-    agent_hits: Option<(String, Vec<ruca_sessions::chat::vault::Hit>)>,
-    /// Where the next page of search hits starts, when there is one.
-    agent_more: Option<u64>,
     /// Orca's Clear search data, waiting for its confirmation.
     clearing_search: bool,
     /// The Automations page's state.
@@ -1153,8 +1150,6 @@ impl Desktop {
             activity_group: Default::default(),
             inbox: Default::default(),
             agent_search: String::new(),
-            agent_hits: None,
-            agent_more: None,
             clearing_search: false,
             automations: Default::default(),
             dispatching: None,
