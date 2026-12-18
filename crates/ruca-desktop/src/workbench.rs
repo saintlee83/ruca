@@ -1964,6 +1964,10 @@ impl Desktop {
                 root: &explorer.root,
             });
         let chat_workspace = crate::chat::Workspace {
+            drafts: self.chat_text.host(match front.as_deref() {
+                Some(Tab::Draft(id)) => Some(*id),
+                _ => None,
+            }),
             cwd: &path,
             files: links,
         };
@@ -3553,11 +3557,7 @@ impl Desktop {
             Command::FocusWorkspaces => {
                 self.page = Page::Workbench;
                 self.sidebar_open = true;
-                let current = self
-                    .card_order
-                    .iter()
-                    .position(|(_, path)| Some(path) == self.workspace.as_ref());
-                self.list_cursor = Some(current.unwrap_or(0));
+                self.list_cursor = Some(self.visible_workspace_position().unwrap_or(0));
                 ui_focus_release(ctx);
             }
             Command::HistoryBack => self.step_history(true),

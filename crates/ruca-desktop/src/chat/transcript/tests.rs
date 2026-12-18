@@ -58,6 +58,7 @@ impl Fixture {
                             ui,
                             &store,
                             crate::chat::Workspace {
+                                drafts: None,
                                 cwd: &cwd,
                                 files: None,
                             },

@@ -1,5 +1,6 @@
 //! The settings tab.
 
+mod general;
 mod integrations;
 mod scrollback;
 mod visit;
@@ -9,7 +10,6 @@ use crate::controls::{self, RowFill};
 use crate::icons::{self, Icon};
 use crate::shortcuts::{self, Command};
 use crate::theme;
-use crate::updates::Updates;
 use eframe::egui::{self, Frame, Margin, Rect, RichText, Ui, pos2, vec2};
 pub(crate) use integrations::Integrations;
 use std::path::Path;
@@ -74,6 +74,7 @@ pub(crate) enum Pane {
     #[default]
     General,
     Agents,
+    Chat,
     Integrations,
     Git,
     Terminal,
@@ -89,7 +90,7 @@ pub(crate) enum Pane {
 
 /// Orca's groups, in its order, with the pages of each that Ruca has.
 const GROUPS: &[(&str, &[Pane])] = &[
-    ("AI Capabilities", &[Pane::Agents]),
+    ("AI Capabilities", &[Pane::Agents, Pane::Chat]),
     ("Set Up", &[Pane::General, Pane::Integrations]),
     (
         "Workflows",
@@ -119,6 +120,7 @@ impl Pane {
             Self::Integrations => "Integrations",
             Self::General => "General",
             Self::Agents => "Agents",
+            Self::Chat => "Chat",
             Self::Git => "Git & Source Control",
             Self::Terminal => "Terminal",
             Self::QuickCommands => "Quick Commands",
@@ -138,6 +140,7 @@ impl Pane {
             Self::Integrations => "Task sources, command-line tools and pull request updates.",
             Self::General => "Workspace defaults, app setup, and maintenance.",
             Self::Agents => "Manage AI agents, set a default, and customize commands.",
+            Self::Chat => "Choose whether to keep unsent messages on this device.",
             Self::Git => "Branch naming, base refs, and Source Control order.",
             Self::Terminal => "Shells, renderer, sessions, and terminal behavior.",
             Self::QuickCommands => "Saved terminal commands, scoped globally or per project.",
@@ -165,12 +168,7 @@ impl Pane {
                 "Jira",
                 "PR check frequency",
             ],
-            Self::General => &[
-                "Workspace folder",
-                "Open in apps",
-                "Confirmations",
-                "Check for updates…",
-            ],
+            Self::General => general::ENTRIES,
             Self::Agents => &[
                 "Open agents as",
                 "Installed",
@@ -180,6 +178,7 @@ impl Pane {
                 "Search inside sessions",
                 "Clear search data",
             ],
+            Self::Chat => &[crate::chat::drafts::LABEL],
             Self::Git => &[
                 "Branch prefix",
                 "Keep local main up to date",
@@ -273,6 +272,9 @@ impl Pane {
     }
 
     fn matches_setting(self, setting: &str, wanted: &str) -> bool {
+        if self == Self::General && general::matches(setting, wanted) {
+            return true;
+        }
         if self == Self::Appearance {
             let aliases = match setting {
                 "Chat appearance" => "chat ui",
@@ -305,6 +307,7 @@ impl Pane {
                 "updates check workspace directory folder per project confirmations open in apps editor"
             }
             Self::Agents => "agent default arguments model claude codex installed",
+            Self::Chat => "chat restore drafts unsent text local save private privacy",
             Self::Git => "branch prefix username",
             Self::Terminal => {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
@@ -346,6 +349,7 @@ impl Pane {
         match self {
             Self::General => Icon::Sliders,
             Self::Agents => Icon::Bot,
+            Self::Chat => Icon::Chat,
             Self::Git => Icon::GitBranch,
             Self::Terminal => Icon::Terminal,
             Self::QuickCommands => Icon::Play,
@@ -498,11 +502,17 @@ impl Desktop {
                     .as_ref()
                     .map(|page| page.project.path.clone());
                 egui::ScrollArea::vertical()
-                    .id_salt(("settings", self.settings_pane, shown_project))
+                    .id_salt((
+                        "settings",
+                        self.settings_pane,
+                        self.settings_sub,
+                        shown_project,
+                    ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        let inset = if ui.available_width() < 600. { 16 } else { 40 };
                         Frame::new()
-                            .inner_margin(Margin::symmetric(40, 32))
+                            .inner_margin(Margin::symmetric(inset, 32))
                             .show(ui, |ui| {
                                 controls::column(ui, 720.0, |ui| {
                                     // Orca's section header: the title, its line, and a rule.
@@ -969,7 +979,7 @@ impl Desktop {
                                     if response.clicked() {
                                         self.settings_pane = *pane;
                                         self.settings_project = None;
-                                        self.settings_sub = None;
+                                        self.settings_sub = general::destination(*pane, setting);
                                         self.settings_target = Some(((*setting).to_owned(), None));
                                     }
                                     ui.add_space(2.0);
@@ -1056,167 +1066,17 @@ impl Desktop {
             });
     }
 
-    /// Orca's Workspace folder page: where new worktrees go, one shared folder or a folder
-    /// inside each project.
-    fn workspace_folder(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Workspace directory").size(14.0));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.settings.workspace_directory)
-                    .hint_text("Ruca's data directory")
-                    .desired_width(320.0),
-            );
-            if let Some(folder) =
-                crate::picker::folder(&ui.button("Browse"), "workspace-directory", None)
-            {
-                self.settings.workspace_directory = folder.display().to_string();
-            }
-        });
-        ui.label(
-            RichText::new(
-                "Root directory where workspace folders are created. Use a relative path (e.g. .ruca/worktrees) for a per-project location, or an absolute path for one shared folder.",
-            )
-            .size(12.5)
-            .weak(),
-        );
-        let relative = std::path::Path::new(self.settings.workspace_directory.trim()).is_relative()
-            && !self.settings.workspace_directory.trim().is_empty();
-        ui.add_enabled_ui(!relative, |ui| {
-            controls::switch_row(
-                ui,
-                &mut self.settings.folder_per_project,
-                "Folder per project",
-            )
-            .on_hover_text("Create workspaces inside a repo-named subfolder.");
-        });
-    }
-
     fn settings_pane_body(&mut self, ui: &mut Ui) {
         if self.settings_sub == Some(WORKSPACE_FOLDER) {
             return self.workspace_folder(ui);
         }
         match self.settings_pane {
-            Pane::General => {
-                // Orca's Browser settings: the engine for words typed in the address bar.
-                section(ui, "Browser");
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Default search engine").size(14.0));
-                    let current: &'static str = crate::browser::ENGINES
-                        .iter()
-                        .find(|(e, _)| *e == self.settings.search_engine)
-                        .map_or("google", |(e, _)| e);
-                    if let Some(engine) = controls::segmented(ui, current, &crate::browser::ENGINES)
-                    {
-                        self.settings.search_engine = engine.to_owned();
-                    }
-                });
-                ui.label(
-                    RichText::new(
-                        "Search engine used when typing non-URL text in the address bar.",
-                    )
-                    .size(12.5)
-                    .weak(),
-                );
-                section(ui, "Workspaces");
-                // Orca's Workspace folder, a page of its own.
-                let place = match self.settings.workspace_directory.trim() {
-                    "" => "Ruca's data directory".to_owned(),
-                    place => place.to_owned(),
-                };
-                if nav_row(ui, WORKSPACE_FOLDER, &place).clicked() {
-                    self.settings_sub = Some(WORKSPACE_FOLDER);
-                }
-                // Orca's Open in apps: which found editors the menus offer, and custom ones.
-                section(ui, "Open in apps");
-                for (name, _) in crate::sidebar::editors() {
-                    let hidden = &mut self.settings.open_in_hidden;
-                    let mut shown = !hidden.iter().any(|h| h == name);
-                    if ui.checkbox(&mut shown, *name).changed() {
-                        hidden.retain(|h| h != name);
-                        if !shown {
-                            hidden.push(name.to_string());
-                        }
-                    }
-                }
-                let mut removed = None;
-                for (at, (name, command)) in self.settings.open_in_apps.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(name).size(14.0));
-                        ui.label(RichText::new(command).font(theme::mono(12.0)).weak());
-                        if ui.small_button("Remove app").clicked() {
-                            removed = Some(at);
-                        }
-                    });
-                }
-                if let Some(at) = removed {
-                    self.settings.open_in_apps.remove(at);
-                }
-                // The new app's fields, kept between frames until it is added.
-                let id = egui::Id::new("open-in-new-app");
-                let (mut name, mut command): (String, String) =
-                    ui.data(|d| d.get_temp(id)).unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut name)
-                            .hint_text("App name")
-                            .desired_width(140.0),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut command)
-                            .hint_text("Terminal command")
-                            .desired_width(220.0),
-                    );
-                    let ready = !name.trim().is_empty() && !command.trim().is_empty();
-                    if ui
-                        .add_enabled(ready, egui::Button::new("Add app"))
-                        .clicked()
-                    {
-                        let app = (name.trim().to_owned(), command.trim().to_owned());
-                        self.settings.open_in_apps.push(app);
-                        (name, command) = Default::default();
-                    }
-                });
-                ui.label(
-                    RichText::new("The command you would type in Terminal to open this app.")
-                        .size(12.5)
-                        .weak(),
-                );
-                ui.data_mut(|d| d.insert_temp(id, (name, command)));
-                // Orca's Confirmations: what Don't ask again turned off, to turn back on.
-                section(ui, "Confirmations");
-                if self.settings.skipped_confirmations.is_empty() {
-                    ui.label(
-                        RichText::new("Every confirmation is asked.")
-                            .size(12.5)
-                            .weak(),
-                    );
-                }
-                let mut again = None;
-                for (index, key) in self.settings.skipped_confirmations.iter().enumerate() {
-                    let name = match key.as_str() {
-                        crate::automations::DELETE_KEY => "Delete automation",
-                        crate::workbench::CLOSE_PINNED_KEY => "Confirm before closing pinned tabs",
-                        crate::sidebar::DELETE_GROUP_KEY => "Delete group",
-                        other => other,
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(name).size(13.5));
-                        if ui.button("Ask again").clicked() {
-                            again = Some(index);
-                        }
-                    });
-                }
-                if let Some(index) = again {
-                    self.settings.skipped_confirmations.remove(index);
-                }
-                if Updates::configured() {
-                    section(ui, "Updates");
-                    if ui.button("Check for updates…").clicked() {
-                        self.updates.open(ui.ctx());
-                    }
-                }
-            }
+            Pane::General => self.general_settings(ui),
             Pane::Agents => self.agent_settings(ui),
+            Pane::Chat => {
+                section(ui, "Drafts");
+                self.chat_settings(ui);
+            }
             Pane::Git => {
                 // Orca's Branch prefix: the Git username, one typed, or none.
                 let username = self.git_username();

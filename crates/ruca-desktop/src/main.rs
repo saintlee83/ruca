@@ -65,6 +65,7 @@ mod theme;
 mod toast;
 mod updates;
 mod watch;
+mod window_bounds;
 mod workbench;
 
 use eframe::egui;
@@ -108,7 +109,7 @@ fn run_desktop() -> eframe::Result {
         eframe::icon_data::from_png_bytes(icon_png).expect("embedded ruca icon must be a PNG");
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_app_id("ruca")
+            .with_app_id(window_bounds::APP_ID)
             .with_icon(icon)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([760.0, 480.0])
@@ -122,7 +123,7 @@ fn run_desktop() -> eframe::Result {
     let store = Store::open_default();
     if let Ok(store) = &store {
         let window = state::Saved::load(store.profile_dir()).0.window;
-        options.viewport = window.restore(options.viewport);
+        window_bounds::install(&mut options, window);
     }
     eframe::run_native(
         "ruca",
@@ -799,6 +800,7 @@ struct Desktop {
     remote: remote::Remote,
     next: Option<Navigation>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
+    chat_text: chat::drafts::Window,
     history: terminal_session::History,
     session_starts: Vec<Launch>,
     /// The agents the menus offer, and every agent found installed.
@@ -1088,6 +1090,7 @@ impl Desktop {
             updates: Default::default(),
             next: None,
             chat_panes: HashMap::new(),
+            chat_text: Default::default(),
             history: terminal_session::History::default(),
             session_starts: Vec::new(),
             agents: offered(&installed_agents, &agent_preferences),
@@ -1814,6 +1817,7 @@ impl Desktop {
             }
         }
         let zoom = ctx.zoom_factor();
+        let wayland = egui_winit::clipboard::uses_wayland(ctx);
         state::Saved {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
@@ -1822,7 +1826,11 @@ impl Desktop {
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
             zoom: Some(zoom),
-            window: ctx.input(|i| self.saved.window.seen(i.viewport(), zoom)),
+            window: ctx.input(|i| {
+                self.saved
+                    .window
+                    .seen(i.viewport(), zoom, wayland.then(|| i.screen_rect().size()))
+            }),
             page: self.page,
             task_view: self.tasks.view,
             task_source: self.tasks.source,
@@ -3256,6 +3264,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.sync_chat_drafts(ctx);
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();
         }
@@ -3381,6 +3390,8 @@ impl Desktop {
         // it, and the tab strip belongs to the workbench column between them.
         if self.settings.status_bar {
             self.status_bar(ctx);
+        } else {
+            self.usage.hide(ctx);
         }
         self.onboarding_dialog(ctx);
         self.new_bot_dialog(ctx);
@@ -3484,6 +3495,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_window_writes();
         #[cfg(target_os = "macos")]

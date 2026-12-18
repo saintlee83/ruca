@@ -25,7 +25,12 @@ clipboard. Only the fingerprint survives the platform frame. A later
 text paste can invalidate the in-window file reference without retaining
 the previous text or polling the clipboard.
 
-The local edits are the hooks in src/clipboard.rs, their calls in src/lib.rs
-and the license paths in Cargo.toml. Cargo excludes this dependency from
-the workspace. Remove the patch when upstream exposes ordered non-text
-pastes and the key events behind clipboard commands.
+The desktop can register a one-time window initializer for its application
+ID. It runs on the window thread after the standard viewport attributes are
+applied. Ruca checks the saved bounds against the connected displays before
+the first frame. Other windows keep their normal initialization.
+
+The local edits are in src/clipboard.rs, src/lib.rs and the license paths in
+Cargo.toml. Cargo excludes this dependency from the workspace. The hooks
+can be retired when upstream exposes ordered non-text pastes, the keys
+behind clipboard commands and access to window placement before display.
