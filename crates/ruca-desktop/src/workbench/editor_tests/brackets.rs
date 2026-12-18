@@ -1,7 +1,7 @@
 use super::*;
 use egui::text::{CCursor, CCursorRange};
 
-fn select(h: &mut Window, name: &str, start: usize, end: usize) {
+pub(super) fn select(h: &mut Window, name: &str, start: usize, end: usize) {
     let id = source(h, name).id;
     let mut state = egui::TextEdit::load_state(&h.ctx, id).unwrap();
     state.cursor.set_char_range(Some(CCursorRange::two(
@@ -20,7 +20,7 @@ fn cursor(h: &Window, name: &str) -> CCursorRange {
         .unwrap()
 }
 
-fn jump(h: &mut Window) {
+pub(super) fn jump(h: &mut Window) {
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash);
     h.run_steps(3);
 }
@@ -45,7 +45,7 @@ fn bracket_jump_ignores_literals_and_comments_and_preserves_unicode_offsets() ->
     Ok(())
 }
 
-fn marks(h: &Window) -> Vec<Rect> {
+pub(super) fn marks(h: &Window) -> Vec<Rect> {
     let edge = theme::palette(&h.ctx).ring.gamma_multiply(0.72);
     let mut marks = Vec::new();
     for shape in &h.output().shapes {

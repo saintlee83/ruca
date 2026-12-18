@@ -115,12 +115,14 @@ impl Desktop {
             .chain(self.conversations.values_mut())
         {
             chat.pictures.release_hidden(frame);
+            chat.documents.release_hidden(frame);
         }
         for tabs in self.benches.values_mut() {
             let ready: Vec<_> = tabs
                 .chat_drafts
                 .iter_mut()
                 .filter_map(|(&id, chat)| {
+                    chat.documents.release_hidden(frame);
                     chat.poll_send();
                     Some((id, chat.current?))
                 })
