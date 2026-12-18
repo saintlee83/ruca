@@ -1,3 +1,4 @@
+mod braille;
 mod cells;
 mod context;
 mod fonts;
@@ -1449,6 +1450,9 @@ impl Glyph<'_> {
 
     fn paint(&self, painter: &egui::Painter, font: &FontId, lift: f32) {
         let ink = self.ink;
+        if braille::paint(painter, self) {
+            return;
+        }
         // Powerline dividers span a full cell, including any extra line height.
         // The square symbols font otherwise leaves visible gaps on both sides.
         if matches!(self.text, "\u{e0b0}" | "\u{e0b1}" | "\u{e0b2}" | "\u{e0b3}") {
