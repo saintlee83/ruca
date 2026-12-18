@@ -1,6 +1,7 @@
 //! The settings tab.
 
 mod integrations;
+mod scrollback;
 mod visit;
 use crate::Desktop;
 use crate::controls::{self, RowFill};
@@ -1402,19 +1403,7 @@ impl Desktop {
                             .step_by(0.05),
                     );
                 });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Scrollback rows").size(14.0));
-                    ui.add(
-                        egui::DragValue::new(&mut self.settings.scrollback_rows)
-                            .range(1_000..=50_000)
-                            .speed(100),
-                    );
-                });
-                ui.label(
-                    RichText::new("Retained terminal rows for new panes.")
-                        .size(12.5)
-                        .weak(),
-                );
+                scrollback::setting(ui, &mut self.settings.scrollback_rows);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Font size").size(14.0));
                     ui.add(

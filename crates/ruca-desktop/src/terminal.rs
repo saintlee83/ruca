@@ -185,8 +185,12 @@ impl Terminal {
         sessions: &ruca_sessions::Store,
         cwd: &Path,
         argv: &[OsString],
+        scrollback: usize,
     ) -> io::Result<Self> {
-        let mut terminal = Self::attach(sessions.start(cwd, argv, &std::env::current_exe()?)?)?;
+        let mut terminal = Self::attach_with_scrollback(
+            sessions.start(cwd, argv, &std::env::current_exe()?)?,
+            scrollback,
+        )?;
         terminal.argv = Some(argv.to_vec());
         Ok(terminal)
     }
@@ -200,7 +204,15 @@ impl Terminal {
     pub fn restart_argv(&self, agents: &[Agent]) -> Vec<OsString> {
         restart_argv(self.argv.as_deref(), &self.title, agents)
     }
+    #[cfg(test)]
     pub(super) fn attach(session: ruca_sessions::Session) -> io::Result<Self> {
+        Self::attach_with_scrollback(session, crate::terminal_session::DEFAULT_SCROLLBACK)
+    }
+
+    pub(super) fn attach_with_scrollback(
+        session: ruca_sessions::Session,
+        rows: usize,
+    ) -> io::Result<Self> {
         let info = session.info()?;
         Ok(Self {
             cwd: info.cwd,
@@ -210,7 +222,7 @@ impl Terminal {
             name: None,
             naming: None,
             expanded: false,
-            session: Attachment::new(session)?,
+            session: Attachment::new(session, rows)?,
             argv: None,
             ended: false,
             working: false,
@@ -235,6 +247,23 @@ impl Terminal {
             find_at: None,
         })
     }
+    pub(crate) fn set_scrollback_rows(&mut self, rows: usize) {
+        let before = self.session.with_screen(Screen::scrollback);
+        if self.session.set_scrollback_rows(rows) > 0 {
+            // Search results are indexed relative to the oldest retained row.
+            self.found = None;
+            self.find_at = None;
+            if self.session.with_screen(Screen::scrollback) != before {
+                self.selection = None;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scrollback_capacity(&self) -> usize {
+        self.session.with_screen(Screen::scrollback_capacity)
+    }
+
     pub(super) fn stop(&self) -> io::Result<()> {
         self.session.session.stop()
     }

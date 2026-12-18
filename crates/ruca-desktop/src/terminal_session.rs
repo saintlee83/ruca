@@ -8,12 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The lines a pane keeps above its screen, upstream's default.
-// shortcut: one size for every pane, make it a setting when someone needs another.
-/// The rows a new pane keeps above its screen, as Orca's Scrollback rows setting gives them.
-// shortcut: open panes keep the rows they started with; rebuild their parser when one is asked to change.
-pub(super) static SCROLLBACK: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(5_000);
+pub(super) const DEFAULT_SCROLLBACK: usize = 5_000;
+pub(super) const SCROLLBACK_RANGE: std::ops::RangeInclusive<usize> = 1_000..=50_000;
+
+pub(super) fn scrollback_rows(rows: usize) -> usize {
+    rows.clamp(*SCROLLBACK_RANGE.start(), *SCROLLBACK_RANGE.end())
+}
 
 pub(super) struct Attachment {
     pub session: Session,
@@ -184,13 +184,13 @@ impl Attachment {
         std::mem::take(&mut self.parser.callbacks_mut().1) > 0
     }
 
-    pub(super) fn new(session: Session) -> io::Result<Self> {
+    pub(super) fn new(session: Session, rows: usize) -> io::Result<Self> {
         let mut view = Self {
             session,
             parser: Parser::new_with_callbacks(
                 NonZeroU16::new(24).unwrap(),
                 NonZeroU16::new(80).unwrap(),
-                SCROLLBACK.load(std::sync::atomic::Ordering::Relaxed),
+                scrollback_rows(rows),
                 Titles::default(),
             ),
             position: 0,
@@ -265,6 +265,14 @@ impl Attachment {
     pub(super) fn with_screen<T>(&self, f: impl FnOnce(&Screen) -> T) -> T {
         f(self.parser.screen())
     }
+    /// Discard old rows in place. Replaying the PTY journal could repeat a
+    /// bell or clipboard action and lose a partially received escape sequence.
+    pub(super) fn set_scrollback_rows(&mut self, rows: usize) -> usize {
+        self.parser
+            .screen_mut()
+            .set_scrollback_capacity(scrollback_rows(rows))
+    }
+
     /// Every line kept, the oldest first: the scrollback, then the screen.
     pub(super) fn lines(&mut self) -> Vec<String> {
         all_lines(self.parser.screen_mut())
@@ -451,6 +459,95 @@ mod tests {
         assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("hello"));
         parser.process(b"\x1b]52;c;?\x07");
         assert_eq!(parser.callbacks().3, None);
+    }
+
+    #[test]
+    fn live_scrollback_limits_keep_the_active_grid_and_partial_decoder() {
+        let mut parser = Parser::new_with_callbacks(
+            NonZeroU16::new(3).unwrap(),
+            NonZeroU16::new(18).unwrap(),
+            9,
+            Titles::default(),
+        );
+        parser.process(b"\x1b]2;terminal-title\x07\x1b[?2004h\x1b[>2u\x1b[31m");
+        for n in 0..11 {
+            parser.process(format!("line{n}\r\n").as_bytes());
+        }
+        assert_eq!(parser.screen().scrollback_len(), 9);
+        let cursor = parser.screen().cursor_position();
+        let live = parser.screen().contents();
+        parser.screen_mut().set_scrollback(6);
+        let scrolled = parser.screen().contents();
+        assert_eq!(parser.screen_mut().set_scrollback_capacity(7), 2);
+        assert_eq!(parser.screen().scrollback(), 6);
+        assert_eq!(parser.screen().contents(), scrolled);
+        assert_eq!(parser.screen_mut().set_scrollback_capacity(3), 4);
+        assert_eq!(parser.screen().scrollback(), 3);
+        assert_eq!(
+            all_lines(parser.screen_mut()),
+            ["line6", "line7", "line8", "line9", "line10", ""]
+        );
+        parser.screen_mut().set_scrollback(0);
+        assert_eq!(parser.screen().contents(), live);
+        assert_eq!(parser.screen().cursor_position(), cursor);
+        // A capacity increase neither restores discarded bytes nor interrupts a
+        // UTF-8 sequence split between PTY reads.
+        let glyph = "한".as_bytes();
+        parser.process(&glyph[..1]);
+        assert_eq!(parser.screen_mut().set_scrollback_capacity(8), 0);
+        parser.process(&glyph[1..]);
+        assert_eq!(parser.screen().cell(2, 0).unwrap().contents(), "한");
+        assert_eq!(
+            parser.screen().cell(2, 0).unwrap().fgcolor(),
+            ruca_terminal::Color::Idx(1)
+        );
+        assert_eq!(parser.screen().scrollback_len(), 3);
+        assert!(parser.screen().bracketed_paste());
+        assert_eq!(parser.callbacks().0, "terminal-title");
+        assert_eq!(parser.callbacks().4, [2]);
+        parser.process(b"\r\nline12\r\n");
+        assert_eq!(parser.screen().scrollback_len(), 5);
+    }
+
+    #[test]
+    fn changing_history_inside_a_tui_also_trims_the_hidden_normal_grid() {
+        let mut parser = Parser::new_with_callbacks(
+            NonZeroU16::new(2).unwrap(),
+            NonZeroU16::new(24).unwrap(),
+            6,
+            Titles::default(),
+        );
+        parser.process(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        let primary = parser.screen().contents();
+        parser
+            .process(b"\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?2004h\x1b[HTUI\x1b]52;c;YQ==\x07\x07");
+        let alternate = parser.screen().contents();
+        assert_eq!(parser.callbacks_mut().3.take().as_deref(), Some("a"));
+        assert_eq!(std::mem::take(&mut parser.callbacks_mut().1), 1);
+        parser.process(b"\x1b[38;2;5;");
+        assert_eq!(parser.screen_mut().set_scrollback_capacity(2), 2);
+        assert_eq!(parser.screen().scrollback_capacity(), 0);
+        assert_eq!(parser.screen().contents(), alternate);
+        assert!(parser.screen().alternate_screen());
+        assert!(parser.screen().hide_cursor());
+        assert!(parser.screen().bracketed_paste());
+        assert_eq!(
+            parser.screen().mouse_protocol_mode(),
+            ruca_terminal::MouseProtocolMode::ButtonMotion
+        );
+        parser.process(b"6;7m");
+        assert_eq!(
+            parser.screen().fgcolor(),
+            ruca_terminal::Color::Rgb(5, 6, 7)
+        );
+        parser.process(b"\x1b[?1049l");
+        assert_eq!(parser.screen().contents(), primary);
+        assert_eq!(parser.screen().scrollback_capacity(), 2);
+        assert_eq!(all_lines(parser.screen_mut()), ["3", "4", "5", "6"]);
+        assert_eq!(parser.callbacks().1, 0);
+        assert!(parser.callbacks().3.is_none());
+        parser.set_size(NonZeroU16::new(4).unwrap(), NonZeroU16::new(24).unwrap());
+        assert_eq!(parser.screen().contents(), "3\n4\n5\n6");
     }
 
     #[test]

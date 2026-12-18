@@ -127,11 +127,12 @@ impl Desktop {
                 .filter(|dir| dir.is_dir())
         });
         let cwd = reported.unwrap_or_else(|| workspace.clone());
+        let rows = self.settings.scrollback_rows;
         self.queue_terminal(
             workspace,
             beside,
             second,
-            Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv)),
+            Job::start(ctx, move || Terminal::open(&sessions, &cwd, &argv, rows)),
         );
         ctx.request_repaint();
     }
@@ -209,6 +210,8 @@ impl Desktop {
                 return;
             }
         };
+        // The setting may have changed while the worker was starting.
+        terminal.set_scrollback_rows(self.settings.scrollback_rows);
         if let Some(title) = launch.title {
             terminal.title = title;
         }
@@ -326,6 +329,46 @@ mod tests {
             .find(|new| !old.iter().any(|old| old.id == new.id))
             .unwrap();
         Terminal::attach(app.sessions.open(record.id)?)
+    }
+
+    #[test]
+    fn live_scrollback_applies_to_open_splits_hidden_tabs_pending_and_restored_panes()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let pair = Tab::Terminal(Split::Branch {
+            down: true,
+            first: Box::new(Split::Leaf(terminal(&app, &path)?)),
+            second: Box::new(Split::Leaf(terminal(&app, &path)?)),
+        });
+        let hidden = Tab::Terminal(Split::Leaf(terminal(&app, &path)?));
+        app.benches
+            .insert(path.clone(), Tabs::new(vec![pair, hidden], 0));
+        let waiting = request(&mut app, &path, false);
+        let started = terminal(&app, &path)?;
+        let capacities = |app: &Desktop| {
+            app.benches[&path]
+                .terminals()
+                .flat_map(|split| split.leaves())
+                .map(Terminal::scrollback_capacity)
+                .collect::<Vec<_>>()
+        };
+        app.settings.scrollback_rows = 1;
+        app.apply_scrollback();
+        assert_eq!(capacities(&app), [1_000; 3]);
+        app.settings.scrollback_rows = usize::MAX;
+        app.apply_scrollback();
+        assert_eq!(capacities(&app), [50_000; 3]);
+        assert!(waiting.send(Ok(started)).is_ok());
+        finish(&mut app, 0);
+        assert_eq!(capacities(&app), [50_000; 4]);
+        app.settings.scrollback_rows = 12_345;
+        app.apply_scrollback();
+        app.save_state(&egui::Context::default());
+        drop(app);
+        let restored = Desktop::new(Store::new(root.path().join("state")))?;
+        assert_eq!(capacities(&restored), [12_345; 4]);
+        Ok(())
     }
 
     #[test]
