@@ -1,6 +1,7 @@
 //! Orca's agent launch picker: an agent found by search, set up with a model, a permission
 //! mode and a prompt, and launched in a terminal or as a chat.
 
+mod handoff;
 use crate::{Desktop, chat, controls, icons, icons::Icon};
 use eframe::egui::{self, RichText};
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ pub(crate) struct AgentLaunch {
     permission: &'static str,
     prompt: String,
     chat: bool,
+    handoff: Option<Box<handoff::Flow>>,
 }
 
 impl AgentLaunch {
@@ -30,6 +32,7 @@ impl AgentLaunch {
             permission: "full-access",
             prompt: String::new(),
             chat: false,
+            handoff: None,
         }
     }
 }
@@ -98,6 +101,9 @@ impl Desktop {
     }
 
     pub(crate) fn agent_launch_dialog(&mut self, ctx: &egui::Context) {
+        if self.choose_handoff(ctx) {
+            return;
+        }
         let agents: Vec<&'static str> = self.agents.iter().map(|a| a.id).collect();
         let chat_by_default: Vec<bool> = agents.iter().map(|id| self.surface_is_chat(id)).collect();
         let custom: Vec<bool> = agents
@@ -203,6 +209,9 @@ impl Desktop {
                     }
                     ui.label(RichText::new(format!("Configure {id}")).size(15.0).strong());
                 });
+                if let Some(handoff) = &launch.handoff {
+                    ui.label(RichText::new(handoff.summary()).weak());
+                }
                 let provider = chat::provider_of(id);
                 let models = provider.map_or(&[][..], chat::models);
                 if !models.is_empty() {
@@ -275,7 +284,7 @@ impl Desktop {
             self.agent_launch = None;
         }
         let Some(go) = go else { return };
-        let Some(launch) = self.agent_launch.take() else {
+        let Some(mut launch) = self.agent_launch.take() else {
             return;
         };
         let workspace = launch.workspace.clone();
@@ -289,6 +298,9 @@ impl Desktop {
                     self.error = Some(format!("No chat for {id}"));
                     return;
                 };
+                if let Some(flow) = &mut launch.handoff {
+                    flow.keep();
+                }
                 self.open_chat_draft_in_group(workspace, second).start_with(
                     provider,
                     launch.model,
@@ -314,7 +326,12 @@ impl Desktop {
                     .insert(id.to_owned(), words.join(" "));
                 let prompt = launch.prompt.trim();
                 match crate::agent_argv(agent, &settings, (!prompt.is_empty()).then_some(prompt)) {
-                    Ok(argv) => self.start_terminal_in_group(ctx, workspace, argv, None, second),
+                    Ok(argv) => {
+                        if let Some(flow) = &mut launch.handoff {
+                            flow.keep();
+                        }
+                        self.start_terminal_in_group(ctx, workspace, argv, None, second);
+                    }
                     Err(e) => self.error = Some(e.to_string()),
                 }
             }
