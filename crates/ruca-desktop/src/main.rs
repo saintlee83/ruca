@@ -3334,6 +3334,7 @@ impl Desktop {
         self.quick_open(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
+        self.finish_terminal_keys(ctx);
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());

@@ -987,6 +987,125 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn hidden_terminal_drops_only_released_keys_across_tabs_and_workspaces() -> io::Result<()> {
+        use egui::{Event, Key, Modifiers};
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let original = app.project.clone().unwrap();
+        let other = root.path().join("second-project");
+        std::fs::create_dir(&other)?;
+        let other = app.store.add(&other)?;
+        let expected = concat!(
+            "\x1b[99;5u\x1b[120;5u",
+            "\x1b[99;5u\x1b[99;5:3u\x1b[120;5:3u\x1b[99;5u\x1b[99;5:3u",
+            "\x1b[120;5u\x1b[120;5u\x1b[120;5:2u\x1b[120;5:3u!",
+        );
+        let script = r#"stty raw -echo min 0 time 120
+printf '\033[>2uready'
+dd bs=1 count="$1" of=captured 2>/dev/null"#;
+        let argv = [
+            "/bin/sh",
+            "-f",
+            "-c",
+            script,
+            "sh",
+            &expected.len().to_string(),
+        ]
+        .map(OsString::from);
+        let session = app
+            .sessions
+            .start(&path, &argv, &std::env::current_exe()?)?;
+        struct Stop(ruca_sessions::Session);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                let _ = self.0.stop();
+            }
+        }
+        let monitor = Stop(app.sessions.open(session.id())?);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while session.screen()?.keyboard_flags != Some(2) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let active = Terminal::attach(session)?;
+        let input = active.input_id();
+        let second = terminal(&app, &path)?;
+        app.benches.insert(
+            path.clone(),
+            Tabs::new(
+                vec![
+                    Tab::Terminal(Split::Leaf(active)),
+                    Tab::Terminal(Split::Leaf(second)),
+                ],
+                0,
+            ),
+        );
+        app.benches
+            .insert(other.path.clone(), Tabs::new(vec![Tab::Changes], 0));
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440., 900.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(4);
+        let mods = Modifiers::CTRL | Modifiers::COMMAND;
+        let down = |h: &mut SplitWindow, key, physical, repeat| {
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+            let event =
+                egui_winit::clipboard::copy_cut_event(&h.ctx, key, Some(physical), mods, repeat)
+                    .unwrap();
+            h.input_mut().events.push(event);
+        };
+        let up = |key| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: mods,
+        };
+        // Two remapped physical keys. Only C is released in the other tab.
+        down(&mut h, Key::C, Key::J, false);
+        down(&mut h, Key::X, Key::Q, false);
+        h.step();
+        press(&mut h, Modifiers::CTRL, Key::PageDown);
+        assert_eq!(h.state().benches[&path].front, 1);
+        h.input_mut().events.push(up(Key::J));
+        h.step();
+        press(&mut h, Modifiers::CTRL, Key::PageUp);
+        down(&mut h, Key::C, Key::J, false);
+        h.input_mut().events.extend([up(Key::J), up(Key::Q)]);
+        // Re-pressing in the active pane in this same frame must keep
+        // the new press registered for the release in the next frame.
+        down(&mut h, Key::C, Key::J, false);
+        h.step();
+        h.input_mut().events.push(up(Key::J));
+        h.step();
+        // Now release X while an entirely different workspace is visible.
+        down(&mut h, Key::X, Key::Q, false);
+        h.step();
+        h.state_mut().select_project(Some(other), None);
+        h.run_steps(3);
+        assert_ne!(h.state().workspace.as_deref(), Some(path.as_path()));
+        h.input_mut().events.push(up(Key::Q));
+        h.step();
+        h.state_mut().select_project(Some(original), None);
+        h.state_mut().benches.get_mut(&path).unwrap().focus(0);
+        h.run_steps(3);
+        down(&mut h, Key::X, Key::Q, false);
+        down(&mut h, Key::X, Key::Q, true);
+        h.input_mut()
+            .events
+            .extend([up(Key::Q), Event::Text("!".into())]);
+        h.step();
+        while monitor.0.info()?.state == ruca_sessions::State::Running {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read_to_string(path.join("captured"))?, expected);
+        Ok(())
+    }
+
     #[test]
     fn split_keys_leave_expansion_before_focusing_the_next_or_previous_pane() -> io::Result<()> {
         use egui::{Key, Modifiers};
