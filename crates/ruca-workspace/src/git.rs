@@ -7,6 +7,14 @@ use std::{
 };
 
 use crate::{Project, ProjectKind, Workspace, canonical_path, directory, invalid};
+mod fork;
+
+#[derive(Clone, Copy)]
+pub(super) enum Start<'a> {
+    Existing,
+    New(&'a str),
+    Fork(&'a Workspace, &'a crate::lineage::Checkout),
+}
 
 pub(super) fn git(path: &Path) -> Command {
     let mut command = Command::new("git");
@@ -222,26 +230,24 @@ pub fn create_worktree(
         branch,
         destination,
         false,
-        "HEAD",
+        Start::New("HEAD"),
         None,
-        false,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn add_worktree(
     profile: &Path,
     project: &Project,
     branch: &str,
     destination: &Path,
     choose_available: bool,
-    base_ref: &str,
+    start: Start<'_>,
     parent_plan: Option<&crate::lineage::CreateParent>,
-    existing: bool,
 ) -> io::Result<Workspace> {
     verify_checkout(project)?;
     check_branch(&project.path, branch)?;
     // Orca's Existing branch: one the repository has, checked out as it is.
+    let existing = matches!(start, Start::Existing);
     if existing {
         let found = git(&project.path)
             .args(["rev-parse", "--verify", "--quiet"])
@@ -276,10 +282,13 @@ pub(super) fn add_worktree(
     if in_git_dir.status.success() && git_line(&in_git_dir.stdout)? == "true" {
         return Err(invalid("A worktree cannot be placed inside Git metadata"));
     }
-    let resolved = if existing {
-        branch.to_owned()
-    } else {
-        super::repo_settings::resolve_base(project, base_ref)?
+    let resolved = match start {
+        Start::Existing => branch.to_owned(),
+        Start::New(base) => super::repo_settings::resolve_base(project, base)?,
+        Start::Fork(source, _) => source
+            .head
+            .clone()
+            .ok_or_else(|| invalid("Missing fork commit"))?,
     };
     let head = resolved.as_str();
     let base = dest.file_name().unwrap().to_owned();
@@ -312,6 +321,24 @@ pub(super) fn add_worktree(
         let mut add = git(&project.path);
         let _one_add =
             crate::index::activity::serialize_worktree_add(profile, &project.path, &mut add)?;
+        if let Start::Fork(source, identity) = start {
+            // The source may have changed while another add held the gate.
+            fork::verify(
+                &crate::Store::new(profile.to_owned()),
+                project,
+                source,
+                identity,
+            )?;
+            add.arg("-c")
+                .arg(if cfg!(windows) {
+                    "core.hooksPath=NUL"
+                } else {
+                    "core.hooksPath=/dev/null"
+                })
+                .args(["-c", "core.fsmonitor=false"])
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_TERMINAL_PROMPT", "0");
+        }
         add.args(["worktree", "add"]);
         if existing {
             add.arg("--").arg(&dest).arg(branch);
