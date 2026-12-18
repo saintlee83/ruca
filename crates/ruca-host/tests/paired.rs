@@ -2284,3 +2284,6 @@ mod agent_accounts;
 
 #[path = "paired/plugins.rs"]
 mod plugins;
+
+#[path = "paired/google.rs"]
+mod google;

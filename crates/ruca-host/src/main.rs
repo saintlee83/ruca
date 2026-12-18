@@ -19,6 +19,7 @@ mod executable;
 mod files;
 mod folders;
 mod git_inspection;
+mod google;
 mod history;
 mod hosted_account;
 mod hosted_stacks;
@@ -102,6 +103,8 @@ struct Args {
     bot_admin: bot_admin::Options,
     #[command(flatten)]
     plugins: plugins::Options,
+    #[command(flatten)]
+    google: Box<google::Options>,
     #[command(flatten)]
     schedules: schedules::ScheduleOptions,
     #[command(flatten)]
@@ -582,6 +585,7 @@ struct Host {
     bots: Option<bots::Grants>,
     bot_admin: Option<bot_admin::Grants>,
     plugins: plugins::Grants,
+    google: Option<google::Grants>,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
@@ -742,7 +746,7 @@ type Socket = ruca_relay_client::Socket;
 impl Host {
     // Use the same grants for the initial WebSocket limit and the authenticated method check.
     fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
-        if self.plugins.large(method) {
+        if self.plugins.large(method) || self.google.as_ref().is_some_and(|g| g.large(method)) {
             return true;
         }
         if self.linear_views.changes_enabled()
@@ -1872,6 +1876,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         &method,
                         params,
                     );
+                }
+                if google::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .google
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&method, params);
                 }
                 if plugins::handles(&method) {
                     if caller.is_some() {
@@ -3360,6 +3374,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.bot_admin.is_some() {
                             caps.push(json!(ruca_remote::bot_admin::CAPABILITY));
                         }
+                        if worker.google.is_some() {
+                            caps.push(json!(ruca_remote::google::CAPABILITY));
+                        }
                         if worker.plugins.enabled() {
                             caps.push(json!(ruca_remote::plugins::CAPABILITY));
                         }
@@ -4153,7 +4170,7 @@ async fn serve_host(
 }
 
 async fn serve_with_token(
-    args: Args,
+    mut args: Args,
     devices: Devices,
     store: Store,
     jira: Option<jira::Grant>,
@@ -4171,6 +4188,8 @@ async fn serve_with_token(
     );
     #[cfg(target_os = "linux")]
     let notify_manager = service_token.is_some();
+    let options = std::mem::take(&mut args.google);
+    let google = tokio::task::spawn_blocking(move || google::Grants::open(options)).await??;
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
@@ -4863,6 +4882,7 @@ async fn serve_with_token(
         bots,
         bot_admin,
         plugins,
+        google,
         webhooks,
         linear_views,
         linear_context,

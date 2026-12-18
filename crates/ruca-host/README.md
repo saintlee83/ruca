@@ -2917,3 +2917,58 @@ Role edits replace all role fields. Group edits with member arguments
 replace the entire roster. With no members specified, a name edit keeps
 the existing roster. Group administration does not grant access to messages
 or enable starting agent turns. Select a group read or note grant separately.
+
+### Google Workspace permissions
+
+Use a dedicated, short-lived OAuth access token with just the scopes needed by
+the selected services. Supply one token through a noninteractive pipe, closed
+after the token. Keep secrets out of command lines and inherited environments.
+For example, with a private token file outside every shared directory:
+
+```sh
+ruca-host --listen 127.0.0.1:0 --pairing-file "$LINK" \
+  --google-token-stdin --share-google-calendar primary \
+  --share-gmail-search alerts 'label:alerts' --share-gmail-message "$MESSAGE" \
+  --edit-google-document "$DOC" --edit-google-sheet "$SHEET" 'Data!A1:C10' \
+  < "$PRIVATE_TOKEN_FILE"
+```
+
+The host holds the credential in memory. Restart with a new token after expiry
+or revocation. The SSH foreground mode already uses stdin and cannot share
+this input. Only a runtime pairing with `ruca.google.workspace.v1` can call
+these commands. Each permission applies to all runtime clients on this host.
+
+| Host option | Allowed `ruca-remote google` operations |
+| --- | --- |
+| `--share-google-calendar-list` | `calendars` lists calendar metadata for the account |
+| `--share-google-calendar CAL` | `events CAL` and `event CAL ID` report summaries, times, status and ETags |
+| `--create-google-events CAL` | `add-event CAL --request-id UUID --title TEXT --start YYYY-MM-DD --end YYYY-MM-DD` creates an all-day event with an exclusive end date and no invitees |
+| `--edit-google-event CAL ID` | `event CAL ID` and `rename-event CAL ID --etag ETAG --title TEXT` using the quoted ETag |
+| `--share-google-folder ID` | `folder ID` and `search-files ID NAME` list direct children by metadata |
+| `--share-google-file ID` | `file ID` returns file metadata |
+| `--share-google-document ID` | `doc ID` returns plain text from the document body and its revision |
+| `--edit-google-document ID` | Also `append ID --revision REV --text TEXT` and `replace ID --revision REV --find MATCH --text TEXT` using a required revision ID. Replacement covers all case-sensitive matches in the document |
+| `--share-google-sheet ID RANGE` | `sheet ID RANGE` returns displayed cell values and a snapshot hash |
+| `--edit-google-sheet ID RANGE` | Also `write ID RANGE --revision HASH --values '[["ready",1]]'` for raw values within the chosen rectangle |
+| `--share-gmail-search ALIAS QUERY` | `mail-search ALIAS` returns message and thread IDs for the fixed search |
+| `--share-gmail-message ID` | `message ID` returns From, To, Date and Subject headers |
+| `--share-gmail-text ID` | Also `message ID --body` includes inline UTF-8 plain text up to 512 KiB |
+| `--edit-gmail-label ID LABEL` | `label ID LABEL --add true` or `--add false` for one custom label ID, INBOX, UNREAD, STARRED or IMPORTANT |
+| `--share-google-contacts` | `contacts QUERY` searches the address book for names, email addresses and phone numbers |
+
+Run `ruca-remote --pairing-file "$LINK" google status` to see permission counts
+and search aliases. This reports configuration without validating the token
+against Google. A listed message or file still needs its own read permission.
+Repeat a paged command with the same arguments and `--cursor UUID` from
+`next` to continue. The host keeps up to 128 page references for ten minutes.
+Use `--limit` from 1 to 100, default 20.
+
+Specify a tab and an exact, finite A1 rectangle of up to 20,000 cells.
+Sheets rechecks displayed values immediately before writing. Another editor
+can still change cells between those two requests, and changes with identical
+displayed values can go undetected. Use a dedicated range when concurrent
+edits are possible. Reuse the same UUID to reconcile an uncertain event
+creation. Inspect the destination after any unconfirmed write before retrying.
+The runtime does not send mail, expose attachments, share files, manage OAuth
+or disclose saved Gmail queries in results. An operator-provided search query
+is visible in the local host command line.

@@ -30,6 +30,7 @@ mod caller_parent;
 mod clipboard;
 pub mod github_change;
 pub mod github_items;
+pub mod google;
 pub mod jira_tasks;
 pub mod orchestration;
 pub mod plugins;
@@ -549,6 +550,7 @@ pub enum RuntimeRequest {
     Schedule(Box<schedules::Command>),
     BotAdmin(Box<bot_admin::Command>),
     Bot(Box<bots::Command>),
+    Google(Box<google::Command>),
     Plugin(Box<plugins::Command>),
     Webhook(WebhookCommand),
     WorktreeLineageList,
@@ -1696,6 +1698,7 @@ impl RuntimeRequest {
             } | Self::LinearViews(_)
                 | Self::LinearTeams(..)
                 | Self::LinearProjects(_)
+                | Self::Google(_)
                 | Self::JiraConnection(..)
                 | Self::JiraProject(..)
                 | Self::JiraSite(..)
@@ -2282,6 +2285,7 @@ impl RuntimeRequest {
             Self::Chat(request) => request.into_rpc(),
             Self::Run(request) => request.into_rpc(),
             Self::Schedule(command) => command.rpc(),
+            Self::Google(command) => command.rpc(),
             Self::Plugin(command) => command.rpc(),
             Self::BotAdmin(command) => command.rpc(),
             Self::Bot(command) => command.rpc(),
@@ -3519,6 +3523,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Schedule(_) => Some((
                 schedules::CAPABILITY,
                 "The host does not share bot schedules",
+            )),
+            RuntimeRequest::Google(_) => Some((
+                google::CAPABILITY,
+                "The host has not enabled Google Workspace access",
             )),
             RuntimeRequest::Plugin(_) => Some((
                 plugins::CAPABILITY,

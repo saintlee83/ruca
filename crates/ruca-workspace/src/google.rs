@@ -10,6 +10,7 @@ use std::{env, io};
 mod calendar;
 mod files;
 mod mail;
+pub mod paired;
 #[cfg(test)]
 mod tests;
 pub struct Google {

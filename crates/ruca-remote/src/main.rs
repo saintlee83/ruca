@@ -474,6 +474,9 @@ enum Action {
     /// Manage approved bot profiles, creation slots and group rosters.
     #[command(subcommand)]
     BotAdmin(ruca_remote::bot_admin::Command),
+    /// Use approved Workspace resources on the host's Google account.
+    #[command(subcommand)]
+    Google(ruca_remote::google::Command),
     /// Inspect or invoke explicitly approved installed plugin snapshots.
     #[command(subcommand)]
     Plugin(ruca_remote::plugins::Command),
@@ -3222,6 +3225,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
         Action::Schedule { command } => RuntimeRequest::Schedule(Box::new(command)),
+        Action::Google(command) => RuntimeRequest::Google(Box::new(command)),
         Action::Plugin(command) => RuntimeRequest::Plugin(Box::new(command)),
         Action::BotAdmin(command) => RuntimeRequest::BotAdmin(Box::new(command)),
         Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
