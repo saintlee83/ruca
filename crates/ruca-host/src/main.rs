@@ -925,6 +925,14 @@ type Socket = ruca_relay_client::Socket;
 impl Host {
     // Use the same grants for the initial WebSocket limit and the authenticated method check.
     fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        if self
+            .agent_chats
+            .as_ref()
+            .is_some_and(|g| g.large_request(method))
+            || self.bots.as_ref().is_some_and(|g| g.large_request(method))
+        {
+            return true;
+        }
         [
             ("worktree.set", self.worktree_annotations.enabled()),
             ("worktree.persistSortOrder", self.worktree_order.enabled()),

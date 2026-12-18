@@ -118,6 +118,19 @@ impl Grants {
         }))
     }
 
+    pub(super) fn large_request(&self, method: Option<&str>) -> bool {
+        self.worker.is_some()
+            && matches!(
+                method,
+                None | Some(
+                    "agentSession.send"
+                        | "ruca.agentSession.enqueue"
+                        | "agentSession.queuedMessageUpdate"
+                        | "agentSession.threadGoal"
+                )
+            )
+    }
+
     pub(super) fn capabilities(&self) -> Vec<Value> {
         let mut caps = vec![json!(CAPABILITY)];
         if self.worker.is_some() {

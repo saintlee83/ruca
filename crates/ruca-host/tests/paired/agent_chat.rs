@@ -150,7 +150,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     );
     let enqueue = "ruca.agentSession.enqueue";
     let msg = |text: &str| json!({"sessionId":chat,"requestId":Uuid::new_v4(),"prompt":text});
-    let first = msg("first");
+    let first = msg(&"대".repeat(40000));
     let item = result(&mut peer, enqueue, first.clone()).await?;
     assert_eq!(result(&mut peer, enqueue, first).await?, item);
     let second = result(&mut peer, enqueue, msg("second")).await?;

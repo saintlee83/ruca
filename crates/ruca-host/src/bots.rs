@@ -113,6 +113,16 @@ impl Grants {
         }))
     }
 
+    pub(super) fn large_request(&self, method: Option<&str>) -> bool {
+        (!self.options.edit_bot_board.is_empty()
+            && matches!(
+                method,
+                None | Some("bots.items.add" | "bots.items.set" | "bots.items.comment")
+            ))
+            || (!self.options.annotate_bot_group.is_empty()
+                && matches!(method, None | Some("bots.groups.send")))
+    }
+
     pub(super) fn capabilities(&self) -> Vec<Value> {
         let mut caps = vec![json!(ruca_remote::bots::CAPABILITY)];
         let o = &self.options;
