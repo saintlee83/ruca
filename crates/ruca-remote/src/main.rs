@@ -1681,6 +1681,16 @@ enum Action {
     TerminalResolveIdentity {
         terminal: String,
     },
+    /// Check the original program and optional direct child-process evidence.
+    TerminalInspectProcess {
+        terminal: uuid::Uuid,
+        #[arg(long)]
+        scan_children: bool,
+    },
+    /// Read a verified PTY launch agent without reading the transcript.
+    TerminalAgentStatus {
+        terminal: uuid::Uuid,
+    },
     /// Wait up to ten seconds for an interactive PTY to exit. Check wait.satisfied.
     TerminalWait {
         terminal: uuid::Uuid,
@@ -3861,6 +3871,14 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::TerminalResolveIdentity { terminal } => {
             RuntimeRequest::TerminalResolveIdentity { terminal }
         }
+        Action::TerminalInspectProcess {
+            terminal,
+            scan_children,
+        } => RuntimeRequest::TerminalInspectProcess {
+            terminal,
+            scan_children,
+        },
+        Action::TerminalAgentStatus { terminal } => RuntimeRequest::TerminalAgentStatus(terminal),
         Action::TerminalWait {
             terminal,
             timeout_ms,

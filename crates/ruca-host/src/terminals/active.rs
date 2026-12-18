@@ -93,6 +93,49 @@ impl Grants {
         operation(session, share)
     }
 
+    pub(crate) fn inspect(
+        &self,
+        store: &Store,
+        scopes: [&Shares; 2],
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Fault> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Inspect {
+            terminal: String,
+            expected_incarnation_id: Option<String>,
+            #[serde(default)]
+            scan_child_processes: bool,
+        }
+        if !params.is_object() {
+            return Err(INVALID);
+        }
+        let q: Inspect = serde_json::from_value(params).map_err(|_| INVALID)?;
+        if q.expected_incarnation_id
+            .as_ref()
+            .is_some_and(|id| id != &q.terminal)
+        {
+            return Err(DENIED);
+        }
+        if q.scan_child_processes && method != "terminal.inspectProcess" {
+            return Err(INVALID);
+        }
+        let status = self.with_session(store, scopes, &q.terminal, |session, _| {
+            session
+                .inspect_process(q.scan_child_processes)
+                .map_err(|_| UNAVAILABLE)
+        })?;
+        Ok(match method {
+            "terminal.inspectProcess" => json!({"process":status}),
+            "terminal.isRunningAgent" => json!({"isRunningAgent":status.is_running_agent}),
+            "terminal.agentStatus" => {
+                json!({"agentStatus":{"handle":status.handle,"isRunningAgent":status.is_running_agent,"status":null,
+                "launchAgent":status.launch_agent,"verified":status.verified}})
+            }
+            _ => return Err(INVALID),
+        })
+    }
     pub(crate) fn resolve(
         &self,
         store: &Store,

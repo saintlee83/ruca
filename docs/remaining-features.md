@@ -2,12 +2,12 @@
 
 **This audit covers 90 headless workflows.** 0 have no dedicated entry point, 73 are partially supported, 17 are supported within the documented scope, and 0 need more evidence. In total, 73 headless workflows have known gaps. Shared workflows require both a host and a client. They include browser automation from the CLI, mobile streaming of remote terminals, and push notifications.
 
-The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 389 of those names. The other 770 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
+The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 392 of those names. The other 767 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
 
 ## Counting method
 
 - The table covers **130 user workflows** with the outcomes and limits described below. Each row represents one user outcome and may include several commands or RPCs. The total number of upstream workflows is unknown.
-- The table assigns 1,159 upstream RPC names. Each RPC belongs to one row at most. The unverified rows and unassigned names leave 48 names without a workflow assessment. The JSON output lists them under `unassessed_method_names`. Upstream implementation outside the RPC catalog provides evidence for 25 workflows, including 7 for cloud operations.
+- The table assigns 1,159 upstream RPC names. Each RPC belongs to one row at most. The unverified rows and unassigned names leave 36 names without a workflow assessment. The JSON output lists them under `unassessed_method_names`. Upstream implementation outside the RPC catalog provides evidence for 25 workflows, including 7 for cloud operations.
 - **Headless** covers project, host, and service tasks that work without a GUI. **Shared** covers work that shares state or display targets across apps, devices, the CLI, and remote hosts. **App** covers workflows whose outcome is a window or screen. Names with insufficient evidence are listed separately.
 - **Supported** means the outcome defined in that row is available. **Partial** describes both support and gaps. **Unavailable** means the Rust fork has no public entry point for the workflow. **Unverified** means the evidence is insufficient to establish equivalent behavior, options, or host support.
 - A generic shell, a provider CLI or OAuth connection, or a declared event name alone is insufficient evidence of service support. Linked tests are evidence for the paths they cover. The generator does not rerun product integration tests.
@@ -17,10 +17,10 @@ The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in
 | Scope | Supported | Partial | Unavailable | Unverified | Workflows |
 | --- | --- | --- | --- | --- | --- |
 | Headless | 17 | 73 | 0 | 0 | 90 |
-| Shared | 0 | 13 | 4 | 4 | 21 |
+| Shared | 0 | 14 | 4 | 3 | 21 |
 | App | 4 | 10 | 4 | 1 | 19 |
 | Unclassified | 0 | 0 | 0 | 0 | 0 |
-| Total | 21 | 96 | 8 | 5 | 130 |
+| Total | 21 | 97 | 8 | 4 | 130 |
 
 ### Headless gaps by area
 
@@ -125,7 +125,7 @@ Upstream links point to a representative RPC declaration or implementation outsi
 | Manage provider chat options, models, MCP, tools, goals, and rewind | Headless | Partial | Local and paired clients can read options and update the model and thread goal of a controlled idle conversation. The paired CLI lists the same fallback Codex models and reasoning effort choices as the desktop. Live provider catalogs, MCP, tool settings and rewind remain open. | [Upstream RPCs (9)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1154) · [ruca-sessions](../crates/ruca-sessions/README.md) · `crates/ruca-sessions/src/main.rs` · `crates/ruca-host/tests/paired/agent_chat.rs` |
 | Inspect extended agent session state and attention markers and subscribe to changes | Shared | Partial | The runtime streams the latest selected turn preview, queue revisions and options or a text-free view of shared native chat states. These are sampled snapshots with connection-specific subscriptions. Full journal cursors, attention markers, restart recovery and provider visual state remain open. | [Upstream RPCs (28)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1141) · [ruca-sessions](../crates/ruca-sessions/README.md) · `crates/ruca-desktop/src/main.rs` · `crates/ruca-host/tests/paired/observations.rs` · `crates/ruca-host/tests/paired/agent_chat.rs` |
 | Identify and restore terminal tabs, colors, modes, and panels | Shared | Partial | Basic PTY and screen snapshot are available. The terminal owner sharing the session can verify, via pairing or SSH, whether the interactive PTY of the registration is currently running through a handle. It can distinguish between terminated sessions and inaccessible handles. A terminal control grant allows requesting an input mode reset with a replayable receipt. Tab and panel restoration remains partial. | [Upstream RPCs (15)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2142) · `crates/ruca-sessions/tests/session.rs` · `crates/ruca-desktop/src/main.rs` · [Usage guide](../crates/ruca-sessions/README.md) |
-| Identify running agents, processes, and Claude views in terminals | Shared | Unverified | Rust manages its own PTY. Detection, hooking, and individual view semantics of the original agent are unverified. | [Upstream RPCs (12)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1146) · [ruca-terminal](../crates/ruca-terminal/README.md) · `crates/ruca-sessions/tests/session.rs` |
+| Identify running agents, processes, and Claude views in terminals | Shared | Partial | New PTYs record a recognized launch agent without command arguments. Owner and runtime clients can inspect its liveness and direct child evidence against the original process birth times. Agent activity inside a shell, hook identities and provider-specific Claude views remain open. | [Upstream RPCs (12)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1146) · [ruca-terminal](../crates/ruca-terminal/README.md) · `crates/ruca-sessions/tests/session.rs` · `crates/ruca-host/tests/paired/active_terminal.rs` |
 
 ### Hosts, developer tools, and distribution
 
@@ -211,7 +211,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `agent` | 5 | 0 | 5 | 0 |
 | `agentActivity` | 2 | 0 | 2 | 0 |
 | `agentCliUpdate` | 3 | 3 | 0 | 0 |
-| `agentHooks` | 1 | 0 | 1 | 1 |
+| `agentHooks` | 1 | 0 | 1 | 0 |
 | `agentSession` | 55 | 17 | 38 | 0 |
 | `agentSessionAttachment` | 6 | 6 | 0 | 0 |
 | `agentTeams` | 2 | 2 | 0 | 0 |
@@ -249,7 +249,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `network` | 1 | 0 | 1 | 0 |
 | `notifications` | 8 | 0 | 8 | 0 |
 | `orcaAccount` | 9 | 0 | 9 | 0 |
-| `orcad` | 8 | 0 | 8 | 1 |
+| `orcad` | 8 | 0 | 8 | 0 |
 | `orchestration` | 63 | 23 | 40 | 0 |
 | `pairedServerAsks` | 6 | 6 | 0 | 0 |
 | `pairing` | 6 | 3 | 3 | 0 |
@@ -271,7 +271,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `ssh` | 10 | 10 | 0 | 0 |
 | `stats` | 1 | 1 | 0 | 0 |
 | `status` | 1 | 1 | 0 | 0 |
-| `terminal` | 47 | 17 | 30 | 10 |
+| `terminal` | 47 | 20 | 27 | 0 |
 | `terminalDaemon` | 4 | 2 | 2 | 0 |
 | `ui` | 8 | 0 | 8 | 8 |
 | `updater` | 4 | 0 | 4 | 0 |
@@ -280,7 +280,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `workspaceCleanup` | 7 | 3 | 4 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 18 | 6 | 0 |
-| Total | 1159 | 389 | 770 | 48 |
+| Total | 1159 | 392 | 767 | 36 |
 
 ## Reproduce the audit
 

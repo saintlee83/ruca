@@ -2792,6 +2792,20 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return result;
                 }
+                if matches!(
+                    method.as_str(),
+                    "terminal.inspectProcess" | "terminal.agentStatus" | "terminal.isRunningAgent"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.active_terminals.inspect(
+                        &worker.store,
+                        [&worker.terminals, &worker.terminal_controls],
+                        &method,
+                        params,
+                    );
+                }
                 if method == "terminal.create" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3486,6 +3500,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("terminal.readOnly.v1"),
+                            json!("ruca.terminal.process.v1"),
                             json!("ruca.terminal.waitExit.v1"),
                             json!("ruca.terminal.scrollback.v1"),
                             json!("terminal.jsonStream.v1"),

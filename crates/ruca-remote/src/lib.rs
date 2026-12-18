@@ -1095,6 +1095,11 @@ pub enum RuntimeRequest {
     TerminalResolveIdentity {
         terminal: String,
     },
+    TerminalInspectProcess {
+        terminal: uuid::Uuid,
+        scan_children: bool,
+    },
+    TerminalAgentStatus(uuid::Uuid),
     TerminalWait {
         terminal: uuid::Uuid,
         timeout_ms: u64,
@@ -2888,6 +2893,19 @@ impl RuntimeRequest {
             ),
             Self::TerminalResolveIdentity { terminal } => (
                 "terminal.resolveIdentity",
+                Some(serde_json::json!({"terminal":terminal})),
+            ),
+            Self::TerminalInspectProcess {
+                terminal,
+                scan_children,
+            } => (
+                "terminal.inspectProcess",
+                Some(
+                    serde_json::json!({"terminal":terminal,"expectedIncarnationId":terminal,"scanChildProcesses":scan_children}),
+                ),
+            ),
+            Self::TerminalAgentStatus(terminal) => (
+                "terminal.agentStatus",
                 Some(serde_json::json!({"terminal":terminal})),
             ),
             Self::TerminalWait {

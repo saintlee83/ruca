@@ -100,6 +100,12 @@ enum Action {
     List,
     /// Show session state, owner loss and exit code.
     Status { id: Uuid },
+    /// Inspect launch identity and optionally check the live PTY's direct children.
+    InspectProcess {
+        id: Uuid,
+        #[arg(long)]
+        scan_children: bool,
+    },
     /// Attach the current terminal. Control-] detaches and leaves the process running.
     Attach { id: Uuid },
     /// Print retained output. Raw mode includes original terminal control codes.
@@ -568,6 +574,10 @@ fn run(cli: Cli) -> io::Result<()> {
         Action::Status { id } => println!(
             "{}",
             serde_json::to_string_pretty(&store.open(id)?.info()?)?
+        ),
+        Action::InspectProcess { id, scan_children } => println!(
+            "{}",
+            serde_json::to_string_pretty(&store.open(id)?.inspect_process(scan_children)?)?
         ),
         Action::Read { id, raw } => {
             let data = store.open(id)?.transcript()?;

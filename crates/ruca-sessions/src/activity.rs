@@ -21,16 +21,16 @@ pub struct Agent {
 }
 
 impl Session {
-    pub(super) fn bind_activity(&self, interactive: bool) -> io::Result<()> {
-        self.db.execute_batch("CREATE TABLE workspace_activity(root BLOB PRIMARY KEY NOT NULL, interactive INTEGER NOT NULL, last_output_at INTEGER)").map_err(db_err)?;
+    pub(super) fn bind_activity(&self, interactive: bool, agent: Option<&str>) -> io::Result<()> {
+        self.db.execute_batch("CREATE TABLE workspace_activity(root BLOB PRIMARY KEY NOT NULL, interactive INTEGER NOT NULL, last_output_at INTEGER, launch_agent TEXT)").map_err(db_err)?;
         // Unsupported filesystem IDs cannot attest the directory; local work can still proceed.
         if let Ok(root) =
             control::open_directory(Path::new(".")).and_then(|dir| control::file_id(&dir))
         {
             self.db
                 .execute(
-                    "INSERT INTO workspace_activity(root,interactive) VALUES(?,?)",
-                    params![root.as_slice(), interactive],
+                    "INSERT INTO workspace_activity(root,interactive,launch_agent) VALUES(?,?,?)",
+                    params![root.as_slice(), interactive, agent.filter(|_| interactive)],
                 )
                 .map_err(db_err)?;
         }
@@ -255,7 +255,7 @@ mod tests {
         let current = control::open_directory(Path::new("."))?;
         let other = control::open_directory(tmp.path())?;
         assert_eq!(session.activity_binding(&current)?, None);
-        session.bind_activity(false)?;
+        session.bind_activity(false, None)?;
         assert_eq!(session.activity_binding(&current)?, Some((false, None)));
         assert_eq!(session.activity_binding(&other)?, None);
         assert_eq!(session.launch_directory_matches(&current)?, None);

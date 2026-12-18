@@ -2386,3 +2386,18 @@ For older worker pages use `run --worktree PATH dock RUN --before SEQUENCE`.
 Use `acknowledge RUN TASK --settlement VALUE` with the exact returned settlement
 and a planning grant. Pass `--unread` to undo an acknowledgement. Reading
 `dock-result` requires the output grant. `dock-stop` needs the stop grant.
+
+### Inspect the program that started a PTY
+
+With an existing read or control grant for the terminal's registered
+workspace, use `ruca-remote terminal-agent-status ID` or
+`ruca-remote terminal-inspect-process ID --scan-children`. The local
+equivalent is `ruca-session inspect-process ID --scan-children`.
+
+New interactive workers record the recognized launch agent without recording
+its argument list. The host verifies the original worker and PTY process
+birth times before reporting it as live. This identifies a directly launched
+agent and does not infer which program was later started inside a shell.
+Foreground status stays unknown when there is no independent evidence.
+Child-process evidence distinguishes `children`, `no-children` and
+`unverifiable`. The last of these does not establish that a shell is idle.

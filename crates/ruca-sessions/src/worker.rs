@@ -38,7 +38,9 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
     let notify = dirty.clone();
     let position = Arc::new(AtomicU64::new(0));
     let logged = position.clone();
-    session.bind_activity(boot.interactive_workspace)?;
+    let agent =
+        ruca_terminal::agents::program(&boot.argv).and_then(ruca_terminal::agents::agent_id);
+    session.bind_activity(boot.interactive_workspace, agent)?;
     if boot.interactive_workspace {
         session.bind_control_workspace(Path::new(&boot.profile))?;
     }
@@ -83,10 +85,7 @@ fn host(session: &mut Session, boot: &Bootstrap) -> io::Result<()> {
         },
     )?;
     let worker_pid = std::process::id();
-    let _agent_time = if !boot.interactive_workspace
-        || ruca_terminal::agents::program(&boot.argv)
-            .is_some_and(ruca_terminal::agents::is_agent_program)
-    {
+    let _agent_time = if !boot.interactive_workspace || agent.is_some() {
         match ruca_workspace::activity_stats::agent_started(Path::new(&boot.profile)) {
             Ok(span) => Some(span),
             Err(e) => {
