@@ -161,6 +161,9 @@ pub struct Settings {
     /// Orca's Shortcuts in terminal: Terminal first leaves a focused terminal the keys of the
     /// commands that do not run there.
     pub terminal_first: bool,
+    /// Commands whose first terminal capture already explained the shortcut policy.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub terminal_shortcut_notices: std::collections::BTreeSet<String>,
     /// Orca's file explorer: Git-ignored files listed, and symlinked folders opened.
     pub show_git_ignored: bool,
     /// Orca's Show Dotfiles.
@@ -421,6 +424,7 @@ impl Default for Settings {
             bots_folded: false,
             hidden_bots: Vec::new(),
             terminal_first: false,
+            terminal_shortcut_notices: Default::default(),
             activity_order: vec![],
             activity_hidden: vec![],
             compare_upstream: false,
