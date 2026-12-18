@@ -1,72 +1,134 @@
-//! Keep one terminal composition per viewport. A native commit, its
-//! clearing event and the confirmation key can straddle several frames.
-use eframe::egui::{Context, Event, Id, ImeEvent, Key, PointerButton, Rect};
+//! A terminal owns a native composition until it commits or loses focus.
+//! Keep just its lifecycle per viewport, never a copy of the marked text.
+use eframe::egui::{Context, Event, Id, ImeEvent, Key, PointerButton};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Tail {
+enum Mark {
     #[default]
     None,
-    // Ignore a late update or commit, but allow independent input.
-    Pending,
-    // A discarded candidate still owns its confirmation key.
     Candidate,
-    // winit's Preedit("", None) is translated to Disabled, immediately
-    // before Commit. The adapter emits a second Disabled after it.
+    // winit's synthetic Preedit("", None) arrives as Disabled *before*
+    // Commit. A plain edit instead of a commit ends this ambiguity.
     Cleared,
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Stream {
-    pub owner: Option<Id>,
-    tail: Tail,
-    pub transferred: bool,
+struct Composition {
+    mark: Mark,
+    cancelled: bool,
+    confirmed: bool,
 }
 
-impl Stream {
-    fn key(ctx: &Context) -> Id {
-        ctx.viewport_id().0.with("terminal-ime")
-    }
-    pub fn get(ctx: &Context) -> Self {
-        let key = Self::key(ctx);
-        ctx.data(|d| d.get_temp(key).unwrap_or_default())
-    }
-    fn store(self, ctx: &Context) {
-        let key = Self::key(ctx);
-        let install = ctx.data_mut(|d| {
-            d.insert_temp(key, self);
-            let installed = d.get_temp_mut_or_default::<bool>(Id::new("terminal-ime-filter"));
-            !std::mem::replace(installed, true)
-        });
-        if install {
-            // The next recipient may draw before the terminal, e.g. Find.
-            ctx.on_begin_pass("terminal-ime", Arc::new(begin));
+impl Composition {
+    fn leave(&mut self) {
+        if !self.cancelled && self.mark != Mark::None {
+            self.cancelled = true;
+            // Only an update observed after leaving owns a subsequent
+            // Enter. A quiet transfer must allow normal Enter immediately.
+            if self.mark == Mark::Candidate {
+                self.mark = Mark::None;
+            }
         }
     }
 
-    pub fn finish(mut self, ctx: &Context, current: Option<Id>, ended: bool) {
-        if !self.transferred && self.owner.is_none() && current.is_none() {
+    fn confirmation_pending(self, paired: bool) -> bool {
+        self.cancelled && !self.confirmed && (self.mark == Mark::Candidate || paired)
+    }
+
+    /// Process a batch once, in platform order. The adapter appends a
+    /// Disabled to every Commit, sometimes ahead of its physical Enter.
+    fn filter(&mut self, events: &mut Vec<Event>) {
+        if events.is_empty()
+            || (!self.cancelled
+                && self.mark == Mark::None
+                && !events.iter().any(|event| matches!(event, Event::Ime(_))))
+        {
             return;
         }
-        if !self.transferred && self.owner.is_some() && current.is_none() && !ended {
-            // Keyboard navigation hid the old pane without another grid
-            // taking its place. Guard the next pass's first recipient.
-            self.tail = Tail::Pending;
-        }
-        self.owner = current.filter(|_| self.tail == Tail::None);
-        self.transferred = false;
-        if self.owner.is_some() || self.tail != Tail::None {
-            self.store(ctx);
-        } else {
-            let key = Self::key(ctx);
-            ctx.data_mut(|d| d.remove::<Self>(key));
+        let mut after_commit = false;
+        let mut source = std::mem::take(events).into_iter().peekable();
+        events.reserve(source.len());
+        while let Some(event) = source.next() {
+            if matches!(event, Event::WindowFocused(false)) {
+                self.leave();
+            }
+            let paired = self.cancelled
+                && matches!(
+                    source.peek(),
+                    Some(Event::Ime(
+                        ImeEvent::Preedit(_) | ImeEvent::Commit(_) | ImeEvent::Disabled
+                    ))
+                );
+            // Keyboard::key uses adjacency to suppress a printable key with
+            // an IME partner. Never turn it into a standalone kitty report.
+            if paired && printable(&event) {
+                continue;
+            }
+            match &event {
+                Event::Ime(ImeEvent::Enabled) => {
+                    *self = Self::default();
+                    after_commit = false;
+                }
+                Event::Ime(ImeEvent::Preedit(text)) => {
+                    self.mark = if text.is_empty() {
+                        Mark::Cleared
+                    } else {
+                        Mark::Candidate
+                    };
+                    if self.cancelled {
+                        continue;
+                    }
+                }
+                Event::Ime(ImeEvent::Disabled) => {
+                    if self.mark != Mark::None || self.cancelled {
+                        self.mark = Mark::Cleared;
+                    }
+                    if self.cancelled {
+                        continue;
+                    }
+                }
+                Event::Ime(ImeEvent::Commit(_)) => {
+                    let old = std::mem::take(self);
+                    after_commit = old.cancelled && !old.confirmed;
+                    if old.cancelled {
+                        continue;
+                    }
+                }
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none() && (after_commit || self.confirmation_pending(paired)) => {
+                    self.confirmed = self.cancelled;
+                    after_commit = false;
+                    continue;
+                }
+                // A second Enter belongs to the user, but a delayed IME
+                // commit still belongs to the old field.
+                Event::Key {
+                    key: Key::Enter, ..
+                } => (),
+                Event::Text(_)
+                | Event::Paste(_)
+                | Event::Cut
+                | Event::Key { pressed: true, .. } => {
+                    after_commit = false;
+                    if self.mark == Mark::Cleared {
+                        *self = Self::default();
+                    } else if self.cancelled {
+                        self.mark = Mark::None;
+                    }
+                }
+                _ => (),
+            }
+            events.push(event);
         }
     }
 }
 
-// A printable press with no text partner is normally suppressed by
-// Keyboard::key when the next event is IME. Keep that pairing intact.
-fn paired(event: &Event) -> bool {
+fn printable(event: &Event) -> bool {
     let Event::Key {
         pressed: true,
         key,
@@ -79,134 +141,117 @@ fn paired(event: &Event) -> bool {
     !modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd && super::character(*key).is_some()
 }
 
-fn transfer(event: &Event, rect: Option<Rect>) -> bool {
-    match event {
-        Event::WindowFocused(false) => true,
-        Event::PointerButton {
-            pos,
-            pressed: true,
-            button: PointerButton::Primary,
-            ..
-        } => rect.is_some_and(|r| !r.contains(*pos)),
-        _ => false,
+#[derive(Clone, Copy, Default)]
+struct Stream {
+    owner: Option<Id>,
+    drawn: Option<Id>,
+    handled: bool,
+    composition: Composition,
+}
+
+impl Stream {
+    fn key(ctx: &Context) -> Id {
+        ctx.viewport_id().0.with("terminal-ime")
+    }
+    fn get(ctx: &Context) -> Self {
+        let key = Self::key(ctx);
+        ctx.data(|d| d.get_temp(key).unwrap_or_default())
+    }
+    fn store(self, ctx: &Context) {
+        let key = Self::key(ctx);
+        let install = ctx.data_mut(|d| {
+            d.insert_temp(key, self);
+            let installed = d.get_temp_mut_or_default::<bool>(Id::new("terminal-ime-filter"));
+            !std::mem::replace(installed, true)
+        });
+        if install {
+            ctx.on_begin_pass("terminal-ime", Arc::new(begin));
+        }
+    }
+    fn process(&mut self, ctx: &Context, away: bool) {
+        if self.handled {
+            return;
+        }
+        if away {
+            self.composition.leave();
+        }
+        ctx.input_mut(|i| self.composition.filter(&mut i.events));
+        self.handled = true;
     }
 }
 
+// Find and other editors can draw before the grid. Check pointer transfers
+// here, and window events even if no grid will draw in the unfocused pass.
 fn begin(ctx: &Context) {
-    let stream = Stream::get(ctx);
-    if stream.owner.is_none() && stream.tail == Tail::None {
+    let mut stream = Stream::get(ctx);
+    if stream.owner.is_none() && !stream.composition.cancelled {
         return;
     }
-    let rect = stream
-        .owner
-        .and_then(|id| ctx.read_response(id))
-        .map(|r| r.interact_rect);
-    let away = stream
-        .owner
-        .is_some_and(|id| ctx.memory(|m| m.focused() != Some(id)));
-    route(ctx, stream, away, rect);
-}
-
-/// A shortcut can change focus after the pass began, before either
-/// terminal has had a chance to see this batch.
-pub(in crate::terminal) fn before_input(ctx: &Context, field: Id) {
-    let stream = Stream::get(ctx);
-    if !stream.transferred {
-        route(
-            ctx,
-            stream,
-            stream.owner.is_some_and(|id| id != field),
-            None,
-        );
-    }
-}
-
-fn route(ctx: &Context, mut stream: Stream, away: bool, rect: Option<Rect>) {
-    let mut active = stream.owner.is_some();
-    if away {
-        stream.tail = Tail::Pending;
-        active = false;
-    }
-    if !away
-        && !ctx.input(|i| {
-            !i.events.is_empty()
-                && (stream.tail != Tail::None || i.events.iter().any(|e| transfer(e, rect)))
+    // TextEdit resolves pointer focus before reading the batch. Even IME
+    // updates queued just before that click would reach its new recipient.
+    let away = stream.owner.is_some_and(|id| {
+        if ctx.memory(|m| m.focused() != Some(id)) {
+            return true;
+        }
+        if !ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
+            return false;
+        }
+        let rect = ctx.read_response(id).map(|r| r.interact_rect);
+        ctx.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(event,
+            Event::PointerButton{pos,pressed:true,button:PointerButton::Primary,..}
+                if rect.is_none_or(|r|!r.contains(*pos)))
+            })
+        })
+    });
+    if away
+        || stream.composition.cancelled
+        || ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, Event::WindowFocused(false)))
         })
     {
+        stream.process(ctx, away);
+        stream.store(ctx);
+    }
+}
+
+/// A shortcut can transfer focus after begin but before the new recipient
+/// processes input. The linked chat is a text field, not another grid.
+pub(in crate::terminal) fn before_input(ctx: &Context, grid: Option<Id>) {
+    let mut stream = Stream::get(ctx);
+    if grid.is_none() && stream.owner.is_none() {
         return;
     }
-    stream.transferred = true;
-    let mut after_commit = false;
-    ctx.input_mut(|input| {
-        let mut events = std::mem::take(&mut input.events).into_iter().peekable();
-        let mut kept = Vec::with_capacity(events.len());
-        while let Some(event) = events.next() {
-            if transfer(&event, rect) && active {
-                stream.tail = Tail::Pending;
-                active = false;
-            }
-            let stale_partner = stream.tail != Tail::None
-                && matches!(
-                    events.peek(),
-                    Some(Event::Ime(
-                        ImeEvent::Preedit(_) | ImeEvent::Commit(_) | ImeEvent::Disabled
-                    ))
-                );
-            if stale_partner && paired(&event) {
-                continue;
-            }
-            match &event {
-                Event::Ime(ImeEvent::Enabled) => {
-                    stream.tail = Tail::None;
-                    after_commit = false;
-                    active = false;
-                }
-                Event::Ime(ImeEvent::Preedit(_)) if stream.tail != Tail::None => {
-                    stream.tail = Tail::Candidate;
-                    continue;
-                }
-                Event::Ime(ImeEvent::Disabled) if stream.tail != Tail::None => {
-                    stream.tail = Tail::Cleared;
-                    continue;
-                }
-                Event::Ime(ImeEvent::Commit(_)) if stream.tail != Tail::None => {
-                    stream.tail = Tail::None;
-                    after_commit = true;
-                    continue;
-                }
-                Event::Ime(ImeEvent::Commit(_)) => {
-                    active = false;
-                    after_commit = false;
-                }
-                // Disabled alone can be the adapter's pre-commit clear.
-                Event::Ime(ImeEvent::Disabled) => after_commit = false,
-                Event::Ime(ImeEvent::Preedit(_)) => active = true,
-                Event::Key {
-                    key: Key::Enter,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers.is_none()
-                    && (after_commit || stale_partner || stream.tail == Tail::Candidate) =>
-                {
-                    continue;
-                }
-                Event::Text(_)
-                | Event::Paste(_)
-                | Event::Cut
-                | Event::Key { pressed: true, .. } => {
-                    after_commit = false;
-                    stream.tail = match stream.tail {
-                        Tail::Candidate => Tail::Pending,
-                        Tail::Cleared => Tail::None,
-                        other => other,
-                    };
-                }
-                _ => (),
-            }
-            kept.push(event);
-        }
-        input.events = kept;
-    });
+    stream.process(ctx, stream.owner != grid);
+    stream.drawn = grid;
     stream.store(ctx);
+}
+
+/// Only a grid that actually saw input and retained keyboard focus can
+/// carry its candidate forward. Return whether hidden panes need cleanup.
+pub(super) fn finish(ctx: &Context) -> bool {
+    let mut stream = Stream::get(ctx);
+    if stream.owner.is_none() && !stream.handled {
+        return false;
+    }
+    let drawn = stream.drawn.take();
+    let current = drawn.filter(|id| ctx.input(|i| i.focused) && ctx.memory(|m| m.has_focus(*id)));
+    if !stream.handled {
+        // A shortcut hid the grid and no other terminal replaced it.
+        stream.process(ctx, true);
+    }
+    if drawn.is_some() && current.is_none() {
+        stream.composition.leave();
+    }
+    if current.is_none() && !stream.composition.cancelled {
+        stream.composition = Composition::default();
+    }
+    let changed = current != stream.owner || current != drawn;
+    stream.owner = current;
+    stream.handled = false;
+    stream.store(ctx);
+    changed
 }

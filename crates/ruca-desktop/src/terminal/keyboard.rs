@@ -2,7 +2,7 @@
 //! See the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/).
 pub(super) mod ime;
 use super::{key_char, key_input};
-use eframe::egui::{Event, Id, ImeEvent, Key, Modifiers};
+use eframe::egui::{Event, Id, Key, Modifiers};
 use ruca_terminal::KeyboardModes as Flags;
 use std::fmt::Write as _;
 
@@ -64,75 +64,44 @@ impl crate::Desktop {
     /// Forget releases they missed, without sending input to a hidden PTY.
     pub(crate) fn finish_terminal_keys(&mut self, ctx: &eframe::egui::Context) {
         let frame = ctx.cumulative_frame_nr();
-        let stream = ime::Stream::get(ctx);
-        let previous = stream.owner;
+        let switched = ime::finish(ctx);
         let focused = ctx.memory(|m| m.focused());
-        let mut current = None;
-        let mut ended = false;
         ctx.input(|input| {
             let events = &input.raw.events;
-            if previous.is_none()
+            if !switched
                 && !events.iter().any(|e| {
                     matches!(
                         e,
-                        Event::Key { pressed: false, .. }
-                            | Event::WindowFocused(false)
-                            | Event::Ime(_)
+                        Event::Key { pressed: false, .. } | Event::WindowFocused(false)
                     )
                 })
             {
                 return;
             }
             let focused = focused.filter(|_| input.focused);
-            // Only the final composition transition describes an empty
-            // selection. A Disabled alone can be winit's synthetic clear
-            // before a commit that arrives in the next batch.
-            for event in &input.events {
-                match event {
-                    Event::Ime(ImeEvent::Enabled | ImeEvent::Commit(_)) => ended = true,
-                    Event::Ime(ImeEvent::Preedit(_)) | Event::WindowFocused(false) => ended = false,
-                    Event::Text(_) | Event::Paste(_) if previous == focused => ended = true,
-                    _ => (),
-                }
-            }
-            let continuing = previous.filter(|_| !ended && !stream.transferred);
             for split in self
                 .benches
                 .values_mut()
                 .flat_map(|tabs| tabs.terminals_mut())
             {
-                split.release_hidden_keys(frame, events, focused, continuing, &mut current);
+                split.release_hidden_keys(frame, events, focused);
             }
         });
-        stream.finish(ctx, current, ended);
     }
 }
 
 impl crate::split::Split<super::Terminal> {
     // Visit in place so releasing a key never allocates a list of terminal panes.
-    fn release_hidden_keys(
-        &mut self,
-        frame: u64,
-        events: &[Event],
-        focused: Option<Id>,
-        continuing: Option<Id>,
-        current: &mut Option<Id>,
-    ) {
+    fn release_hidden_keys(&mut self, frame: u64, events: &[Event], focused: Option<Id>) {
         match self {
             Self::Branch { first, second, .. } => {
-                first.release_hidden_keys(frame, events, focused, continuing, current);
-                second.release_hidden_keys(frame, events, focused, continuing, current);
+                first.release_hidden_keys(frame, events, focused);
+                second.release_hidden_keys(frame, events, focused);
             }
             Self::Leaf(pane) => {
                 // The first side of a split can lose focus after it drew.
                 // A hidden tab does not draw at all.
-                if pane.keyboard.input_frame == frame && focused == Some(pane.input_id()) {
-                    // Some IMEs first send an empty preedit, then commit in
-                    // the next frame. An empty string alone is not a blur.
-                    if !pane.preedit.is_empty() || continuing == focused {
-                        *current = focused;
-                    }
-                } else {
+                if pane.keyboard.input_frame != frame || focused != Some(pane.input_id()) {
                     pane.preedit.clear();
                 }
                 let keyboard = &mut pane.keyboard;

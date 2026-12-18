@@ -805,7 +805,7 @@ impl Terminal {
             }
         }
         if focused {
-            keyboard::ime::before_input(ui.ctx(), response.id);
+            keyboard::ime::before_input(ui.ctx(), Some(response.id));
             self.keyboard.input_frame = ui.ctx().cumulative_frame_nr();
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(

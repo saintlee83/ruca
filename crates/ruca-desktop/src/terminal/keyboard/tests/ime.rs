@@ -113,11 +113,9 @@ fn window(root: &Path, split: bool) -> io::Result<(Window, Grid, Grid)> {
     let (right, mut second) = Grid::new(&app, &path, "Right shell")?;
     let tabs = if split {
         second.defer_focus();
-        vec![Tab::Terminal(Split::Branch {
-            down: false,
-            first: Box::new(Split::Leaf(first)),
-            second: Box::new(Split::Leaf(second)),
-        })]
+        let (panes, unused) = Split::Leaf(first).insert(&|_| true, false, second);
+        assert!(unused.is_none());
+        vec![Tab::Terminal(panes)]
     } else {
         vec![
             Tab::Terminal(Split::Leaf(first)),
@@ -429,48 +427,48 @@ fn the_confirm_key_can_be_alone_between_an_abandoned_preedit_and_commit() -> io:
 
 #[test]
 fn a_click_and_late_preedit_in_the_same_pass_cannot_populate_find() -> io::Result<()> {
-    let root = tempfile::tempdir()?;
-    let (mut h, left, _) = window(root.path(), false)?;
-    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
-    h.run_steps(3);
-    let find = left.input.with("find");
-    assert_eq!(h.ctx.memory(|m| m.focused()), Some(find));
-    left.click(&mut h);
-    left.composing(&mut h);
-    let pos = h.ctx.read_response(find).unwrap().rect.center();
-    let button = |pressed| Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: NONE,
-    };
-    h.input_mut().events.extend([
-        Event::PointerMoved(pos),
-        button(true),
-        button(false),
-        Event::Ime(Preedit("한".into())),
-    ]);
-    h.run_steps(2);
-    assert_eq!(h.ctx.memory(|m| m.focused()), Some(find));
-    let search = |h: &Window| {
-        let Some(Tab::Terminal(split)) = h.state().front_tab() else {
-            panic!("missing grid")
+    for at in [0, 3] {
+        let root = tempfile::tempdir()?;
+        let (mut h, left, _) = window(root.path(), false)?;
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run_steps(3);
+        let find = left.input.with("find");
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(find));
+        left.click(&mut h);
+        left.composing(&mut h);
+        let pos = h.ctx.read_response(find).unwrap().rect.center();
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: NONE,
         };
-        split.focused().find.clone().unwrap()
-    };
-    assert_eq!(search(&h), "");
-    h.input_mut().events.extend(native_commit("한"));
-    h.run_steps(2);
-    assert_eq!(search(&h), "");
-    h.input_mut().events.extend([
-        Event::Ime(Enabled),
-        Event::Ime(Preedit("새".into())),
-        Event::Ime(Commit("새".into())),
-        Event::Ime(Disabled),
-    ]);
-    h.run_steps(2);
-    assert_eq!(search(&h), "새");
-    assert!(left.bytes().is_empty());
+        let candidate = Event::Ime(Preedit("한".into()));
+        let mut events = vec![Event::PointerMoved(pos), button(true), button(false)];
+        events.insert(at, candidate);
+        h.input_mut().events.extend(events);
+        h.run_steps(2);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(find));
+        let search = |h: &Window| {
+            let Some(Tab::Terminal(split)) = h.state().front_tab() else {
+                panic!("missing grid")
+            };
+            split.focused().find.clone().unwrap()
+        };
+        assert_eq!(search(&h), "");
+        h.input_mut().events.extend(native_commit("한"));
+        h.run_steps(2);
+        assert_eq!(search(&h), "");
+        h.input_mut().events.extend([
+            Event::Ime(Enabled),
+            Event::Ime(Preedit("새".into())),
+            Event::Ime(Commit("새".into())),
+            Event::Ime(Disabled),
+        ]);
+        h.run_steps(2);
+        assert_eq!(search(&h), "새");
+        assert!(left.bytes().is_empty());
+    }
     Ok(())
 }
 
@@ -574,5 +572,102 @@ fn an_independent_enter_after_a_quiet_transfer_still_works() -> io::Result<()> {
     h.run_steps(2);
     assert_eq!(right.bytes(), b"\r");
     assert!(left.bytes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn native_trailing_disabled_does_not_release_its_confirmation_enter() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    right.click(&mut h);
+    h.input_mut().events.extend(native_commit("한"));
+    h.input_mut()
+        .events
+        .extend([stroke(Key::Enter, NONE, 1), stroke(Key::Enter, NONE, 3)]);
+    h.run_steps(2);
+    assert!(right.bytes().is_empty());
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(right.bytes(), b"\r");
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_prediction_cannot_swallow_independent_enter_presses() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    right.click(&mut h);
+    h.input_mut().events.push(Event::Ime(Preedit("한".into())));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(right.bytes().is_empty());
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(right.bytes(), b"\r");
+    h.input_mut().events.extend(native_commit("한"));
+    h.run_steps(2);
+    assert_eq!(right.bytes(), b"\r");
+    Ok(())
+}
+
+#[test]
+fn a_late_blank_preedit_allows_enter_without_an_explicit_commit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    right.click(&mut h);
+    h.input_mut()
+        .events
+        .push(Event::Ime(Preedit(String::new())));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(right.bytes(), b"\r\r");
+    Ok(())
+}
+
+#[test]
+fn clear_before_transfer_allows_a_direct_commit_after_plain_input() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), false)?;
+    left.composing(&mut h);
+    h.input_mut().events.push(Event::Ime(Disabled));
+    h.run_steps(2);
+    h.key_press_modifiers(CTRL, Key::PageDown);
+    h.run_steps(3);
+    right.focused(&h);
+    h.input_mut().events.push(Event::Text("abc".into()));
+    h.run_steps(2);
+    // On Linux the adapter ignores the native Enabled notification.
+    h.input_mut().events.extend(native_commit("새"));
+    h.run_steps(2);
+    assert_eq!(right.bytes(), "abc새".as_bytes());
+    Ok(())
+}
+
+#[test]
+fn an_initial_candidate_and_window_blur_can_share_the_first_frame() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, _) = window(root.path(), false)?;
+    h.input_mut().focused = false;
+    h.input_mut().events.extend([
+        Event::Ime(Enabled),
+        Event::Ime(Preedit("하".into())),
+        Event::WindowFocused(false),
+    ]);
+    h.run_steps(2);
+    h.input_mut().focused = true;
+    h.input_mut().events.push(Event::WindowFocused(true));
+    h.run_steps(2);
+    h.input_mut().events.extend(native_commit("한"));
+    h.run_steps(2);
+    assert!(left.bytes().is_empty());
+    type_line(&mut h, "ok");
+    assert_eq!(left.bytes(), b"ok\r");
     Ok(())
 }
