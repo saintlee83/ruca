@@ -1948,6 +1948,10 @@ impl Desktop {
                 root: &explorer.root,
             });
         let chat_workspace = crate::chat::Workspace {
+            drafts: self.chat_text.host(match front.as_deref() {
+                Some(Tab::Draft(id)) => Some(*id),
+                _ => None,
+            }),
             cwd: &path,
             files: links,
         };

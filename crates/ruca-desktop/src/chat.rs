@@ -17,6 +17,7 @@ pub(crate) mod appearance;
 mod composer;
 mod continuation;
 mod documents;
+pub(crate) mod drafts;
 mod find;
 pub(crate) mod hidden;
 mod message;
@@ -59,6 +60,7 @@ pub(crate) fn provider_of(agent: &str) -> Option<Provider> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Workspace<'a> {
+    pub drafts: Option<drafts::Host<'a>>,
     pub cwd: &'a Path,
     pub files: Option<crate::terminal::LinkWorkspace<'a>>,
 }
@@ -132,8 +134,9 @@ pub(super) struct Chat {
     error_details: bool,
     editing: Option<reply::Edit>,
     restarts: bool,
-    // shortcut: drafts last as long as the window, keep them in the state file if that annoys.
-    drafts: std::collections::HashMap<Option<Uuid>, String>,
+    // A parked composer retains its own recovery revision and provenance.
+    drafts: std::collections::HashMap<Option<Uuid>, (String, drafts::Slot)>,
+    recovery: drafts::Slot,
     /// The conversation's goal, and whether the next message is sent as it.
     goal: Option<String>,
     goal_mode: bool,
@@ -163,6 +166,9 @@ impl Chat {
             self.prompt.push_str("\n\n");
         }
         self.prompt.push_str(&text);
+        if !text.is_empty() {
+            self.recovery.injected();
+        }
     }
 
     /// Text from outside the composer without its hidden characters, the composer then saying
@@ -250,6 +256,7 @@ impl Chat {
         self.permission = permission;
         if !prompt.is_empty() {
             self.prompt = prompt;
+            self.recovery.injected();
         }
         self.stalled = false;
         self.before = None;
@@ -367,6 +374,7 @@ impl Default for Chat {
             editing: None,
             restarts: false,
             drafts: Default::default(),
+            recovery: Default::default(),
             goal: None,
             goal_mode: false,
             mentioning: false,
@@ -405,10 +413,11 @@ impl Chat {
             return;
         }
         let draft = std::mem::take(&mut self.prompt);
+        let slot = std::mem::take(&mut self.recovery);
         if !draft.trim().is_empty() {
-            self.drafts.insert(previous, draft);
+            self.drafts.insert(previous, (draft, slot));
         }
-        self.prompt = self.drafts.remove(&self.current).unwrap_or_default();
+        (self.prompt, self.recovery) = self.drafts.remove(&self.current).unwrap_or_default();
         self.pictures.switch(previous, self.current);
         self.documents.switch(previous, self.current);
         self.replies.leave();
@@ -546,6 +555,7 @@ impl Chat {
         let queued = sessions.chats()?.queue_add(chat, prompt)?;
         self.queued.push(queued);
         self.replies.sent(token);
+        self.recovery.clear();
         self.prompt.clear();
         if self.before.is_some() || !self.transcript.follows() {
             self.go_latest();
@@ -611,6 +621,7 @@ impl Chat {
                         if sent.typed {
                             self.goal_mode = false;
                             self.prompt.clear();
+                            self.recovery = Default::default();
                         }
                         self.error = None;
                         if self.before.is_some() || (sent.typed && !self.transcript.follows()) {
@@ -641,7 +652,11 @@ impl Chat {
         self.show_styled(
             ui,
             sessions,
-            Workspace { cwd, files: None },
+            Workspace {
+                cwd,
+                files: None,
+                drafts: None,
+            },
             width,
             &mut appearance::Preferences::default(),
             details,
@@ -748,6 +763,17 @@ impl Chat {
                 self.pictures.paste_scope(cwd, self.current, agent, account)
             });
         self.pictures.keep_pastes(paste_owner);
+        self.recovery.attach(
+            workspace
+                .drafts
+                .filter(|_| paste_owner.is_some() && self.bot.is_none()),
+            cwd,
+            self.current,
+            selected
+                .and_then(|c| c.account.as_ref())
+                .map(|a| a.name.as_str()),
+            &self.prompt,
+        );
         let documents =
             paste_owner
                 .filter(|_| self.bot.is_none())
@@ -914,6 +940,7 @@ impl Chat {
             None
         };
         let mut send = false;
+        let mut restored = false;
         let mut continue_turn = false;
         let mut open_find = false;
         let mut reply_to = None;
@@ -1150,11 +1177,23 @@ impl Chat {
                                 ui.memory_mut(|m| m.request_focus(field_id));
                             }
                             let composing = composer::composing(ui, field_id);
+                            restored = self.recovery.restore(
+                                ui, field_id, &mut self.prompt,
+                                editable && !composing && !continuing && self.editing.is_none(),
+                            );
+                            if restored {
+                                self.dismissed_picker = Some(self.prompt.clone());
+                            }
                             let can_paste = editable && ui.is_enabled() && self.editing.is_none();
                             let image_paste = can_paste && !composing && paste_owner
                                 .is_some_and(|owner| self.pictures.paste(ui, field_id, owner));
                             // Orca's @ picker: the workspace's files matching what follows the @.
-                            let mention = mention_query(&self.prompt).map(str::to_lowercase);
+                            let query = if self.dismissed_picker.as_ref() == Some(&self.prompt) {
+                                ""
+                            } else {
+                                self.prompt.as_str()
+                            };
+                            let mention = mention_query(query).map(str::to_lowercase);
                             if mention.is_some() && !self.mentioning {
                                 // Each mention reads the files afresh.
                                 self.files = None;
@@ -1162,7 +1201,7 @@ impl Chat {
                             self.mentioning = mention.is_some();
                             // Orca's / picker: the skills found for this workspace, while the
                             // prompt is a command being typed.
-                            let slash = slash_query(&self.prompt).map(str::to_lowercase);
+                            let slash = slash_query(query).map(str::to_lowercase);
                             let mut picks: Vec<String> = match (&slash, &mention) {
                                 (Some(query), _) => self
                                     .skills(cwd)
@@ -1237,6 +1276,7 @@ impl Chat {
                                 } else {
                                     take_mention(&mut self.prompt, file);
                                 }
+                                self.recovery.injected();
                                 self.mention_at = 0;
                                 // The cursor goes after the file, the field keeps the keys.
                                 if let Some(mut state) =
@@ -1262,6 +1302,9 @@ impl Chat {
                             {
                                 stop = !self.replies.cancel(self.current) && active;
                             }
+                            self.recovery.status(ui, !self.pictures.is_empty()
+                                || !self.documents.is_empty() || self.replies.selected(self.current)
+                                || self.goal_mode);
                             self.documents.rows(ui, documents, editable);
                             if !self.pictures.is_empty() {
                                 self.pictures.draft_row(ui, editable);
@@ -1294,9 +1337,11 @@ impl Chat {
                                 command: !self.find.open && self.editing.is_none(),
                             };
                             let before_edit=self.transcript.marker(self.current).map(|_|self.prompt.clone());
+                            self.recovery.before(&self.prompt);
                             let submit = composer::show(
                                 ui, field_id, &mut self.prompt, editable, field, composing,
                             );
+                            self.recovery.edited(ui, field_id, &self.prompt);
                             if can_paste && let Some(owner)=paste_owner
                                 && ui.memory(|m| m.has_focus(field_id))
                                 && !composer::has_preedit(ui, field_id)
@@ -1309,7 +1354,7 @@ impl Chat {
                             let has_text = !self.prompt.trim().is_empty();
                             let attachments_only = (self.pictures.has_notes() || !self.documents.is_empty())
                                 && !self.replies.selected(self.current) && !self.goal_mode;
-                            let ready = editable && !image_paste && !continuing && self.pictures.ready()
+                            let ready = editable && !restored && !image_paste && !continuing && self.pictures.ready()
                                 && self.documents.ready()
                                 && (self.pictures.is_empty() || supports_images)
                                 && (has_text || attachments_only);
@@ -2013,7 +2058,10 @@ impl Chat {
             self.stalled = false;
             self.error = None;
             // A message sent by hand is still in the composer: it goes again.
-            send = self.queued.is_empty() && !self.prompt.trim().is_empty() && !submitting;
+            send = !restored
+                && self.queued.is_empty()
+                && !self.prompt.trim().is_empty()
+                && !submitting;
         }
         if edit.is_some() {
             self.editing = edit;
@@ -2145,6 +2193,7 @@ impl Chat {
             let goal = self.goal_mode.then(|| prompt.clone());
             let cwd = cwd.to_owned();
             let sessions = sessions.clone();
+            let receipt = self.recovery.ticket();
             self.pending = Some(Pending {
                 conversation: current,
                 typed: true,
@@ -2191,6 +2240,9 @@ impl Chat {
                         queues,
                         &std::env::current_exe()?,
                     )?;
+                    if let Some(receipt) = receipt {
+                        receipt.accepted();
+                    }
                     Ok(id)
                 }),
             });

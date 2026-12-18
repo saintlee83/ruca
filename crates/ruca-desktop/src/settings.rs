@@ -74,6 +74,7 @@ pub(crate) enum Pane {
     #[default]
     General,
     Agents,
+    Chat,
     Integrations,
     Git,
     Terminal,
@@ -89,7 +90,7 @@ pub(crate) enum Pane {
 
 /// Orca's groups, in its order, with the pages of each that Ruca has.
 const GROUPS: &[(&str, &[Pane])] = &[
-    ("AI Capabilities", &[Pane::Agents]),
+    ("AI Capabilities", &[Pane::Agents, Pane::Chat]),
     ("Set Up", &[Pane::General, Pane::Integrations]),
     (
         "Workflows",
@@ -119,6 +120,7 @@ impl Pane {
             Self::Integrations => "Integrations",
             Self::General => "General",
             Self::Agents => "Agents",
+            Self::Chat => "Chat",
             Self::Git => "Git & Source Control",
             Self::Terminal => "Terminal",
             Self::QuickCommands => "Quick Commands",
@@ -138,6 +140,7 @@ impl Pane {
             Self::Integrations => "Task sources, command-line tools and pull request updates.",
             Self::General => "Workspace defaults, app setup, and maintenance.",
             Self::Agents => "Manage AI agents, set a default, and customize commands.",
+            Self::Chat => "Choose whether to keep unsent messages on this device.",
             Self::Git => "Branch naming, base refs, and Source Control order.",
             Self::Terminal => "Shells, renderer, sessions, and terminal behavior.",
             Self::QuickCommands => "Saved terminal commands, scoped globally or per project.",
@@ -180,6 +183,7 @@ impl Pane {
                 "Search inside sessions",
                 "Clear search data",
             ],
+            Self::Chat => &[crate::chat::drafts::LABEL],
             Self::Git => &[
                 "Branch prefix",
                 "Keep local main up to date",
@@ -305,6 +309,7 @@ impl Pane {
                 "updates check workspace directory folder per project confirmations open in apps editor"
             }
             Self::Agents => "agent default arguments model claude codex installed",
+            Self::Chat => "chat restore drafts unsent text local save private privacy",
             Self::Git => "branch prefix username",
             Self::Terminal => {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
@@ -346,6 +351,7 @@ impl Pane {
         match self {
             Self::General => Icon::Sliders,
             Self::Agents => Icon::Bot,
+            Self::Chat => Icon::Chat,
             Self::Git => Icon::GitBranch,
             Self::Terminal => Icon::Terminal,
             Self::QuickCommands => Icon::Play,
@@ -1217,6 +1223,10 @@ impl Desktop {
                 }
             }
             Pane::Agents => self.agent_settings(ui),
+            Pane::Chat => {
+                section(ui, "Drafts");
+                self.chat_settings(ui);
+            }
             Pane::Git => {
                 // Orca's Branch prefix: the Git username, one typed, or none.
                 let username = self.git_username();
