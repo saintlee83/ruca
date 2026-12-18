@@ -55,6 +55,49 @@ pub(crate) struct ReturnInput {
     previous: Option<egui::Id>,
     confirmed: bool,
     retried: bool,
+    composing: bool,
+}
+
+impl ReturnInput {
+    // The outgoing field may no longer exist when the IME delivers a
+    // commit. Keep ownership until the host ends or cancels composition.
+    fn hold_ime(&mut self, ctx: &egui::Context, departing: bool) -> bool {
+        self.composing |= self
+            .previous
+            .is_some_and(|id| crate::chat::was_composing(ctx, id));
+        if !self.composing && !departing {
+            return false;
+        }
+        let mut finishing = false;
+        ctx.input(|i| {
+            for event in &i.events {
+                match event {
+                    egui::Event::Ime(egui::ImeEvent::Preedit(text)) if !text.is_empty() => {
+                        self.composing = true
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
+                        finishing = true;
+                        self.composing = false;
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Disabled) => self.composing = false,
+                    // Plain input can follow a canceled candidate without
+                    // a final Disabled event on some hosts.
+                    egui::Event::Text(_)
+                    | egui::Event::Paste(_)
+                    | egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    } => self.composing = false,
+                    _ => {}
+                }
+            }
+        });
+        if finishing {
+            ctx.request_repaint();
+        }
+        self.composing || finishing
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -272,6 +315,7 @@ impl Desktop {
             previous,
             confirmed,
             retried: false,
+            composing: false,
         });
     }
 
@@ -332,31 +376,23 @@ impl Desktop {
             Some(target)
         };
         let owner = ctx.memory(|m| m.focused());
-        if owner.is_some() && owner != target.previous {
-            // egui schedules Shift+Tab traversal before the tab switcher
-            // consumes its shortcut. Give an unmounted control one pass to
-            // disappear. A live control keeps the keyboard on the next pass.
-            if target
-                .previous
-                .is_some_and(|old| ctx.memory(|m| m.had_focus_last_frame(old)))
-            {
-                self.return_input = defer(target);
-            }
+        if owner.is_some() && owner == self.tab_content_input() {
             return;
         }
-        // Preedit and Commit still belong to the input that initiated the
-        // change. Do not deliver an old composition to the next draft.
-        if owner.is_some()
-            && ctx.input(|i| {
-                i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Ime(egui::ImeEvent::Preedit(_) | egui::ImeEvent::Commit(_))
-                    )
-                })
-            })
-        {
+        let hold_ime = target.hold_ime(ctx, owner.is_some());
+        if owner.is_some() && owner != target.previous {
+            // A closing browser address or chat Find may still hold focus.
+            // Wait for its unmount, but never displace a surviving field.
             self.return_input = defer(target);
+            return;
+        }
+        if let Some(previous) = owner {
+            // Either split can draw first. Never let the other composer
+            // consume a paste before the selected one claims this frame.
+            ctx.memory_mut(|m| m.surrender_focus(previous));
+        }
+        if hold_ime {
+            self.return_input = Some(target);
             return;
         }
         let chat = match tabs.front() {
@@ -375,11 +411,10 @@ impl Desktop {
             _ => None,
         };
         match chat {
-            Some(chat) if chat.composer_input.is_some() => chat.focus_after_resume(),
+            Some(chat) => chat.focus_on_activation(ctx),
             // A restored tab may be selected by a shortcut before its first
             // paint. Wait for it to supply its own editable input identity.
             None => self.return_input = defer(target),
-            _ => {}
         }
     }
 

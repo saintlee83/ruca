@@ -7,7 +7,14 @@ pub(crate) struct TabSwitcher {
     workspace: PathBuf,
     origin: String,
     selected: String,
-    owns_input: bool,
+    input: Option<SwitchInput>,
+}
+
+#[derive(Clone, Copy)]
+struct SwitchInput {
+    owner: Option<egui::Id>,
+    traversal: Option<egui::Id>,
+    pass: u64,
 }
 
 fn order(tabs: &Tabs, recent: bool) -> Vec<usize> {
@@ -19,6 +26,21 @@ fn order(tabs: &Tabs, recent: bool) -> Vec<usize> {
 }
 
 impl Desktop {
+    /// Forward Tab traversal runs as widgets draw. Shift+Tab schedules
+    /// focus at the beginning of the very next pass, before any sidebar
+    /// or other control can independently request it.
+    pub(crate) fn observe_tab_traversal(&mut self, ctx: &egui::Context) {
+        if let Some(input) = self.switcher.as_mut().and_then(|s| s.input.as_mut())
+            && input.pass.checked_add(1) == Some(ctx.cumulative_pass_nr())
+            && input.traversal == input.owner
+            && input
+                .owner
+                .is_some_and(|old| ctx.memory(|m| m.had_focus_last_frame(old)))
+        {
+            input.traversal = ctx.memory(|m| m.focused());
+        }
+    }
+
     pub(super) fn mark_switch_tab(&mut self, ctx: &egui::Context, backward: bool) {
         let Some(path) = &self.workspace else { return };
         let Some(tabs) = self.benches.get(path) else {
@@ -39,18 +61,19 @@ impl Desktop {
         let from = current
             .and_then(|s| tabs.index_of(&s.selected))
             .unwrap_or(tabs.front);
-        // Tab traversal is scheduled by egui before shortcut dispatch. Keep
-        // the initiating owner's permission across repeats, then displace
-        // only the control that actually has focus when the switch commits.
-        let owns_input = current.map_or_else(
-            || {
-                ctx.memory(|m| {
-                    m.focused()
-                        .is_none_or(|id| Some(id) == self.tab_content_input())
-                })
-            },
-            |s| s.owns_input,
-        );
+        let owner = ctx.memory(|m| m.focused());
+        let pass = ctx.cumulative_pass_nr();
+        let input = match current {
+            Some(s) => s
+                .input
+                .filter(|input| owner.is_none() || owner == input.owner || owner == input.traversal)
+                .map(|input| SwitchInput { pass, ..input }),
+            None => (owner.is_none() || owner == self.tab_content_input()).then_some(SwitchInput {
+                owner,
+                traversal: None,
+                pass,
+            }),
+        };
         let Some(at) = rows.iter().position(|i| *i == from) else {
             self.switcher = None;
             return;
@@ -60,7 +83,7 @@ impl Desktop {
         self.switcher = Some(TabSwitcher {
             workspace: path.clone(),
             origin,
-            owns_input,
+            input,
             selected: tabs.list[picked].key(),
         });
     }
@@ -98,12 +121,21 @@ impl Desktop {
             return;
         };
         if ctx.input(|i| i.pointer.any_pressed()) {
-            switcher.owns_input = false;
+            switcher.input = None;
+        } else if let Some(input) = &mut switcher.input
+            && input.pass == ctx.cumulative_pass_nr()
+        {
+            // Only the consumed Tab press can authorize egui's automatic
+            // traversal. A later search shortcut has its own focus owner.
+            input.traversal = ctx.memory(|m| m.focused());
         }
         if !ctx.input(|i| i.modifiers.ctrl) {
             tabs.focus(marked);
-            if switcher.owns_input {
-                self.selected_chat_input(ctx, ctx.memory(|m| m.focused()));
+            if let Some(input) = switcher.input {
+                let owner = ctx.memory(|m| m.focused());
+                if owner == input.owner || owner == input.traversal || owner.is_none() {
+                    self.selected_chat_input(ctx, owner);
+                }
             }
             return;
         }

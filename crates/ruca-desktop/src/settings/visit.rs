@@ -69,7 +69,13 @@ impl Visit {
 impl Desktop {
     /// Remember text/terminal focus before a click on the rail or a popup takes it.
     pub(crate) fn settings_frame(&mut self, ctx: &egui::Context) {
-        if self.page == Page::Settings || self.onboarding.is_some() {
+        // A batch can pause at several dirty files. Keep the original
+        // owner and any pending restoration until the entire plan settles.
+        if self.page == Page::Settings
+            || self.onboarding.is_some()
+            || self.closing.is_some()
+            || matches!(self.next, Some(crate::Navigation::CloseFile { .. }))
+        {
             return;
         }
         // egui still sees the closed modal for one pass. Defer once without
@@ -107,7 +113,6 @@ impl Desktop {
                     crate::Navigation::ResumeConversation(..)
                         | crate::Navigation::ChatActivity(..)
                         | crate::Navigation::OpenTab(..)
-                        | crate::Navigation::CloseFile { .. }
                 )
             )
             && self.prompt.is_none()

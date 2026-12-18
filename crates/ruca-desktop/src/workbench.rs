@@ -3660,7 +3660,7 @@ impl Desktop {
                 | Command::PreviousSameType
                 | Command::ReopenClosedTab
         )
-        .then(|| self.tab_content_input());
+        .then(|| (self.front_tab().map(Tab::key), self.tab_content_input()));
         let tabs = self.benches.entry(workspace.clone()).or_default();
         let front = tabs.front;
         let pane = match tabs.front() {
@@ -3800,7 +3800,9 @@ impl Desktop {
             // Only a terminal pane splits or passes the keyboard on; the rest ran above.
             _ => {}
         }
-        if let Some(previous) = switch_from {
+        if let Some((origin, previous)) = switch_from
+            && self.front_tab().map(Tab::key) != origin
+        {
             self.selected_chat_input(ctx, previous);
         }
     }

@@ -489,11 +489,13 @@ impl Desktop {
                     // A background close keeps the previous input. Closing
                     // the active file instead hands off to its own successor
                     // after the last modal layer has gone away.
-                    let background = tabs.front != index && self.closing.is_none();
+                    let background = tabs.front != index;
                     let split = tabs.group.is_some();
                     self.commit_tab_close(&workspace, index, true);
                     if background {
-                        if split && self.benches[&workspace].group.is_none() {
+                        if self.closing.is_some()
+                            || (split && self.benches[&workspace].group.is_none())
+                        {
                             self.settings_visit.restore_after_layout();
                         } else {
                             self.settings_visit.restore_after_modal();

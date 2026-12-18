@@ -15,6 +15,7 @@ use std::{
 
 pub(crate) mod appearance;
 mod composer;
+pub(crate) use composer::was_composing;
 mod continuation;
 mod documents;
 pub(crate) mod drafts;
@@ -126,6 +127,9 @@ pub(super) struct Chat {
     open_tab: Option<tabs::Open>,
     /// The new tab gets the keyboard as its launch menu closes.
     focus_composer: bool,
+    /// A tab handoff is valid only for this paint. A pending send can
+    /// finish before layout, or the composer can still be unavailable.
+    activation_pass: Option<u64>,
     /// Keep this pane's selection, undo and focus independent of the split
     /// that currently hosts it. Two panes can display the same conversation.
     composer_scope: egui::Id,
@@ -198,6 +202,10 @@ impl Chat {
 
     pub(crate) fn focus_after_resume(&mut self) {
         self.focus_composer = true;
+    }
+
+    pub(crate) fn focus_on_activation(&mut self, ctx: &egui::Context) {
+        self.activation_pass = Some(ctx.cumulative_pass_nr());
     }
 
     /// The conversation shown, none for a new one.
@@ -376,6 +384,7 @@ impl Default for Chat {
             pinned: false,
             open_tab: None,
             focus_composer: false,
+            activation_pass: None,
             composer_scope: egui::Id::new(Uuid::new_v4()),
             composer_input: None,
             error_details: false,
@@ -1180,8 +1189,10 @@ impl Chat {
                         })
                         .show(ui, |ui| {
                             jump_to_reply = self.replies.composer(ui, self.current);
+                            let activating = self.activation_pass.take() == Some(ui.ctx().cumulative_pass_nr());
                             if editable && (std::mem::take(&mut self.replies.focus)
-                                || (!egui::Popup::is_any_open(ui.ctx()) && std::mem::take(&mut self.focus_composer))) {
+                                || (!egui::Popup::is_any_open(ui.ctx())
+                                    && (std::mem::take(&mut self.focus_composer) || activating))) {
                                 ui.memory_mut(|m| m.request_focus(field_id));
                             }
                             let composing = composer::composing(ui, field_id);
