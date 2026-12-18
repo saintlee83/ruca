@@ -2,7 +2,7 @@
 //! UI actions always refer to a workspace and a session, never a PID.
 use super::{Desktop, Label, RichText, Sense, Tab, egui, megabytes, theme};
 use crate::{controls, job::Job};
-use ruca_sessions::Uuid;
+use ruca_sessions::{Uuid, resources::Sampler};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
@@ -14,6 +14,14 @@ use std::{
 mod tests;
 
 const EVERY: Duration = Duration::from_secs(5);
+
+fn popup_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("resource-manager", ctx.viewport_id()))
+}
+
+fn foreground(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
+}
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Request {
@@ -45,7 +53,10 @@ type Inventory = Vec<Request>;
 pub(crate) struct Usage {
     scope: Inventory,
     asked: Option<Instant>,
-    job: Option<(Inventory, Job<Samples>)>,
+    // Move the sampler into the sole worker and reclaim it on success.
+    // Never retain a database connection or lock on the UI thread.
+    sampler: Sampler,
+    job: Option<(Inventory, Job<(Sampler, Samples)>)>,
     samples: Option<io::Result<Samples>>,
     ptys: bool,
     ending: Option<Ending>,
@@ -78,7 +89,7 @@ impl Ending {
     }
 }
 
-fn measure(profile: &Path, scope: &Inventory) -> io::Result<Samples> {
+fn measure(profile: &Path, scope: &Inventory, sampler: &mut Sampler) -> io::Result<Samples> {
     let directories: BTreeMap<_, _> = scope
         .iter()
         .map(|request| request.cwd.as_path())
@@ -94,7 +105,7 @@ fn measure(profile: &Path, scope: &Inventory) -> io::Result<Samples> {
     let paths: Vec<_> = directories.iter().map(|(path, dir)| (*path, dir)).collect();
     // The session store binds a worker to the directory where it started.
     // A split may have started below its workspace, including in a sibling's OSC 7 cwd.
-    let report = ruca_sessions::resources::measure(profile, &paths, false)?;
+    let report = sampler.measure(profile, &paths, false)?;
     Ok(report
         .rows
         .iter()
@@ -135,24 +146,52 @@ fn figures(rows: impl Iterator<Item = Sample>) -> Option<String> {
 }
 
 impl Usage {
+    pub(crate) fn hide(&mut self, ctx: &egui::Context) {
+        egui::Popup::close_id(ctx, popup_id(ctx));
+        self.suspend();
+    }
+
+    fn suspend(&mut self) {
+        self.scope.clear();
+        self.samples = None;
+        self.asked = None;
+        if let Some((request, job)) = &mut self.job {
+            // Keep ownership until the worker finishes. Even reopening the
+            // same panes must not accept a previous visit's measurement.
+            request.clear();
+            if job.poll().is_some() {
+                self.job = None;
+            }
+        }
+    }
+
     pub(super) fn follow(&mut self, ctx: &egui::Context, profile: &Path, inventory: &[Pane]) {
+        // The closed status segment only needs the in-memory pane count.
+        // Even a read-only session scan can dirty a WAL shared-memory page.
+        if inventory.is_empty() {
+            self.hide(ctx);
+            return;
+        }
+        if !egui::Popup::is_id_open(ctx, popup_id(ctx)) || !foreground(ctx) {
+            self.suspend();
+            return;
+        }
         let mut current: Vec<_> = inventory.iter().map(|p| p.target.clone()).collect();
         current.sort_unstable();
         if self.scope != current {
+            self.suspend();
             self.scope = current;
-            self.asked = None;
-            self.samples = None;
         }
         if let Some((request, job)) = &self.job
             && let Some(result) = job.poll()
         {
             if *request == self.scope {
-                self.samples = Some(result);
+                self.samples = Some(result.map(|(sampler, samples)| {
+                    self.sampler = sampler;
+                    samples
+                }));
             }
             self.job = None;
-        }
-        if self.scope.is_empty() {
-            return;
         }
         let delay = self
             .asked
@@ -161,10 +200,14 @@ impl Usage {
             if delay.is_zero() {
                 let profile = profile.to_owned();
                 let request = self.scope.clone();
+                let mut sampler = std::mem::take(&mut self.sampler);
                 self.asked = Some(Instant::now());
                 self.job = Some((
                     self.scope.clone(),
-                    Job::start(ctx, move || measure(&profile, &request)),
+                    Job::start(ctx, move || {
+                        let samples = measure(&profile, &request, &mut sampler)?;
+                        Ok((sampler, samples))
+                    }),
                 ));
             } else {
                 ctx.request_repaint_after(delay);
@@ -178,9 +221,7 @@ impl Usage {
             .samples
             .as_ref()
             .and_then(|result| result.as_ref().ok());
-        let label = samples
-            .and_then(|s| figures(s.values().copied()))
-            .unwrap_or_else(|| format!("PTYs {}", rows.len()));
+        let label = pty_count(rows.len());
         let segment = ui
             .add(
                 Label::new(RichText::new(label).size(12.).color(p.muted_foreground))
@@ -190,12 +231,15 @@ impl Usage {
             .on_hover_text("Resource Manager");
         let mut open = None;
         egui::Popup::menu(&segment)
-            .id(ui.id().with("resource-manager"))
+            .id(popup_id(ui.ctx()))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(414.0_f32.min((ui.ctx().screen_rect().width() - 32.).max(160.)));
                 ui.horizontal(|ui| {
                     ui.strong("Resource Manager");
+                    if let Some(total) = samples.and_then(|s| figures(s.values().copied())) {
+                        ui.weak(total);
+                    }
                     if controls::small_icon_button(
                         ui,
                         crate::icons::Icon::Refresh,
@@ -213,6 +257,9 @@ impl Usage {
                 });
                 ui.separator();
                 match &self.samples {
+                    None if !foreground(ui.ctx()) => {
+                        ui.weak("Resource measurements are paused in the background.");
+                    }
                     None => {
                         ui.weak("Measuring terminal usage…");
                     }

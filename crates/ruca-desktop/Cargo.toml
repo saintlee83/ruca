@@ -25,6 +25,8 @@ jiff = "0.2"
 tokio = { version = "1", features = ["rt", "sync", "macros"] }
 ruca-workspace = { workspace = true, features = ["ports"] }
 ruca-terminal = { workspace = true, features = ["pty"] }
+rusqlite.workspace = true
+ring = "0.17"
 cap-std = "4"
 cap-fs-ext = "4"
 cap-tempfile = "4"
@@ -83,5 +85,4 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 xattr = "1"
 
 [dev-dependencies]
-rusqlite.workspace = true
 egui_kittest = "0.32"

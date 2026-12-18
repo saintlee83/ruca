@@ -61,7 +61,7 @@ impl Visit {
 impl Desktop {
     /// Remember text/terminal focus before a click on the rail or a popup takes it.
     pub(crate) fn settings_frame(&mut self, ctx: &egui::Context) {
-        if self.page == Page::Settings {
+        if self.page == Page::Settings || self.onboarding.is_some() {
             return;
         }
         // egui still sees the closed modal for one pass. Defer once without

@@ -800,6 +800,7 @@ struct Desktop {
     remote: remote::Remote,
     next: Option<Navigation>,
     chat_panes: HashMap<PathBuf, chat::Chat>,
+    chat_text: chat::drafts::Window,
     history: terminal_session::History,
     session_starts: Vec<Launch>,
     /// The agents the menus offer, and every agent found installed.
@@ -1089,6 +1090,7 @@ impl Desktop {
             updates: Default::default(),
             next: None,
             chat_panes: HashMap::new(),
+            chat_text: Default::default(),
             history: terminal_session::History::default(),
             session_starts: Vec::new(),
             agents: offered(&installed_agents, &agent_preferences),
@@ -3262,6 +3264,7 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.sync_chat_drafts(ctx);
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();
         }
@@ -3387,6 +3390,8 @@ impl Desktop {
         // it, and the tab strip belongs to the workbench column between them.
         if self.settings.status_bar {
             self.status_bar(ctx);
+        } else {
+            self.usage.hide(ctx);
         }
         self.onboarding_dialog(ctx);
         self.new_bot_dialog(ctx);
@@ -3489,6 +3494,7 @@ impl Desktop {
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.chat_text.finish();
         self.file_copy.finish_writes();
         self.finish_window_writes();
         #[cfg(target_os = "macos")]
@@ -5278,6 +5284,7 @@ mod tests {
         };
         harness.get_by_label_contains("Getting started").click();
         harness.run_steps(2);
+        press(&mut harness, "Review setup");
         harness.get_by_label("How do you want to work with agents?");
         press(&mut harness, "Terminal UI");
         assert_eq!(harness.state().settings.agents_open_as, "terminal");
