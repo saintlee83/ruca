@@ -1,0 +1,191 @@
+use super::{Cache, Index, Syntax};
+use crate::egui::{Context, text::LayoutJob};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+
+#[test]
+fn a_bracket_beside_the_cursor_finds_its_partner() {
+    let index = Index::build("f(a[1], {b})", Syntax::Plain);
+    assert_eq!(index.pair(2), Some([1, 11]));
+    assert_eq!(index.pair(12), Some([1, 11]));
+    assert_eq!(index.pair(4), Some([3, 5]));
+    assert_eq!(index.pair(9), Some([8, 10]));
+    assert_eq!(Index::build("(open", Syntax::Plain).pair(1), None);
+    assert_eq!(Index::build("plain", Syntax::Plain).pair(2), None);
+}
+
+#[test]
+fn touching_pairs_prefer_the_right_bracket_then_the_nearest_complete_outer_pair() {
+    let index = Index::build("a([α]  [b])z", Syntax::Plain);
+    for (caret, pair, target) in [
+        (0, None, Some(1)),
+        (1, Some([1, 10]), Some(10)),
+        (2, Some([2, 4]), Some(4)),
+        (4, Some([2, 4]), Some(2)),
+        (5, Some([2, 4]), Some(2)),
+        (6, Some([1, 10]), Some(10)),
+        (7, Some([7, 9]), Some(9)),
+        (10, Some([1, 10]), Some(1)),
+        (11, Some([1, 10]), Some(1)),
+        (12, None, None),
+    ] {
+        assert_eq!(index.pair(caret), pair, "at {caret}");
+        assert_eq!(index.jump(caret), target, "at {caret}");
+    }
+    assert_eq!(Index::build("()[]", Syntax::Plain).pair(2), Some([2, 3]));
+    assert_eq!(Index::build("()", Syntax::Plain).jump(1), Some(0));
+    let broken = Index::build("([)]", Syntax::Plain);
+    assert_eq!(broken.pair(1), Some([0, 2]));
+    assert_eq!(broken.pair(4), None);
+    assert_eq!(
+        Index::build("([ ]   [x )", Syntax::Plain).pair(8),
+        Some([0, 10])
+    );
+}
+
+#[test]
+fn strings_comments_regex_and_literals_do_not_supply_code_brackets() {
+    for (file, inner) in [
+        (
+            "foo.rs",
+            r###"r##"a" )"# ])"##, ']', "한글\")", /* ) /* ) */ ) */"###,
+        ),
+        ("foo.rs", "fn borrow<'a> // ( ] }\r\n 'a '한' '\\u{1234}'"),
+        (
+            "test.ts",
+            "const re = /[()\\]]+/g; const x = '})'; /* ( */ // )\n",
+        ),
+        ("test.ts", "`(literal) 가\\` )`"),
+        ("app.go", "`raw ) ]` // )\n"),
+        ("file.PY", "''' ] \n ( ) ''' # )\n \"escaped \\\" )\""),
+        ("file.toml", "\"\"\"( ]\n)\"\"\" # )\n"),
+        ("schema.sql", "'Bob''s ( }' -- )\n"),
+        ("main.c", "/* ) */ ']' \"(a])\""),
+        ("items.json", "\" ) [ ] \\\" }\""),
+        ("guide.md", "`foo(]` <!-- ) -->"),
+    ] {
+        let syntax = Syntax::for_file(Path::new(file));
+        let source = format!("({inner} )");
+        let index = Index::build(&source, syntax);
+        let end = source.chars().count() - 1;
+        assert_eq!(index.pair(0), Some([0, end]), "{file}: {inner}");
+        assert_eq!(index.pair(end + 1), Some([0, end]), "{file}: {inner}");
+        assert_eq!(Index::build(inner, syntax).jump(0), None, "{file}: {inner}");
+    }
+}
+
+#[test]
+fn javascript_templates_distinguish_expression_braces_and_literal_braces() {
+    let text = "`한글 ] ${fn(` ) ${arg[0]}`) } )` / (count)";
+    let index = Index::build(text, Syntax::JavaScript);
+    let at = |s: &str| text[..text.find(s).unwrap()].chars().count();
+    assert_eq!(index.pair(at("]")), None);
+    assert_eq!(index.pair(at("{fn")), Some([at("{fn"), at("} )")]));
+    assert_eq!(index.pair(at("[0")), Some([at("[0"), at("]}")]));
+    assert_eq!(
+        index.pair(at("(count")),
+        Some([at("(count"), text.chars().count() - 1])
+    );
+}
+
+#[test]
+fn large_index_reaches_across_the_document_and_reuses_it_after_reflow() {
+    let ctx = Context::default();
+    let mut cache = Cache::default();
+    let body = "한글🌳".repeat(100_000);
+    let text = format!("({body})");
+    let job = Arc::new(LayoutJob {
+        text,
+        ..Default::default()
+    });
+    let key = cache.key(&job, Syntax::Rust);
+    let until = Instant::now() + Duration::from_secs(10);
+    let index = loop {
+        if let Some(index) = cache.lookup(&ctx, &job, Syntax::Rust, key) {
+            break index;
+        }
+        assert!(Instant::now() < until);
+        std::thread::yield_now();
+    };
+    assert_eq!(index.pair(0), Some([0, 300_001]));
+    assert_eq!(index.jump(300_002), Some(0));
+    let first = cache.work.as_ref().unwrap().1.clone();
+    let reflow = Arc::new((*job).clone());
+    let same = cache.key(&reflow, Syntax::Rust);
+    assert_eq!(key, same);
+    assert!(cache.lookup(&ctx, &reflow, Syntax::Rust, same).is_some());
+    assert!(Arc::ptr_eq(&first, &cache.work.as_ref().unwrap().1));
+}
+
+#[test]
+fn stale_work_cannot_move_the_cursor_after_a_same_length_edit() {
+    let mut cache = Cache::default();
+    let ctx = Context::default();
+    let job = |text: &str| {
+        Arc::new(LayoutJob {
+            text: text.into(),
+            ..Default::default()
+        })
+    };
+    let previous = job("ab()");
+    let key = cache.key(&previous, Syntax::Plain);
+    let pending = Arc::new(OnceLock::new());
+    cache.work = Some((key, pending.clone()));
+    let changed = job("(ab)");
+    let next = cache.key(&changed, Syntax::Plain);
+    assert!(cache.lookup(&ctx, &changed, Syntax::Plain, next).is_none());
+    assert!(
+        pending
+            .set(Index::build(&previous.text, Syntax::Plain))
+            .is_ok()
+    );
+    let current = cache.lookup(&ctx, &changed, Syntax::Plain, next).unwrap();
+    assert_eq!(current.pair(0), Some([0, 3]));
+}
+
+#[test]
+fn incomplete_constructs_and_deep_mixed_nesting_need_no_recursion() {
+    let repeats = 20_000;
+    let open = "([{".repeat(repeats);
+    let close = "}])".repeat(repeats);
+    let text = format!("{open}a{close}");
+    let index = Index::build(&text, Syntax::Rust);
+    assert_eq!(index.pair(0), Some([0, text.len() - 1]));
+    assert_eq!(
+        index.pair(open.len()),
+        Some([open.len() - 1, open.len() + 1])
+    );
+
+    let code = format!("const partial = {}\n(fn)", "/[".repeat(repeats));
+    let index = Index::build(&code, Syntax::JavaScript);
+    assert_eq!(index.jump(0), Some(code.len() - 4));
+    let fence = "`".repeat(repeats);
+    let unclosed = format!("{fence}([{}])", &fence[1..]);
+    assert_eq!(Index::build(&unclosed, Syntax::Markup).jump(0), None);
+}
+
+#[test]
+fn leaving_the_editor_cancels_the_jump_and_evicts_the_finished_index() {
+    use crate::egui::{
+        Id,
+        cache::CacheTrait,
+        text::{CCursor, CCursorRange},
+    };
+    let job = Arc::new(LayoutJob::default());
+    let mut cache = Cache::default();
+    let key = cache.key(&job, Syntax::Plain);
+    let pending = Arc::new(OnceLock::new());
+    let owner = Id::new("editor");
+    cache.work = Some((key, pending.clone()));
+    cache.jump = Some((owner, key, CCursorRange::one(CCursor::new(0))));
+    cache.composing = Some(owner);
+    cache.update();
+    assert!(cache.jump.is_none() && cache.composing.is_none());
+    assert_eq!(cache.len(), 1);
+    assert!(pending.set(Index::default()).is_ok());
+    cache.update();
+    assert_eq!(cache.len(), 0);
+}

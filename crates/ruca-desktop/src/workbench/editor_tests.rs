@@ -257,3 +257,5 @@ mod disk_change;
 mod preview_find;
 
 mod front_matter;
+
+mod brackets;
