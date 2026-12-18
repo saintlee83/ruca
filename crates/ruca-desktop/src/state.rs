@@ -44,6 +44,9 @@ pub struct Saved {
     pub pane_names: BTreeMap<Uuid, String>,
     /// Orca's review notes, kept per worktree until they are cleared.
     pub review_notes: BTreeMap<String, Vec<crate::diff::Note>>,
+    /// Local branch comparison choices for each reviewed workspace.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub review_comparisons: BTreeMap<String, crate::review::Selection>,
 }
 
 /// What the settings tab edits.

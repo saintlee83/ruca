@@ -5,6 +5,7 @@ pub mod agent_preferences;
 mod api;
 mod changes;
 pub mod cleanup_policy;
+pub mod comparison;
 pub mod composio;
 pub mod diagnostics;
 mod environments;

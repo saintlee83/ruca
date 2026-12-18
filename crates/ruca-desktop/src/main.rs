@@ -978,6 +978,11 @@ impl Desktop {
             .iter()
             .map(|(path, notes)| (PathBuf::from(path), notes.clone()))
             .collect();
+        let comparisons = saved
+            .review_comparisons
+            .iter()
+            .map(|(path, choice)| (PathBuf::from(path), choice.clone()))
+            .collect();
         let collapsed = saved.collapsed.iter().map(PathBuf::from).collect();
         let agent_preferences = store.agent_preferences().unwrap_or_default();
         let installed_agents = installed();
@@ -1017,6 +1022,7 @@ impl Desktop {
             review: {
                 let mut review = review::Review::default();
                 review.notes = notes;
+                review.comparisons = comparisons;
                 review
             },
             find: None,
@@ -1736,6 +1742,13 @@ impl Desktop {
             settings: self.settings.clone(),
             workspaces,
             pane_names,
+            review_comparisons: self
+                .review
+                .comparisons
+                .iter()
+                .filter(|(_, choice)| **choice != review::Selection::default())
+                .filter_map(|(path, choice)| Some((path.to_str()?.to_owned(), choice.clone())))
+                .collect(),
             review_notes: self
                 .review
                 .notes
@@ -3315,6 +3328,12 @@ impl Desktop {
         self.workbench(ctx);
         self.disk_change_dialog(ctx);
         self.history_dialog(ctx);
+        self.review.base_dialog(
+            ctx,
+            self.workspace
+                .as_deref()
+                .filter(|_| self.page == Page::Workbench),
+        );
         self.tab_switcher(ctx);
         self.quick_command_dialog(ctx);
         self.link_dialogs(ctx);

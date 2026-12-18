@@ -1,4 +1,4 @@
-use crate::git;
+use crate::{comparison, git};
 use serde::Serialize;
 use std::{
     io::{self, Read},
@@ -34,6 +34,15 @@ pub fn read_changes_against(
     view: ChangeView,
     upstream: bool,
 ) -> io::Result<Changes> {
+    if view == ChangeView::Branch {
+        use comparison::{Base, Scope};
+        let base = if upstream {
+            Base::Upstream
+        } else {
+            Base::Primary
+        };
+        return comparison::read(worktree, &base, Scope::WorkingTree).map(|(_, patch)| patch);
+    }
     let path = crate::canonical_path(worktree)?;
     if git::root(&path)?.as_ref() != Some(&path) {
         return Err(io::Error::other("Changes requires a Git workspace"));
@@ -47,24 +56,8 @@ pub fn read_changes_against(
         "-c",
         "core.quotePath=false",
     ]);
-    let base = match view {
-        ChangeView::Branch => Some(match upstream.then(|| upstream_of(&path)).flatten() {
-            Some(upstream) => upstream,
-            None => default_base(&path)?,
-        }),
-        _ => None,
-    };
     match view {
-        ChangeView::Branch => {
-            git.args([
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--merge-base",
-            ]);
-            git.arg(base.expect("read above")).arg("--")
-        }
+        ChangeView::Branch => unreachable!(),
         ChangeView::Summary => {
             git.args(["status", "--short", "--branch", "--untracked-files=normal"])
         }
@@ -77,53 +70,6 @@ pub fn read_changes_against(
         }
     };
     bounded_output(git)
-}
-
-/// The upstream of the branch checked out, such as `origin/feature`, when it has one.
-fn upstream_of(worktree: &Path) -> Option<String> {
-    let out = git::git(worktree)
-        .args([
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-        ])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (out.status.success() && !name.is_empty() && !name.starts_with('-')).then_some(name)
-}
-
-/// The branch new work is compared with: the remote's default branch, else a local `main` or
-/// `master`.
-fn default_base(worktree: &Path) -> io::Result<String> {
-    let ask = |args: &[&str]| -> Option<String> {
-        let out = git::git(worktree)
-            .args(args)
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-        (out.status.success() && !name.is_empty() && !name.starts_with('-')).then_some(name)
-    };
-    ask(&["rev-parse", "--abbrev-ref", "origin/HEAD"])
-        .filter(|name| name != "origin/HEAD")
-        .or_else(|| {
-            ["main", "master"].into_iter().find_map(|branch| {
-                ask(&[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    "--end-of-options",
-                    branch,
-                ])
-                .map(|_| branch.to_owned())
-            })
-        })
-        .ok_or_else(|| {
-            io::Error::other("No base branch to compare with: no origin/HEAD, main or master")
-        })
 }
 
 pub(crate) fn bounded_output(mut git: std::process::Command) -> io::Result<Changes> {
