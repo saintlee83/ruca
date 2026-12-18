@@ -1,0 +1,190 @@
+use super::*;
+use crate::{
+    Desktop,
+    tabs::{Tab, Tabs},
+};
+use egui::{OutputCommand, accesskit::Role};
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_sessions::chat::Provider;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+type Window = Harness<'static, Desktop>;
+fn window(root: &Path, answer: &str) -> io::Result<(Window, PathBuf, Uuid)> {
+    let mut h = crate::tests::window(root)?;
+    let app = h.state_mut();
+    let path = app.workspace.clone().unwrap();
+    app.sidebar_open = false;
+    app.right_sidebar_open = false;
+    app.settings.autosave = false;
+    app.settings.markdown_view = "preview".into();
+    let id = app.sessions.chats()?.create(&path, Provider::Codex)?;
+    let db =
+        rusqlite::Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3")).unwrap();
+    db.execute("INSERT INTO turns(chat,session,state,prompt,answer,created) VALUES(?,?,'completed','Original prompt',?,1)",
+        rusqlite::params![id.to_string(),Uuid::new_v4().to_string(),answer]).unwrap();
+    let mut tabs = Tabs::new(
+        vec![Tab::Browser, Tab::Conversation(id, "Answer".into())],
+        0,
+    );
+    tabs.move_to_group(1, true, false, false);
+    tabs.focus(0);
+    app.benches.insert(path.clone(), tabs);
+    h.set_size(egui::vec2(1400., 960.));
+    h.run_steps(5);
+    Ok((h, path, id))
+}
+
+fn copied(h: &mut Window, expected: &str) {
+    h.run_steps(1);
+    assert!(
+        h.output()
+            .platform_output
+            .commands
+            .contains(&OutputCommand::CopyText(expected.to_owned())),
+        "missing copy of {expected:?}: {:?}",
+        h.output().platform_output.commands
+    );
+    h.run_steps(3);
+}
+
+#[test]
+fn two_code_blocks_wrap_independently_and_copy_the_original_text() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let long = format!("let first = \"{}\";", "한글abcdef".repeat(26));
+    let markdown =
+        format!("Before\n\n````rust\n{long}\n````\n\n> ```text\n> second snippet\n> ```\n\nAfter");
+    let (mut h, _, id) = window(temp.path(), &markdown)?;
+    assert_eq!(h.get_all_by_label("Wrap lines").count(), 2);
+    let before = h.get_by_label_contains("let first").rect().height();
+    h.get_all_by_label("Wrap lines").next().unwrap().click();
+    h.run_steps(4);
+    assert!(h.get_by_label_contains("let first").rect().height() > before);
+    assert_eq!(h.get_all_by_label("Wrap lines").count(), 1);
+    h.get_by_label("Disable line wrap");
+    h.get_all_by_label("Copy code").next().unwrap().click();
+    copied(
+        &mut h,
+        &format!("{long}{}", if cfg!(windows) { "\r\n" } else { "\n" }),
+    );
+    h.get_by_label("second snippet").click_secondary();
+    h.run_steps(3);
+    h.get_all_by_label("Copy code")
+        .find(|n| n.rect().width() > 50.)
+        .unwrap()
+        .click();
+    copied(
+        &mut h,
+        if cfg!(windows) {
+            "second snippet\r\n"
+        } else {
+            "second snippet\n"
+        },
+    );
+    let db =
+        rusqlite::Connection::open(h.state().store.profile_dir().join("sessions/chats.sqlite3"))
+            .unwrap();
+    db.execute(
+        "UPDATE turns SET answer=?",
+        [format!("{markdown}\n\nstream continued")],
+    )
+    .unwrap();
+    h.state_mut().conversations.get_mut(&id).unwrap().updated = None;
+    h.run_steps(3);
+    h.get_by_label("Disable line wrap").click();
+    h.run_steps(3);
+    assert_eq!(h.get_all_by_label("Wrap lines").count(), 2);
+    assert_eq!(h.get_by_label_contains("let first").rect().height(), before);
+    Ok(())
+}
+
+#[test]
+fn identical_link_labels_retain_the_clicked_target_across_code_and_reference_definitions()
+-> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let text = "[same][web]\n\n```txt\n[web]: https://wrong.invalid\n```\n\n[same][file]\n\n[web]: https://example.invalid/docs?p=1#section\n[file]: src/%ED%95%9C%20%EA%B8%80.md#L2C3";
+    let (mut h, path, _) = window(temp.path(), text)?;
+    fs::create_dir(path.join("src"))?;
+    let name = Path::new("src/한 글.md");
+    let original = "one\n한글z\nlast";
+    fs::write(path.join(name), original)?;
+    h.get_all_by_role_and_label(Role::Link, "same")
+        .next()
+        .unwrap()
+        .click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Copy link").click();
+    copied(&mut h, "https://example.invalid/docs?p=1#section");
+    h.get_all_by_role_and_label(Role::Link, "same")
+        .nth(1)
+        .unwrap()
+        .click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Copy Path").click();
+    copied(&mut h, &path.join(name).display().to_string());
+    assert!(h.state().explorer.as_ref().unwrap().documents.is_empty());
+    h.get_all_by_role_and_label(Role::Link, "same")
+        .nth(1)
+        .unwrap()
+        .click();
+    h.run_steps(1);
+    assert!(
+        !h.output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|c| matches!(c, OutputCommand::OpenUrl(_)))
+    );
+    h.run_steps(4);
+    let tabs = &h.state().benches[&path];
+    assert!(tabs.in_group(tabs.front));
+    assert!(matches!(tabs.front(),Some(Tab::File(file)) if file==name));
+    let editor = tabs.editor_id(&path, name).with("source");
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(editor));
+    assert!(!h.state().previews.contains(name));
+    let cursor = egui::TextEdit::load_state(&h.ctx, editor)
+        .unwrap()
+        .cursor
+        .char_range()
+        .unwrap();
+    assert_eq!(cursor.primary.index, 6);
+    h.input_mut().events.push(egui::Event::Text("X".into()));
+    h.run_steps(3);
+    let explorer = h.state().explorer.as_ref().unwrap();
+    assert_eq!(
+        explorer.documents[explorer.active].text,
+        "one\n한글Xz\nlast"
+    );
+    assert_eq!(fs::read_to_string(path.join(name))?, original);
+    Ok(())
+}
+
+#[test]
+fn rejected_local_targets_never_escape_to_browser_and_web_links_still_open() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, _, _) = window(
+        temp.path(),
+        "[outside](../no) [missing](src/missing.rs:7) [remote](file://other/hidden) [scheme](javascript:malicious) [web](https://example.invalid/docs)",
+    )?;
+    for name in ["outside", "missing", "remote", "scheme"] {
+        h.get_by_role_and_label(Role::Link, name).click();
+        h.run_steps(1);
+        assert!(
+            !h.output()
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, OutputCommand::OpenUrl(_)))
+        );
+        h.run_steps(3);
+        assert!(h.state().explorer.as_ref().unwrap().documents.is_empty());
+    }
+    h.get_by_role_and_label(Role::Link, "web").click();
+    h.run_steps(1);
+    assert!(h.output().platform_output.commands.iter().any(
+        |c| matches!(c,OutputCommand::OpenUrl(open) if open.url=="https://example.invalid/docs")
+    ));
+    Ok(())
+}

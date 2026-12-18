@@ -16,6 +16,8 @@ use std::{
 mod composer;
 mod find;
 pub(crate) mod hidden;
+mod message;
+pub(crate) use message::{FileAction, links::resolve as file_link};
 pub(crate) mod model_choice;
 mod pictures;
 mod reply;
@@ -82,6 +84,7 @@ pub(super) struct Chat {
     before: Option<u64>,
     error: Option<String>,
     markdown: egui_commonmark::CommonMarkCache,
+    pub(crate) file_action: Option<FileAction>,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
     /// The model the conversation runs on; none is the agent's own default.
@@ -316,6 +319,7 @@ impl Default for Chat {
             before: None,
             error: None,
             markdown: Default::default(),
+            file_action: None,
             unfolded: Default::default(),
             model: None,
             reasoning: Default::default(),
@@ -1546,8 +1550,9 @@ impl Chat {
                                                 let can_reply = replyable
                                                     && t.state != "queued"
                                                     && !body.trim().is_empty();
-                                                let (reply, find) =
-                                                    reply::menu(ui, &message, body, can_reply);
+                                                let (reply, find) = reply::menu(
+                                                    ui, &message, body, can_reply, None,
+                                                );
                                                 open_find |= find;
                                                 if reply {
                                                     reply_to = Some((t.number, None));
@@ -1628,28 +1633,26 @@ impl Chat {
                                     }
                                 }
                                 if !t.answer.is_empty() {
-                                    // Agents answer in Markdown. Each turn gets its own
-                                    // ids, or two code blocks would share one.
+                                    let message = message::Message::new(t.session);
                                     let answer = self.find.message(
                                         ui,
                                         t.number,
                                         find::Body::Reply(&t.answer),
-                                        |ui| {
-                                            ui.push_id(t.number, |ui| {
-                                                egui_commonmark::CommonMarkViewer::new().show(
-                                                    ui,
-                                                    &mut self.markdown,
-                                                    &t.answer,
-                                                );
-                                            })
-                                            .response
-                                        },
+                                        |ui| message.show(ui, &mut self.markdown, &t.answer),
                                     );
                                     self.replies.reveal(ui, t.number, true, answer.rect);
                                     let can_reply =
                                         replyable && !running && !t.answer.trim().is_empty();
-                                    let (reply, find) =
-                                        reply::menu(ui, &answer, &t.answer, can_reply);
+                                    let (reply, find) = reply::menu(
+                                        ui,
+                                        &answer,
+                                        &t.answer,
+                                        can_reply,
+                                        Some(&message),
+                                    );
+                                    if let Some(action) = message.file() {
+                                        self.file_action = Some(action);
+                                    }
                                     open_find |= find;
                                     if reply {
                                         reply_to = Some((t.number, Some(agent)));
@@ -2264,47 +2267,6 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
     }
 }
 
-/// Takes a link of a reply that names a file of the workspace, for the editor, as Orca opens
-/// them; other links are left to the browser.
-pub(crate) fn take_file_link(ctx: &egui::Context, root: &Path) -> Option<PathBuf> {
-    ctx.output_mut(|o| {
-        let mut found = None;
-        o.commands.retain(|command| {
-            let egui::OutputCommand::OpenUrl(open) = command else {
-                return true;
-            };
-            match file_link(&open.url, root) {
-                Some(file) if found.is_none() => {
-                    found = Some(file);
-                    false
-                }
-                _ => true,
-            }
-        });
-        found
-    })
-}
-
-/// The workspace file a link names, `src/a.rs`, `src/a.rs:12` or `file:///…/src/a.rs#L12`.
-fn file_link(url: &str, root: &Path) -> Option<PathBuf> {
-    let path = url.strip_prefix("file://").unwrap_or(url);
-    if path.contains("://") || path.starts_with("mailto:") {
-        return None;
-    }
-    let path = path.split('#').next()?;
-    // shortcut: the line a link names is dropped, open the file there once the editor takes a line from navigation.
-    let path = match path.rsplit_once(':') {
-        Some((file, line)) if !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) => file,
-        _ => path,
-    };
-    let full = root.join(path);
-    let inside = full.strip_prefix(root).ok()?.to_owned();
-    let plain = inside
-        .components()
-        .all(|part| matches!(part, std::path::Component::Normal(_)));
-    (plain && full.is_file()).then_some(inside)
-}
-
 /// What follows an @ that ends the prompt: the mention being written.
 fn mention_query(prompt: &str) -> Option<&str> {
     prompt.rsplit(char::is_whitespace).next()?.strip_prefix('@')
@@ -2710,12 +2672,20 @@ mod tests {
         let root = tempfile::tempdir()?;
         std::fs::create_dir(root.path().join("src"))?;
         std::fs::write(root.path().join("src/a.rs"), "")?;
-        let at = |url: &str| file_link(url, root.path());
+        let dir = cap_std::fs::Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
+        let workspace = crate::terminal::LinkWorkspace {
+            path: root.path(),
+            root: &dir,
+        };
+        let at = |url: &str| file_link(url, workspace).map(|source| source.path);
         assert_eq!(at("src/a.rs"), Some(PathBuf::from("src/a.rs")));
         assert_eq!(at("src/a.rs:12"), Some(PathBuf::from("src/a.rs")));
-        let full = format!("file://{}#L3", root.path().join("src/a.rs").display());
+        let full = format!(
+            "{}#L3",
+            url::Url::from_file_path(root.path().join("src/a.rs")).unwrap()
+        );
         assert_eq!(at(&full), Some(PathBuf::from("src/a.rs")));
-        // The web, files that are not there and files outside the workspace stay links.
+        // Only existing workspace files qualify for editor navigation.
         assert_eq!(at("https://example.com/src/a.rs"), None);
         assert_eq!(at("src/b.rs"), None);
         assert_eq!(at("../a.rs"), None);

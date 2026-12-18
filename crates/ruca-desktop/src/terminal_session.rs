@@ -1,4 +1,5 @@
 mod directory;
+pub(crate) use directory::decode as decode_uri_path;
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid};
 use ruca_terminal::{Callbacks, KeyboardModes, Parser, Screen};

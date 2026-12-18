@@ -1,0 +1,236 @@
+//! View one complete CommonMark document. The widget that the user
+//! clicked owns the URL or code text, even when labels repeat in a reply.
+pub(crate) mod links;
+use crate::{controls, icons::Icon, theme, toast};
+use eframe::egui::{self, Align, Id, Layout, RichText, Ui};
+use ruca_sessions::Uuid;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicUsize, Ordering},
+};
+
+const TAG: &str = "ruca-chat-message";
+
+#[derive(Clone)]
+pub(crate) enum FileAction {
+    Open(String),
+    Copy(String),
+}
+
+#[derive(Clone)]
+enum Target {
+    Code(Arc<str>),
+    Web(String),
+    File(String),
+}
+
+struct State {
+    id: Id,
+    block: AtomicUsize,
+    menu: OnceLock<Target>,
+    file: OnceLock<FileAction>,
+}
+
+#[derive(Clone)]
+pub(super) struct Message(Arc<State>);
+
+impl Message {
+    pub fn new(turn: Uuid) -> Self {
+        Self(Arc::new(State {
+            id: Id::new(("chat-markdown", turn)),
+            block: AtomicUsize::new(0),
+            menu: OnceLock::new(),
+            file: OnceLock::new(),
+        }))
+    }
+
+    fn current(ui: &Ui) -> Option<Self> {
+        ui.stack()
+            .iter()
+            .find_map(|node| node.tags().get_downcast::<Self>(TAG).cloned())
+    }
+
+    pub fn show(
+        &self,
+        ui: &mut Ui,
+        cache: &mut egui_commonmark::CommonMarkCache,
+        text: &str,
+    ) -> egui::Response {
+        // Find may lay the reply out again on an invisible layer.
+        self.0.block.store(0, Ordering::Relaxed);
+        let info = egui::UiStackInfo::default().with_tag_value(TAG, self.clone());
+        let scope = egui::UiBuilder::new()
+            .id_salt(self.0.id)
+            .ui_stack_info(info);
+        cache.render_link = Some(render_link);
+        cache.render_code_block = Some(render_code);
+        ui.scope_builder(scope, |ui| {
+            egui_commonmark::CommonMarkViewer::new().show(ui, cache, text)
+        })
+        .response
+    }
+
+    pub fn file(&self) -> Option<FileAction> {
+        self.0.file.get().cloned()
+    }
+
+    pub fn set_menu(&self, ui: &Ui) {
+        let id = self.0.id.with("menu");
+        ui.data_mut(|data| {
+            data.remove::<Target>(id);
+            if let Some(target) = self.0.menu.get() {
+                data.insert_temp(id, target.clone());
+            }
+        });
+    }
+
+    pub fn menu(&self, ui: &mut Ui) {
+        let Some(target) = ui.data(|data| data.get_temp::<Target>(self.0.id.with("menu"))) else {
+            return;
+        };
+        let label = match target {
+            Target::Code(_) => "Copy code",
+            Target::Web(_) => "Copy link",
+            Target::File(_) => "Copy Path",
+        };
+        if controls::menu_item(ui, Icon::Copy, label).clicked() {
+            match target {
+                Target::Code(code) => copy_code(ui.ctx(), &code),
+                Target::Web(url) => toast::copy(ui.ctx(), url, "link"),
+                Target::File(raw) => {
+                    let _ = self.0.file.set(FileAction::Copy(raw));
+                }
+            }
+            ui.close();
+        }
+    }
+
+    pub fn clear_menu(&self, ui: &Ui) {
+        ui.data_mut(|data| data.remove::<Target>(self.0.id.with("menu")));
+    }
+}
+
+fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
+    let Some(message) = Message::current(ui) else {
+        ui.label(label);
+        return;
+    };
+    let web = links::external(href);
+    let response = if web {
+        ui.hyperlink_to(label, href)
+    } else {
+        ui.link(label).on_hover_text(href)
+    };
+    // Selectable text can replace the widget role with Label in egui.
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Link)
+    });
+    if response.secondary_clicked() {
+        let target = if web {
+            Target::Web(href.into())
+        } else {
+            Target::File(href.into())
+        };
+        let _ = message.0.menu.set(target);
+    } else if !web && (response.clicked() || response.middle_clicked()) {
+        let _ = message.0.file.set(FileAction::Open(href.into()));
+    }
+}
+
+fn copy_code(ctx: &egui::Context, code: &str) {
+    // ConPTY expects platform line endings. Match Orca's bound for
+    // converting very large blocks on the clipboard gesture.
+    let text = if cfg!(windows) && code.encode_utf16().count() <= 256 * 1024 {
+        code.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        code.to_owned()
+    };
+    toast::copy(ctx, text, "code");
+}
+
+fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
+    let Some(message) = Message::current(ui) else {
+        ui.monospace(code);
+        return;
+    };
+    let index = message.0.block.fetch_add(1, Ordering::Relaxed);
+    let key = message.0.id.with(("code", index));
+    let language = lang
+        .and_then(|s| s.split_whitespace().next())
+        .unwrap_or_default();
+    let width = max_width.min(ui.available_width()).max(48.);
+    let text = code.strip_suffix('\n').unwrap_or(code);
+    let wrapped = ui.data(|d| d.get_temp::<bool>(key).unwrap_or_default());
+    let p = theme::palette(ui.ctx());
+    let block = ui
+        .allocate_ui_with_layout(egui::vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
+            egui::Frame::new()
+                .fill(p.card)
+                .stroke((1., p.border))
+                .corner_radius(6)
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = egui::vec2(3., 5.);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !code.is_empty() {
+                                if controls::small_icon_button(ui, Icon::Copy, "Copy code")
+                                    .clicked()
+                                {
+                                    copy_code(ui.ctx(), code);
+                                }
+                                let label = if wrapped {
+                                    "Disable line wrap"
+                                } else {
+                                    "Wrap lines"
+                                };
+                                if controls::small_icon_button(ui, Icon::named("WrapText"), label)
+                                    .clicked()
+                                {
+                                    ui.data_mut(|d| d.insert_temp(key, !wrapped));
+                                    ui.ctx().request_repaint();
+                                }
+                            }
+                            // The language label is decoration, never a Find target.
+                            if !language.is_empty() && ui.is_enabled() {
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(RichText::new(language).size(11.).weak())
+                                            .truncate(),
+                                    );
+                                });
+                            }
+                        });
+                    });
+                    let mut job = egui_extras::syntax_highlighting::highlight(
+                        ui.ctx(),
+                        ui.style(),
+                        &egui_extras::syntax_highlighting::CodeTheme::from_style(ui.style()),
+                        text,
+                        language,
+                    );
+                    if wrapped {
+                        job.wrap.break_anywhere = true;
+                        ui.add(egui::Label::new(job).wrap().selectable(true));
+                    } else {
+                        egui::ScrollArea::horizontal()
+                            .id_salt(key.with("scroll"))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(job).extend().selectable(true));
+                            });
+                    }
+                });
+        })
+        .response;
+    if ui.is_enabled()
+        && ui.input(|i| i.pointer.secondary_clicked())
+        && ui.rect_contains_pointer(block.rect)
+    {
+        let _ = message.0.menu.set(Target::Code(code.into()));
+    }
+}
+
+#[cfg(test)]
+mod tests;

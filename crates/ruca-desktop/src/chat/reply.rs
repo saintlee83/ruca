@@ -308,16 +308,23 @@ pub(super) fn menu(
     response: &egui::Response,
     text: &str,
     enabled: bool,
+    message: Option<&super::message::Message>,
 ) -> (bool, bool) {
     let mut reply = false;
     let mut find = false;
     let asked =
         ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(response.rect);
-    egui::Popup::menu(response)
+    if asked && let Some(message) = message {
+        message.set_menu(ui);
+    }
+    let popup = egui::Popup::menu(response)
         .open_memory(asked.then_some(egui::SetOpenCommand::Bool(true)))
         .at_pointer_fixed()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
+            if let Some(message) = message {
+                message.menu(ui);
+            }
             if enabled && controls::menu_item(ui, Icon::Reply, "Reply").clicked() {
                 reply = true;
                 ui.close();
@@ -331,6 +338,11 @@ pub(super) fn menu(
                 ui.close();
             }
         });
+    if popup.is_none()
+        && let Some(message) = message
+    {
+        message.clear_menu(ui);
+    }
     (reply, find)
 }
 

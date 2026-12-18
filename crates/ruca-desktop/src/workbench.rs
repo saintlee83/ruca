@@ -1987,6 +1987,7 @@ impl Desktop {
         }
         // Orca's Continue in CLI from a chat, started once the tab is drawn.
         let mut resume = None;
+        let mut file_action = None;
         let here = path.clone();
         let links = self
             .explorer
@@ -2067,6 +2068,7 @@ impl Desktop {
                         details.as_ref(),
                     );
                 });
+                file_action = chat.file_action.take();
                 resume = chat.continue_cli.take();
             }
             Some(Tab::Chat) => {
@@ -2075,10 +2077,7 @@ impl Desktop {
                 chat.show(ui, &self.sessions, &path, width, details.as_ref());
                 // Orca's Open in new tab: the conversation in a tab of its own.
                 let opened = chat.take_open_tab();
-                // Orca opens a reply's file links in the editor.
-                if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
-                    self.next = Some(Navigation::File(file));
-                }
+                file_action = chat.file_action.take();
                 if let Some(opened) = opened {
                     self.benches.entry(path.clone()).or_default().reveal(opened);
                 }
@@ -2101,9 +2100,7 @@ impl Desktop {
                 {
                     *title = now;
                 }
-                if let Some(file) = crate::chat::take_file_link(ui.ctx(), &path) {
-                    self.next = Some(Navigation::File(file));
-                }
+                file_action = chat.file_action.take();
             }
             Some(Tab::Browser | Tab::BrowserPage(_)) => {
                 let (browser, id) = match front {
@@ -2207,8 +2204,51 @@ impl Desktop {
             Some(Tab::Starting(_)) => controls::empty_state(ui, "Starting terminal…"),
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }
+        if let Some(action) = file_action {
+            self.chat_file_action(ui.ctx(), &here, index, action);
+        }
         if let Some(resume) = resume {
             self.continue_in_cli(ui.ctx(), here, index, resume);
+        }
+    }
+
+    fn chat_file_action(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: &Path,
+        index: usize,
+        action: crate::chat::FileAction,
+    ) {
+        use crate::chat::FileAction;
+        let (FileAction::Copy(href) | FileAction::Open(href)) = &action;
+        let Some(explorer) = self
+            .explorer
+            .as_ref()
+            .filter(|_| self.workspace.as_deref() == Some(workspace))
+        else {
+            return;
+        };
+        let scope = crate::terminal::LinkWorkspace {
+            path: workspace,
+            root: &explorer.root,
+        };
+        let Some(file) = crate::chat::file_link(href, scope) else {
+            self.error =
+                Some("This link does not identify a file in the current workspace.".into());
+            return;
+        };
+        if matches!(action, FileAction::Copy(_)) {
+            crate::toast::copy(ctx, workspace.join(file.path).display().to_string(), "path");
+        } else {
+            let second = self
+                .benches
+                .get(workspace)
+                .is_some_and(|tabs| tabs.in_group(index));
+            self.next = Some(Navigation::TerminalFile {
+                workspace: workspace.to_owned(),
+                second,
+                file,
+            });
         }
     }
 
