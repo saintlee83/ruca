@@ -59,7 +59,7 @@ pub struct Document {
     pub read_only: bool,
 }
 
-fn regular_file(dir: &Dir, path: &Path, writable: bool) -> io::Result<File> {
+pub(crate) fn regular_file(dir: &Dir, path: &Path, writable: bool) -> io::Result<File> {
     if !dir.symlink_metadata(path)?.is_file() {
         return Err(io::Error::other("Select a regular file to edit."));
     }

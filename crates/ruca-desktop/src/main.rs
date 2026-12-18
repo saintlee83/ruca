@@ -870,6 +870,7 @@ struct Desktop {
     tree_anchor: Option<PathBuf>,
     tree_scroll: Option<PathBuf>,
     tree_keys: bool,
+    file_copy: right_sidebar::file_copy::FileCopy,
     /// The explorer's last rename or move, as where it is now and where it was, in the
     /// workspace it was made in.
     tree_undo: Option<(PathBuf, PathBuf, PathBuf)>,
@@ -1139,6 +1140,7 @@ impl Desktop {
             tree_anchor: None,
             tree_scroll: None,
             tree_keys: false,
+            file_copy: Default::default(),
             tree_undo: None,
             deleting_group: None,
             nested: None,
@@ -1267,6 +1269,9 @@ impl Desktop {
             self.plus_files = None;
             self.renaming_entry = None;
             self.tree_scroll = None;
+            self.tree_selection.clear();
+            self.tree_anchor = None;
+            self.tree_keys = false;
         }
         // The file palette lists the workspace it was opened in.
         self.quick_open = None;
@@ -3267,6 +3272,7 @@ impl Desktop {
         ctx.input(|i| self.taps.step(i));
         self.autosave(ctx);
         self.follow_disk(ctx);
+        self.poll_file_paste(ctx);
         self.poll_sessions(ctx);
         self.poll_chat_activity(ctx);
         self.finish_creation(ctx);
@@ -3463,6 +3469,7 @@ impl Desktop {
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
         self.finish_terminal_keys(ctx);
+        self.file_copy.finish_frame(ctx);
         // At most once a second: a sidebar drag changes the state on every frame. A window
         // about to close has no later frame to save in.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -3475,8 +3482,9 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     // On macOS Command-Q can reach this callback without returning from run_native.
-    #[cfg(target_os = "macos")]
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.file_copy.finish_writes();
+        #[cfg(target_os = "macos")]
         lifecycle::record(c"shutdown callback");
     }
 
