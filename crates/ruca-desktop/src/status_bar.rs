@@ -177,7 +177,7 @@ impl Desktop {
                             crate::blame::card(ui, blame);
                             ui.label(RichText::new("Click to open the commit").size(11.5).weak());
                         });
-                        if text.clicked() {
+                        if text.clicked() && !blame.uncommitted() {
                             open_commit = Some(blame.commit.clone());
                         }
                         ui.add_space(10.0);
@@ -297,12 +297,10 @@ impl Desktop {
                     });
                 });
                 if let (Some(commit), Some(workspace)) = (open_commit, self.workspace.clone()) {
-                    let history = crate::history::History::open_at(&workspace, &commit, ui.ctx());
-                    self.graphs.insert(workspace.clone(), history);
                     self.benches
                         .entry(workspace)
                         .or_default()
-                        .reveal(Tab::Graph);
+                        .reveal(Tab::CommitDiff(crate::history::CommitDiff::new(commit)));
                 }
                 if open_ports {
                     self.activity = crate::right_sidebar::Activity::Ports;

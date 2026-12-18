@@ -575,7 +575,7 @@ impl Desktop {
             .retain(|path, note| documents.iter().any(|d| &d.path == path && note.owns(d)));
         tabs.retain(|tab| match tab {
             Tab::File(path) => documents.iter().any(|d| &d.path == path),
-            Tab::Changes | Tab::Diff(_) => git,
+            Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_) => git,
             _ => true,
         });
         for document in documents {
@@ -652,6 +652,9 @@ impl Desktop {
             Some(Tab::Terminal(_)) => self.remove_terminal_tab(workspace, index, true),
             Some(_) => {
                 let closed = tabs.close(index);
+                if matches!(closed, Tab::Graph) {
+                    self.graphs.remove(workspace);
+                }
                 tabs.remember_closed(closed);
             }
             None => {}
@@ -1320,7 +1323,7 @@ impl Desktop {
                 Tab::NewSession => (Icon::Plus, "Close tab"),
                 Tab::Chat | Tab::Draft(_) | Tab::Conversation(..) => (Icon::Chat, "Close tab"),
                 Tab::Browser | Tab::BrowserPage(_) => (Icon::Globe, "Close tab"),
-                Tab::Changes | Tab::Diff(_) => (Icon::Diff, "Close tab"),
+                Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_) => (Icon::Diff, "Close tab"),
                 Tab::Graph => (Icon::GitBranch, "Close tab"),
                 Tab::Conflicts => (Icon::Diff, "Close tab"),
                 Tab::File(path) | Tab::Image(path) => (
@@ -1928,7 +1931,9 @@ impl Desktop {
                     ..Default::default()
                 },
             ),
-            Some(Tab::Changes | Tab::Diff(_)) => (p.editor_surface, egui::Margin::ZERO),
+            Some(Tab::Changes | Tab::Diff(_) | Tab::CommitDiff(_)) => {
+                (p.editor_surface, egui::Margin::ZERO)
+            }
             _ => (p.background, egui::Margin::ZERO),
         };
         let edge = if groups {
@@ -2160,14 +2165,33 @@ impl Desktop {
                 }
             }
             Some(Tab::Graph) => {
+                use crate::history::{CommitDiff, Graph, Open};
                 let graph = self
                     .graphs
                     .entry(path.clone())
-                    .or_insert_with(|| crate::history::History::open_graph(&path, ui.ctx()));
-                graph.show(ui, self.settings.split_diff);
-                if let Some(prompt) = graph.take_explain() {
-                    self.open_agent_action(path.clone(), "explainChanges", &prompt);
+                    .or_insert_with(|| Graph::open(&path, ui.ctx()));
+                match graph.show(ui, focused, &self.workspaces) {
+                    Some(Open::Commit(id)) => {
+                        let tabs = self.benches.get_mut(&path).unwrap();
+                        tabs.focus(index);
+                        tabs.reveal(Tab::CommitDiff(CommitDiff::new(id)));
+                    }
+                    Some(Open::File(request)) => {
+                        self.benches.get_mut(&path).unwrap().focus(index);
+                        self.open_change(ui.ctx(), &path, request);
+                    }
+                    Some(Open::Explain(prompt)) => {
+                        self.open_agent_action(path, "explainChanges", &prompt)
+                    }
+                    Some(Open::Workspace(target)) => {
+                        self.next = Some(Navigation::Workspace(target))
+                    }
+                    Some(Open::Changed) => self.review.invalidate(),
+                    None => {}
                 }
+            }
+            Some(Tab::CommitDiff(view)) => {
+                view.show(ui, &path, &mut self.settings.split_diff, focused);
             }
             Some(tab @ (Tab::Changes | Tab::Diff(_))) => {
                 // The choice of columns is a setting: it outlives the window.
