@@ -193,7 +193,16 @@ def smoke(archive):
             item = result(*enqueue)["id"]
             if result(*enqueue)["id"] != item:
                 raise RuntimeError("Duplicate request produced a different queue entry")
+            delivery = result("chat", chat, "queue")["delivery"]
+            paused = result("chat", chat, "pause-queue", "--version", delivery["version"])
+            if not paused["delivery"]["paused"]:
+                raise RuntimeError("Queue did not pause")
             result("chat", chat, "hold", item, "acquire", "--revision", "1", "--edit-id", edit)
+            resume = ["chat", chat, "resume-queue", "--version", paused["delivery"]["version"]]
+            if not result(*resume)["resumed"] or not result(*resume)["replayed"]:
+                raise RuntimeError("Queue did not resume exactly once")
+            if not result("chat", chat, "queue")["holds"]:
+                raise RuntimeError("Resuming removed an individual edit hold")
             result("chat", chat, "edit", item, "--revision", "1", "--edit-id", edit, "--prompt", "saved")
             queue = result("chat", chat, "queue")
             if queue["holds"] or len(queue["queue"]) != 1 or queue["queue"][0]["prompt"] != "saved":

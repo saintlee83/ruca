@@ -485,6 +485,18 @@ Pass the same `--edit-id UUID` to `edit` or `remove` to finish the edit and
 release the message together. `queue holds CHAT` lists active deadlines.
 Edits after expiry need a fresh review of the current queue.
 
+To pause delivery of every saved prompt in a chat, run
+`ruca-session chat queue review CHAT`, then
+`ruca-session chat queue pause CHAT --version VERSION` with the returned
+`delivery.version`. The pause survives a restart. Editing and adding queued
+prompts remain available. The pause does not interrupt a running turn or
+block direct local input. To open the queue again, review the pending
+messages and use `ruca-session chat queue resume CHAT --version VERSION`.
+The version covers ordering, revisions, additions, removals and the pause
+generation. A change requires another review. Resuming preserves per-message
+edit holds and starts no worker. An open desktop can resume automatic delivery
+or display Retry after a previously blocked attempt.
+
 Use `ruca-session chat queue move CHAT ID --revision N --before OTHER_ID` or
 `--end` to reorder pending prompts. Read the queue again before sending. All
 displaced messages receive new revisions, including the previous first message.

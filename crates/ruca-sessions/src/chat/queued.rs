@@ -3,6 +3,8 @@ use super::{
     params,
 };
 use serde::Serialize;
+mod delivery;
+pub use delivery::{Change as DeliveryChange, Delivery, Review as QueueReview, is_delivery_paused};
 mod holds;
 pub use holds::{EditAction, EditHold, is_edit_held};
 use std::{io, path::Path};
@@ -305,6 +307,9 @@ impl Chats {
                 .queue_receipt(chat, id)?
                 .ok_or_else(|| invalid("Queued prompt has changed or was removed"));
         };
+        if delivery::paused(&self.db, chat)? {
+            return Err(delivery::busy());
+        }
         let result = self.admit_turn(
             chat,
             &queued.prompt,
@@ -312,8 +317,13 @@ impl Chats {
             Admission::Queued(id, revision),
             &queued.image_attachments,
         );
-        if matches!(&result,Err(e) if e.kind()==io::ErrorKind::WouldBlock) && held()? {
-            return Err(holds::busy());
+        if matches!(&result,Err(e) if e.kind()==io::ErrorKind::WouldBlock) {
+            if held()? {
+                return Err(holds::busy());
+            }
+            if delivery::paused(&self.db, chat)? {
+                return Err(delivery::busy());
+            }
         }
         result
     }

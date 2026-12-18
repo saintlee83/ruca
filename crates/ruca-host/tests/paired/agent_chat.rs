@@ -84,6 +84,22 @@ async fn exact_chat_is_read_only_and_expires_with_its_catalog_registration() -> 
     let queue = inspect(Offer::read_file(&runtime)?, list).await?;
     assert_eq!(queue["result"]["queue"][0]["prompt"], "selected", "{queue}");
     assert!(!queue.to_string().contains("private"));
+    for client in [&mut peer, &mut phone] {
+        for method in [
+            "ruca.agentSession.queuePause",
+            "agentSession.queuedMessagesResume",
+        ] {
+            assert_eq!(
+                client
+                    .call(
+                        method,
+                        json!({"sessionId":chat,"version":queue["result"]["delivery"]["version"]})
+                    )
+                    .await?["error"]["code"],
+                "permission_denied"
+            );
+        }
+    }
     let deny = json!({"sessionId":chat,"messageId":queue["result"]["queue"][0]["id"],"revision":1,"action":"acquire","editId":Uuid::new_v4()});
     for c in [&mut peer, &mut phone] {
         assert_eq!(
@@ -251,6 +267,51 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     let q = result(&mut peer, "ruca.agentSession.queue", base.clone()).await?;
     assert_eq!(q["holds"][0]["id"], second["id"]);
     assert!(!q.to_string().contains(&editor.to_string()));
+    let delivery = |command| {
+        inspect(
+            Offer::read_file(&runtime).unwrap(),
+            RuntimeRequest::Chat(Box::new(Request { chat, command })),
+        )
+    };
+    let paused = delivery(Chat::PauseQueue {
+        version: q["delivery"]["version"].as_str().unwrap().to_owned(),
+    })
+    .await?;
+    assert_eq!(paused["result"]["delivery"]["paused"], true);
+    let late = msg("queued while paused");
+    let queued = result(&mut peer, "agentSession.send", late.clone()).await?;
+    assert_eq!(queued["queued"], true);
+    assert_eq!(queued["queuePaused"], true);
+    assert_eq!(result(&mut peer, "agentSession.send", late).await?, queued);
+    assert!(!root.join("count").exists());
+    let late_item = json!({"sessionId":chat,"id":queued["id"],"revision":1});
+    assert_eq!(
+        peer.call(send, late_item.clone()).await?["error"]["code"],
+        "chat_queue_paused"
+    );
+    let stale = Chat::ResumeQueue {
+        version: paused["result"]["delivery"]["version"]
+            .as_str()
+            .unwrap()
+            .into(),
+    };
+    assert_eq!(delivery(stale).await?["error"]["code"], "chat_changed");
+    let reviewed = result(
+        &mut peer,
+        "ruca.agentSession.queue",
+        json!({"sessionId":chat,"limit":1}),
+    )
+    .await?;
+    assert_eq!(reviewed["delivery"]["pending"], 2);
+    assert_eq!(reviewed["queue"].as_array().unwrap().len(), 1);
+    let resume = || Chat::ResumeQueue {
+        version: reviewed["delivery"]["version"].as_str().unwrap().into(),
+    };
+    assert_eq!(delivery(resume()).await?["result"]["resumed"], true);
+    assert_eq!(delivery(resume()).await?["result"]["replayed"], true);
+    assert!(!root.join("count").exists());
+    assert_eq!(chats.queue_holds(chat)?.len(), 1);
+    result(&mut peer, "agentSession.queuedMessageDelete", late_item).await?;
     let mut edit = json!({"sessionId":chat,"id":second["id"],"revision":2,"prompt":"new text"});
     assert_eq!(
         peer.call("agentSession.queuedMessageUpdate", edit.clone())

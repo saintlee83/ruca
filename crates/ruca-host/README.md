@@ -2376,6 +2376,27 @@ queue and history before resubmitting. Moving prompts invalidates the
 revisions of all displaced rows. Use `cancel TURN` with the observed turn
 number so a late cancellation cannot interrupt the following message.
 
+The queue page includes `delivery.paused`, `delivery.pending` and
+`delivery.version`. A controlled chat on a host advertising
+`ruca.agentChat.queueDelivery.v1` supports a persistent pause. Use the version
+from the complete reviewed queue. Pages from different versions should be
+read again before a decision.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat "$CHAT" queue
+ruca-remote --pairing-file "$LINK" chat "$CHAT" pause-queue --version "$VERSION"
+# Read the queue again before resuming.
+ruca-remote --pairing-file "$LINK" chat "$CHAT" resume-queue --version "$PAUSED_VERSION"
+```
+
+During a pause, `send` can save new items with `queued: true` and
+`queuePaused: true`. Submitting a pending, unheld message returns
+`chat_queue_paused`. Editing, reordering or adding messages invalidates
+an earlier review. A resume lifts only the queue-wide pause. Individual
+holds and active turns are preserved. A retry cannot lift a later pause.
+Resuming dispatches nothing by itself. An open desktop can pick up the
+queue or require a manual Retry. Without one, use `submit`.
+
 To prevent automatic dispatch while editing, reserve a specific queue
 revision on hosts advertising `ruca.agentChat.editHold.v1`. Use a fresh
 private v4 UUID for `EDIT`. The queue response lists held IDs, revisions and

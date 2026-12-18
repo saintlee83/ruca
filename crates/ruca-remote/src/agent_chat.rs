@@ -2,6 +2,7 @@
 use serde_json::Value;
 use uuid::Uuid;
 pub const TITLE: &str = "ruca.agentChat.title.v1";
+pub const QUEUE_DELIVERY: &str = "ruca.agentChat.queueDelivery.v1";
 pub const QUEUE_HOLD: &str = "ruca.agentChat.editHold.v1";
 pub const CONTINUE: &str = "ruca.agentChat.continue.v1";
 pub const CREATE: &str = "ruca.agentChat.create.v1";
@@ -102,6 +103,10 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long)] after:Option<Uuid>,
         #[arg(long,default_value_t=3)] #[serde(default="queue_page")] limit:u16,
     }
+    /// Pause queued delivery for the reviewed version, allowing new additions and edits.
+    PauseQueue => "ruca.agentSession.queuePause" { #[arg(long)] version:String }
+    /// Resume the reviewed queue without changing individual edit holds.
+    ResumeQueue => "agentSession.queuedMessagesResume" { #[arg(long)] version:String }
     /// Queue a message once. A desktop viewing the chat may send it automatically.
     Enqueue => "ruca.agentSession.enqueue" {
         #[arg(long)] request_id:Uuid,

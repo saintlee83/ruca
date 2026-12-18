@@ -3591,6 +3591,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Chat(request)
                 if matches!(
                     request.command,
+                    agent_chat::Command::PauseQueue { .. }
+                        | agent_chat::Command::ResumeQueue { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::QUEUE_DELIVERY,
+                    "This runtime does not offer versioned queue delivery changes",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
                     agent_chat::Command::Hold { .. }
                         | agent_chat::Command::Edit {
                             edit_id: Some(_),

@@ -96,6 +96,8 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.threadGoal"
             | "agentSession.send"
             | "ruca.agentSession.queue"
+            | "ruca.agentSession.queuePause"
+            | "agentSession.queuedMessagesResume"
             | "ruca.agentSession.enqueue"
             | "agentSession.queuedMessageEditHold"
             | "agentSession.queuedMessageUpdate"
@@ -309,6 +311,7 @@ impl Grants {
             caps.push(json!("ruca.agentChat.control.v1"));
             caps.push(json!(ruca_remote::agent_chat::CONTINUE));
             caps.push(json!(ruca_remote::agent_chat::QUEUE_HOLD));
+            caps.push(json!(ruca_remote::agent_chat::QUEUE_DELIVERY));
             caps.push(json!(ruca_remote::agent_chat::TITLE));
         }
         caps
@@ -458,10 +461,11 @@ impl Grants {
                 .map(|t| summary(t, false));
             let queue = chats.queue_revisions(id).map_err(|_| UNAVAILABLE)?;
             let holds = chats.queue_holds(id).map_err(|_| UNAVAILABLE)?;
+            let paused = chats.queue_delivery_paused(id).map_err(|_| UNAVAILABLE)?;
             let title = chats.chat_title(id).map_err(|_| UNAVAILABLE)?;
             let options = chats.options(id, None, None).map_err(|_| UNAVAILABLE)?;
             return Ok(
-                json!({"sessionId":id,"provider":info.provider,"latest":latest,"queue":queue,"holds":holds,"title":title.title,"titleRevision":title.revision,"options":options,"reasoningEffort":options.reasoning_effort}),
+                json!({"sessionId":id,"provider":info.provider,"latest":latest,"queue":queue,"holds":holds,"queuePaused":paused,"title":title.title,"titleRevision":title.revision,"options":options,"reasoningEffort":options.reasoning_effort}),
             );
         }
         let chats = self.db.lock(UNAVAILABLE)?;
@@ -553,6 +557,10 @@ impl Grants {
         };
         let response = execute(&chats, store, id, cmd, worker, control, &self.offers).map_err(
             |err| match err.kind() {
+                _ if ruca_sessions::chat::queued::is_delivery_paused(&err) => (
+                    "chat_queue_paused",
+                    "Review and resume the queue before submitting a saved message",
+                ),
                 _ if ruca_sessions::chat::queued::is_edit_held(&err) => (
                     "chat_edit_held",
                     "Wait for this edit hold to end before retrying",
@@ -739,14 +747,17 @@ fn execute(
             if !(1..=4).contains(&limit) {
                 return Err(invalid());
             }
-            let queue = chats.queue_list(id)?;
+            let review = chats.queue_review(id)?;
+            let queue = review.queue;
             let start = match after {
                 Some(key) => queue.iter().position(|q| q.id == key).ok_or_else(invalid)? + 1,
                 None => 0,
             };
             let end = queue.len().min(start + usize::from(limit));
-            json!({"queue":&queue[start..end],"holds":chats.queue_holds(id)?,"nextAfter":(end<queue.len()).then(||queue[end-1].id)})
+            json!({"queue":&queue[start..end],"holds":review.holds,"delivery":review.delivery,"nextAfter":(end<queue.len()).then(||queue[end-1].id)})
         }
+        PauseQueue { version } => json!(chats.set_queue_paused(id, true, &version)?),
+        ResumeQueue { version } => json!(chats.set_queue_paused(id, false, &version)?),
         Enqueue {
             request_id,
             prompt,
@@ -758,12 +769,18 @@ fn execute(
             images,
         } => {
             let item = chats.queue_once(id, request_id, prompt, &images)?;
-            let turn = match chats.queue_send(id, item, 1, worker.ok_or_else(invalid)?) {
-                Ok(n) => Some(n),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+            let (turn, paused) = match chats.queue_send(id, item, 1, worker.ok_or_else(invalid)?) {
+                Ok(n) => (Some(n), false),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    (None, ruca_sessions::chat::queued::is_delivery_paused(&e))
+                }
                 Err(e) => return Err(e),
             };
-            json!({"id":item,"turn":turn,"queued":turn.is_none()})
+            let mut result = json!({"id":item,"turn":turn,"queued":turn.is_none()});
+            if paused {
+                result["queuePaused"] = true.into();
+            }
+            result
         }
         Hold {
             message_id,
