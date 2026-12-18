@@ -3,6 +3,8 @@
 
 mod data;
 mod mark;
+mod media;
+pub(super) use media::Scope;
 mod viewer;
 
 use super::{Job, Store, Uuid, controls, theme};
@@ -69,11 +71,13 @@ pub(super) struct Pictures {
     parked: HashMap<Option<Uuid>, Vec<Draft>>,
     saved: HashMap<(Uuid, Uuid), Cached>,
     viewer: Option<Viewer>,
+    media: media::Media,
 }
 
 impl Pictures {
     pub fn switch(&mut self, old: Option<Uuid>, new: Option<Uuid>) {
         self.viewer = None;
+        self.media = Default::default();
         self.saved.clear();
         let picks = std::mem::take(&mut self.draft);
         if !picks.is_empty() {
@@ -148,7 +152,20 @@ impl Pictures {
             .collect()
     }
 
-    pub fn begin(&mut self, ui: &mut Ui, sessions: &Store, can_copy: bool) -> bool {
+    pub fn begin(
+        &mut self,
+        ui: &mut Ui,
+        scope: Option<Scope<'_>>,
+        turns: &[ruca_sessions::chat::Turn],
+        can_copy: bool,
+    ) -> bool {
+        if self.media.enter(ui.ctx(), scope.map(|s| s.owner)) {
+            self.saved.clear();
+            self.viewer = self
+                .viewer
+                .take()
+                .filter(|v| matches!(v.gallery, Gallery::Draft));
+        }
         let frame = ui.ctx().cumulative_frame_nr();
         for picked in &mut self.draft {
             picked.data.poll();
@@ -157,9 +174,37 @@ impl Pictures {
             cached.data.poll();
             matches!(cached.data, Load::Reading(_)) || frame.saturating_sub(cached.frame) <= 1
         });
+        if self.media.show_text(ui, scope, turns) {
+            return true;
+        }
         let Some(mut viewer) = self.viewer.take() else {
             return false;
         };
+        if let Gallery::Saved {
+            turn: Some(session),
+            ids,
+            ..
+        } = &viewer.gallery
+            && !turns
+                .iter()
+                .any(|t| t.session == *session && t.image_attachments == *ids)
+        {
+            self.changed(ui.ctx());
+            return false;
+        }
+        if let Gallery::Transcript { slides, .. } = &mut viewer.gallery {
+            let selected = slides.get(viewer.index).map(|s| s.opener);
+            let previous = slides.len();
+            slides.retain(|s| s.present(ui, scope, turns));
+            if slides.len() != previous {
+                viewer.pending_index = None;
+            }
+            let Some(index) = slides.iter().position(|s| Some(s.opener) == selected) else {
+                self.changed(ui.ctx());
+                return false;
+            };
+            viewer.index = index;
+        }
         let count = viewer.count(self.draft.len());
         if viewer.index >= count {
             return false;
@@ -191,15 +236,57 @@ impl Pictures {
                     false,
                 )
             }
-            Gallery::Saved {
-                chat,
-                ids,
-                existing,
-            } => {
-                let id = ids[viewer.index];
-                let existing = *existing;
-                let available = can_copy && self.room();
-                let data = self.saved_image(ui.ctx(), sessions, *chat, id);
+            Gallery::Saved { .. } | Gallery::Transcript { .. } => {
+                let Some(scope) = scope else {
+                    return false;
+                };
+                let (opener, asset) = match &viewer.gallery {
+                    Gallery::Saved {
+                        chat,
+                        ids,
+                        existing,
+                        ..
+                    } if *chat == scope.owner => (
+                        egui::Id::NULL,
+                        media::Asset::Stored {
+                            id: ids[viewer.index],
+                            existing: *existing,
+                        },
+                    ),
+                    Gallery::Transcript { slides, .. } => {
+                        let slide = &slides[viewer.index];
+                        (slide.opener, slide.asset.clone())
+                    }
+                    _ => return false,
+                };
+                let mut available = can_copy && self.room();
+                let (data, existing) = match asset {
+                    media::Asset::Stored { id, existing } => {
+                        // A thumbnail can outlive a concurrent removal. Read the
+                        // verified stored bytes again when selection changes.
+                        if self.media.review(id) {
+                            self.saved.remove(&(scope.owner, id));
+                        }
+                        (
+                            self.saved_image(ui.ctx(), scope.sessions, scope.owner, id),
+                            existing,
+                        )
+                    }
+                    media::Asset::Local { path, revision } => {
+                        let Some(photo) =
+                            self.media
+                                .local_view(ui.ctx(), scope, opener, &path, &revision)
+                        else {
+                            self.changed(ui.ctx());
+                            return false;
+                        };
+                        // The turn API accepts PNG and JPEG copies only.
+                        available &= matches!(photo,Load::Ready(p) if matches!(
+                            image::guess_format(&p.file.bytes),
+                            Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg)));
+                        (photo, 0)
+                    }
+                };
                 let closed = viewer.show(ui, data, count, None, 0, available);
                 if available
                     && viewer.copy
@@ -213,6 +300,8 @@ impl Pictures {
             }
         };
         if let Some(picked) = copy {
+            // The draft owns a private copy and no longer follows its source.
+            self.media.copied();
             viewer = Viewer::new(Gallery::Draft, self.draft.len());
             self.draft.push(Draft {
                 data: Load::Ready(picked),
@@ -222,6 +311,8 @@ impl Pictures {
         }
         if !closed {
             self.viewer = Some(viewer);
+        } else {
+            self.media.closed();
         }
         true
     }
@@ -234,6 +325,7 @@ impl Pictures {
                 let (rect, response) = tile(ui, 54.0, &name);
                 paint_tile(ui, rect, &response, &pick.data, index + 1, pick.notes.len());
                 if response.clicked() && editable {
+                    self.media.opening(response.id);
                     self.viewer = Some(Viewer::new(Gallery::Draft, index));
                     ui.ctx().request_repaint();
                 }
@@ -285,8 +377,9 @@ impl Pictures {
         chat: Option<Uuid>,
         ids: &[Uuid],
         prompt: &str,
-        size: f32,
+        turn: Option<Uuid>,
     ) {
+        let size = if turn.is_some() { 88. } else { 40. };
         let Some(chat) = chat.filter(|_| !ids.is_empty()) else {
             return;
         };
@@ -311,10 +404,18 @@ impl Pictures {
                 }
                 let photo = self.saved_image(ui.ctx(), sessions, chat, id);
                 paint_tile(ui, rect, &response, photo, index + 1, 0);
+                if let Some(turn) = turn
+                    && matches!(photo, Load::Ready(_))
+                {
+                    self.media
+                        .remember(turn, id, data::last_note(prompt), &response);
+                }
                 if response.clicked() {
+                    self.media.opening(response.id);
                     self.viewer = Some(Viewer::new(
                         Gallery::Saved {
                             chat,
+                            turn,
                             ids: ids.to_owned(),
                             existing: data::last_note(prompt),
                         },

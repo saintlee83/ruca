@@ -1,0 +1,402 @@
+use super::*;
+use crate::{
+    Desktop,
+    chat::Chat,
+    image_decode::fixtures::raster,
+    tabs::{Tab, Tabs},
+};
+use egui::{Key, OutputCommand};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use ruca_sessions::chat::{
+    Provider,
+    attachments::{READ_CHUNK, WRITE_CHUNK},
+};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+type Window = Harness<'static, Desktop>;
+
+struct Fixture {
+    path: PathBuf,
+    owner: Uuid,
+    sessions: Store,
+    db: rusqlite::Connection,
+}
+
+impl Fixture {
+    fn new(root: &Path) -> io::Result<(Window, Self)> {
+        let mut h = crate::tests::window(root)?;
+        let app = h.state_mut();
+        let path = app.workspace.clone().unwrap();
+        app.sidebar_open = false;
+        app.right_sidebar_open = false;
+        let sessions = app.sessions.clone();
+        let owner = sessions.chats()?.create(&path, Provider::Codex)?;
+        let db = rusqlite::Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3"))
+            .unwrap();
+        h.set_size(egui::vec2(1560., 1120.));
+        Ok((
+            h,
+            Self {
+                path,
+                owner,
+                sessions,
+                db,
+            },
+        ))
+    }
+
+    fn add(&self, prompt: &str, answer: &str, ids: &[Uuid]) -> Uuid {
+        let session = Uuid::new_v4();
+        self.db.execute(
+            "INSERT INTO turns(chat,session,prompt,answer,state,created,image_ids) VALUES(?,?,?,?,'completed',1,?)",
+            rusqlite::params![self.owner.to_string(),session.to_string(),prompt,answer,serde_json::to_string(ids).unwrap()]
+        ).unwrap();
+        session
+    }
+
+    fn store(&self, chat: Uuid, name: &str, bytes: &[u8]) -> io::Result<Uuid> {
+        let db = self.sessions.chats()?;
+        let item = db.attachment_start(chat, name, bytes.len() as u64, None)?;
+        for (index, chunk) in bytes.chunks(WRITE_CHUNK).enumerate() {
+            db.attachment_append(chat, item.id, (index * WRITE_CHUNK) as u64, chunk)?;
+        }
+        db.attachment_commit(chat, item.id)?;
+        Ok(item.id)
+    }
+
+    fn mount(&self, h: &mut Window, split: bool) {
+        let app = h.state_mut();
+        let mut tabs = Tabs::new(
+            vec![
+                Tab::Conversation(self.owner, "Files".into()),
+                if split { Tab::Chat } else { Tab::new_chat() },
+            ],
+            0,
+        );
+        if split {
+            app.chat_panes
+                .insert(self.path.clone(), Chat::of(self.owner));
+            tabs.move_to_group(1, true, false, false);
+            tabs.focus(0);
+        }
+        app.benches.insert(self.path.clone(), tabs);
+        h.run_steps(5);
+    }
+    fn pictures<'a>(&self, h: &'a Window) -> &'a Pictures {
+        &h.state().conversations[&self.owner].pictures
+    }
+}
+
+#[track_caller]
+fn wait(h: &mut Window, done: impl Fn(&Window) -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !done(h) {
+        h.run_steps(2);
+        if Instant::now() >= until {
+            let labels: Vec<_> = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => {
+                        Some(t.galley.text().chars().take(54).collect::<String>())
+                    }
+                    _ => None,
+                })
+                .collect();
+            panic!("attachment UI did not settle: {labels:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.run_steps(3);
+}
+
+fn copy(h: &mut Window, expected: &str) {
+    h.get_by_label("Copy contents").click();
+    h.run_steps(1);
+    assert!(
+        h.output()
+            .platform_output
+            .commands
+            .contains(&OutputCommand::CopyText(expected.into()))
+    );
+    h.run_steps(2);
+}
+
+#[test]
+fn gallery_steps_across_ready_messages_in_order_and_restores_the_opener() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let a = f.store(
+        f.owner,
+        "first.png",
+        &raster(image::ImageFormat::Png, 16, 32),
+    )?;
+    let b = f.store(
+        f.owner,
+        "last.png",
+        &raster(image::ImageFormat::Png, 32, 16),
+    )?;
+    fs::write(
+        f.path.join("한 글.png"),
+        raster(image::ImageFormat::Png, 20, 20),
+    )?;
+    f.add("first question", "Reply @\"한 글.png\"", &[a]);
+    f.add("last question", "answer", &[b]);
+    f.mount(&mut h, false);
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 3);
+    let opener = f.pictures(&h).media.visible[0].opener;
+    h.get_all_by_label("Open image 1").next().unwrap().click();
+    h.run_steps(4);
+    h.get_by_label("Image 1 of 3");
+    wait(&mut h, |h| {
+        h.query_by_label_contains("first.png   ·").is_some()
+    });
+    assert!(
+        h.get_by_label("Previous image")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.key_press(Key::ArrowLeft);
+    h.run_steps(3);
+    h.get_by_label("Image 1 of 3");
+    h.get_by_label("Next image").click();
+    h.run_steps(3);
+    wait(&mut h, |h| h.query_by_label("Add copy to draft").is_some());
+    h.get_by_label("Image 2 of 3");
+    h.get_by_label_contains("한 글.png   ·");
+    h.key_press(Key::ArrowRight);
+    wait(&mut h, |h| h.query_by_label("Image 3 of 3").is_some());
+    wait(&mut h, |h| {
+        h.query_by_label_contains("last.png   ·").is_some()
+    });
+    assert!(h.get_by_label("Next image").accesskit_node().is_disabled());
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    h.get_by_label("Image 3 of 3");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(f.pictures(&h).viewer.is_none());
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(opener),
+        "actual opener now {:?}",
+        f.pictures(&h).media.visible[0].opener
+    );
+    assert!(f.pictures(&h).is_empty());
+    Ok(())
+}
+
+#[test]
+fn scoped_text_previews_are_plain_and_splits_keep_their_own_focus_and_drafts() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let contents = "한 줄\r\n**raw** https://example.invalid\r\n";
+    fs::write(f.path.join("한 글.md"), contents)?;
+    f.add(
+        "first",
+        "See @\"한 글.md\" and \x60@inline.txt\x60 @https://host/name.txt @../outside.txt",
+        &[],
+    );
+    f.mount(&mut h, true);
+    for invalid in [
+        "Preview inline.txt",
+        "Preview ../outside.txt",
+        "Preview https://host/name.txt",
+    ] {
+        assert!(h.query_by_label(invalid).is_none());
+    }
+    assert_eq!(h.get_all_by_label("Preview 한 글.md").count(), 2);
+    h.state_mut()
+        .conversations
+        .get_mut(&f.owner)
+        .unwrap()
+        .add_to_composer("left draft");
+    h.state_mut()
+        .chat_panes
+        .get_mut(&f.path)
+        .unwrap()
+        .add_to_composer("right draft");
+    h.run_steps(3);
+    h.get_all_by_label("Preview 한 글.md")
+        .find(|button| button.rect().center().x > 780.)
+        .unwrap()
+        .click();
+    wait(&mut h, |h| h.query_by_label("Copy contents").is_some());
+    assert!(f.pictures(&h).media.text.is_none());
+    assert!(h.state().chat_panes[&f.path].pictures.media.text.is_some());
+    h.get_by_label("**raw** https://example.invalid");
+    assert!(
+        h.output()
+            .platform_output
+            .commands
+            .iter()
+            .all(|c| !matches!(c, OutputCommand::OpenUrl(_)))
+    );
+    copy(&mut h, contents);
+    fs::write(f.path.join("한 글.md"), "replacement")?;
+    h.run_steps(3);
+    h.get_by_label_contains("The file changed.");
+    assert!(h.query_by_label("Copy contents").is_none());
+    h.get_by_label("Close preview").click();
+    h.run_steps(4);
+    assert!(
+        h.get_all_by_label("Preview 한 글.md")
+            .any(|node| node.is_focused() && node.rect().center().x > 780.)
+    );
+    assert_eq!(h.state().conversations[&f.owner].composer(), "left draft");
+    assert_eq!(h.state().chat_panes[&f.path].composer(), "right draft");
+    Ok(())
+}
+
+#[test]
+fn attachment_list_hides_pending_and_other_chats_and_never_copies_a_partial_file() -> io::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let other = f.sessions.chats()?.create(&f.path, Provider::Codex)?;
+    f.store(other, "not yours.txt", b"hidden")?;
+    f.sessions
+        .chats()?
+        .attachment_start(f.owner, "uploading.txt", 20, None)?;
+    let raw = "first line\n원문\n";
+    f.store(f.owner, "saved.txt", raw.as_bytes())?;
+    f.store(f.owner, "log.txt", &vec![b'A'; READ_CHUNK + 2])?;
+    f.store(f.owner, "binary.txt", b"a\0b")?;
+    f.add("question", "answer", &[]);
+    f.mount(&mut h, false);
+    for file in ["saved.txt", "log.txt", "binary.txt"] {
+        h.get_by_label("Chat attachments").click();
+        wait(&mut h, |h| h.query_by_label(file).is_some());
+        assert!(h.query_by_label("not yours.txt").is_none());
+        assert!(h.query_by_label("uploading.txt").is_none());
+        let row = h.get_by_label(file).rect();
+        h.get_by_label(file).click();
+        h.run_steps(3);
+        assert!(
+            f.pictures(&h).media.text.is_some(),
+            "failed to open {file} at {row:?}"
+        );
+        match file {
+            "saved.txt" => {
+                wait(&mut h, |h| h.query_by_label("원문").is_some());
+                copy(&mut h, raw);
+            }
+            "log.txt" => {
+                wait(&mut h, |h| {
+                    h.query_by_label_contains("Showing the first 256 KiB")
+                        .is_some()
+                });
+                assert!(
+                    h.get_by_label("Copy contents")
+                        .accesskit_node()
+                        .is_disabled()
+                );
+            }
+            _ => {
+                wait(&mut h, |h| {
+                    h.query_by_label_contains("not readable UTF-8").is_some()
+                });
+                assert!(h.query_by_label("Copy contents").is_none());
+            }
+        }
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+        assert!(f.pictures(&h).media.text.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_an_image_or_hiding_its_chat_drops_the_snapshot_without_losing_the_draft()
+-> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let path = f.path.join("local.png");
+    let bytes = raster(image::ImageFormat::Png, 31, 17);
+    fs::write(&path, &bytes)?;
+    f.add("question", "@local.png", &[]);
+    f.mount(&mut h, false);
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 1);
+    h.get_by_label("Open image local.png").click();
+    wait(&mut h, |h| h.query_by_label("Add copy to draft").is_some());
+    fs::write(&path, raster(image::ImageFormat::Png, 20, 64))?;
+    h.run_steps(4);
+    assert!(f.pictures(&h).viewer.is_none());
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 1);
+    h.get_by_label("Open image local.png").click();
+    wait(&mut h, |h| h.query_by_label("Add copy to draft").is_some());
+    h.get_by_label("Add copy to draft").click();
+    h.run_steps(4);
+    h.get_by_label("Annotate");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    h.get_by_label("Open image local.png").click();
+    h.run_steps(3);
+    h.state_mut().benches.get_mut(&f.path).unwrap().focus(1);
+    h.run_steps(4);
+    assert!(f.pictures(&h).viewer.is_none());
+    assert!(f.pictures(&h).media.local.is_empty());
+    assert!(f.pictures(&h).saved.is_empty());
+    h.state_mut().benches.get_mut(&f.path).unwrap().focus(0);
+    h.run_steps(4);
+    assert!(f.pictures(&h).viewer.is_none());
+    h.get_by_label("Preview image 1");
+    assert_eq!(
+        f.pictures(&h).snapshot()?[0].0.bytes.as_ref(),
+        fs::read(path)?
+    );
+    Ok(())
+}
+
+#[test]
+fn removed_attachments_close_even_when_the_turn_still_exists() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut h, f) = Fixture::new(dir.path())?;
+    let image = f.store(
+        f.owner,
+        "gone.png",
+        &raster(image::ImageFormat::Png, 10, 10),
+    )?;
+    let note = f.store(f.owner, "gone.txt", b"initial contents")?;
+    f.add("sent", "answer", &[image]);
+    f.mount(&mut h, false);
+    wait(&mut h, |h| f.pictures(h).media.visible.len() == 1);
+    h.get_by_label("Open image 1").click();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("gone.png   ·").is_some()
+    });
+    f.sessions
+        .chats()?
+        .remove_attachment(f.owner, image, false)?;
+    h.state_mut()
+        .conversations
+        .get_mut(&f.owner)
+        .unwrap()
+        .updated = None;
+    h.run_steps(4);
+    assert!(f.pictures(&h).viewer.is_none());
+    assert!(h.query_by_label("Add copy to draft").is_none());
+    h.get_by_label("Chat attachments").click();
+    wait(&mut h, |h| h.query_by_label("gone.txt").is_some());
+    h.get_by_label("gone.txt").click();
+    wait(&mut h, |h| h.query_by_label("initial contents").is_some());
+    f.sessions
+        .chats()?
+        .remove_attachment(f.owner, note, false)?;
+    h.state_mut()
+        .conversations
+        .get_mut(&f.owner)
+        .unwrap()
+        .updated = None;
+    h.run_steps(4);
+    assert!(h.query_by_label("Copy contents").is_none());
+    assert!(f.pictures(&h).media.text.is_none());
+    Ok(())
+}
