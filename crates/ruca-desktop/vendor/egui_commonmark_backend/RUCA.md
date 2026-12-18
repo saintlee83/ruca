@@ -1,0 +1,18 @@
+# egui_commonmark_backend 0.21.0
+
+Ruca uses the MIT license for [egui_commonmark_backend 0.21.0](https://github.com/lampsitter/egui_commonmark/tree/be855e7ff572232b49ef6c638da66465ba7e1335/egui_commonmark_backend).
+The original Rust sources, manifests, VCS metadata, README and both license
+files come from the crates.io package with SHA-256
+`6e317aa4031f27be77d4c1c33cb038cdf02d77790c28e5cf1283a66cceb88695`.
+The workspace lockfile covers this dependency.
+
+The local patch in `src/misc.rs` lets a viewer supply two optional renderers.
+The chat viewer needs the original link destination and styled text at the
+clicked widget, and the language and exact contents of each code block
+before layout. Keeping the full CommonMark parse preserves reference links,
+lists, quotes and tables. Other viewers use the upstream rendering path.
+
+For an update, verify the new registry archive against Cargo.lock, replace
+the upstream files, reapply only the renderer hooks and update the source
+revision and digest here. Run the desktop chat, preview and Find tests.
+Remove the patch and workspace exclusion when upstream supports both hooks.

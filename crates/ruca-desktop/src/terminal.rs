@@ -16,7 +16,9 @@ use crate::terminal_session::Attachment;
 use crate::theme;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, register_fonts};
-pub(crate) use links::{Position as SourcePosition, Source, Workspace as LinkWorkspace};
+pub(crate) use links::{
+    Position as SourcePosition, Source, Workspace as LinkWorkspace, diagnostic as source_diagnostic,
+};
 use ruca_terminal::agents::Agent;
 use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
 use search::Found;
