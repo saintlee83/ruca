@@ -534,6 +534,7 @@ struct Host {
     gitlab_retries: repo_settings::gitlab_items::Retries,
     gitlab_labels: repo_settings::gitlab_items::Projects,
     gitlab_assignable_users: repo_settings::gitlab_items::Projects,
+    github_writes: repo_settings::github::Writes,
     github_items: repo_settings::github::CheckGrants,
     github_pr_files: repo_settings::github::CheckGrants,
     github_quota: repo_settings::github::CheckGrants,
@@ -726,6 +727,21 @@ type Socket = ruca_relay_client::Socket;
 impl Host {
     // Use the same grants for the initial WebSocket limit and the authenticated method check.
     fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        if self.github_writes.enabled()
+            && matches!(
+                method,
+                None | Some(
+                    "github.createIssue"
+                        | "github.updateIssue"
+                        | "github.addIssueComment"
+                        | "github.updatePR"
+                        | "github.addPRReviewComment"
+                        | "github.addPRReviewCommentReply"
+                )
+            )
+        {
+            return true;
+        }
         if self
             .agent_chats
             .as_ref()
@@ -1915,6 +1931,23 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         _ => &worker.github_items,
                     };
                     return grants.items(&worker.store, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "github.createIssue"
+                        | "github.updateIssue"
+                        | "github.addIssueComment"
+                        | "github.updatePR"
+                        | "github.updatePRState"
+                        | "github.updatePRTitle"
+                        | "github.addPRReviewComment"
+                        | "github.addPRReviewCommentReply"
+                        | "github.mergePR"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.github_writes.query(&worker.store, &method, params);
                 }
                 if method == "gitlab.rateLimit" {
                     if caller.is_some() {
@@ -3122,6 +3155,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                                 caps.push(json!(name));
                             }
                         }
+                        if worker.github_writes.enabled() {
+                            caps.push(json!(ruca_remote::github_change::CAPABILITY));
+                        }
                         if worker.clipboard.is_some() {
                             caps.push(json!(ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD));
                         }
@@ -4123,6 +4159,8 @@ async fn serve_with_token(
         &args.share_github_merge_queue,
         credentials,
     )?;
+    let github_writes =
+        repo_settings::github::Writes::open(&store, &args.reviews, credentials).await?;
     let github_items = repo_settings::github::CheckGrants::open(
         &store,
         &args.reviews.share_github_items,
@@ -4641,6 +4679,7 @@ async fn serve_with_token(
         gitlab_retries,
         gitlab_labels,
         gitlab_assignable_users,
+        github_writes,
         github_items,
         github_pr_files,
         github_quota,

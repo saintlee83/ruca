@@ -1,0 +1,410 @@
+//! Exact GitHub write targets. Verify the repository, account and selected item
+//! on the service before posting. Never follow a URL supplied in a reply.
+use super::{
+    Api, MAX_ID, Method, RuntimeBinding, Value, id, invalid, io, json, require_head, text,
+};
+use super::{api_request, json_response};
+use crate::github::{self, ReviewAction};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TargetKind {
+    Create,
+    Issue(u64),
+    Pull(u64),
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WriteTarget {
+    pub repository: u64,
+    pub actor: u64,
+    pub item: Option<u64>,
+    pub kind: TargetKind,
+}
+pub enum Write<'a> {
+    Create {
+        title: &'a str,
+        body: &'a str,
+    },
+    Edit {
+        updated: &'a str,
+        title: Option<&'a str>,
+        body: Option<&'a str>,
+        open: Option<bool>,
+    },
+    Comment {
+        body: &'a str,
+    },
+    Review {
+        head: &'a str,
+        path: &'a str,
+        line: u32,
+        left: bool,
+        body: &'a str,
+    },
+    Reply {
+        head: &'a str,
+        parent: u64,
+        body: &'a str,
+    },
+    Merge {
+        head: &'a str,
+    },
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct WriteReceipt {
+    pub object: u64,
+    pub number: u64,
+}
+fn changed() -> io::Error {
+    invalid("GitHub did not confirm the selected repository, author or work item")
+}
+fn title(value: &str) -> io::Result<()> {
+    if value.trim().is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
+        return Err(invalid("Invalid item title"));
+    }
+    Ok(())
+}
+
+impl RuntimeBinding {
+    pub fn write_target(&self, kind: TargetKind) -> io::Result<WriteTarget> {
+        self.with_api(None, |api| {
+            api.identify_write(kind).map(|(target, _)| target)
+        })
+    }
+    pub fn write_item(
+        &self,
+        store: &crate::Store,
+        target: &WriteTarget,
+        operation: Write<'_>,
+        guard: impl FnOnce() -> bool,
+    ) -> io::Result<WriteReceipt> {
+        if !self.has_project_account() {
+            return Err(changed());
+        }
+        self.with_api(None, |api| {
+            let mut submitted = false;
+            let result = api.write_item(target, operation, || {
+                if super::instance::token(self.account.as_ref().map(|(_, key)| key))?.as_deref()
+                    != api.token
+                {
+                    return Err(changed());
+                }
+                store.invalidate_github_checks()?;
+                submitted = guard();
+                Ok(submitted)
+            });
+            if submitted {
+                store.invalidate_github_checks()?;
+            }
+            result
+        })
+    }
+}
+impl Api<'_> {
+    fn identify_write(&self, kind: TargetKind) -> io::Result<(WriteTarget, Value)> {
+        self.require_account()?;
+        let (origin, slug) = self.base.rsplit_once("/repos/").ok_or_else(changed)?;
+        let user = json_response(
+            api_request(
+                &self.client,
+                Method::GET,
+                &format!("{origin}/user"),
+                "application/vnd.github+json",
+                self.token,
+            )
+            .timeout(self.remaining()?)
+            .send()
+            .map_err(|_| changed())?,
+        )?;
+        let repo = self.json("")?;
+        if text(&user["login"]).is_none()
+            || text(&repo["full_name"]).is_none_or(|name| !name.eq_ignore_ascii_case(slug))
+            || repo["archived"] == true
+            || repo["disabled"] == true
+        {
+            return Err(changed());
+        }
+        let mut target = WriteTarget {
+            repository: id(&repo["id"]).ok_or_else(changed)?,
+            actor: id(&user["id"]).ok_or_else(changed)?,
+            item: None,
+            kind,
+        };
+        let selected = match kind {
+            TargetKind::Create => {
+                if repo["has_issues"] != true {
+                    return Err(changed());
+                }
+                Value::Null
+            }
+            TargetKind::Issue(n) | TargetKind::Pull(n) => {
+                if !(1..=MAX_ID).contains(&n) {
+                    return Err(changed());
+                }
+                let path = if matches!(kind, TargetKind::Issue(_)) {
+                    "issues"
+                } else {
+                    "pulls"
+                };
+                let item = self.json(&format!("/{path}/{n}"))?;
+                let item_id = self.verify_item(&item, kind)?;
+                if let TargetKind::Pull(_) = kind
+                    && id(&item["base"]["repo"]["id"]) != Some(target.repository)
+                {
+                    return Err(changed());
+                }
+                target.item = Some(item_id);
+                item
+            }
+        };
+        Ok((target, selected))
+    }
+    fn verify_item(&self, item: &Value, kind: TargetKind) -> io::Result<u64> {
+        let actual = id(&item["number"]).ok_or_else(changed)?;
+        match kind {
+            TargetKind::Create | TargetKind::Issue(_) => {
+                if matches!(kind,TargetKind::Issue(n) if actual!=n)
+                    || item.get("pull_request").is_some()
+                    || text(&item["repository_url"])
+                        .is_none_or(|u| !u.eq_ignore_ascii_case(self.base))
+                {
+                    return Err(changed());
+                }
+            }
+            TargetKind::Pull(n) => {
+                let slug = self.slug()?;
+                if n != actual
+                    || text(&item["base"]["repo"]["full_name"])
+                        .is_none_or(|name| !name.eq_ignore_ascii_case(slug))
+                {
+                    return Err(changed());
+                }
+            }
+        }
+        id(&item["id"]).ok_or_else(changed)
+    }
+
+    fn write_item(
+        &self,
+        target: &WriteTarget,
+        change: Write<'_>,
+        guard: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<WriteReceipt> {
+        let (now, item) = self.identify_write(target.kind)?;
+        if &now != target {
+            return Err(changed());
+        }
+        let number = match target.kind {
+            TargetKind::Create => 0,
+            TargetKind::Issue(n) | TargetKind::Pull(n) => n,
+        };
+        let check_head = |head: &str| -> io::Result<()> {
+            require_head(head)?;
+            if item["head"]["sha"] != head || item["state"] != "open" || item["merged"] == true {
+                return Err(changed());
+            }
+            Ok(())
+        };
+        let (method, path, payload) = match (&change, target.kind) {
+            (Write::Create { title: name, body }, TargetKind::Create) => {
+                title(name)?;
+                github::check_body(body, true)?;
+                (
+                    Method::POST,
+                    "/issues".into(),
+                    json!({"title":name,"body":body}),
+                )
+            }
+            (
+                Write::Edit {
+                    updated,
+                    title: name,
+                    body,
+                    open,
+                },
+                TargetKind::Issue(_) | TargetKind::Pull(_),
+            ) => {
+                if text(&item["updated_at"]) != Some(*updated) || item["merged"] == true {
+                    return Err(changed());
+                }
+                let mut fields = json!({});
+                if let Some(name) = name {
+                    title(name)?;
+                    fields["title"] = json!(name);
+                }
+                if let Some(body) = body {
+                    github::check_body(body, true)?;
+                    fields["body"] = json!(body);
+                }
+                if let Some(open) = open {
+                    fields["state"] = json!(if *open { "open" } else { "closed" });
+                }
+                if fields.as_object().is_none_or(|o| o.is_empty()) {
+                    return Err(invalid("Select at least one change"));
+                }
+                let resource = if matches!(target.kind, TargetKind::Issue(_)) {
+                    "issues"
+                } else {
+                    "pulls"
+                };
+                (Method::PATCH, format!("/{resource}/{number}"), fields)
+            }
+            (Write::Comment { body }, TargetKind::Issue(_)) => {
+                github::check_body(body, false)?;
+                (
+                    Method::POST,
+                    format!("/issues/{number}/comments"),
+                    json!({"body":body}),
+                )
+            }
+            (
+                Write::Review {
+                    head,
+                    path,
+                    line,
+                    left,
+                    body,
+                },
+                TargetKind::Pull(_),
+            ) => {
+                check_head(head)?;
+                let (url, payload) = ReviewAction::Comment {
+                    commit: head,
+                    file: path,
+                    line: *line,
+                    start: None,
+                    left: *left,
+                    body,
+                }
+                .payload(number)?;
+                (
+                    Method::POST,
+                    format!("/pulls{url}"),
+                    payload.ok_or_else(changed)?,
+                )
+            }
+            (Write::Reply { head, parent, body }, TargetKind::Pull(_)) => {
+                check_head(head)?;
+                if !(1..=MAX_ID).contains(parent) {
+                    return Err(changed());
+                }
+                let comment = self.json(&format!("/pulls/comments/{parent}"))?;
+                if id(&comment["id"]) != Some(*parent)
+                    || text(&comment["pull_request_url"]).is_none_or(|url| {
+                        !url.eq_ignore_ascii_case(&format!("{}/pulls/{number}", self.base))
+                    })
+                    || !comment["in_reply_to_id"].is_null()
+                {
+                    return Err(changed());
+                }
+                let (url, payload) = ReviewAction::Reply {
+                    comment: *parent,
+                    body,
+                }
+                .payload(number)?;
+                (
+                    Method::POST,
+                    format!("/pulls{url}"),
+                    payload.ok_or_else(changed)?,
+                )
+            }
+            (Write::Merge { head }, TargetKind::Pull(_)) => {
+                check_head(head)?;
+                (
+                    Method::PUT,
+                    format!("/pulls/{number}/merge"),
+                    json!({"sha":head,"merge_method":"merge"}),
+                )
+            }
+            _ => return Err(changed()),
+        };
+        self.remaining()?;
+        if !guard()? {
+            return Err(changed());
+        }
+        let response = json_response(
+            api_request(
+                &self.client,
+                method,
+                &format!("{}{path}", self.base),
+                "application/vnd.github+json",
+                self.token,
+            )
+            .timeout(self.remaining()?)
+            .json(&payload)
+            .send()
+            .map_err(|_| changed())?,
+        )?;
+        let confirmed = || {
+            payload.as_object().is_some_and(|fields| {
+                fields.iter().all(|(key, v)| {
+                    response[key] == *v || key == "body" && v == "" && response[key].is_null()
+                })
+            })
+        };
+        let author = || id(&response["user"]["id"]) == Some(target.actor);
+        match change {
+            Write::Create { .. } => {
+                let object = self.verify_item(&response, TargetKind::Create)?;
+                if !author() || !confirmed() {
+                    return Err(changed());
+                }
+                Ok(WriteReceipt {
+                    object,
+                    number: id(&response["number"]).ok_or_else(changed)?,
+                })
+            }
+            Write::Edit { .. } => {
+                let object = self.verify_item(&response, target.kind)?;
+                if Some(object) != target.item
+                    || !confirmed()
+                    || matches!(target.kind, TargetKind::Pull(_))
+                        && id(&response["base"]["repo"]["id"]) != Some(target.repository)
+                {
+                    return Err(changed());
+                }
+                Ok(WriteReceipt { object, number })
+            }
+            Write::Merge { .. } => {
+                if response["merged"] != true {
+                    return Err(changed());
+                }
+                require_head(text(&response["sha"]).ok_or_else(changed)?)?;
+                Ok(WriteReceipt {
+                    object: target.item.ok_or_else(changed)?,
+                    number,
+                })
+            }
+            _ => {
+                let (field, resource) = if matches!(change, Write::Comment { .. }) {
+                    ("issue_url", "issues")
+                } else {
+                    ("pull_request_url", "pulls")
+                };
+                let url = format!("{}/{resource}/{number}", self.base);
+                if !author()
+                    || response[field]
+                        .as_str()
+                        .is_none_or(|s| !s.eq_ignore_ascii_case(&url))
+                    || response["body"] != payload["body"]
+                {
+                    return Err(changed());
+                }
+                if let Write::Reply { parent, .. } = change
+                    && id(&response["in_reply_to_id"]) != Some(parent)
+                {
+                    return Err(changed());
+                }
+                if matches!(change, Write::Review { .. }) && !confirmed() {
+                    return Err(changed());
+                }
+                Ok(WriteReceipt {
+                    object: id(&response["id"]).ok_or_else(changed)?,
+                    number,
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

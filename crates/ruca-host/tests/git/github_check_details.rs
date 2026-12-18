@@ -318,6 +318,39 @@ async fn work_items_require_the_selected_origin_and_do_not_authorize_files_or_qu
     let link = home.join("items.link");
     let mobile = home.join("mobile");
     let _host = start_with(&home, &repo, &link, &mobile, &["--share-github-items"])?;
+    // A read grant never includes the write capability. Direct wire clients must
+    // also fail here, even if they skip the client-side capability negotiation.
+    let change = RuntimeRequest::GithubChange(Box::new(ruca_remote::github_change::Request {
+        repo: id.clone(),
+        request_id: uuid::Uuid::new_v4(),
+        command: ruca_remote::github_change::Command::Merge {
+            number: 7,
+            head: "a".repeat(40),
+        },
+    }));
+    assert!(inspect(Offer::read_file(&link)?, change).await.is_err());
+    for credential in [&link, &mobile] {
+        for method in [
+            "github.createIssue",
+            "github.updateIssue",
+            "github.addIssueComment",
+            "github.updatePR",
+            "github.updatePRState",
+            "github.updatePRTitle",
+            "github.addPRReviewComment",
+            "github.addPRReviewCommentReply",
+            "github.mergePR",
+        ] {
+            let denied = super::search_refs::wire_method(
+                credential,
+                json!(["caller.orca-cli.v1"]),
+                method,
+                json!({"repo":id,"number":7,"requestId":uuid::Uuid::new_v4()}),
+            )
+            .await?;
+            assert_eq!(denied["error"]["code"], "permission_denied", "{method}");
+        }
+    }
     let call = |command| {
         inspect(
             Offer::read_file(&link).unwrap(),

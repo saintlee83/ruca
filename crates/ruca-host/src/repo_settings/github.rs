@@ -1,5 +1,6 @@
 //! Bind GitHub check reads to the approved primary checkout, origin and GitHub account.
 mod items;
+mod writes;
 use super::{DENIED, Fault, Grant, Grants, INVALID, Root, State};
 use anyhow::{Result, ensure};
 use ruca_workspace::{
@@ -14,6 +15,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+pub(crate) use writes::Writes;
 
 pub(crate) struct CheckGrants {
     projects: Grants,

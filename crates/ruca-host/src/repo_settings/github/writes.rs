@@ -1,0 +1,305 @@
+//! Per-operation grants. The registration, direct origin, configured account,
+//! numeric repository, author and issue/PR are checked again before a write.
+use super::{CheckGrants, DENIED, Fault, INVALID, Path, PathBuf, Store, Value, binding};
+use anyhow::{Context, Result, ensure};
+use ruca_remote::github_change::Command::{self, *};
+use ruca_sessions::gitlab_issues::Attempt;
+use ruca_workspace::github::checks::details::{TargetKind, Write, WriteTarget};
+use serde_json::json;
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+const UNCONFIRMED: Fault = (
+    "github_change_unconfirmed",
+    "No verified GitHub receipt is available. Inspect the issue or PR before making another request.",
+);
+const CHANGED: Fault = (
+    "github_item_changed",
+    "Check the selected GitHub project, item, author and reviewed revision",
+);
+
+#[derive(PartialEq, Clone, Copy, Debug, Eq, PartialOrd, Ord)]
+enum Right {
+    Create,
+    Issue,
+    Comment,
+    Pull,
+    Review,
+    Merge,
+}
+impl Right {
+    fn kind(self, n: u64) -> TargetKind {
+        match self {
+            Self::Create => TargetKind::Create,
+            Self::Issue | Self::Comment => TargetKind::Issue(n),
+            Self::Pull | Self::Review | Self::Merge => TargetKind::Pull(n),
+        }
+    }
+}
+
+struct Selection {
+    target: WriteTarget,
+    head: Option<String>,
+}
+pub(crate) struct Writes {
+    grants: CheckGrants,
+    targets: BTreeMap<(PathBuf, Right, u64), Selection>,
+}
+
+impl Writes {
+    pub(crate) async fn open(
+        store: &Store,
+        o: &crate::options::ReviewOptions,
+        credentials: &[Option<&Path>],
+    ) -> Result<Self> {
+        let mut specs = BTreeMap::new();
+        for project in &o.create_github_issues {
+            let path = ruca_workspace::canonical_path(project)?;
+            specs.insert((path, Right::Create, 0), None);
+        }
+        for (right, values, width) in [
+            (Right::Issue, &o.edit_github_issue, 2),
+            (Right::Comment, &o.comment_github_issue, 2),
+            (Right::Pull, &o.edit_github_pr, 2),
+            (Right::Review, &o.review_github_pr, 3),
+            (Right::Merge, &o.merge_github_pr, 3),
+        ] {
+            for fields in values.chunks_exact(width) {
+                let number = fields[1].parse::<u64>()?;
+                ensure!(
+                    (1..=9_007_199_254_740_991).contains(&number),
+                    "Choose a positive GitHub item number"
+                );
+                let path = ruca_workspace::canonical_path(Path::new(&fields[0]))?;
+                let head = fields.get(2).cloned();
+                ensure!(
+                    head.as_ref()
+                        .is_none_or(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+                    "Approve the exact GitHub PR head SHA"
+                );
+                ensure!(
+                    specs.insert((path, right, number), head).is_none(),
+                    "Choose each GitHub permission once"
+                );
+            }
+        }
+        ensure!(
+            specs.len() <= 32,
+            "Choose at most 32 GitHub write permissions"
+        );
+        let paths = specs
+            .keys()
+            .map(|(path, _, _)| path.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let grants = CheckGrants::open(store, &paths.into_iter().collect::<Vec<_>>(), credentials)?;
+        if specs.is_empty() {
+            return Ok(Self {
+                grants,
+                targets: BTreeMap::new(),
+            });
+        }
+        tokio::task::spawn_blocking(move || {
+            let mut targets = BTreeMap::new();
+            for ((path, right, n), head) in specs {
+                let (pin, _, _) = grants
+                    .bindings
+                    .get(&path)
+                    .context("Choose an approved GitHub project")?;
+                ensure!(
+                    pin.has_project_account(),
+                    "Select a named account for GitHub writes"
+                );
+                let target = pin.write_target(right.kind(n)).map_err(|_| {
+                    anyhow::anyhow!(
+                        "Could not verify the GitHub repository, author and selected item"
+                    )
+                })?;
+                targets.insert((path, right, n), Selection { head, target });
+            }
+            Ok(Self { grants, targets })
+        })
+        .await?
+    }
+    pub(crate) fn enabled(&self) -> bool {
+        !self.targets.is_empty()
+    }
+    pub(crate) fn query(
+        &self,
+        store: &Store,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Value, Fault> {
+        let grant = self.grants.projects.select(store, &params)?;
+        let fields = params.as_object_mut().ok_or(INVALID)?;
+        fields.remove("repo");
+        let request = fields
+            .remove("requestId")
+            .and_then(|v| v.as_str()?.parse::<Uuid>().ok())
+            .ok_or(INVALID)?;
+        let contents = params.clone();
+        let command: Command =
+            serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
+        let (right, number, head, change) = match &command {
+            Create { title, body } => (Right::Create, 0, None, Write::Create { title, body }),
+            Comment { number, body } => (Right::Comment, *number, None, Write::Comment { body }),
+            EditIssue {
+                number,
+                updated_at,
+                title,
+                body,
+                open,
+            } => (
+                Right::Issue,
+                *number,
+                None,
+                Write::Edit {
+                    updated: updated_at,
+                    title: title.as_deref(),
+                    body: body.as_deref(),
+                    open: *open,
+                },
+            ),
+            EditPr {
+                number,
+                updated_at,
+                body,
+            } => (
+                Right::Pull,
+                *number,
+                None,
+                Write::Edit {
+                    updated: updated_at,
+                    title: None,
+                    body: Some(body),
+                    open: None,
+                },
+            ),
+            Title {
+                number,
+                updated_at,
+                title,
+            } => (
+                Right::Pull,
+                *number,
+                None,
+                Write::Edit {
+                    updated: updated_at,
+                    title: Some(title),
+                    body: None,
+                    open: None,
+                },
+            ),
+            State {
+                number,
+                updated_at,
+                open,
+            } => (
+                Right::Pull,
+                *number,
+                None,
+                Write::Edit {
+                    updated: updated_at,
+                    title: None,
+                    body: None,
+                    open: Some(*open),
+                },
+            ),
+            Review {
+                number,
+                head,
+                path,
+                line,
+                left,
+                body,
+            } => (
+                Right::Review,
+                *number,
+                Some(head),
+                Write::Review {
+                    head,
+                    path,
+                    line: *line,
+                    left: *left,
+                    body,
+                },
+            ),
+            Reply {
+                number,
+                head,
+                parent,
+                body,
+            } => (
+                Right::Review,
+                *number,
+                Some(head),
+                Write::Reply {
+                    head,
+                    parent: *parent,
+                    body,
+                },
+            ),
+            Merge { number, head } => (Right::Merge, *number, Some(head), Write::Merge { head }),
+        };
+        let key = &grant.project.path;
+        let approved = self
+            .targets
+            .get(&(key.clone(), right, number))
+            .filter(|v| v.head.as_ref() == head)
+            .ok_or(DENIED)?;
+        let (pin, _, slots) = self.grants.bindings.get(key).ok_or(DENIED)?;
+        let _slot = slots.try_acquire_many(4).map_err(|_| {
+            (
+                "github_busy",
+                "This project already has a GitHub change in progress",
+            )
+        })?;
+        let current = || binding(grant, store).is_ok_and(|now| now == *pin);
+        if !current() {
+            return Err(DENIED);
+        }
+        let target = &approved.target;
+        if pin.write_target(target.kind).map_err(|_| CHANGED)? != *target || !current() {
+            return Err(CHANGED);
+        }
+        let contents = serde_json::to_string(&(
+            pin.project_host(),
+            target.repository,
+            target.actor,
+            target.item,
+            contents,
+        ))
+        .map_err(|_| INVALID)?;
+        let attempt =
+            Attempt::reserve_github(store.profile_dir(), &request.to_string(), method, &contents)
+                .map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidInput => (
+                    "request_conflict",
+                    "This GitHub request UUID was already used with different content",
+                ),
+                _ => UNCONFIRMED,
+            })?;
+        let (object, number, replayed) = match attempt {
+            Attempt::Unknown => return Err(UNCONFIRMED),
+            Attempt::Confirmed { id, iid } => (id, iid, true),
+            Attempt::New(claim) => {
+                let mut attempted = false;
+                let result = pin
+                    .write_item(store, target, change, || {
+                        attempted = current();
+                        attempted
+                    })
+                    .map_err(|_| if attempted { UNCONFIRMED } else { CHANGED })?;
+                claim
+                    .confirm(result.object, result.number)
+                    .map_err(|_| UNCONFIRMED)?;
+                (result.object, result.number, false)
+            }
+        };
+        if !current() {
+            return Err(UNCONFIRMED);
+        }
+        Ok(
+            json!({"requestId":request,"repository":pin.slug(),"objectId":object,"number":number,"replayed":replayed}),
+        )
+    }
+}

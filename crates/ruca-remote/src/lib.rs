@@ -24,6 +24,7 @@ pub mod bots;
 mod caller_parent;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod clipboard;
+pub mod github_change;
 pub mod github_items;
 pub mod orchestration;
 mod rpc_commands;
@@ -856,6 +857,7 @@ pub enum RuntimeRequest {
         host: String,
         user: String,
     },
+    GithubChange(Box<github_change::Request>),
     Github(Box<github_items::Request>),
     GithubProjectViews(GithubProjectViews),
     GithubProjectTable(GithubProjectTable),
@@ -1629,6 +1631,7 @@ impl RuntimeRequest {
                 | Self::RepoGithubLogin { .. }
                 | Self::GitlabUpdateMr { .. }
                 | Self::GitlabCreateIssue { .. }
+                | Self::GithubChange(_)
                 | Self::Github(_)
                 | Self::GithubProjectViews(_)
                 | Self::GithubProjectTable(_)
@@ -2416,6 +2419,7 @@ impl RuntimeRequest {
                     Some(serde_json::to_value(p).expect("serializable project table")),
                 )
             }
+            Self::GithubChange(request) => request.into_rpc(),
             Self::Github(request) => request.into_rpc(),
             Self::GithubProjectViews(p) => (
                 "github.project.listViews",
@@ -3290,6 +3294,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return self.skills(*request).await;
         }
         let approval = match &request {
+            RuntimeRequest::GithubChange(_) => Some((
+                github_change::CAPABILITY,
+                "Host did not approve GitHub changes",
+            )),
             RuntimeRequest::Github(request) => Some((
                 request.capability(),
                 "Host did not share this GitHub operation",

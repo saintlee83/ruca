@@ -1,4 +1,4 @@
-//! Crash-safe paired GitLab issue and job receipts. Store hashes and numeric IDs only.
+//! Crash-safe paired GitHub and GitLab write receipts. Store hashes and numeric IDs only.
 use crate::{invalid, owner_directory, private};
 use ring::digest::{SHA256, digest};
 use std::{
@@ -40,6 +40,23 @@ impl Attempt {
     pub fn reserve_retry(profile: &Path, scope: &str, sha: &str, name: &str) -> io::Result<Self> {
         Self::reserve_in(profile, "gitlab-job-retries", scope, "retry", sha, name)
     }
+    /// A GitHub UUID is unique across all targets and accounts in this profile.
+    /// The caller includes their numeric identities in the content fingerprint.
+    pub fn reserve_github(
+        profile: &Path,
+        operation: &str,
+        method: &str,
+        contents: &str,
+    ) -> io::Result<Self> {
+        Self::reserve_in(
+            profile,
+            "github-write-requests",
+            "v1",
+            operation,
+            method,
+            contents,
+        )
+    }
     fn reserve_in(
         profile: &Path,
         folder: &str,
@@ -54,10 +71,7 @@ impl Attempt {
         let path = dir.join(key);
         let existing = || {
             private::try_lock(&path, false)?.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "GitLab issue creation is already in progress",
-                )
+                io::Error::new(io::ErrorKind::WouldBlock, "A write is already in progress")
             })
         };
         let mut file = match existing() {
@@ -92,7 +106,7 @@ impl Attempt {
         (&mut file).take(130).read_to_string(&mut saved)?;
         let Some(record) = saved.strip_prefix(&format!("{contents}\n")) else {
             return Err(invalid(
-                "GitLab creation request already belongs to different contents",
+                "This request already belongs to different contents",
             ));
         };
         if record.is_empty() {
@@ -103,10 +117,10 @@ impl Attempt {
             .and_then(|r| r.split_once(':'))
             .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
         else {
-            return Err(invalid("Cannot verify the stored GitLab creation receipt"));
+            return Err(invalid("Cannot verify the stored write receipt"));
         };
         if id == 0 || iid == 0 || saved.len() >= 130 {
-            return Err(invalid("Invalid stored GitLab issue identities"));
+            return Err(invalid("Invalid stored item identities"));
         }
         Ok(Self::Confirmed { id, iid })
     }
@@ -115,7 +129,7 @@ impl Claim {
     pub fn confirm(mut self, id: u64, iid: u64) -> io::Result<()> {
         let file = &mut self.0;
         if id == 0 || iid == 0 {
-            return Err(invalid("Invalid GitLab issue identity"));
+            return Err(invalid("Invalid item identity"));
         }
         writeln!(file, "{id}:{iid}")?;
         file.sync_all()
@@ -125,6 +139,35 @@ impl Claim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn github_replay_binds_the_account_operation_and_content_without_storing_plaintext()
+    -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let profile = dir.path().canonicalize()?;
+        let reserve = |id, method, payload| Attempt::reserve_github(&profile, id, method, payload);
+        let private = "account 71, repo 5, request body";
+        let Attempt::New(claim) = reserve("a", "comment", private)? else {
+            panic!()
+        };
+        assert!(reserve("a", "comment", private).is_err());
+        claim.confirm(91, 7)?;
+        assert!(matches!(
+            reserve("a", "comment", private)?,
+            Attempt::Confirmed { id: 91, iid: 7 }
+        ));
+        assert!(reserve("a", "comment", "account 72, repo 5, request body").is_err());
+        assert!(reserve("a", "edit", private).is_err());
+        drop(reserve("b", "comment", private)?);
+        assert!(matches!(
+            reserve("b", "comment", private)?,
+            Attempt::Unknown
+        ));
+        for record in std::fs::read_dir(profile.join("github-write-requests"))? {
+            let saved = std::fs::read_to_string(record?.path())?;
+            assert!(!saved.contains("account") && !saved.contains("request body"));
+        }
+        Ok(())
+    }
     #[test]
     fn job_retry_receipts_survive_restart_and_do_not_share_issue_keys() -> io::Result<()> {
         let dir = tempfile::tempdir()?;

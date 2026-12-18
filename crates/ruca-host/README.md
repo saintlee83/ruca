@@ -2427,3 +2427,41 @@ and page positions and reports unsuccessful sources in `incomplete`. Missing
 counts do not become zero. File reads return at most 128 KiB of UTF-8 per
 page. Supply `--original` for the base version and `--offset` with the previous
 `next` while `more` is true.
+
+### GitHub changes over pairing and SSH
+
+Select a named account on the registered primary checkout. Each host flag
+grants a separate action. The host checks the actor, repository and selected
+issue or PR against GitHub when it starts and again for each request. A
+mobile credential carries none of these grants.
+
+| Host flag | Allowed `github-change` commands |
+| --- | --- |
+| `--create-github-issues PROJECT` | `create` |
+| `--edit-github-issue PROJECT NUMBER` | `edit-issue` for the title, description or open state |
+| `--comment-github-issue PROJECT NUMBER` | `comment` on that issue |
+| `--edit-github-pr PROJECT NUMBER` | `edit-pr`, `title`, `state` |
+| `--review-github-pr PROJECT NUMBER HEAD` | `review` and `reply` at the approved 40-digit commit |
+| `--merge-github-pr PROJECT NUMBER HEAD` | `merge` using a merge commit with that exact SHA |
+
+Use a fresh UUID for each intentional change. Keep it if the connection
+breaks. For example, to post one comment on an approved issue, run
+
+```sh
+REQUEST_ID=$(uuidgen)
+ruca-remote --pairing-file "$LINK" github-change --repo "$ID" \
+  --request-id "$REQUEST_ID" comment 24 --body 'I verified this on the release branch.'
+```
+
+An edit needs `--updated-at` from a recent `github details` result. The host
+compares the value before submitting. A concurrent provider edit can still
+race that check. Review actions and merges take `--head`. GitHub also checks
+the SHA in the merge request.
+
+The host reserves the UUID in its private profile before submitting and saves
+only hashes and numeric identities. Repeating an identical confirmed request
+returns the stored receipt with `replayed` set to true. The same UUID cannot
+be reused with a different action, target, account or content. An incomplete
+receipt returns `github_change_unconfirmed` without submitting again. Inspect
+the repository before creating a new request. An edit refused before sending
+may have reserved the UUID as well.

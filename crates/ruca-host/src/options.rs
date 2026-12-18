@@ -76,6 +76,24 @@ pub(super) struct WorktreeOptions {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct ReviewOptions {
+    /// Permit creating issues with a named account selected on this project.
+    #[arg(long, value_name = "PROJECT")]
+    pub(super) create_github_issues: Vec<PathBuf>,
+    /// Permit editing the title, body and open state of this exact issue.
+    #[arg(long,num_args=2,value_names=["PROJECT","NUMBER"],action=clap::ArgAction::Append)]
+    pub(super) edit_github_issue: Vec<String>,
+    /// Permit posting comments to this exact issue.
+    #[arg(long,num_args=2,value_names=["PROJECT","NUMBER"],action=clap::ArgAction::Append)]
+    pub(super) comment_github_issue: Vec<String>,
+    /// Permit editing title, body and open state of this exact pull request.
+    #[arg(long,num_args=2,value_names=["PROJECT","NUMBER"],action=clap::ArgAction::Append)]
+    pub(super) edit_github_pr: Vec<String>,
+    /// Permit review notes and replies on this exact PR revision.
+    #[arg(long,num_args=3,value_names=["PROJECT","NUMBER","HEAD"],action=clap::ArgAction::Append)]
+    pub(super) review_github_pr: Vec<String>,
+    /// Permit a merge commit on this exact PR revision.
+    #[arg(long,num_args=3,value_names=["PROJECT","NUMBER","HEAD"],action=clap::ArgAction::Append)]
+    pub(super) merge_github_pr: Vec<String>,
     /// Share issue and PR cards, bodies and comments from this registered GitHub origin.
     #[arg(long, value_name = "PROJECT")]
     pub(super) share_github_items: Vec<PathBuf>,
