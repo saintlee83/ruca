@@ -105,6 +105,7 @@ enum Action {
     Status,
     Tasks,
     Automations,
+    Setup,
     Guide,
     Changes,
     Reports,
@@ -149,7 +150,8 @@ impl State {
         let focused = ctx.memory(|m| m.focused());
         let editing = focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
         Self {
-            blocked: app.form.is_some()
+            blocked: app.onboarding.is_some()
+                || app.form.is_some()
                 || app.prompt.is_some()
                 || app.markdown_dialog.is_some()
                 || app.closing.is_some()
@@ -295,7 +297,8 @@ impl Bar {
         app.setWindowsMenu(Some(&windows));
         let help = submenu(mtm, &root, "Help");
         for (label, action) in [
-            ("Getting Started", Action::Guide),
+            ("Getting Started", Action::Setup),
+            ("Ruca User Guide", Action::Guide),
             ("Keyboard Shortcuts", Action::Shortcuts),
             ("Changelog", Action::Changes),
             ("Show Crash Reports", Action::Reports),
@@ -429,6 +432,7 @@ impl Desktop {
                     edit.store(ctx, id);
                 }
             }
+            Action::Setup => self.open_checklist(ctx),
             Action::Guide => ctx.open_url(egui::OpenUrl::new_tab(
                 "https://github.com/saintlee83/ruca/blob/main/docs/usage.md",
             )),
@@ -576,6 +580,27 @@ mod tests {
             assert!(!state.allowed(action));
             assert!(action.edit_selector().is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn getting_started_opens_a_hidden_checklist_without_leaving_the_workspace() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.settings.checklist_hidden = true;
+        app.apply_menu_action(&ctx, Action::Setup);
+        assert!(app.onboarding.is_some());
+        app.apply_menu_action(&ctx, Action::Settings);
+        assert_eq!(app.page, Page::Workbench);
+        h.run_steps(3);
+        h.get_by_label("Review setup");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.state().onboarding.is_none());
+        assert!(h.state().settings.checklist_hidden);
         Ok(())
     }
 

@@ -3231,6 +3231,7 @@ impl Desktop {
             (self.mission_control, self.mission_control_read) = (None, None);
         }
         if self.form.is_some()
+            || self.onboarding.is_some()
             || self.agent_fork.is_some()
             || self.prompt.is_some()
             || self.markdown_dialog.is_some()

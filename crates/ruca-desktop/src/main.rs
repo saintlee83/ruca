@@ -5284,6 +5284,7 @@ mod tests {
         };
         harness.get_by_label_contains("Getting started").click();
         harness.run_steps(2);
+        press(&mut harness, "Review setup");
         harness.get_by_label("How do you want to work with agents?");
         press(&mut harness, "Terminal UI");
         assert_eq!(harness.state().settings.agents_open_as, "terminal");
