@@ -2308,10 +2308,12 @@ impl Desktop {
         // shortcuts that bypass egui's modal hit testing.
         let focused = focused && !self.disk_change.comparing();
         let mut save = false;
-        let untitled = self
+        let tabs = self
             .workspace
             .as_ref()
-            .and_then(|w| self.benches.get(w))
+            .and_then(|w| self.benches.get_mut(w));
+        let untitled = tabs
+            .as_deref()
             .and_then(|tabs| tabs.untitled.get(&doc.path))
             .is_some_and(|note| note.owns(doc));
         let markdown = doc
@@ -2319,6 +2321,17 @@ impl Desktop {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
         let mut preview = markdown && self.previews.contains(&doc.path);
+        let mut front_visible = tabs
+            .as_deref()
+            .is_none_or(|tabs| !tabs.hidden_front_matter.contains(&doc.path));
+        let front_owner = id.with("front-matter-owner");
+        let fields = [
+            id.with("source"),
+            preview_find::body(id),
+            preview_find::field(id),
+            ui.make_persistent_id("find-query"),
+            ui.make_persistent_id("find-replacement"),
+        ];
         // `editor.markdownPreview`, read here so a terminal keeps the same keys for paste.
         let mut toggle = focused
             && markdown
@@ -2357,6 +2370,21 @@ impl Desktop {
                 }
                 // Orca's More actions.
                 let more = controls::small_icon_button(ui, Icon::Ellipsis, "More actions");
+                // Retain the source or preview Find field while its menu owns focus.
+                if markdown && focused && (more.is_pointer_button_down_on() || more.clicked()) {
+                    let owner = ui.memory(|m| {
+                        m.focused()
+                            .filter(|active| fields.contains(active))
+                            .or_else(|| {
+                                fields
+                                    .into_iter()
+                                    .find(|&field| m.had_focus_last_frame(field))
+                            })
+                    });
+                    if owner.is_some() || ui.input(|i| i.pointer.any_pressed()) {
+                        ui.data_mut(|d| d.insert_temp(front_owner, owner));
+                    }
+                }
                 egui::Popup::menu(&more)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
@@ -2369,6 +2397,33 @@ impl Desktop {
                                     self.side_previews.insert(doc.path.clone());
                                 } else {
                                     self.side_previews.remove(&doc.path);
+                                }
+                            }
+                            if (preview || side)
+                                && crate::markdown::split_front_matter(&doc.text).0.is_some()
+                                && ui.checkbox(&mut front_visible, "Front Matter").changed()
+                                && let Some(tabs) = tabs
+                            {
+                                if front_visible {
+                                    tabs.hidden_front_matter.remove(&doc.path);
+                                } else {
+                                    tabs.hidden_front_matter.insert(doc.path.clone());
+                                }
+                                ui.close();
+                                if focused {
+                                    let owner = ui
+                                        .data_mut(|d| {
+                                            d.remove_temp::<Option<egui::Id>>(front_owner)
+                                        })
+                                        .flatten()
+                                        .unwrap_or_else(|| {
+                                            if preview {
+                                                preview_find::body(id)
+                                            } else {
+                                                id.with("source")
+                                            }
+                                        });
+                                    ui.memory_mut(|m| m.request_focus(owner));
                                 }
                             }
                         }
@@ -2511,7 +2566,7 @@ impl Desktop {
             let path = doc.path.clone();
             let (front, body) = crate::markdown::split_front_matter(&doc.text);
             let first_line = doc.text[..doc.text.len() - body.len()].lines().count() + 1;
-            let front = front.map(str::to_owned);
+            let front = front.filter(|_| front_visible).map(str::to_owned);
             let dir = path.parent().map(Path::to_owned).unwrap_or_default();
             let source_body = body.to_owned();
             if toc > 0.0 {
@@ -2592,7 +2647,12 @@ impl Desktop {
                     scroll_to,
                 };
                 let mut draw = |ui: &mut Ui| {
-                    content.show(ui, id, focused, cache);
+                    if content.show(ui, id, focused, cache)
+                        && let Some(tabs) = self.benches.get_mut(&root)
+                    {
+                        tabs.hidden_front_matter.insert(path.clone());
+                        ui.ctx().request_repaint();
+                    }
                 };
                 if preview {
                     draw(ui);

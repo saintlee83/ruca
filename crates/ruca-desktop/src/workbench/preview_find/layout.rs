@@ -91,6 +91,13 @@ impl Hits {
             // document. A block break in this projection also separates
             // adjacent cells, even when the cells share the same baseline.
             let offset = if text.pos.y < layout.body_top {
+                // Only the metadata itself is document text. Exclude the heading control.
+                if !layout
+                    .front_text
+                    .is_some_and(|rect| rect.y_range().contains(text.pos.y))
+                {
+                    continue;
+                }
                 None
             } else {
                 // Some callouts replace a short marker with a badge. Bound
@@ -157,8 +164,7 @@ impl Search {
         bounds: Rect,
         geometry: &markdown::Geometry,
     ) {
-        let front = content.front.filter(|_| geometry.front_open);
-        let document = Id::new((content.text, front));
+        let document = Id::new((content.text, content.front));
         let stamp = Id::new((
             &self.query,
             document,
@@ -179,9 +185,8 @@ impl Search {
                     .case_insensitive(true)
                     .build()
             {
-                let measured = Content { front, ..*content };
                 self.matches
-                    .measure(ui, id, cache, &measured, bounds, &pattern);
+                    .measure(ui, id, cache, content, bounds, &pattern);
             }
             if self.index >= self.matches.count {
                 self.index = 0;
@@ -225,6 +230,7 @@ impl Search {
 #[derive(Clone, Copy)]
 pub(super) struct Reading {
     width: f32,
+    front_height: f32,
     section: usize,
     offset: f32,
     fraction: f32,
@@ -236,16 +242,28 @@ impl Reading {
     pub fn maintain(ui: &Ui, id: Id, bounds: Rect, geometry: &markdown::Geometry, jump: bool) {
         let key = id.with("preview-position");
         let width = bounds.width();
+        let front_height = geometry.body_top - bounds.top();
         let top = ui.clip_rect().top();
         if !jump
             && ui.input(|i| i.raw_scroll_delta.y == 0.)
             && let Some(previous) = ui.data(|d| d.get_temp::<Self>(key))
-            && (previous.width - width).abs() > 0.1
+            && ((previous.width - width).abs() > 0.1
+                || (bounds.top() + previous.front_height < top
+                    && (previous.front_height - front_height).abs() > 0.1))
             && let Some(section) = geometry.sections.get(previous.section)
         {
             let next = section.top() + previous.fraction * section.height();
             ui.scroll_with_delta(vec2(0., top + previous.offset - next));
-            ui.data_mut(|d| d.insert_temp(key, Self { width, ..previous }));
+            ui.data_mut(|d| {
+                d.insert_temp(
+                    key,
+                    Self {
+                        width,
+                        front_height,
+                        ..previous
+                    },
+                )
+            });
             return;
         }
         // A visible heading is an exact anchor. Between distant headings,
@@ -257,6 +275,7 @@ impl Reading {
             .find(|(_, r)| r.top() >= top && r.top() < ui.clip_rect().bottom())
             .map(|(section, rect)| Self {
                 width,
+                front_height,
                 section,
                 fraction: 0.,
                 offset: rect.top() - top,
@@ -270,6 +289,7 @@ impl Reading {
                 .find(|(_, r)| r.top() <= top && r.height() > 0.)
                 .map(|(section, rect)| Self {
                     width,
+                    front_height,
                     section,
                     fraction: (top - rect.top()) / rect.height(),
                     offset: 0.,

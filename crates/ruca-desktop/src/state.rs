@@ -4,7 +4,7 @@ use crate::split::Split;
 use eframe::egui;
 use ruca_sessions::Uuid;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
@@ -533,6 +533,9 @@ pub struct SavedTabs {
     /// User-entered tab names, independent of the active terminal pane.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub titles: BTreeMap<String, String>,
+    /// Open Markdown tabs whose metadata is hidden in the rendered view.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden_front_matter: BTreeSet<String>,
     /// The second tab group of a split workbench: its tabs by who they are, and its side.
     #[serde(default)]
     pub group: Vec<String>,
@@ -727,6 +730,7 @@ mod tests {
                     pinned: 1,
                     colors: BTreeMap::from([(pane.to_string(), "#3b82f6".to_owned())]),
                     titles: BTreeMap::from([(pane.to_string(), "작업".to_owned())]),
+                    hidden_front_matter: BTreeSet::from(["notes/한글.md".to_owned()]),
                     group: vec!["file:src/한글.rs".to_owned()],
                     group_shown: Some(pane.to_string()),
                     group_down: true,

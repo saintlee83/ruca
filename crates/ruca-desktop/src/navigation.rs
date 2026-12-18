@@ -179,6 +179,10 @@ impl Desktop {
             });
         let opened = e.open_in_slot(path.clone(), slot.map(|(_, old)| old.as_path()), read_only);
         let replaced = matches!(opened, Ok(true));
+        // Reusing a preview slot opens a different file, unlike a rename.
+        if replaced && let Some((_, old)) = slot {
+            tabs.hidden_front_matter.remove(old);
+        }
         let slot = slot.map(|(index, _)| index);
         self.error = opened.err().map(|error| error.to_string());
         // Orca's choices for a file the editor refuses to show as text.
