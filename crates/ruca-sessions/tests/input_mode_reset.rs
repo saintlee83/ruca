@@ -150,7 +150,7 @@ IFS= read -r _
                 r#"stty -echo
 printf 'normal\n\033[?1049h\033[?25l\033[?1h\033[?2004h\033[?1003h\033[?1006hTUI'
 IFS= read -r answer
-printf 'answer=%s\033[?2004h' "$answer"
+printf 'answer=%s\033[?2004l' "$answer"
 "#
                 .into(),
             ],
@@ -176,7 +176,8 @@ printf 'answer=%s\033[?2004h' "$answer"
         parser.process(&after.bytes);
         let screen = parser.screen();
         assert_eq!(screen.contents().trim(), "normal");
-        assert!(!screen.application_cursor() && !screen.hide_cursor() && !screen.bracketed_paste());
+        assert!(!screen.application_cursor() && !screen.hide_cursor());
+        assert!(screen.bracketed_paste());
         assert_eq!(screen.mouse_protocol_mode(), MouseProtocolMode::None);
 
         view.resize(28, 90)?;
@@ -184,6 +185,8 @@ printf 'answer=%s\033[?2004h' "$answer"
         let resized = view.screen()?;
         assert_eq!(resized.reset_at, after.reset_at);
         assert_eq!(resized.position, before.position);
+        parser.process(&resized.bytes);
+        assert!(parser.screen().bracketed_paste());
         assert_eq!(view.transcript()?, raw);
         owner.send(b"next\r")?;
         wait(|| view.info().unwrap().state == State::Exited);
@@ -191,7 +194,7 @@ printf 'answer=%s\033[?2004h' "$answer"
         parser.process(&last.bytes);
         assert_eq!(last.reset_at, after.reset_at);
         assert!(parser.screen().contents().contains("answer=next"));
-        assert!(parser.screen().bracketed_paste());
+        assert!(!parser.screen().bracketed_paste());
         assert!(!view.request_input_mode_reset()?);
         Ok(())
     }

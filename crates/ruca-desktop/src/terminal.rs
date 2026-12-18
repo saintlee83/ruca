@@ -1853,6 +1853,21 @@ mod tests {
     }
 
     #[test]
+    fn ui_reset_keeps_multiline_input_inside_the_shells_paste_frame() {
+        let mut parser = ruca_terminal::Parser::default();
+        ruca_terminal::reset_input_modes(&mut parser);
+        assert!(!parser.screen().bracketed_paste());
+        parser.process(b"\x1b[?2004h");
+        for _ in 0..2 {
+            ruca_terminal::reset_input_modes(&mut parser);
+            let input = paste("one\ntwo", parser.screen().bracketed_paste());
+            assert_eq!(input, b"\x1b[200~one\rtwo\x1b[201~");
+        }
+        parser.process(b"\x1b[?2004l");
+        assert!(!parser.screen().bracketed_paste());
+    }
+
+    #[test]
     fn paste_frames_remain_intact_with_control_bytes_and_unicode() {
         assert_eq!(
             paste("한\u{1b}[201~\r\n글", true),

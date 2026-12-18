@@ -44,7 +44,9 @@ pub fn reset_input_modes<C: vt100::Callbacks + Clone>(parser: &mut vt100::Parser
     // Save first: leaving the alternate screen restores the normal screen's
     // saved cursor even when the normal screen was already visible.
     parser.process(b"\x1b7\x1b[?1049l\x1b[?9;1000;1002;1003;1005;1006l");
-    parser.process(b"\x1b[?2004;1l\x1b>\x1b[?25h\x1b[0 q\x1b[0m\x1b7");
+    // Reset only the emulator. The shell still expects the paste framing
+    // it last requested. Keep that state until the child changes mode 2004.
+    parser.process(b"\x1b[?1l\x1b>\x1b[?25h\x1b[0 q\x1b[0m\x1b7");
 }
 
 #[derive(Clone)]

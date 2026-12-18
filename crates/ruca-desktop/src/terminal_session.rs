@@ -597,7 +597,7 @@ mod tests {
         assert!(parser.callbacks().4.is_empty() && !parser.callbacks().5);
         assert_eq!(parser.screen().cursor_position(), cursor);
         assert!(!parser.screen().alternate_screen() && !parser.screen().hide_cursor());
-        assert!(!parser.screen().bracketed_paste() && !parser.screen().application_cursor());
+        assert!(parser.screen().bracketed_paste() && !parser.screen().application_cursor());
         assert!(!parser.screen().application_keypad());
         assert_eq!(
             parser.screen().mouse_protocol_mode(),
@@ -642,6 +642,8 @@ mod tests {
         // A marker older than the retained journal still precedes all retained bytes.
         replay(&mut parser, 300, b"\x1b[>2u", &[100]);
         assert_eq!(parser.callbacks().4, [2]);
+        assert!(parser.screen().bracketed_paste());
+        parser.process(b"\x1b[?2004l");
         assert!(!parser.screen().bracketed_paste());
     }
 
