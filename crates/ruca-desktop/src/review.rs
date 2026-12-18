@@ -405,15 +405,6 @@ enum CommitAsk {
 }
 
 impl Review {
-    pub(crate) fn has_conflict(&self, workspace: &Path, file: &Path) -> bool {
-        self.worktree.as_deref() == Some(workspace)
-            && self
-                .parsed
-                .iter()
-                .flat_map(|(_, status)| status.staged.iter().chain(&status.unstaged))
-                .any(|entry| entry.conflict.is_some() && Path::new(&entry.path) == file)
-    }
-
     /// Orca's Commits section: the latest commits of the checked-out branch, filtered, each
     /// opening in the history, with Orca's commit menu.
     fn commits_section(&mut self, ui: &mut Ui, worktree: &Path) -> Option<CommitAsk> {

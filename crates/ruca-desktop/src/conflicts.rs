@@ -34,15 +34,17 @@ pub fn regions(text: &str) -> Vec<Region> {
         let (mut current, mut incoming, mut side) = (String::new(), String::new(), 0);
         at += 1;
         let width = lines[start].bytes().take_while(|b| *b == b'<').count();
-        let separator = "=".repeat(width);
-        while at < lines.len()
-            && !lines[at].starts_with(">>>>>>>")
-            && !lines[at].starts_with("<<<<<<<")
-        {
+        // Git uses wider markers when file contents can contain shorter
+        // marker-like lines. Only a marker of this block's width is syntax.
+        let marker = |line: &str, byte| line.bytes().take_while(|b| *b == byte).count() == width;
+        while at < lines.len() && !marker(lines[at], b'>') && !marker(lines[at], b'<') {
             let line = lines[at];
-            if side == 0 && line.starts_with("|||||||") {
+            if side == 0 && marker(line, b'|') {
                 side = 2;
-            } else if side != 1 && line.trim_end_matches(['\r', '\n']) == separator {
+            } else if side != 1
+                && marker(line, b'=')
+                && line.trim_end_matches(['\r', '\n']).len() == width
+            {
                 side = 1;
             } else if side == 0 {
                 current.push_str(line);
@@ -51,7 +53,7 @@ pub fn regions(text: &str) -> Vec<Region> {
             }
             at += 1;
         }
-        if at < lines.len() && lines[at].starts_with("<<<<<<<") {
+        if at < lines.len() && marker(lines[at], b'<') {
             continue;
         }
         if at < lines.len() && side == 1 {
@@ -128,10 +130,6 @@ pub struct ConflictReview {
 }
 
 impl ConflictReview {
-    pub(crate) fn includes(&self, file: &Path) -> bool {
-        self.now.iter().any(|item| Path::new(item) == file)
-    }
-
     pub fn open(worktree: &Path) -> Self {
         let mut review = Self {
             worktree: worktree.to_owned(),

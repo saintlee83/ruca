@@ -149,8 +149,7 @@ fn editor_selects_the_full_marker_line_without_inserting_text_or_staging() -> io
     let source = tabs.editor_id(&workspace, file).with("source");
     app.explorer.as_mut().unwrap().preview(file.to_owned())?;
     app.benches.insert(workspace.clone(), tabs);
-    app.conflict_reviews
-        .insert(workspace.clone(), review(&workspace, &["demo.txt"]));
+    assert!(app.conflict_reviews.is_empty());
     let mut h = Harness::builder()
         .with_size(egui::vec2(1024., 640.))
         .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
@@ -172,4 +171,21 @@ fn editor_selects_the_full_marker_line_without_inserting_text_or_staging() -> io
     assert!(!doc.dirty());
     assert_eq!(fs::read_to_string(path.join(file))?, original);
     Ok(())
+}
+
+#[test]
+fn a_wide_block_keeps_shorter_marker_lines_as_content_on_both_sides() {
+    let left = "ours\n<<<<<<< literal\n||||||| literal\n=======\n>>>>>>> literal\n";
+    let right = "theirs\n<<<<<<< literal\n=======\n>>>>>>> literal\n";
+    let text = format!(
+        "<<<<<<<<< ours\n{left}||||||||| base\nancestor\n=========\n{right}>>>>>>>>> theirs\n"
+    );
+    let blocks = regions(&text);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].current, left);
+    assert_eq!(blocks[0].incoming, right);
+    assert_eq!(
+        crate::conflicts::settle(&text, &blocks[0], crate::conflicts::Take::Both),
+        format!("{left}{right}")
+    );
 }
