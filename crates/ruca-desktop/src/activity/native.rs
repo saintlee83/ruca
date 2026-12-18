@@ -77,7 +77,15 @@ impl Feed {
                 .remove(&id)
                 .filter(|row| row.workspace == workspace);
             let mut next = match old {
-                Some(old) if old.snapshot == snapshot => old,
+                Some(mut old)
+                    if old.snapshot.turn == snapshot.turn
+                        && old.snapshot.state == snapshot.state
+                        && old.snapshot.finished_ms == snapshot.finished_ms =>
+                {
+                    // Learning a provider thread ID is not a new answer.
+                    old.snapshot = snapshot;
+                    old
+                }
                 old => {
                     // A fast first turn can go straight from empty to complete.
                     // A promoted draft may even finish before its first poll.
@@ -123,7 +131,7 @@ impl Desktop {
         }
     }
 
-    fn chat_index(&self, workspace: &Path, chat: Uuid) -> Option<usize> {
+    pub(crate) fn chat_index(&self, workspace: &Path, chat: Uuid) -> Option<usize> {
         let tabs = self.benches.get(workspace)?;
         let matches = |tab: &Tab| match tab {
             Tab::Conversation(id, _) => *id == chat,
@@ -209,17 +217,48 @@ impl Desktop {
         }));
     }
 
-    pub(super) fn add_chat_threads(&self, rows: &mut Vec<Thread>) {
-        for (&id, chat) in &self.inbox.native.rows {
-            if chat.snapshot.turn.is_none() {
-                continue;
-            }
+    /// A legacy Chat tab and a dedicated tab can address the same conversation.
+    /// Choose its visible owner once, and never borrow another workspace's row.
+    fn open_native_rows<'a>(
+        &'a self,
+        scope: Option<&'a Path>,
+    ) -> impl Iterator<Item = (Uuid, usize, &'a Cached)> + 'a {
+        self.inbox
+            .native
+            .rows
+            .iter()
+            .filter_map(move |(&id, chat)| {
+                if scope.is_some_and(|path| path != chat.workspace) {
+                    return None;
+                }
+                Some((id, self.chat_index(&chat.workspace, id)?, chat))
+            })
+    }
+
+    fn chat_unread(&self, id: Uuid, chat: &Cached) -> bool {
+        chat.snapshot.turn.is_some()
+            && (chat.unseen || self.inbox.marked_unread.contains(&ThreadKey::Chat(id)))
+    }
+
+    pub(crate) fn native_session_marks(&self, workspace: &Path) -> (bool, bool) {
+        self.open_native_rows(Some(workspace)).fold(
+            (false, false),
+            |(working, unread), (id, _, chat)| {
+                (
+                    working || chat.working(),
+                    unread || self.chat_unread(id, chat),
+                )
+            },
+        )
+    }
+
+    pub(crate) fn native_threads<'a>(
+        &'a self,
+        scope: Option<&'a Path>,
+    ) -> impl Iterator<Item = (Thread, bool)> + 'a {
+        self.open_native_rows(scope).map(move |(id, tab, chat)| {
             let workspace = &chat.workspace;
-            let Some(tab) = self.chat_index(workspace, id) else {
-                continue;
-            };
             let tabs = &self.benches[workspace];
-            let key = ThreadKey::Chat(id);
             let title = if matches!(tabs.list[tab], Tab::Chat) {
                 self.chat_panes
                     .get(workspace)
@@ -228,16 +267,59 @@ impl Desktop {
             } else {
                 tabs.title(tab)
             };
-            rows.push(Thread {
+            let row = Thread {
                 workspace: workspace.clone(),
                 tab,
-                key,
+                key: ThreadKey::Chat(id),
                 agent: chat.snapshot.provider,
                 title,
                 status: chat.status(),
-                unread: chat.unseen || self.inbox.marked_unread.contains(&key),
+                unread: self.chat_unread(id, chat),
                 quiet_since: Some(chat.changed),
-            });
+            };
+            (row, chat.snapshot.turn.is_some())
+        })
+    }
+
+    pub(crate) fn native_terminal(
+        &self,
+        workspace: &Path,
+        id: Uuid,
+    ) -> Option<ruca_sessions::TerminalChat> {
+        let row = self.inbox.native.rows.get(&id)?;
+        let source = row.snapshot.terminal?;
+        if row.workspace != workspace || source.chat() != id {
+            return None;
+        }
+        let tab = self.chat_index(workspace, id)?;
+        let pane = match self.benches[workspace].list[tab] {
+            Tab::Chat => self.chat_panes.get(workspace),
+            _ => self.conversations.get(&id),
+        };
+        if pane.is_some_and(Chat::submitting) {
+            return None;
+        }
+        Some(source)
+    }
+
+    pub(crate) fn visit_chat_terminal(
+        &mut self,
+        ctx: &Context,
+        workspace: PathBuf,
+        source: ruca_sessions::TerminalChat,
+    ) {
+        if self.native_terminal(&workspace, source.chat()) != Some(source) {
+            return;
+        }
+        if self.workspace.as_ref() != Some(&workspace) {
+            self.visit_activity(workspace.clone(), None);
+        }
+        if self.workspace.as_ref() == Some(&workspace)
+            && self.explorer.is_some()
+            && let Some(tab) = self.chat_index(&workspace, source.chat())
+        {
+            self.page = Page::Workbench;
+            self.continue_in_cli(ctx, workspace, tab, source);
         }
     }
 
