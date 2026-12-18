@@ -82,6 +82,12 @@ use tokio_tungstenite::{
 struct Args {
     #[command(flatten)]
     bots: bots::BotOptions,
+    /// Share profile-wide terminal capacity and aggregate counts with runtime clients.
+    #[arg(long)]
+    share_terminal_limit: bool,
+    /// Let runtime clients change the profile limit after reading the current policy.
+    #[arg(long)]
+    edit_terminal_limit: bool,
     /// Bind an isolated, already-running local tmux leader to this active registered worktree.
     #[arg(long,requires_all=["agent_team_socket","agent_team_tmux","agent_team_leader"])]
     share_agent_team: Option<PathBuf>,
@@ -834,6 +840,7 @@ struct Host {
     active_terminals: terminals::active::Grants,
     terminal_files: files::terminal_links::Grants,
     worktree_ps: worktree_ps::Grants,
+    terminal_limit: Option<terminals::policy::Grant>,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
     terminal_start: Option<terminals::launch::Grant>,
@@ -1571,6 +1578,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                 }
                 _ => Err(shares::DENIED),
+            }
+        } else if method == "terminal.wait" {
+            if caller.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
+            {
+                Err(shares::DENIED)
+            } else {
+                terminals::active::wait(worker, params).await
             }
         } else if matches!(
             method.as_str(),
@@ -2767,6 +2781,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .identity(&worker.store, scopes, &params)
                     };
                 }
+                if matches!(
+                    method.as_str(),
+                    "terminalDaemon.limit" | "terminalDaemon.setLimit"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.terminal_limit.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
                 if method == "terminal.stopExact" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2776,6 +2803,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "terminal.list"
+                        | "terminal.resetInputModes"
+                        | "session.readTerminalScrollback"
                         | "terminal.show"
                         | "terminal.read"
                         | "terminal.send"
@@ -3348,6 +3377,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("terminal.readOnly.v1"),
+                            json!("ruca.terminal.waitExit.v1"),
+                            json!("ruca.terminal.scrollback.v1"),
                             json!("terminal.jsonStream.v1"),
                             json!("terminal.byteCursor.v1"),
                         ]);
@@ -3462,11 +3493,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("terminal.stopExact.v1"));
                     }
-                    if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
+                    if let Some(policy) = &worker.terminal_limit
+                        && result["deviceScope"] == "runtime"
+                    {
                         result["capabilities"]
                             .as_array_mut()
                             .unwrap()
-                            .push(json!("terminal.control.v1"));
+                            .extend(policy.capabilities());
+                    }
+                    if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("terminal.control.v1"),
+                            json!("terminal.resetInputModes.v1"),
+                        ]);
                     }
                     if worker.history.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -4359,6 +4398,8 @@ async fn serve_with_token(
         active_terminals,
         terminal_files,
         worktree_ps,
+        terminal_limit: (args.share_terminal_limit || args.edit_terminal_limit)
+            .then(|| terminals::policy::Grant::new(args.edit_terminal_limit)),
         terminal_controls,
         terminal_stops,
         terminal_start,

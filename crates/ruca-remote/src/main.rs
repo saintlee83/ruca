@@ -1538,6 +1538,34 @@ enum Action {
     TerminalResolveIdentity {
         terminal: String,
     },
+    /// Wait up to ten seconds for an interactive PTY to exit. Check wait.satisfied.
+    TerminalWait {
+        terminal: uuid::Uuid,
+        #[arg(long,default_value_t=10000,value_parser=clap::value_parser!(u64).range(0..=10000))]
+        timeout_ms: u64,
+    },
+    /// Read profile-wide terminal capacity without listing session IDs.
+    TerminalLimit,
+    /// Set the PTY limit using the daemonNonce from terminal-limit.
+    TerminalSetLimit {
+        #[arg(value_parser=clap::value_parser!(u16).range(1..=4096))]
+        max_terminals: u16,
+        #[arg(long)]
+        daemon_nonce: String,
+    },
+    /// Read the latest plain text using a shared terminal's scrollbackRef.
+    TerminalScrollback {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long = "ref")]
+        reference: String,
+    },
+    /// Ask the live worker to reset input modes without sending text.
+    TerminalResetInputModes {
+        terminal: uuid::Uuid,
+        #[arg(long)]
+        request_id: Option<uuid::Uuid>,
+    },
     /// Show the session state, title and most recent screen preview.
     TerminalShow {
         terminal: String,
@@ -3543,6 +3571,36 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::TerminalResolveIdentity { terminal } => {
             RuntimeRequest::TerminalResolveIdentity { terminal }
         }
+        Action::TerminalWait {
+            terminal,
+            timeout_ms,
+        } => RuntimeRequest::TerminalWait {
+            terminal,
+            timeout_ms,
+        },
+        Action::TerminalLimit => RuntimeRequest::TerminalLimit,
+        Action::TerminalSetLimit {
+            max_terminals,
+            daemon_nonce,
+        } => RuntimeRequest::TerminalSetLimit {
+            max_terminals,
+            daemon_nonce,
+        },
+        Action::TerminalScrollback {
+            worktree,
+            reference,
+        } => RuntimeRequest::TerminalScrollback {
+            worktree,
+            reference,
+        },
+        Action::TerminalResetInputModes {
+            terminal,
+            request_id,
+        } => RuntimeRequest::TerminalControl {
+            terminal: terminal.to_string(),
+            request_id,
+            action: TerminalControl::ResetInputModes,
+        },
         Action::TerminalShow { terminal } => RuntimeRequest::TerminalShow { terminal },
         Action::TerminalRead {
             terminal,

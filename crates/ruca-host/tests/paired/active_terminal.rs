@@ -92,8 +92,23 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
             .await?["error"]["code"],
         "invalid_params"
     );
+    let wait = |pty: &Running, ms: u64| json!({"terminal":pty.0.id(),"for":"exit","timeoutMs":ms});
+    assert_eq!(
+        peer.call("terminal.wait", wait(&private, 0)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call("terminal.wait", wait(&first, 0)).await?["result"]["wait"]["satisfied"],
+        false
+    );
     let finished = start_pty(&root)?;
-    finished.0.stop()?;
+    let (response, stopped) =
+        tokio::join!(peer.call("terminal.wait", wait(&finished, 3000)), async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            finished.0.stop()
+        });
+    stopped?;
+    assert_eq!(response?["result"]["wait"]["satisfied"], true);
     finished
         .0
         .wait_stopped(Instant::now() + Duration::from_secs(5))?;
@@ -160,6 +175,10 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
     );
     assert_eq!(
         peer.call(identity, handle(&first)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call("terminal.wait", wait(&first, 0)).await?["error"]["code"],
         "permission_denied"
     );
     let fresh = start_pty(&root)?;

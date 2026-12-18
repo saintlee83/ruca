@@ -2004,3 +2004,33 @@ with `--before` and the returned `next_before`, and events with `--after` and
 A new thread has no retry key. Check `bot threads` before repeating a creation.
 To change a fact pass its current `--fact` text and `--version`. To undo a
 change use the `seq` from `bot history` with `bot undo --sequence`.
+
+### Terminal capacity, exit waits and input recovery
+
+`--share-terminal-limit` permits aggregate counts across the profile. It does
+not expose lost session IDs or terminal text. `--edit-terminal-limit` also lets
+runtime clients change the maximum number of starting and running PTYs (1–4096).
+The default unlimited policy appears as `null`. Lowering the cap leaves existing
+processes alive. A limit change or host restart invalidates the last
+`daemonNonce`. On conflict or a lost reply, read the policy again.
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-limit
+ruca-remote --pairing-file "$LINK" terminal-set-limit 12 --daemon-nonce "$NONCE"
+```
+
+With `--share-terminals PATH` or `--control-terminals PATH`, use the
+`scrollbackRef` from `terminal-show` for the latest 1 MiB of plain text. This
+reference identifies the PTY, so the returned text advances with its journal.
+The response flags truncation if earlier bytes were dropped. `terminal-wait`
+checks a registered interactive terminal for exit for up to ten seconds.
+A timeout returns `wait.satisfied=false`. The host checks registration again on
+each poll. Input mode reset requires control permission. Its receipt confirms
+that the live worker was asked to reset modes. Retry with the same UUID.
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-show "$PTY"
+ruca-remote --pairing-file "$LINK" terminal-scrollback --worktree "$WORKTREE" --ref "$REF"
+ruca-remote --pairing-file "$LINK" terminal-wait "$PTY" --timeout-ms 3000
+ruca-remote --pairing-file "$LINK" terminal-reset-input-modes "$PTY" --request-id "$REQUEST"
+```

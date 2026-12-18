@@ -1,5 +1,6 @@
 pub(crate) mod active;
 pub(crate) mod launch;
+pub(crate) mod policy;
 use crate::shares::{DENIED, Fault, INVALID, Share, Shares};
 use ruca_sessions::{Info, Session, State, Store as Sessions, Uuid};
 use ruca_workspace::{Store, Workspace};
@@ -83,7 +84,10 @@ pub(super) fn query(
     params: &Value,
     request_id: &str,
 ) -> Result<Value, Fault> {
-    let mutation = matches!(method, "terminal.send" | "terminal.resizeForClient");
+    let mutation = matches!(
+        method,
+        "terminal.send" | "terminal.resizeForClient" | "terminal.resetInputModes"
+    );
     if controls.is_empty() && (mutation || shares.is_empty()) {
         return Err(DENIED);
     }
@@ -168,7 +172,23 @@ pub(super) fn query(
         }
         return Ok(json!({"terminals":rows,"totalCount":total,"truncated":rows.len()<total}));
     }
-    let id = Uuid::parse_str(params["terminal"].as_str().ok_or(INVALID)?).map_err(|_| DENIED)?;
+    let scrollback = method == "session.readTerminalScrollback";
+    let id = if scrollback {
+        if selector.is_none() || p.len() != 2 {
+            return Err(INVALID);
+        }
+        let reference = params["ref"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("v1-"))
+            .ok_or(INVALID)?;
+        let id = Uuid::parse_str(reference).map_err(|_| INVALID)?;
+        if id.simple().to_string() != reference {
+            return Err(INVALID);
+        }
+        id
+    } else {
+        Uuid::parse_str(params["terminal"].as_str().ok_or(INVALID)?).map_err(|_| DENIED)?
+    };
     let mut session = sessions.open(id).map_err(|_| DENIED)?;
     let info = session.info().map_err(|_| DENIED)?;
     let (share, workspace, control) = grants
@@ -190,6 +210,17 @@ pub(super) fn query(
     }
     if mutation {
         return mutate(&mut session, share, method, params, request_id);
+    }
+    if scrollback {
+        let (first, bytes, _) = session.transcript_with_cursor().map_err(|_| UNAVAILABLE)?;
+        let mut buffer = ruca_sessions::plain_transcript(&bytes);
+        // A suffix keeps the latest output and leaves space for JSON escaping.
+        let mut start = buffer.len().saturating_sub(1024 * 1024);
+        while !buffer.is_char_boundary(start) {
+            start += 1;
+        }
+        buffer.drain(..start);
+        return Ok(json!({"buffer":buffer,"truncated":first!=0 || start!=0}));
     }
     if method == "terminal.subscribeBytes" {
         return super::terminal_stream::byte_page(
@@ -266,7 +297,7 @@ fn limit(p: &Value, default: usize, max: usize) -> Result<usize, Fault> {
 }
 fn summary(info: &Info, share: &Share, workspace: &Workspace, writable: bool) -> Value {
     let live = info.state == State::Running;
-    let mut row = json!({"handle":info.id,"incarnationId":info.id,"ptyId":live.then_some(info.id),"worktreeId":share.id,
+    let mut row = json!({"scrollbackRef":format!("v1-{}",info.id.simple()),"handle":info.id,"incarnationId":info.id,"ptyId":live.then_some(info.id),"worktreeId":share.id,
         "worktreePath":share.path,"branch":workspace.branch.as_deref().unwrap_or(""),"tabId":info.id,"leafId":info.id,
         "title":info.title,"connected":live,"writable":writable,"lastOutputAt":null,"executionHostId":"local",
         "state":info.state });
@@ -405,7 +436,12 @@ fn mutate(
     let fields = p.as_object().ok_or(INVALID)?;
     let unsupported = |keys: &[&str]| fields.keys().any(|k| !keys.contains(&k.as_str()));
     let mut input = String::new();
-    let action = if method == "terminal.send" {
+    let action = if method == "terminal.resetInputModes" {
+        if unsupported(&["terminal", "expectedIncarnationId"]) {
+            return Err(INVALID);
+        }
+        Control::ResetInputModes
+    } else if method == "terminal.send" {
         if unsupported(&[
             "terminal",
             "expectedIncarnationId",
@@ -479,6 +515,10 @@ fn mutate(
         .control(share.directory(), request, action)
         .map_err(|e| match e.kind() {
             ErrorKind::PermissionDenied => DENIED,
+            ErrorKind::Unsupported => (
+                "terminal_reset_unsupported",
+                "Terminal worker does not support input mode reset",
+            ),
             ErrorKind::AlreadyExists => (
                 "request_conflict",
                 "Request ID already bound to another operation",
@@ -494,6 +534,7 @@ fn mutate(
         })?;
     let handle = session.id();
     Ok(match result {
+        Accepted::ResetRequested => json!({"reset":{"handle":handle,"requested":true}}),
         Accepted::Input(bytes) => {
             json!({"send":{"handle":handle,"accepted":true,"bytesWritten":bytes}})
         }

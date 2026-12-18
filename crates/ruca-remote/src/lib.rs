@@ -1015,6 +1015,19 @@ pub enum RuntimeRequest {
     TerminalResolveIdentity {
         terminal: String,
     },
+    TerminalWait {
+        terminal: uuid::Uuid,
+        timeout_ms: u64,
+    },
+    TerminalLimit,
+    TerminalSetLimit {
+        max_terminals: u16,
+        daemon_nonce: String,
+    },
+    TerminalScrollback {
+        worktree: String,
+        reference: String,
+    },
     TerminalShow {
         terminal: String,
     },
@@ -1377,6 +1390,7 @@ impl GitOperation {
 }
 
 pub enum TerminalControl {
+    ResetInputModes,
     Send {
         text: Option<String>,
         enter: bool,
@@ -2645,6 +2659,28 @@ impl RuntimeRequest {
                 "terminal.resolveIdentity",
                 Some(serde_json::json!({"terminal":terminal})),
             ),
+            Self::TerminalWait {
+                terminal,
+                timeout_ms,
+            } => (
+                "terminal.wait",
+                Some(serde_json::json!({"terminal":terminal,"for":"exit","timeoutMs":timeout_ms})),
+            ),
+            Self::TerminalLimit => ("terminalDaemon.limit", None),
+            Self::TerminalSetLimit {
+                max_terminals,
+                daemon_nonce,
+            } => (
+                "terminalDaemon.setLimit",
+                Some(serde_json::json!({"maxTerminals":max_terminals,"daemonNonce":daemon_nonce})),
+            ),
+            Self::TerminalScrollback {
+                worktree,
+                reference,
+            } => (
+                "session.readTerminalScrollback",
+                Some(serde_json::json!({"worktree":worktree,"ref":reference})),
+            ),
             Self::TerminalShow { terminal } => (
                 "terminal.show",
                 Some(serde_json::json!({"terminal":terminal})),
@@ -2673,6 +2709,7 @@ impl RuntimeRequest {
                 let mut p =
                     serde_json::json!({"terminal":terminal, "expectedIncarnationId":terminal});
                 match action {
+                    TerminalControl::ResetInputModes => ("terminal.resetInputModes", Some(p)),
                     TerminalControl::Send {
                         text,
                         enter,
@@ -2996,6 +3033,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
         }
         let approval = match &request {
+            RuntimeRequest::TerminalSetLimit { .. } => Some((
+                "ruca.terminal.setLimit.v1",
+                "Host did not enable changes to terminal limits",
+            )),
+            RuntimeRequest::TerminalControl {
+                action: TerminalControl::ResetInputModes,
+                ..
+            } => Some((
+                "terminal.resetInputModes.v1",
+                "Host did not enable terminal input mode resets",
+            )),
+            RuntimeRequest::TerminalScrollback { .. } => Some((
+                "ruca.terminal.scrollback.v1",
+                "Host did not enable shared terminal scrollback",
+            )),
             RuntimeRequest::Bot(_) => {
                 Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))
             }
