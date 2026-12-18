@@ -3327,7 +3327,7 @@ impl Desktop {
         self.apply_scrollback();
         self.apply_workspace_fonts(ctx);
         self.saving_notice(ctx);
-        crate::diff::set_wrap(ctx, self.settings.diff_word_wrap);
+        crate::diff::begin_frame(ctx, &self.settings);
         // The source control panel and the changes tab both read these.
         self.review.upstream = self.settings.compare_upstream;
         self.review.staged_first = self.settings.staged_first;
@@ -3426,6 +3426,7 @@ impl Desktop {
         }
         terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.workbench(ctx);
+        crate::diff::finish_frame(ctx, &mut self.settings);
         self.settings.claude_diff_panel_notice_seen |= terminal::claude_panel::seen(ctx);
         let pass = ctx.cumulative_pass_nr();
         self.pictures.retain(|_, image| image.seen == pass);

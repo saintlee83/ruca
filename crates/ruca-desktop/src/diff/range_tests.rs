@@ -293,3 +293,36 @@ fn releasing_secondary_in_another_row_cannot_place_a_note_on_the_wrong_target() 
     pointer(&mut h, to, false, PointerButton::Secondary);
     assert!(h.query_by_label("Add note").is_none());
 }
+
+#[test]
+fn whitespace_projection_keeps_modified_note_ranges_across_mixed_replacements() {
+    let patch = concat!(
+        "diff --git a/demo.rs b/demo.rs\n--- a/demo.rs\n+++ b/demo.rs\n",
+        "@@ -8,4 +17,4 @@\n-   title\n-same  inside\n-\tpair\n-delete\n",
+        "+intro\n+title   \n+same inside\n+pair   \n"
+    );
+    for split in [false, true] {
+        let mut h = window(patch, split);
+        for enabled in [false, true, false] {
+            if enabled != super::show_whitespace(&h.ctx) {
+                h.get_by_label(if enabled {
+                    "Whitespace Off"
+                } else {
+                    "Whitespace On"
+                })
+                .click();
+                h.run_steps(3);
+            }
+            let (a, b) = (line(&h, 18), line(&h, 20));
+            drag(&mut h, a, b);
+            h.get_by_label("demo.rs:18-20");
+            text(&mut h, "한글 note");
+            h.get_by_label("Add note").click();
+            h.run_steps(3);
+            let note = h.state().saved.last().unwrap();
+            assert_eq!(note.path, "demo.rs");
+            assert_eq!((note.start_line, note.line), (Some(18), 20));
+            assert!(h.state().view.matches_patch(patch));
+        }
+    }
+}

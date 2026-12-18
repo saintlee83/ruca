@@ -216,6 +216,9 @@ impl Mode {
                         format!("HEAD · {version}")
                     };
                     limited = head.display.limited(&doc.text);
+                    if !limited {
+                        crate::diff::whitespace_button(ui);
+                    }
                     let caption = if limited {
                         "This comparison is too large. Showing the editable file.".to_owned()
                     } else if head.display.identical(&doc.text) {

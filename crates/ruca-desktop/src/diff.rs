@@ -1,11 +1,19 @@
 //! A unified diff in one galley: colored ink per line and a full-width tint behind changes.
 
+pub(crate) mod alignment;
 mod header;
+#[cfg(test)]
+mod preference_tests;
+mod preferences;
+mod projection;
+pub(crate) use preferences::{begin_frame, finish_frame, show_whitespace, whitespace_button};
+use projection::{Projection, Shown};
 mod ranges;
 pub(crate) use ranges::{Draft as NoteDraft, Edit, Editor as NoteEditor};
 mod sections;
+mod tree;
 use crate::theme::{self, Palette};
-use eframe::egui::{self, Color32, Galley, Rect, Shape, Stroke, TextFormat, Ui, text::LayoutJob};
+use eframe::egui::{self, Color32, Galley, Rect, Shape, TextFormat, Ui, text::LayoutJob};
 use sections::{File, files_of};
 use std::sync::Arc;
 
@@ -249,7 +257,11 @@ struct Sides {
 
 /// Sets removed lines beside the added lines that follow them; the shorter run is padded
 /// with empty rows. Every other line stands on both sides.
-fn sides(text: &str, lines: &[Line]) -> Sides {
+fn sides(
+    text: &str,
+    lines: &[Line],
+    originals: &std::collections::HashMap<usize, String>,
+) -> Sides {
     fn push(text: &mut String, kinds: &mut Vec<Line>, line: Option<&str>, kind: Line) {
         text.push_str(line.unwrap_or_default().trim_end_matches('\n'));
         text.push('\n');
@@ -283,7 +295,8 @@ fn sides(text: &str, lines: &[Line]) -> Sides {
                 flush(&mut out, &mut removed, &mut added);
                 out.rows[at] = out.left_kinds.len();
                 out.modified.push(Some(at));
-                push(&mut out.left, &mut out.left_kinds, Some(line), *kind);
+                let old = originals.get(&at).map(String::as_str).unwrap_or(line);
+                push(&mut out.left, &mut out.left_kinds, Some(old), *kind);
                 push(&mut out.right, &mut out.right_kinds, Some(line), *kind);
             }
         }
@@ -405,7 +418,10 @@ pub struct DiffView {
     viewed: std::collections::BTreeSet<usize>,
     /// What is shown with the folded files left out: the patch line of each line shown, the
     /// text and its kinds.
-    shown: Option<(Vec<usize>, String, Vec<Line>)>,
+    shown: Option<Shown>,
+    projection: Projection,
+    initialized: bool,
+    tree: tree::Tree,
     /// Orca's preview beside the diff, for a diff of the working tree in this folder: offered
     /// for the changed pages and Markdown it still has. The file asked for, as the patch names
     /// it.
@@ -413,42 +429,16 @@ pub struct DiffView {
     pub previewed: Option<String>,
 }
 
-/// The patch with the folded files' bodies left out, their headers kept: the patch line of
-/// each line kept, the text, and the kinds.
-fn without_folded(
-    text: &str,
-    lines: &[Line],
-    files: &[File],
-    folded: &std::collections::BTreeSet<usize>,
-) -> (Vec<usize>, String, Vec<Line>) {
-    let (mut kept, mut shown, mut kinds) = (vec![], String::new(), vec![]);
-    let mut skipping = false;
-    let mut headers = files.iter().peekable();
-    for (at, (line, kind)) in text.split_inclusive('\n').zip(lines).enumerate() {
-        if headers.peek().is_some_and(|file| file.0 == at) {
-            headers.next();
-            skipping = folded.contains(&at);
-        } else if skipping {
-            continue;
-        }
-        kept.push(at);
-        if *kind == Line::Meta
-            && let Some(label) = sections::index_label(line)
-        {
-            shown.push_str(&label);
-        } else {
-            shown.push_str(line);
-        }
-        kinds.push(*kind);
-    }
-    (kept, shown, kinds)
-}
-
 impl DiffView {
     pub fn new(text: String) -> Self {
+        let lines = classify(&text);
+        let projection = Projection::new(&text, &lines, false);
         Self {
-            lines: classify(&text),
+            lines,
             text,
+            projection,
+            initialized: false,
+            tree: Default::default(),
             galley: None,
             split: false,
             file_tab: false,
@@ -481,9 +471,7 @@ impl DiffView {
         };
         if changed {
             self.comments.reset();
-            self.shown = None;
-            self.galley = None;
-            self.sides = None;
+            self.invalidate_layout();
         }
     }
 
@@ -505,18 +493,10 @@ impl DiffView {
     /// `editor.nextChange` and `editor.previousChange`: brings the run of changed lines after
     /// the one last gone to, or the one before it, into view. Past either end it starts over.
     pub fn step(&mut self, forward: bool) {
-        let starts = changes(&self.lines);
-        let next = match (self.at, forward) {
-            (Some(at), true) => starts.iter().find(|start| **start > at),
-            (Some(at), false) => starts.iter().rev().find(|start| **start < at),
-            (None, _) => None,
+        let Some((target, context)) = self.projection.step(self.at, forward) else {
+            return;
         };
-        let ends = if forward {
-            starts.first()
-        } else {
-            starts.last()
-        };
-        self.at = next.or(ends).copied();
+        self.at = Some(target);
         // A change in a folded file opens it.
         if let Some(at) = self.at
             && let Some(header) = self.files.iter().rev().map(|f| f.0).find(|h| *h <= at)
@@ -524,7 +504,7 @@ impl DiffView {
             self.fold(header, false);
         }
         // Two lines above stay in view: a change is read with what leads up to it.
-        self.reveal = self.at.map(|at| at.saturating_sub(2));
+        self.reveal = Some(context);
     }
 
     /// File tabs already have a literal path, including when Git had to
@@ -593,12 +573,19 @@ impl DiffView {
             {
                 self.previewed = Some(self.files[0].1.clone());
             }
+            whitespace_button(ui);
+            self.sync_whitespace(ui.ctx());
             for (forward, icon, title) in [
                 (false, crate::icons::Icon::ArrowUp, "Previous change"),
                 (true, crate::icons::Icon::ArrowDown, "Next change"),
             ] {
-                if crate::controls::small_icon_button(ui, icon, title).clicked() {
-                    self.fold(header, false);
+                if ui
+                    .add_enabled_ui(self.projection.has_changes(), |ui| {
+                        crate::controls::small_icon_button(ui, icon, title)
+                    })
+                    .inner
+                    .clicked()
+                {
                     self.step(forward);
                 }
             }
@@ -612,6 +599,8 @@ impl DiffView {
 
     pub(crate) fn show_active(&mut self, ui: &mut Ui, active: bool) -> Option<Note> {
         let p = theme::palette(ui.ctx());
+        let tree = self.combined_controls(ui);
+        self.sync_whitespace(ui.ctx());
         // Read here, where a diff is in view, and only while nothing else has the keyboard:
         // a program in a terminal beside the diff has its own use for the key.
         let step = active
@@ -620,75 +609,26 @@ impl DiffView {
         if step {
             self.step(!ui.input(|i| i.modifiers.shift));
         }
-        // Orca's list of the patch's files, each going to its diff, Viewed ones checked.
-        if self.files.len() > 1 {
-            let mut go = None;
-            // Orca's file tree edge: its line turns `ring` at half under the pointer, whole
-            // while dragged.
-            let (hover, press) = (
-                Stroke::new(1.0_f32, p.ring.gamma_multiply(0.5)),
-                Stroke::new(1.0_f32, p.ring),
-            );
-            crate::controls::panel_edge(ui, hover, press, |ui, own| {
-                egui::SidePanel::left(ui.id().with("diff-files"))
-                    .default_width(200.0)
-                    .resizable(true)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(p.card)
-                            .inner_margin(egui::Margin::same(8)),
-                    )
-                    .show_inside(ui, |ui| {
-                        own(ui);
-                        egui::ScrollArea::vertical()
-                            .id_salt("diff-file-list")
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                let mut names = std::collections::HashMap::new();
-                                for (_, path, ..) in &self.files {
-                                    let name = path.rsplit('/').next().unwrap_or(path);
-                                    *names.entry(name).or_insert(0usize) += 1;
-                                }
-                                let current = self.at.and_then(|line| {
-                                    self.files
-                                        .iter()
-                                        .rev()
-                                        .find(|file| file.0 <= line)
-                                        .map(|file| file.0)
-                                });
-                                for (header, path, added, deleted) in &self.files {
-                                    let name = path.rsplit('/').next().unwrap_or(path);
-                                    let name = if names[name] > 1 { path } else { name };
-                                    let viewed = self.viewed.contains(header);
-                                    let mark = if viewed { "✔ " } else { "" };
-                                    let item = egui::Button::selectable(
-                                        current == Some(*header),
-                                        format!("{mark}{name}  +{added} −{deleted}"),
-                                    )
-                                    .truncate();
-                                    let row = ui
-                                        .add_sized([ui.available_width(), 24.0], item)
-                                        .on_hover_text(path);
-                                    if row.clicked() {
-                                        go = Some(*header);
-                                    }
-                                }
-                            });
-                    });
-            });
-            if let Some(header) = go {
-                self.fold(header, false);
-                self.reveal = Some(header);
-                self.at = Some(header);
-            }
+        if tree
+            && let Some(header) = self.tree.show(
+                ui,
+                &p,
+                &self.files,
+                &self.viewed,
+                self.at,
+                self.reveal.is_some(),
+            )
+        {
+            self.fold(header, false);
+            self.reveal = Some(header);
+            self.at = Some(header);
         }
         if self.shown.is_none() {
-            self.shown = Some(without_folded(
-                &self.text,
-                &self.lines,
-                &self.files,
-                &self.folded,
-            ));
+            self.shown =
+                Some(
+                    self.projection
+                        .visible(&self.text, &self.lines, &self.files, &self.folded),
+                );
         }
         if self.split {
             return if !self.file_tab || self.folded.is_empty() {
@@ -704,8 +644,13 @@ impl DiffView {
         } else {
             f32::INFINITY
         };
-        let (kept, shown, kinds) = self.shown.clone().expect("built above");
-        let galley = laid(&mut self.galley, ui, p, &shown, &kinds, width);
+        let Shown {
+            raw: kept,
+            text: shown,
+            kinds,
+            ..
+        } = self.shown.as_ref().expect("built above");
+        let galley = laid(&mut self.galley, ui, p, shown, kinds, width);
         let mut note = None;
         let mut action = None;
         let content = ui.available_rect_before_wrap();
@@ -762,7 +707,7 @@ impl DiffView {
                                 Some(egui::Align::TOP),
                             );
                         }
-                        if let Some(tint) = tint(self.lines.get(line), &p)
+                        if let Some(tint) = tint(kinds.get(index), &p)
                             && bottom >= clip.top()
                             && top <= clip.bottom()
                         {
@@ -798,10 +743,15 @@ impl DiffView {
     /// Draws the old side and the new side in two columns that scroll down together. A
     /// line longer than its column is reached by scrolling that column sideways.
     fn show_sides(&mut self, ui: &mut Ui, p: Palette, active: bool) -> Option<Note> {
-        let (kept, shown, kinds) = self.shown.as_ref().expect("computed before either layout");
+        let Shown {
+            raw: kept,
+            text: shown,
+            kinds,
+            originals,
+        } = self.shown.as_ref().expect("computed before either layout");
         let (sides, left, right) = self
             .sides
-            .get_or_insert_with(|| (sides(shown, kinds), None, None));
+            .get_or_insert_with(|| (sides(shown, kinds, originals), None, None));
         let columns = [
             (
                 laid(left, ui, p, &sides.left, &sides.left_kinds, f32::INFINITY),
@@ -821,11 +771,16 @@ impl DiffView {
         ];
         // Reveal targets are patch line numbers. Translate through the folds
         // and then through the alignment of old and new lines.
-        let row = |line| {
-            let index = kept.partition_point(|at| *at < line);
+        // Whitespace alignment can reorder old-side rows within one file,
+        // never across a file boundary. Seek an exact row for an F7 target.
+        let reveal = self.reveal.take().and_then(|raw| {
+            let index = kept.iter().position(|at| *at == raw)?;
+            sides.rows.get(index).copied()
+        });
+        let row = |header| {
+            let index = kept.partition_point(|at| *at < header);
             sides.rows.get(index).copied()
         };
-        let reveal = self.reveal.take().and_then(row);
         let headers = self
             .files
             .iter()
@@ -977,7 +932,10 @@ mod tests {
         assert_eq!(at(11), Some((path.to_owned(), 1)));
         assert_eq!(at(13), Some((path.to_owned(), 3)));
         view.fold(0, true);
-        let (kept, _, _) = without_folded(patch, &view.lines, &view.files, &view.folded);
+        let kept = view
+            .projection
+            .visible(patch, &view.lines, &view.files, &view.folded)
+            .raw;
         assert_eq!(kept, [0]);
         for at in [5, 11, 5] {
             view.step(true);
@@ -996,7 +954,11 @@ mod tests {
             [(0, "one".to_owned(), 2, 1), (7, "two".to_owned(), 1, 1)]
         );
         let folded = std::collections::BTreeSet::from([0]);
-        let (kept, shown, _) = without_folded(patch, &lines, &files, &folded);
+        let Shown {
+            raw: kept,
+            text: shown,
+            ..
+        } = Projection::new(patch, &lines, false).visible(patch, &lines, &files, &folded);
         assert_eq!(kept[..2], [0, 7]);
         assert!(shown.starts_with("diff --git a/one b/one\ndiff --git a/two b/two\n"));
     }
@@ -1110,7 +1072,7 @@ mod tests {
         assert_eq!(at(12), Some(("q.sql".into(), 10)));
         assert_eq!(at(99), None);
         // Side by side, a removed line faces the added one, and the longer run faces blanks.
-        let columns = sides(&view.text, &view.lines);
+        let columns = sides(&view.text, &view.lines, &Default::default());
         let left: Vec<_> = columns.left.lines().collect();
         let right: Vec<_> = columns.right.lines().collect();
         assert_eq!(left.len(), right.len());
