@@ -1075,6 +1075,7 @@ impl Screen {
 pub struct WrappedScreen<CB: crate::Callbacks> {
     pub screen: Screen,
     pub callbacks: CB,
+    pub keyboard_query_or_reply: bool,
 }
 
 impl<CB: crate::Callbacks> WrappedScreen<CB> {

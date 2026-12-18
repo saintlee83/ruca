@@ -59,7 +59,9 @@ impl KeyboardModes {
                     None => stack.push(value),
                 }
             }
-            Some(b'?') if params.len() <= 1 && first == 0 => return Some(self.flags(alternate)),
+            // An echoed reply can carry a literal zero. Only the bare
+            // query needs a response.
+            Some(b'?') if params.is_empty() => return Some(self.flags(alternate)),
             _ => {}
         }
         None
@@ -81,7 +83,8 @@ mod tests {
         assert_eq!(modes.flags(false), 12);
         assert_eq!(modes.flags(true), 0);
         modes.command(true, Some(b'>'), &[&[u16::MAX]]);
-        assert_eq!(modes.command(true, Some(b'?'), &[&[0]]), Some(31));
+        assert_eq!(modes.command(true, Some(b'?'), &[]), Some(31));
+        assert_eq!(modes.command(true, Some(b'?'), &[&[0]]), None);
         modes.command(false, Some(b'>'), &[]);
         assert_eq!(modes.flags(false), 0);
         modes.command(false, Some(b'<'), &[&[2]]);

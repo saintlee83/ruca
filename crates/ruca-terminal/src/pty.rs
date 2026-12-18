@@ -435,6 +435,53 @@ mod unix {
     }
 }
 
+#[test]
+fn a_keyboard_reply_echoed_by_the_child_is_not_another_query() {
+    let bytes = b"\x1b[?u\x1b[?0u\x1b[>3u\x1b[?00u\x1b[?u\x1b[?3u\x1b[c";
+    for chunk in 1..=bytes.len() {
+        let (input, received) = mpsc::sync_channel(16);
+        let mut parser = vt100::Parser::new_with_callbacks(
+            NonZeroU16::MIN,
+            NonZeroU16::MIN,
+            0,
+            Replies {
+                input,
+                keyboard: Some(KeyboardModes::default()),
+            },
+        );
+        for part in bytes.chunks(chunk) {
+            parser.process(part);
+        }
+        assert_eq!(received.try_recv().unwrap(), b"\x1b[?0u");
+        assert_eq!(received.try_recv().unwrap(), b"\x1b[?3u");
+        assert_eq!(received.try_recv().unwrap(), b"\x1b[?1;2c");
+        assert!(received.try_recv().is_err());
+    }
+}
+
+#[test]
+fn keyboard_queries_keep_control_and_text_boundaries_across_reads() {
+    let (input, received) = mpsc::sync_channel(8);
+    let mut parser = vt100::Parser::new_with_callbacks(
+        NonZeroU16::MIN,
+        NonZeroU16::new(20).unwrap(),
+        0,
+        Replies {
+            input,
+            keyboard: Some(KeyboardModes::default()),
+        },
+    );
+    // Ordinary text and an OSC title can also contain "?u". Only VTE
+    // dispatches a query. NUL inside a CSI does not end its parameter.
+    for &byte in "한?u\x1b]2;?u\x07\x1b[?\0u\x1b[?0\0u\x1b[>8u\x1b[?u끝".as_bytes() {
+        parser.process(&[byte]);
+    }
+    assert_eq!(parser.screen().contents(), "한?u끝");
+    assert_eq!(received.try_recv().unwrap(), b"\x1b[?0u");
+    assert_eq!(received.try_recv().unwrap(), b"\x1b[?8u");
+    assert!(received.try_recv().is_err());
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

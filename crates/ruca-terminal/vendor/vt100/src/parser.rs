@@ -3,6 +3,7 @@
 pub struct Parser<CB: crate::Callbacks = ()> {
     parser: vte::Parser,
     screen: crate::screen::WrappedScreen<CB>,
+    after_question: bool,
 }
 
 impl Parser {
@@ -55,14 +56,48 @@ impl<CB: crate::Callbacks> Parser<CB> {
         );
         Self {
             parser: vte::Parser::new(),
-            screen: crate::screen::WrappedScreen { screen, callbacks },
+            screen: crate::screen::WrappedScreen {
+                screen,
+                callbacks,
+                keyboard_query_or_reply: false,
+            },
+            after_question: false,
         }
     }
 
     /// Processes the contents of the given byte string, and updates the
     /// in-memory terminal state.
-    pub fn process(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.screen, bytes);
+    pub fn process(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let n = self
+                .parser
+                .advance_until_terminated(&mut self.screen, bytes);
+            let (read, rest) = bytes.split_at(n);
+            bytes = rest;
+            // vte reports both CSI ? u (query) and CSI ? 0 u (reply) as
+            // one zero parameter. Only stop for that ambiguity, keeping
+            // the previous parameter byte across reads and C0 controls.
+            let pending =
+                core::mem::take(&mut self.screen.keyboard_query_or_reply);
+            let prefix = if pending { &read[..n - 1] } else { read };
+            if let Some(last) =
+                prefix.iter().rev().find(|&&b| (0x20..=0x7e).contains(&b))
+            {
+                self.after_question = *last == b'?';
+            }
+            if pending {
+                let params: &[&[u16]] =
+                    if self.after_question { &[] } else { &[&[0]] };
+                self.after_question = false;
+                self.screen.callbacks.unhandled_csi(
+                    &mut self.screen.screen,
+                    Some(b'?'),
+                    None,
+                    params,
+                    'u',
+                );
+            }
+        }
     }
 
     /// Resizes the terminal.

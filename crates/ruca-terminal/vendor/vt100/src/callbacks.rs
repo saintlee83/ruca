@@ -57,6 +57,8 @@ pub trait Callbacks {
     }
     /// This callback is called when the terminal receives a CSI sequence
     /// (`\e[`) which is otherwise not implemented.
+    /// A bare keyboard query (CSI ? u) has no parameters. A keyboard
+    /// reply (CSI ? flags u) has one, including when the flags are zero.
     fn unhandled_csi(
         &mut self,
         _: &mut crate::Screen,

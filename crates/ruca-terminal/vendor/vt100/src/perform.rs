@@ -5,6 +5,10 @@ const BASE64: &[u8] =
 const CLIPBOARD_SELECTOR: &[u8] = b"cpqs01234567";
 
 impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
+    fn terminated(&self) -> bool {
+        self.keyboard_query_or_reply
+    }
+
     fn print(&mut self, c: char) {
         if c == '\u{fffd}' || ('\u{80}'..'\u{a0}').contains(&c) {
             self.callbacks.unhandled_char(&mut self.screen, c);
@@ -157,6 +161,12 @@ impl<CB: crate::Callbacks> vte::Perform for crate::screen::WrappedScreen<CB> {
             },
             Some(b'?') => {
                 match c {
+                    'u' if intermediates.len() == 1
+                        && params.iter().eq([&[0][..]]) =>
+                    {
+                        // Parser::process can see whether zero was explicit.
+                        self.keyboard_query_or_reply = true;
+                    }
                     'J' => self
                         .decsed(canonicalize_params_1(params, 0), unhandled),
                     'K' => self
