@@ -1,6 +1,8 @@
 //! Save the tab layout and desktop preferences as one file. Failed writes
 //! leave both the previous version and the live window available for Retry.
 use super::{FILE, Saved};
+mod recovery;
+pub(crate) use recovery::Repair;
 #[cfg(test)]
 mod tests;
 use crate::{Desktop, egui};
@@ -19,6 +21,17 @@ pub(crate) struct WindowWrites {
     last: Option<Vec<u8>>,
     stopped: Option<&'static str>,
     exit_context: Option<egui::Context>,
+    recovery: recovery::Recovery,
+}
+
+fn lock(profile: &Path) -> io::Result<fs::File> {
+    let file = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.join(LOCK))?;
+    file.try_lock().map_err(io::Error::from)?;
+    Ok(file)
 }
 
 pub(super) fn replace(profile: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -39,6 +52,7 @@ impl WindowWrites {
                     writes.last = Some(bytes);
                     return (state, false, writes);
                 }
+                writes.recovery.unreadable(&bytes);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return (Saved::default(), false, writes);
@@ -56,12 +70,7 @@ impl WindowWrites {
         let bytes = serde_json::to_vec_pretty(state)?;
         // Serialize the check and rename across Ruca windows. Never wait on
         // another process from the UI thread.
-        let lock = fs::File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(profile.join(LOCK))?;
-        lock.try_lock().map_err(io::Error::from)?;
+        let _guard = lock(profile)?;
         let path = profile.join(FILE);
         let current = match path.symlink_metadata() {
             Ok(meta) if meta.is_file() => {
