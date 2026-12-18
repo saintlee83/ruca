@@ -153,17 +153,17 @@ fn reset_modes(parser: &mut Parser<Titles>) {
     state.5 = false;
 }
 
-/// A PTY may have printed more output since the reset. Apply its modes after
-/// the boundary, even if the desktop missed the actual reset frame.
-fn replay(parser: &mut Parser<Titles>, first: u64, bytes: &[u8], reset_at: Option<u64>) {
-    if let Some(at) = reset_at {
-        let before = at.saturating_sub(first).min(bytes.len() as u64) as usize;
-        parser.process(&bytes[..before]);
+/// Every reset matters. Otherwise shell lines between two interrupted TUIs
+/// land on the alternate screen, where they never enter normal scrollback.
+fn replay(parser: &mut Parser<Titles>, first: u64, bytes: &[u8], resets: &[u64]) {
+    let mut cursor = 0;
+    for &at in resets {
+        let end = at.saturating_sub(first).min(bytes.len() as u64) as usize;
+        parser.process(&bytes[cursor..end]);
         reset_modes(parser);
-        parser.process(&bytes[before..]);
-    } else {
-        parser.process(bytes);
+        cursor = end;
     }
+    parser.process(&bytes[cursor..]);
 }
 
 impl Attachment {
@@ -227,7 +227,15 @@ impl Attachment {
         Ok(view)
     }
     fn update(&mut self) -> io::Result<()> {
-        let Some(s) = self.session.screen_since(self.revision)? else {
+        let Some(ruca_sessions::Replay {
+            screen: s,
+            first,
+            bytes,
+            resets,
+        }) = self
+            .session
+            .replay_since(self.revision, self.position, self.reset_at)?
+        else {
             return Ok(());
         };
         let size = (
@@ -240,9 +248,7 @@ impl Attachment {
         if changed {
             self.parser.set_size(size.0, size.1);
         }
-        let (first, bytes) = self.session.output_between(self.position, s.position)?;
-        let boundary = s.reset_at.filter(|at| Some(*at) != self.reset_at);
-        replay(&mut self.parser, first, &bytes, boundary);
+        replay(&mut self.parser, first, &bytes, &resets);
         self.reset_at = s.reset_at;
         // Recover exact cursor, colors and screen when reattaching or missing journal bytes.
         if self.revision == u64::MAX
@@ -636,7 +642,7 @@ mod tests {
         let before = b"hello\x1b[?1049h\x1b[?1003h\x1b[>3u";
         let after = b"!\x1b[?2004h\x1b[>1u";
         let bytes = [before.as_slice(), after.as_slice()].concat();
-        replay(&mut parser, 100, &bytes, Some(100 + before.len() as u64));
+        replay(&mut parser, 100, &bytes, &[100 + before.len() as u64]);
         assert_eq!(parser.screen().contents().trim(), "hello!");
         assert!(!parser.screen().alternate_screen());
         assert_eq!(
@@ -646,9 +652,36 @@ mod tests {
         assert!(parser.screen().bracketed_paste());
         assert_eq!(parser.callbacks().4, [1]);
         // A marker older than the retained journal still precedes all retained bytes.
-        replay(&mut parser, 300, b"\x1b[>2u", Some(100));
+        replay(&mut parser, 300, b"\x1b[>2u", &[100]);
         assert_eq!(parser.callbacks().4, [2]);
         assert!(!parser.screen().bracketed_paste());
+    }
+
+    #[test]
+    fn reconnect_keeps_shell_history_between_two_unclosed_tuis() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let parser = || Parser::new_with_callbacks(n(3), n(22), 12, Titles::default());
+        let first = b"initial\r\n\x1b[?1049hfirst TUI";
+        let second =
+            b"shell 1\r\nshell 2\r\nshell 3\r\nshell 4\r\nshell 5\r\n\x1b[?1049hsecond TUI";
+        let mut live = parser();
+        for part in [first.as_slice(), second.as_slice()] {
+            live.process(part);
+            reset_modes(&mut live);
+        }
+        let mut attached = parser();
+        let bytes = [first.as_slice(), second.as_slice()].concat();
+        replay(
+            &mut attached,
+            0,
+            &bytes,
+            &[first.len() as u64, bytes.len() as u64],
+        );
+        attached.process(live.screen().state_formatted().as_bytes());
+        assert_eq!(
+            all_lines(attached.screen_mut()),
+            all_lines(live.screen_mut())
+        );
     }
 
     #[test]

@@ -115,6 +115,14 @@ pub struct Snapshot {
     pub cols: u16,
     pub bytes: Vec<u8>,
 }
+/// A screen and the supporting journal range from one SQLite read snapshot.
+pub struct Replay {
+    pub screen: Snapshot,
+    pub first: u64,
+    pub bytes: Vec<u8>,
+    /// Ordered reset positions, including resets with no intervening output.
+    pub resets: Vec<u64>,
+}
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
@@ -368,6 +376,16 @@ impl Store {
                      rows INTEGER NOT NULL DEFAULT 24, cols INTEGER NOT NULL DEFAULT 80, revision INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0, screen BLOB NOT NULL DEFAULT X'',
                      reset_pending INTEGER, reset_at INTEGER);
                 CREATE TABLE output(end INTEGER PRIMARY KEY, data BLOB NOT NULL);
+                CREATE TABLE input_resets(position INTEGER PRIMARY KEY);
+                CREATE TRIGGER remember_reset AFTER UPDATE OF reset_at ON session
+                WHEN NEW.reset_at IS NOT NULL BEGIN
+                    INSERT OR IGNORE INTO input_resets(position) VALUES(NEW.reset_at);
+                END;
+                CREATE TRIGGER trim_resets AFTER DELETE ON output BEGIN
+                    DELETE FROM input_resets WHERE position < (
+                        SELECT max(position) FROM input_resets WHERE position <= OLD.end
+                    );
+                END;
                 CREATE TABLE input(id INTEGER PRIMARY KEY, data BLOB NOT NULL);
                 CREATE TABLE size(id INTEGER PRIMARY KEY CHECK(id=1), rows INTEGER NOT NULL, cols INTEGER NOT NULL);").map_err(db_err)?;
             db.execute(
@@ -627,6 +645,45 @@ impl Session {
             })
             .optional()
             .map_err(db_err)
+    }
+
+    /// Read a contiguous update. A reset is a zero-width operation. Repeated
+    /// clicks at one position coalesce, and journal trimming keeps just one
+    /// predecessor so an older view can release modes across a byte gap.
+    pub fn replay_since(
+        &self,
+        revision: u64,
+        position: u64,
+        last_reset: Option<u64>,
+    ) -> io::Result<Option<Replay>> {
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
+        let Some(screen) = self.screen_since(revision)? else {
+            return Ok(None);
+        };
+        let (first, bytes) = self.output_between(position, screen.position)?;
+        let mut resets = Vec::new();
+        if let Some(newest) = screen.reset_at.filter(|at| Some(*at) > last_reset) {
+            if tx.table_exists(None, "input_resets").map_err(db_err)? {
+                let after = last_reset.map_or(-1, |at| at as i64);
+                let mut statement = tx.prepare(
+                    "SELECT position FROM input_resets WHERE position>?1 AND position<=?2 ORDER BY position"
+                ).map_err(db_err)?;
+                let records = statement
+                    .query_map(params![after, newest], |r| r.get(0))
+                    .map_err(db_err)?;
+                resets = records.collect::<Result<_, _>>().map_err(db_err)?;
+            } else {
+                // Existing owners may have only the most recent boundary.
+                resets.push(newest);
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(Some(Replay {
+            screen,
+            first,
+            bytes,
+            resets,
+        }))
     }
 
     /// Ask the PTY owner to reset its emulator without typing into the child.

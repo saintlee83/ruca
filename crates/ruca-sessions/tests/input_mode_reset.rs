@@ -10,7 +10,9 @@ fn older_profiles_and_noninteractive_workers_can_still_be_read()
     let db = rusqlite::Connection::open(directory.join("session.sqlite3"))?;
     db.execute_batch(
         "CREATE TABLE session(revision INTEGER,rows INTEGER,cols INTEGER,screen BLOB,position INTEGER,state TEXT,stop INTEGER);
-         INSERT INTO session VALUES(1,24,80,X'6162',2,'running',0);"
+         INSERT INTO session VALUES(1,24,80,X'6162',2,'running',0);
+         CREATE TABLE output(end INTEGER PRIMARY KEY, data BLOB NOT NULL);
+         INSERT INTO output VALUES(2,X'6162');"
     )?;
     for modern in [false, true] {
         if modern {
@@ -25,6 +27,14 @@ fn older_profiles_and_noninteractive_workers_can_still_be_read()
         assert_eq!(snapshot.reset_at, None);
         assert_eq!(snapshot.bytes, b"ab");
         assert!(client.screen_since(snapshot.revision)?.is_none());
+        let start = client.replay_since(u64::MAX, 0, None)?.unwrap();
+        assert!(start.resets.is_empty());
+        if modern {
+            db.execute("UPDATE session SET reset_at=2,revision=2", [])?;
+            let delta = client.replay_since(1, 2, None)?.unwrap();
+            assert!(delta.bytes.is_empty());
+            assert_eq!(delta.resets, [2]);
+        }
     }
     Ok(())
 }
@@ -47,6 +57,84 @@ mod unix {
             assert!(Instant::now() < deadline, "session timed out");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn multiple_resets_survive_detach_and_compact_with_the_journal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let profile = root.path().join("profile");
+        let store = Store::at(&profile)?;
+        let exe = Path::new(env!("CARGO_BIN_EXE_ruca-session"));
+        let script = r#"stty -echo
+printf 'normal\n\033[?1049hTUI1'
+IFS= read -r _
+i=0; while [ "$i" -lt 35 ]; do printf 'shell %d\n' "$i"; i=$((i+1)); done
+printf '\033[?1049hTUI2'
+IFS= read -r _
+printf 'shell again\n\033[?1049hTUI3'
+IFS= read -r _
+"#;
+        let mut owner = store.start(
+            root.path(),
+            &["/bin/sh".into(), "-c".into(), script.into()],
+            exe,
+        )?;
+        let mut marks = vec![];
+        let mut last_revision = u64::MAX;
+        for name in ["TUI1", "TUI2", "TUI3"] {
+            wait(|| {
+                owner
+                    .screen()
+                    .unwrap()
+                    .bytes
+                    .windows(name.len())
+                    .any(|s| s == name.as_bytes())
+            });
+            let before = owner.screen()?;
+            assert!(owner.request_input_mode_reset()?);
+            wait(|| owner.screen().unwrap().reset_at == Some(before.position));
+            let current = owner.screen()?;
+            let delta = owner
+                .replay_since(before.revision, before.position, marks.last().copied())?
+                .unwrap();
+            assert!(delta.bytes.is_empty());
+            assert_eq!(delta.resets, [before.position]);
+            marks.push(before.position);
+            last_revision = current.revision;
+            owner.send(b"\r")?;
+        }
+        wait(|| owner.info().unwrap().state == State::Exited);
+        let view = store.open(owner.id())?;
+        let replay = view.replay_since(u64::MAX, 0, None)?.unwrap();
+        assert_eq!(replay.bytes, view.transcript()?);
+        assert_eq!(replay.resets, marks);
+        assert!(replay.screen.revision > last_revision);
+        let tail = view
+            .replay_since(u64::MAX, marks[0], Some(marks[0]))?
+            .unwrap();
+        assert_eq!(tail.resets, marks[1..]);
+        assert!(
+            view.replay_since(
+                replay.screen.revision,
+                replay.screen.position,
+                replay.screen.reset_at
+            )?
+            .is_none()
+        );
+
+        // Apply the owner's journal trim to this now-inactive test profile.
+        let db = rusqlite::Connection::open(
+            profile
+                .join("sessions")
+                .join(owner.id().to_string())
+                .join("session.sqlite3"),
+        )?;
+        db.execute("DELETE FROM output WHERE end <= ?", [marks[1]])?;
+        let trimmed = view.replay_since(u64::MAX, 0, None)?.unwrap();
+        assert_eq!(trimmed.first, marks[1]);
+        assert_eq!(trimmed.resets, marks[1..]);
+        Ok(())
     }
 
     #[test]
