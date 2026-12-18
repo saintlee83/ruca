@@ -4,7 +4,7 @@ use crate::controls;
 use crate::icons::Icon;
 use crate::shortcuts::{self, Command};
 use crate::state::QuickCommand;
-use crate::terminal::{Link, LinkClick, Terminal};
+use crate::terminal::{Link, LinkClick, LinkWorkspace, Terminal};
 use crate::theme;
 use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui};
 use ruca_sessions::Uuid;
@@ -292,6 +292,7 @@ impl Split<Terminal> {
         ui: &mut Ui,
         commands: &[QuickCommand],
         groups: bool,
+        workspace: Option<LinkWorkspace<'_>>,
     ) -> Option<(Uuid, Action)> {
         let split = matches!(self, Self::Branch { .. });
         if !split {
@@ -303,8 +304,8 @@ impl Split<Terminal> {
         // `terminal.expandPane`: one pane takes the tab, the others wait behind it.
         let action = match self.leaves_mut().into_iter().find(|t| t.expanded) {
             // A pane taking the whole tab fills it with no edge.
-            Some(terminal) => pane(ui, terminal, commands, split, false),
-            None => self.panes(ui, commands, split, split || groups),
+            Some(terminal) => pane(ui, terminal, commands, split, false, workspace),
+            None => self.panes(ui, commands, split, split || groups, workspace),
         };
         // Check after all panes draw. A click in the second can take the
         // keyboard after the first already reported that it had focus.
@@ -362,9 +363,10 @@ impl Split<Terminal> {
         commands: &[QuickCommand],
         split: bool,
         edged: bool,
+        workspace: Option<LinkWorkspace<'_>>,
     ) -> Option<(Uuid, Action)> {
         match self {
-            Self::Leaf(terminal) => pane(ui, terminal, commands, split, edged),
+            Self::Leaf(terminal) => pane(ui, terminal, commands, split, edged, workspace),
             Self::Branch {
                 down,
                 first,
@@ -392,7 +394,7 @@ impl Split<Terminal> {
                             .height_range(60.0..=(space - 60.0).max(60.0))
                             .show_inside(ui, |ui| {
                                 own(ui);
-                                first.panes(ui, commands, split, edged)
+                                first.panes(ui, commands, split, edged, workspace)
                             })
                             .inner
                     } else {
@@ -408,14 +410,14 @@ impl Split<Terminal> {
                             .width_range(120.0..=(space - 120.0).max(120.0))
                             .show_inside(ui, |ui| {
                                 own(ui);
-                                first.panes(ui, commands, split, edged)
+                                first.panes(ui, commands, split, edged, workspace)
                             })
                             .inner
                     }
                 });
                 let b = egui::CentralPanel::default()
                     .frame(Frame::NONE)
-                    .show_inside(ui, |ui| second.panes(ui, commands, split, edged))
+                    .show_inside(ui, |ui| second.panes(ui, commands, split, edged, workspace))
                     .inner;
                 a.or(b)
             }
@@ -431,6 +433,7 @@ fn pane(
     commands: &[QuickCommand],
     split: bool,
     edged: bool,
+    workspace: Option<LinkWorkspace<'_>>,
 ) -> Option<(Uuid, Action)> {
     let surface = crate::terminal::background(ui.ctx());
     let edge = if edged {
@@ -443,7 +446,7 @@ fn pane(
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            pane_body(ui, terminal, commands, split)
+            pane_body(ui, terminal, commands, split, workspace)
         })
         .inner
 }
@@ -454,6 +457,7 @@ fn pane_body(
     terminal: &mut Terminal,
     commands: &[QuickCommand],
     split: bool,
+    workspace: Option<LinkWorkspace<'_>>,
 ) -> Option<(Uuid, Action)> {
     let p = theme::palette(ui.ctx());
     let mut action = None;
@@ -474,7 +478,7 @@ fn pane_body(
     let (x, y) = prefs.padding;
     let (link, surface) = Frame::new()
         .inner_margin(egui::Margin::symmetric(x as i8, y as i8))
-        .show(ui, |ui| terminal.show(ui))
+        .show(ui, |ui| terminal.show_in(ui, workspace))
         .inner;
     // Orca's Terminal attention: the pane outlined until it is used.
     let attention = ui.data(|d| {

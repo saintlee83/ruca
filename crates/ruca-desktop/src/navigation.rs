@@ -21,6 +21,11 @@ pub enum Navigation {
     Open(Project, PathBuf),
     Directory(PathBuf),
     File(PathBuf),
+    TerminalFile {
+        workspace: PathBuf,
+        second: bool,
+        file: crate::terminal::Source,
+    },
     /// Explicit file opens from a particular strip are permanent, not previews.
     FileInGroup {
         workspace: PathBuf,
@@ -129,6 +134,16 @@ impl Desktop {
             let id = tabs.editor_id(workspace, path);
             ctx.data_mut(|data| data.insert_temp(id.with("resume-source"), true));
             ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn request_terminal_file(&mut self, file: crate::terminal::Source) {
+        if let Some(workspace) = &self.workspace {
+            self.next = Some(Navigation::TerminalFile {
+                workspace: workspace.clone(),
+                second: self.active_group(workspace),
+                file,
+            });
         }
     }
 
@@ -244,7 +259,10 @@ impl Desktop {
             return;
         }
         let discard_index = self.explorer.as_ref().and_then(|e| match nav {
-            Navigation::File(_) | Navigation::FileInGroup { .. } | Navigation::Directory(_) => None,
+            Navigation::File(_)
+            | Navigation::FileInGroup { .. }
+            | Navigation::TerminalFile { .. }
+            | Navigation::Directory(_) => None,
             Navigation::CloseFile { path, .. } => e
                 .documents
                 .iter()
@@ -326,6 +344,41 @@ impl Desktop {
                     let second = self.active_group(workspace);
                     self.open_document_in_group(path, second, self.settings.preview_tabs, false);
                 }
+            }
+            Navigation::TerminalFile {
+                workspace,
+                second,
+                file,
+            } => {
+                if self.workspace.as_ref() != Some(&workspace) {
+                    return;
+                }
+                if !self
+                    .explorer
+                    .as_ref()
+                    .is_some_and(|e| file.available(&e.root))
+                {
+                    self.error =
+                        Some("The linked file is no longer available in this workspace.".into());
+                    return;
+                }
+                let path = file.path;
+                self.open_document_in_group(
+                    path.clone(),
+                    second,
+                    self.settings.preview_tabs,
+                    false,
+                );
+                if let Some(position) = file.position
+                    && let Some(tabs) = self.benches.get(&workspace)
+                    && matches!(tabs.front(), Some(Tab::File(open)) if *open == path)
+                {
+                    // Diagnostics refer to the source, even when Markdown opens as a preview.
+                    self.previews.remove(&path);
+                    let id = tabs.editor_id(&workspace, &path);
+                    ctx.data_mut(|d| d.insert_temp(id.with("terminal-position"), position));
+                }
+                self.focus_opened_file(ctx, &workspace, &path);
             }
             Navigation::FileInGroup {
                 workspace,

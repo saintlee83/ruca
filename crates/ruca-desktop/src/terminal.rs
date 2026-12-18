@@ -5,11 +5,13 @@ mod image_paste;
 #[cfg(target_os = "macos")]
 pub(crate) use image_paste::{finish_paste_frame, install_image_paste};
 mod ligatures;
+mod links;
 mod search;
 use crate::terminal_session::Attachment;
 use crate::theme;
 use eframe::egui::{self, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 pub(crate) use fonts::{Ligatures, font_preview, primary_family, read_font, register_fonts};
+pub(crate) use links::{Position as SourcePosition, Source, Workspace as LinkWorkspace};
 use ruca_terminal::agents::Agent;
 use ruca_terminal::{Color, MouseProtocolEncoding, MouseProtocolMode, Screen};
 use search::Found;
@@ -491,9 +493,18 @@ impl Terminal {
         self.selection = Some(((0, 0), (rows.get() - 1, cols.get() - 1)));
     }
 
+    #[cfg(test)]
+    pub fn show(&mut self, ui: &mut Ui) -> (Option<(Link, LinkClick)>, egui::Response) {
+        self.show_in(ui, None)
+    }
+
     /// Paints the terminal and handles its input. Returns the link the user opened, if any,
     /// and the response of the terminal's surface.
-    pub fn show(&mut self, ui: &mut Ui) -> (Option<(Link, LinkClick)>, egui::Response) {
+    pub fn show_in(
+        &mut self,
+        ui: &mut Ui,
+        workspace: Option<LinkWorkspace<'_>>,
+    ) -> (Option<(Link, LinkClick)>, egui::Response) {
         #[cfg(target_os = "macos")]
         self.finish_image();
         self.shown_at = Some(Instant::now());
@@ -949,9 +960,8 @@ impl Terminal {
             let line = self
                 .session
                 .with_screen(|s| cells::Line::read(s, row, cols));
-            if let Some((columns, word)) = line.link_word(column)
-                && let Some(link) = resolve(word, &self.cwd)
-            {
+            let cwd = self.session.reported_dir().unwrap_or(&self.cwd);
+            if let Some((columns, link)) = links::at(&line, column, workspace, cwd, command) {
                 let url = matches!(link, Link::Url(_));
                 let plain = |choice: &str| match choice {
                     "open" => Some(LinkClick::Open),
@@ -1147,7 +1157,7 @@ impl Terminal {
 pub enum Link {
     Url(String),
     /// A file of the workspace, relative to its root.
-    File(std::path::PathBuf),
+    File(Source),
 }
 
 /// How a link was clicked: to open where links open, in the other place, or to choose.
@@ -1161,31 +1171,6 @@ pub enum LinkClick {
 /// Where a dropped picture's bytes are registered for the image loaders.
 fn image_uri(path: &std::path::Path) -> String {
     format!("bytes://dropped/{}", path.display())
-}
-
-/// A web address, or a file under `cwd`, optionally followed by `:line` or `:line:column` as
-/// compilers print it.
-fn resolve(word: &str, cwd: &Path) -> Option<Link> {
-    if word.starts_with("http://") || word.starts_with("https://") {
-        return Some(Link::Url(word.to_owned()));
-    }
-    let mut path = word;
-    for _ in 0..2 {
-        if let Some((head, tail)) = path.rsplit_once(':')
-            && !tail.is_empty()
-            && tail.bytes().all(|b| b.is_ascii_digit())
-        {
-            path = head;
-        }
-    }
-    let path = Path::new(path);
-    let relative = if path.is_absolute() {
-        path.strip_prefix(cwd).ok()?
-    } else {
-        path
-    };
-    (!relative.as_os_str().is_empty() && cwd.join(relative).is_file())
-        .then(|| Link::File(relative.to_owned()))
 }
 
 /// One mouse event as the program asked to be told: `button` is 0 for the left button and
@@ -1737,17 +1722,28 @@ mod tests {
         let cwd = root.path().canonicalize()?;
         std::fs::create_dir(cwd.join("src"))?;
         std::fs::write(cwd.join("src/lib.rs"), "")?;
-        let file = Some(Link::File("src/lib.rs".into()));
-        assert_eq!(resolve("src/lib.rs:12:5", &cwd), file);
+        let dir = cap_std::fs::Dir::open_ambient_dir(&cwd, cap_std::ambient_authority())?;
+        let workspace = LinkWorkspace {
+            path: &cwd,
+            root: &dir,
+        };
+        let hit = |word: &str| {
+            links::at(&cells::sample(word), 0, Some(workspace), &cwd, true).map(|(_, link)| link)
+        };
+        let file = |word: &str| match hit(word) {
+            Some(Link::File(file)) => Some(file.path),
+            _ => None,
+        };
+        assert_eq!(file("src/lib.rs:12:5"), Some("src/lib.rs".into()));
         assert_eq!(
-            resolve(&format!("{}:7", cwd.join("src/lib.rs").display()), &cwd),
-            file
+            file(&format!("{}:7", cwd.join("src/lib.rs").display())),
+            Some("src/lib.rs".into())
         );
-        assert_eq!(resolve("src/missing.rs", &cwd), None);
-        assert_eq!(resolve("src", &cwd), None);
-        assert_eq!(resolve("/etc/hosts", &cwd), None);
+        assert_eq!(hit("src/missing.rs"), None);
+        assert_eq!(hit("src"), None);
+        assert_eq!(hit("/etc/hosts"), None);
         assert_eq!(
-            resolve("https://example.org/x", &cwd),
+            hit("https://example.org/x"),
             Some(Link::Url("https://example.org/x".into()))
         );
         Ok(())
