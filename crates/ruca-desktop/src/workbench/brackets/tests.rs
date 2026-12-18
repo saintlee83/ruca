@@ -638,3 +638,48 @@ fn javascript_regex_after_operators_does_not_end_the_surrounding_block() {
         assert_eq!(index.pair(pos), Some([pos, pos + 6]), "{code}");
     }
 }
+
+#[test]
+fn a_statement_block_permits_a_regex_but_a_value_still_allows_division() {
+    for head in [
+        "if (ok) {}",
+        "if (ok) {} else {}",
+        "while (again()) {}",
+        "for (;;) { break; }",
+        "try {} catch (e) {} finally {}",
+        "switch (v) { default: break; }",
+        "function g() { return {}; }",
+        "class Example { run() {} }",
+        "{}",
+        "{ let value = {}; } /* comment */",
+    ] {
+        let source = format!("function f() {{ {head} /[}}]/.test(value); done(); }}");
+        let pos = source.find('{').unwrap();
+        assert_eq!(
+            Index::build(&source, Syntax::JavaScript).pair(pos),
+            Some([pos, source.len() - 1]),
+            "{source}"
+        );
+    }
+    for value in [
+        "const a = {}",
+        "const a = { x: {y: 2} }",
+        "return { x: 1 }",
+        "let f = function () { return {}; }",
+        "const f = function named(x={}) {}",
+        "const C = class C { f() {} }",
+        "let pair = () => ({one:1})",
+        "const c = `a${b}`",
+        "value++",
+        "call<T>",
+        "(a + b)",
+    ] {
+        let code = format!("{value} / (left + right) / d");
+        let start = code.find("(left").unwrap();
+        assert_eq!(
+            Index::build(&code, Syntax::JavaScript).pair(start),
+            Some([start, start + 13]),
+            "{code}"
+        );
+    }
+}
