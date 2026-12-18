@@ -7,6 +7,7 @@ pub(crate) struct TabSwitcher {
     workspace: PathBuf,
     origin: String,
     selected: String,
+    owns_input: bool,
 }
 
 fn order(tabs: &Tabs, recent: bool) -> Vec<usize> {
@@ -18,7 +19,7 @@ fn order(tabs: &Tabs, recent: bool) -> Vec<usize> {
 }
 
 impl Desktop {
-    pub(super) fn mark_switch_tab(&mut self, backward: bool) {
+    pub(super) fn mark_switch_tab(&mut self, ctx: &egui::Context, backward: bool) {
         let Some(path) = &self.workspace else { return };
         let Some(tabs) = self.benches.get(path) else {
             return;
@@ -31,12 +32,25 @@ impl Desktop {
             self.switcher = None;
             return;
         }
-        let from = self
+        let current = self
             .switcher
             .as_ref()
-            .filter(|s| s.workspace == *path && s.origin == origin)
+            .filter(|s| s.workspace == *path && s.origin == origin);
+        let from = current
             .and_then(|s| tabs.index_of(&s.selected))
             .unwrap_or(tabs.front);
+        // Tab traversal is scheduled by egui before shortcut dispatch. Keep
+        // the initiating owner's permission across repeats, then displace
+        // only the control that actually has focus when the switch commits.
+        let owns_input = current.map_or_else(
+            || {
+                ctx.memory(|m| {
+                    m.focused()
+                        .is_none_or(|id| Some(id) == self.tab_content_input())
+                })
+            },
+            |s| s.owns_input,
+        );
         let Some(at) = rows.iter().position(|i| *i == from) else {
             self.switcher = None;
             return;
@@ -46,6 +60,7 @@ impl Desktop {
         self.switcher = Some(TabSwitcher {
             workspace: path.clone(),
             origin,
+            owns_input,
             selected: tabs.list[picked].key(),
         });
     }
@@ -65,7 +80,7 @@ impl Desktop {
         };
         tabs.settle_groups();
         tabs.seen();
-        let Some(switcher) = self.switcher.take() else {
+        let Some(mut switcher) = self.switcher.take() else {
             return;
         };
         if Some(&switcher.workspace) != self.workspace.as_ref()
@@ -82,8 +97,14 @@ impl Desktop {
         else {
             return;
         };
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            switcher.owns_input = false;
+        }
         if !ctx.input(|i| i.modifiers.ctrl) {
             tabs.focus(marked);
+            if switcher.owns_input {
+                self.selected_chat_input(ctx, ctx.memory(|m| m.focused()));
+            }
             return;
         }
         let p = theme::palette(ctx);
@@ -111,6 +132,7 @@ impl Desktop {
             });
         if let Some(index) = picked {
             tabs.focus(index);
+            self.selected_chat_input(ctx, ctx.memory(|m| m.focused()));
         } else {
             self.switcher = Some(switcher);
         }

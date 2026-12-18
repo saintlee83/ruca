@@ -72,7 +72,8 @@ impl Desktop {
                     self.plus_files =
                         Some(crate::search::FileList::start(ctx, workspace.to_owned()));
                 }
-                let picked = self.menu_content(ui, workspace, &mut selection, !open);
+                let picked =
+                    self.menu_content(ui, workspace, &mut selection, !open, id.with("query"));
                 if picked.is_some() {
                     ui.close();
                 }
@@ -105,6 +106,7 @@ impl Desktop {
         workspace: &Path,
         state: &mut Selection,
         opening: bool,
+        input: egui::Id,
     ) -> Option<Action> {
         ui.set_width(304.0);
         let composing = controls::ime_navigation(ui, &mut state.composing, true);
@@ -124,6 +126,7 @@ impl Desktop {
         }
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.plus_query)
+                .id(input)
                 .hint_text("Search open tabs, history, files, URLs, agents…")
                 .desired_width(f32::INFINITY),
         );
@@ -412,6 +415,11 @@ impl Desktop {
                     tabs.focus(index);
                     if let Some(Tab::File(path)) = self.front_tab() {
                         self.focus_opened_file(ctx, workspace, path);
+                    } else {
+                        self.selected_chat_input(
+                            ctx,
+                            Some(popup_id(workspace, second).with("query")),
+                        );
                     }
                 }
                 return;

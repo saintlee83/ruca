@@ -875,7 +875,7 @@ impl Desktop {
             tabs.reveal(Tab::Browser);
         }
         self.settle_tabs();
-        self.restore_after_terminal_close(ctx);
+        self.restore_tab_input(ctx);
         // A page other than the workbench fills the column without the tab strip.
         if self.page != Page::Workbench {
             if self.page != Page::Settings {
@@ -1486,10 +1486,12 @@ impl Desktop {
             self.apply_tab_menu(ui.ctx(), &workspace, strip, index, action);
             return;
         }
-        if let Some(index) = select
-            && let Some(tabs) = self.benches.get_mut(&workspace)
-        {
-            tabs.focus(index);
+        if let Some(index) = select {
+            let previous = self.tab_content_input();
+            if let Some(tabs) = self.benches.get_mut(&workspace) {
+                tabs.focus(index);
+                self.selected_chat_input(ui.ctx(), previous);
+            }
         }
         if let Some((from, to)) = target.filter(|_| dropped)
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -3647,6 +3649,18 @@ impl Desktop {
             self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace, recent));
             return;
         }
+        let switch_from = matches!(
+            command,
+            Command::SelectTab(_)
+                | Command::NextTab
+                | Command::PreviousTab
+                | Command::NextTerminal
+                | Command::PreviousTerminal
+                | Command::NextSameType
+                | Command::PreviousSameType
+                | Command::ReopenClosedTab
+        )
+        .then(|| self.tab_content_input());
         let tabs = self.benches.entry(workspace.clone()).or_default();
         let front = tabs.front;
         let pane = match tabs.front() {
@@ -3716,7 +3730,7 @@ impl Desktop {
             (Command::PreviousTab, _) => tabs.step(false),
             (Command::RecentTab, _) => {
                 let backward = ctx.input(|i| i.modifiers.shift);
-                self.mark_switch_tab(backward);
+                self.mark_switch_tab(ctx, backward);
             }
             (Command::SelectTab(number), _) => {
                 if let Some(at) = number
@@ -3785,6 +3799,9 @@ impl Desktop {
             }
             // Only a terminal pane splits or passes the keyboard on; the rest ran above.
             _ => {}
+        }
+        if let Some(previous) = switch_from {
+            self.selected_chat_input(ctx, previous);
         }
     }
 

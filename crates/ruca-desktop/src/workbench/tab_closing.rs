@@ -47,13 +47,14 @@ pub(crate) struct ClosingTabs {
     stop: Option<StopPrompt>,
 }
 
-/// A launching tab can disappear before the new pane draws, while a
-/// confirmed terminal closes after drawing. Wait for the successor's UI.
+/// A menu or close can select a pane after that group has drawn. Authorize
+/// one handoff to the selected tab, only from the displaced input.
 pub(crate) struct ReturnInput {
     workspace: PathBuf,
     key: String,
-    terminal: Option<egui::Id>,
+    previous: Option<egui::Id>,
     confirmed: bool,
+    retried: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -235,23 +236,55 @@ impl Desktop {
         let Some(tabs) = self.benches.get(workspace) else {
             return;
         };
-        let terminal = match tabs.front() {
-            Some(Tab::Terminal(split)) if tabs.front == index => Some(split.focused().input_id()),
-            Some(Tab::Starting(_) | Tab::Diff(_) | Tab::CommitDiff(_)) if tabs.front == index => {
-                None
-            }
-            _ => return self.close_tab(workspace, index),
-        };
+        if self.workspace.as_deref() != Some(workspace) || tabs.front != index {
+            return self.close_tab(workspace, index);
+        }
+        let return_to_editor = matches!(
+            tabs.front(),
+            Some(
+                Tab::Terminal(_)
+                    | Tab::Starting(_)
+                    | Tab::Diff(_)
+                    | Tab::CommitDiff(_)
+                    | Tab::Draft(_)
+                    | Tab::Conversation(..)
+                    | Tab::Chat
+            )
+        );
+        let previous = self.tab_content_input();
         self.close_tab(workspace, index);
-        self.return_input = self.front_tab().map(|next| ReturnInput {
-            workspace: workspace.to_owned(),
+        // A dirty document may still be waiting for a close decision.
+        if self.next.is_none() {
+            self.schedule_input(previous, confirmed, return_to_editor);
+        }
+    }
+
+    fn schedule_input(&mut self, previous: Option<egui::Id>, confirmed: bool, allow_editor: bool) {
+        let (Some(workspace), Some(next)) = (&self.workspace, self.front_tab()) else {
+            return;
+        };
+        if next.kind() != Tab::Chat.kind() && !(allow_editor && matches!(next, Tab::File(_))) {
+            return;
+        }
+        self.return_input = Some(ReturnInput {
+            workspace: workspace.clone(),
             key: next.key(),
-            terminal,
+            previous,
             confirmed,
+            retried: false,
         });
     }
 
-    pub(super) fn restore_after_terminal_close(&mut self, ctx: &egui::Context) {
+    /// Only explicit tab selections may return to an existing composer.
+    /// Opening a menu, hovering a candidate or redrawing a sibling cannot.
+    pub(super) fn selected_chat_input(&mut self, ctx: &egui::Context, previous: Option<egui::Id>) {
+        self.schedule_input(previous, false, false);
+        if self.return_input.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn restore_tab_input(&mut self, ctx: &egui::Context) {
         let Some(mut target) = self.return_input.take() else {
             return;
         };
@@ -260,14 +293,24 @@ impl Desktop {
             || self.next.is_some()
             || self.closing.is_some()
             || self.form.is_some()
+            || self.onboarding.is_some()
+            || self.agent_fork.is_some()
             || self.prompt.is_some()
+            || self.disk_change.comparing()
             || self.markdown_dialog.is_some()
             || self.palette.is_some()
             || self.quick_open.is_some()
+            || self.switcher.is_some()
             || self.plus_target.is_some()
             || egui::Popup::is_any_open(ctx)
-            || ctx.input(|i| !i.focused || i.pointer.any_pressed())
+            || ctx.input(|i| !i.focused || i.pointer.any_pressed() || i.pointer.any_down())
         {
+            return;
+        }
+        let Some(tabs) = self.benches.get(&target.workspace) else {
+            return;
+        };
+        if tabs.renaming.is_some() || tabs.front().is_none_or(|tab| tab.key() != target.key) {
             return;
         }
         // egui retains the stop dialog's modal layer for one more frame.
@@ -280,13 +323,40 @@ impl Desktop {
             }
             return;
         }
-        if ctx.memory(|m| m.focused().is_some_and(|id| Some(id) != target.terminal)) {
+        let defer = |mut target: ReturnInput| {
+            if target.retried {
+                return None;
+            }
+            target.retried = true;
+            ctx.request_repaint();
+            Some(target)
+        };
+        let owner = ctx.memory(|m| m.focused());
+        if owner.is_some() && owner != target.previous {
+            // egui schedules Shift+Tab traversal before the tab switcher
+            // consumes its shortcut. Give an unmounted control one pass to
+            // disappear. A live control keeps the keyboard on the next pass.
+            if target
+                .previous
+                .is_some_and(|old| ctx.memory(|m| m.had_focus_last_frame(old)))
+            {
+                self.return_input = defer(target);
+            }
             return;
         }
-        let Some(tabs) = self.benches.get(&target.workspace) else {
-            return;
-        };
-        if tabs.renaming.is_some() || tabs.front().is_none_or(|tab| tab.key() != target.key) {
+        // Preedit and Commit still belong to the input that initiated the
+        // change. Do not deliver an old composition to the next draft.
+        if owner.is_some()
+            && ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Ime(egui::ImeEvent::Preedit(_) | egui::ImeEvent::Commit(_))
+                    )
+                })
+            })
+        {
+            self.return_input = defer(target);
             return;
         }
         let chat = match tabs.front() {
@@ -304,8 +374,12 @@ impl Desktop {
             Some(Tab::Chat) => self.chat_panes.get_mut(&target.workspace),
             _ => None,
         };
-        if let Some(chat) = chat.filter(|c| c.composer_input.is_some()) {
-            chat.focus_after_resume();
+        match chat {
+            Some(chat) if chat.composer_input.is_some() => chat.focus_after_resume(),
+            // A restored tab may be selected by a shortcut before its first
+            // paint. Wait for it to supply its own editable input identity.
+            None => self.return_input = defer(target),
+            _ => {}
         }
     }
 

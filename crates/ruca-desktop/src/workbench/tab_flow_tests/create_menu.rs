@@ -1,5 +1,6 @@
 use super::*;
 
+mod chat_activation;
 mod ime;
 
 /// Pick the physical trigger, independently of which group is active.

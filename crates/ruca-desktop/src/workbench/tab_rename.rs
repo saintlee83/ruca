@@ -169,6 +169,7 @@ impl Desktop {
         let tabs = self.benches.get(path)?;
         match tabs.front()? {
             Tab::Terminal(split) => Some(split.focused().input_id()),
+            Tab::Chat => self.chat_panes.get(path)?.composer_input,
             Tab::Draft(id) => tabs.chat_drafts.get(id)?.composer_input,
             Tab::Conversation(id, _) => self.conversations.get(id)?.composer_input,
             Tab::File(file) if !self.previews.contains(file) => {
