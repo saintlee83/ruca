@@ -2198,3 +2198,38 @@ steps. It requires approval of the exact job and pipeline. The runtime
 records an attempt before sending the POST and verifies the replacement's
 project, pipeline, commit and job name. A second call rechecks the replacement
 without reposting. If confirmation was lost, check the pipeline directly.
+
+### Transfer managed skills
+
+A skill contains instructions that an agent may use in future conversations.
+Inspect the source and its assets before authorizing the exact hash. A
+worktree grant for other files does not authorize skill installation through
+these commands.
+
+```sh
+ruca skills inspect ./release-notes
+ruca-host --pairing-file "$LINK" --share-managed-skills "$WORKTREE" \
+  --install-skill "$WORKTREE" "$HASH" --share-skill-bundle "$WORKTREE" "$HASH"
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" push ./release-notes --hash "$HASH" --preview
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" push ./release-notes --hash "$HASH"
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" list
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" inspect release-notes
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" pull release-notes --hash "$HASH" --output ./copy
+```
+
+Each host grant is independent. `--share-managed-skills` permits listing the
+ledger and checking installed metadata. `--share-skill-bundle` permits downloading
+one version. The client verifies the name and SHA-256 before publishing a new
+directory without the host's ownership marker. It never replaces a local directory.
+
+For updates use `--update-skill WORKTREE OLD_HASH NEW_HASH` on the host and
+`push DIRECTORY --expected OLD_HASH --hash NEW_HASH` on the client. For removal
+use `--remove-skill WORKTREE HASH` and `remove NAME --expected HASH`. Add
+`--preview` to verify an install, update or removal without applying it.
+Modified or unmanaged directories fail verification.
+
+The client transfers up to 4 MiB of files, at most 1 MiB per file. An upload
+belongs to one runtime connection. The host accepts identical repeated chunks
+and discards a canceled, disconnected or expired upload. The client and host
+both verify the complete package before installation. A repeat upload of the
+already installed and unchanged version reports `changed: false`.

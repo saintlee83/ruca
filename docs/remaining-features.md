@@ -1,8 +1,8 @@
 # Remaining Ruca features
 
-**This audit covers 90 headless workflows.** 0 have no dedicated entry point, 75 are partially supported, 15 are supported within the documented scope, and 0 need more evidence. In total, 75 headless workflows have known gaps. Shared workflows require both a host and a client. They include browser automation from the CLI, mobile streaming of remote terminals, and push notifications.
+**This audit covers 90 headless workflows.** 0 have no dedicated entry point, 74 are partially supported, 16 are supported within the documented scope, and 0 need more evidence. In total, 74 headless workflows have known gaps. Shared workflows require both a host and a client. They include browser automation from the CLI, mobile streaming of remote terminals, and push notifications.
 
-The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 343 of those names. The other 816 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
+The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 354 of those names. The other 805 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
 
 ## Counting method
 
@@ -16,11 +16,11 @@ The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in
 
 | Scope | Supported | Partial | Unavailable | Unverified | Workflows |
 | --- | --- | --- | --- | --- | --- |
-| Headless | 15 | 75 | 0 | 0 | 90 |
+| Headless | 16 | 74 | 0 | 0 | 90 |
 | Shared | 0 | 9 | 7 | 5 | 21 |
 | App | 4 | 10 | 4 | 1 | 19 |
 | Unclassified | 0 | 0 | 0 | 0 | 0 |
-| Total | 19 | 94 | 11 | 6 | 130 |
+| Total | 20 | 93 | 11 | 6 | 130 |
 
 ### Headless gaps by area
 
@@ -29,7 +29,7 @@ The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in
 | Projects, worktrees, and files | 15 | 0 | 13 | 0 |
 | Git and hosting services | 25 | 0 | 18 | 0 |
 | Agents, terminals, and bots | 27 | 0 | 26 | 0 |
-| Hosts, developer tools, and distribution | 16 | 0 | 15 | 0 |
+| Hosts, developer tools, and distribution | 16 | 0 | 14 | 0 |
 | Cloud operations outside RPC | 7 | 0 | 3 | 0 |
 
 ## Workflow assessments and evidence
@@ -139,7 +139,7 @@ Upstream links point to a representative RPC declaration or implementation outsi
 | Sign in to Orca Cloud, select an organization, and subscribe to sessions | Headless | Partial | Logs in with device authentication from the OIDC issuer specified by the operator and checks the list of signed organization lists to select an account and organization. Supports local state monitoring, cancellation, and logout. Client registration for Orca Cloud, remote subscriptions, and connector permissions remain. | [Upstream RPCs (9)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1887) · [ruca-host](../crates/ruca-host/README.md) · `crates/ruca-cli/tests/accounts.rs` |
 | Clean up workspaces and measure and reclaim old history storage | Headless | Partial | Checks the size and removal conditions of stored Git checkouts and removes them to the specified HEAD. Queries the number of files and their lengths in the session and archive history from the selected Codex home, and for rollout-exclusive aggregation, counts hard links only once and verifies Unix allocation capacity. Homes that permit capacity queries can be measured directly or via SSH, and if a connection's consumer cancels the query, the result is delivered to remaining consumers. Combines changes, unpushed work, running sessions, and uncommitted editor reports from pairing and SSH to pre-evaluate cleanup rules. Automatic recovery and history deletion remain active. | [Upstream RPCs (6)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2213) · `crates/ruca-cli/tests/projects.rs` · `crates/ruca-cli/src/main.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Inspect host usage statistics, memory, and environment | Headless | Partial | The local doctor checks the OS, CPU, tools, and profile. In the specified worktree, it verifies manifest-level required commands and available volume space, and also diagnoses host-level CPU, resident memory, and the most recent 60 samples, OS memory, CPU count, and load for paired or SSH users with explicit permissions. If the operator shares memory, it queries the host process's CPU, resident memory, and the last 60 samples, OS memory, CPU count, and load. When individual worktree sharing is enabled, it measures the CPU and resident memory of running terminal and agent process trees. Long-term usage trends and cleanup policies remain in place. | [Upstream RPCs (3)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1528) · `crates/ruca-cli/src/main.rs` · `crates/ruca-sessions/src/main.rs` · `crates/ruca-host/tests/paired/host_targets.rs` · `crates/ruca-sessions/src/resources.rs` · [Usage guide](../crates/ruca-cli/README.md) |
-| Discover, install, and share managed skills and update bundles | Headless | Partial | Checks, installs, updates, and removes local skill bundles in registered workspaces and verifies their status. It checks hashes to protect files edited by users. Remote catalog sharing and chunk uploading remain. | [Upstream RPCs (18)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2097) · `crates/ruca-cli/tests/skills.rs` · `crates/ruca-cli/src/main.rs` · [Usage guide](../crates/ruca-cli/README.md) |
+| Discover, install, and share managed skills and update bundles | Headless | Supported | Within registered worktrees, local and paired clients can list and verify managed bundles, preview changes, install, update, remove and share checked versions. The host verifies chunk uploads, exact approved SHA-256 values and ownership markers before replacing files. Local edits are preserved. This scope covers managed project bundles up to 4 MiB. Automatic updates of Orca’s built-in skills are outside this scope. | [Upstream RPCs (18)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L2097) · `crates/ruca-cli/tests/skills.rs` · `crates/ruca-cli/src/main.rs` · `crates/ruca-host/tests/paired/skills.rs` · `crates/ruca-workspace/src/managed_skills/package.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Publish, share, edit, and revoke artifact shares | Headless | Partial | Publishes, refreshes, and revokes snapshots locally, and reads list and body chunks from a runtime with appropriate permissions. If the owner exposes a dedicated HTTP server, it renders Markdown and HTML via anonymous links, immediately reflecting expiration, revocation, reissue, and registration cancellation. For explicitly approved sources, it performs publishing, editing, separate link generation, and revocation via pairing or SSH, though it cannot delete a new link from a previous request. External cloud publishing and on-premises hosting remain available. | [Upstream RPCs (7)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1219) · [ruca-artifacts](../crates/ruca-artifacts/README.md) · [ruca-host](../crates/ruca-host/README.md) |
 | Install local plugins, run worker commands and events, and store settings | Headless | Partial | Supports package snapshots, relative ES modules, and limited SDK; the full Node, network, and filesystem SDKs remain available. | [Upstream RPCs (5)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1983) · `crates/ruca-cli/tests/worker.rs` · `crates/ruca-cli/src/main.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Distribute plugin catalogs, capture consent, update plugins, and manage development | Headless | Partial | Reactivates the local package and installed worker using SHA-256 verification. Remote catalog deployment, provider updates, and the entire development host remain. | [Upstream RPCs (10)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1979) · `crates/ruca-cli/tests/worker.rs` · `crates/ruca-cli/src/main.rs` · [Usage guide](../crates/ruca-cli/README.md) |
@@ -266,7 +266,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `settings` | 8 | 0 | 8 | 8 |
 | `sidebarInputs` | 10 | 0 | 10 | 10 |
 | `sidebarSession` | 1 | 0 | 1 | 1 |
-| `skills` | 18 | 0 | 18 | 0 |
+| `skills` | 18 | 11 | 7 | 0 |
 | `speech` | 11 | 0 | 11 | 0 |
 | `ssh` | 10 | 10 | 0 | 0 |
 | `stats` | 1 | 1 | 0 | 0 |
@@ -280,7 +280,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `workspaceCleanup` | 7 | 3 | 4 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 15 | 9 | 0 |
-| Total | 1159 | 343 | 816 | 76 |
+| Total | 1159 | 354 | 805 | 76 |
 
 ## Reproduce the audit
 

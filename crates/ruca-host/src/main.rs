@@ -38,6 +38,7 @@ mod session_handoff;
 mod session_search;
 mod shares;
 mod shells;
+mod skills;
 mod ssh_targets;
 mod terminal_stream;
 mod terminals;
@@ -87,6 +88,8 @@ use tokio_tungstenite::{
 struct Args {
     #[command(flatten)]
     bots: bots::BotOptions,
+    #[command(flatten)]
+    skills: skills::SkillOptions,
     #[command(flatten)]
     catalog_edits: catalog_edits::CatalogOptions,
     #[command(flatten)]
@@ -796,6 +799,7 @@ struct Host {
     share_chat_attachments: Vec<uuid::Uuid>,
     runs: Option<orchestration::Grants>,
     agent_chats: Option<agent_chat::Grants>,
+    skills: skills::Grants,
     bots: Option<bots::Grants>,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
@@ -959,6 +963,7 @@ impl Host {
             return true;
         }
         [
+            ("skills.uploadChunk", self.skills.can_upload()),
             ("worktree.set", self.worktree_annotations.enabled()),
             ("worktree.persistSortOrder", self.worktree_order.enabled()),
             (
@@ -1169,6 +1174,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     };
     let mut upload = files::upload::Session::default();
     let resume = files::resume::Connection::new(&host.resumable_uploads);
+    let mut skill_upload = skills::Session::default();
     let mut chat_upload = chat_upload::Session::default();
     let mut terminal_file_links = files::terminal_links::Connection::default();
     let directory = host.directory_pages.connection();
@@ -1192,6 +1198,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         file_reads.expire();
         upload.expire();
         chat_upload.expire();
+        skill_upload.expire();
         let frame = tokio::select! {
             frame = timeout(Duration::from_secs(60), receive(&mut ws, limit)) => frame??,
             _ = tick.tick(), if streams.active() => {
@@ -1504,6 +1511,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     Err(fault) => Err(fault),
                 }
+            }
+        } else if skills::handles(&method) {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                let (state, result) = tokio::task::spawn_blocking(move || {
+                    let result =
+                        skill_upload.request(&worker.store, &worker.skills, &method, params);
+                    (skill_upload, result)
+                })
+                .await?;
+                skill_upload = state;
+                result
             }
         } else if matches!(
             method.as_str(),
@@ -3333,6 +3353,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .extend(worker.catalog_edits.capabilities());
                     }
+                    if result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(worker.skills.capabilities());
+                    }
                     if let Some(chats) = &worker.agent_chats
                         && result["deviceScope"] == "runtime"
                     {
@@ -4430,6 +4456,7 @@ async fn serve_with_token(
         args.check_gitlab_auth.as_deref(),
         [&edits, &uploads, &creates, &transfers],
     )?;
+    let skills = skills::Grants::open(&store, args.skills, credentials)?;
     let catalog_edits = catalog_edits::Grants::open(&store, args.catalog_edits, credentials)?;
     let agent_chats = agent_chat::Grants::open(
         &store,
@@ -4456,6 +4483,7 @@ async fn serve_with_token(
     )?;
     let host = Arc::new(Host {
         preflight,
+        skills,
         catalog_edits,
         agent_chats,
         runs,

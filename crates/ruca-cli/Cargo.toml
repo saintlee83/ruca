@@ -25,7 +25,7 @@ ruca-remote = { path = "../ruca-remote" }
 ruca-sessions = { path = "../ruca-sessions" }
 tokio = { version = "1", features = ["rt", "net", "time", "process", "io-util", "macros", "sync"] }
 clap = { version = "4", features = ["derive"] }
-ruca-workspace = { workspace = true, features = ["git-inspection","hook-sources","ports","activity-stats"] }
+ruca-workspace = { workspace = true, features = ["managed-skills","git-inspection","hook-sources","ports","activity-stats"] }
 ruca-terminal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -24,6 +24,8 @@ pub mod bots;
 mod caller_parent;
 pub mod orchestration;
 mod rpc_commands;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod skills;
 mod worktree_set;
 pub use worktree_set::WorktreeSet;
 pub mod cleanup;
@@ -514,6 +516,8 @@ pub enum RuntimeRequest {
         params: Value,
         unsaved: Vec<String>,
     },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Skills(Box<skills::Request>),
     Chat(Box<agent_chat::Request>),
     Run(Box<orchestration::Request>),
     Bot(Box<bots::Command>),
@@ -1548,6 +1552,10 @@ impl From<Query> for RuntimeRequest {
 
 impl RuntimeRequest {
     fn query_timeout(&self, default_seconds: u64) -> Duration {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if matches!(self, Self::Skills(_)) {
+            return Duration::from_secs(180);
+        }
         if matches!(self, Self::RepoClone { .. }) {
             return Duration::from_secs(135);
         }
@@ -2090,6 +2098,10 @@ impl RuntimeRequest {
                 "worktree.persistSortOrder",
                 Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),
             ),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::Skills(_) => {
+                unreachable!("skill requests use the connection-bound transfer protocol")
+            }
             Self::Chat(request) => request.into_rpc(),
             Self::Run(request) => request.into_rpc(),
             Self::Bot(command) => command.rpc(),
@@ -3130,6 +3142,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if report["result"]["recorded"] != true {
                 return Ok(report);
             }
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if let RuntimeRequest::Skills(request) = request {
+            return self.skills(*request).await;
         }
         let approval = match &request {
             RuntimeRequest::GitlabTodos { .. } => {

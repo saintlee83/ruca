@@ -42,7 +42,7 @@ clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", features = ["sink"] }
 libsodium-rs = "0.3.1"
 ruca-transport = { path = "../ruca-transport" }
-ruca-workspace = { workspace = true, features = ["git-inspection","hook-sources","ports"] }
+ruca-workspace = { workspace = true, features = ["managed-skills","git-inspection","hook-sources","ports"] }
 rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

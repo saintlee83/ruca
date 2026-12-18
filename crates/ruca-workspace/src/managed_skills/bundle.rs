@@ -43,10 +43,6 @@ fn walk(
 ) -> io::Result<()> {
     let mut names = HashSet::new();
     for entry in dir.entries()? {
-        *count += 1;
-        if *count > 256 {
-            return Err(bad("Skill bundle exceeds 256 entries"));
-        }
         let entry = entry?;
         let name = entry
             .file_name()
@@ -54,6 +50,10 @@ fn walk(
             .map_err(|_| bad("Skill paths must be UTF-8"))?;
         if prefix.is_empty() && name == MARKER && managed {
             continue;
+        }
+        *count += 1;
+        if *count > 256 {
+            return Err(bad("Skill bundle exceeds 256 entries"));
         }
         if !safe(&name) || !names.insert(name.to_ascii_lowercase()) {
             return Err(bad("Unsafe, hidden or duplicate skill path"));
@@ -159,13 +159,16 @@ impl Bundle {
     pub fn load(dir: &Dir, managed: bool) -> io::Result<Self> {
         let mut files = BTreeMap::new();
         walk(dir, "", &mut files, &mut 0, &mut 0, managed)?;
+        Self::from_files(files)
+    }
+    pub(super) fn from_files(files: BTreeMap<String, Vec<u8>>) -> io::Result<Self> {
         let (name, description) = frontmatter(
             files
                 .get("SKILL.md")
                 .ok_or_else(|| bad("Missing SKILL.md"))?,
         )?;
         let mut hash = Sha256::new();
-        hash.update(b"ruca-managed-skill-v1\0");
+        hash.update(super::package::HEADER);
         for (path, data) in &files {
             for field in [path.as_bytes(), data.as_slice()] {
                 hash.update((field.len() as u64).to_be_bytes());
@@ -182,7 +185,7 @@ impl Bundle {
     pub fn info(&self) -> Value {
         json!({"name":self.name,"description":self.description,"sha256":self.hash,"fileCount":self.files.len(),"bytes":self.files.values().map(Vec::len).sum::<usize>()})
     }
-    pub fn write(&self, dir: &Dir, claim: &str) -> io::Result<()> {
+    pub(super) fn write_files(&self, dir: &Dir) -> io::Result<()> {
         for (path, data) in &self.files {
             let mut parent = dir.try_clone()?;
             let mut parts = path.split('/').peekable();
@@ -203,6 +206,10 @@ impl Bundle {
                 }
             }
         }
+        Ok(())
+    }
+    pub fn write(&self, dir: &Dir, claim: &str) -> io::Result<()> {
+        self.write_files(dir)?;
         let mut marker = dir.open_with(
             MARKER,
             OpenOptions::new()

@@ -452,6 +452,9 @@ enum Action {
     FolderCreate(ruca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// List, transfer and verify managed agent skills on an approved worktree.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Skills(ruca_remote::skills::Request),
     /// Inspect or control an explicitly shared provider conversation.
     Chat(ruca_remote::agent_chat::Request),
     /// Plan and inspect runs, workers and approval gates in a shared workspace.
@@ -2964,6 +2967,8 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::WorktreeSet(fields) => RuntimeRequest::WorktreeSet(fields),
         Action::WorktreeOrder { ids } => RuntimeRequest::WorktreeOrder(ids),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::Skills(request) => RuntimeRequest::Skills(Box::new(request)),
         Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
         Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
