@@ -210,6 +210,7 @@ impl Desktop {
                     ui.label(RichText::new(format!("Configure {id}")).size(15.0).strong());
                 });
                 if let Some(handoff) = &launch.handoff {
+                    handoff::destination(ui, &launch.workspace);
                     ui.label(RichText::new(handoff.summary()).weak());
                 }
                 let provider = chat::provider_of(id);

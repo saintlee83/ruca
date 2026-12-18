@@ -88,6 +88,7 @@ fn a_recent_preview_can_be_changed_to_full_then_sent_only_to_the_new_composer() 
     h.get_by_label("Hand off to agent").click();
     h.run_steps(3);
     h.get_by_label("Hand off to another agent");
+    h.get_by_label("Destination · project");
     h.get_by_label("Latest status");
     assert!(snapshots(root.path()).is_empty());
     let flow = h
@@ -103,6 +104,7 @@ fn a_recent_preview_can_be_changed_to_full_then_sent_only_to_the_new_composer() 
     flow.turns = 2;
     h.get_by_label("Review prompt").click();
     wait_for(&mut h, "Configure codex");
+    h.get_by_label("Destination · project");
     let first = snapshots(root.path());
     assert_eq!(first.len(), 1);
     let data: serde_json::Value = serde_json::from_slice(&fs::read(&first[0])?)?;
@@ -223,4 +225,14 @@ fn empty_history_reports_an_error_without_leaving_the_picker() -> io::Result<()>
     assert!(snapshots(root.path()).is_empty());
     assert!(h.state().sessions.list()?.is_empty());
     Ok(())
+}
+
+#[test]
+fn a_long_folder_path_keeps_its_destination_name_in_view() {
+    let path = PathBuf::from("parent".repeat(128)).join("작업");
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(370.0, 96.0))
+        .build_ui_state(|ui, path: &mut PathBuf| destination(ui, path), path);
+    h.run_steps(3);
+    assert!(h.get_by_label("Destination · 작업").rect().right() <= 370.0);
 }
