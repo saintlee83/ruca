@@ -872,6 +872,156 @@ mod tests {
         Ok(())
     }
 
+    fn pretend_active(h: &mut SplitWindow, at: usize, agent: bool) -> (PathBuf, Uuid) {
+        let path = h.state().workspace.clone().unwrap();
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        let t = tabs
+            .terminals_mut()
+            .next()
+            .unwrap()
+            .leaves_mut()
+            .swap_remove(at);
+        // The fixture has a real, already ended worker record. The next frame
+        // will mark it ended again, simulating a quiet transition under the dialog.
+        t.ended = false;
+        t.working = true;
+        t.title = if agent { "claude" } else { "zsh" }.into();
+        (path, t.id())
+    }
+
+    #[test]
+    fn a_busy_pane_waits_for_confirmation_even_after_output_stops() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, [_, b, c]) = split_window(root.path(), false)?;
+        let (path, active) = pretend_active(&mut h, 2, false);
+        // Queue the key itself now. Sending a standalone Command modifier
+        // frame would retire our synthetic running record before the close.
+        h.state_mut().polled_at = Instant::now();
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::W,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        h.run_steps(4);
+        h.get_by_label("Stop the running command?");
+        h.run_steps(5);
+        assert!(h.state().benches[&path].list[0].has_session(active));
+        h.get_by_label("Cancel").click();
+        h.run_steps(4);
+        assert!(h.state().closing.is_none());
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(c));
+        let (_, active) = pretend_active(&mut h, 2, false);
+        h.state_mut().close_pane(&path, active);
+        h.run_steps(4);
+        h.get_by_label("Stop and close").click();
+        h.run_steps(5);
+        assert!(!h.state().benches[&path].list[0].has_session(active));
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(b));
+        Ok(())
+    }
+
+    #[test]
+    fn the_busy_prompt_belongs_to_the_target_and_honors_the_saved_choice() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, [_, _, c]) = split_window(root.path(), true)?;
+        let (path, agent) = pretend_active(&mut h, 0, true);
+        h.state_mut().close_pane(&path, agent);
+        h.run_steps(3);
+        h.get_by_label("Stop this agent?");
+        h.get_by_label("Don't ask again").click();
+        h.run_steps(2);
+        h.get_by_label("Stop agent").click();
+        h.run_steps(4);
+        assert!(!h.state().benches[&path].list[0].has_session(agent));
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(c));
+        assert!(
+            h.state()
+                .settings
+                .skipped_confirmations
+                .iter()
+                .any(|id| id == "close-busy-terminal")
+        );
+        let (_, next) = pretend_active(&mut h, 0, false);
+        h.state_mut().close_pane(&path, next);
+        h.run_steps(3);
+        assert!(h.state().closing.is_none());
+        assert!(!h.state().benches[&path].list[0].has_session(next));
+        Ok(())
+    }
+
+    #[test]
+    fn a_confirmation_cannot_jump_to_a_sibling_that_replaced_the_target() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, _) = split_window(root.path(), true)?;
+        let (path, target) = pretend_active(&mut h, 2, false);
+        h.state_mut().close_pane(&path, target);
+        h.run_steps(2);
+        h.get_by_label("Stop and close");
+        h.get_by_label("Don't ask again").click();
+        h.run_steps(2);
+        let _ = h
+            .state_mut()
+            .benches
+            .get_mut(&path)
+            .unwrap()
+            .remove_pane(0, target);
+        h.run_steps(3);
+        assert!(h.state().closing.is_none());
+        assert_eq!(
+            h.state().benches[&path]
+                .terminals()
+                .next()
+                .unwrap()
+                .leaves()
+                .len(),
+            2
+        );
+        assert!(h.query_by_label("Stop and close").is_none());
+        let (_, sibling) = pretend_active(&mut h, 1, false);
+        h.state_mut().close_pane(&path, sibling);
+        h.run_steps(3);
+        h.get_by_label("Stop and close").click();
+        h.run_steps(4);
+        assert!(
+            !h.state()
+                .settings
+                .skipped_confirmations
+                .iter()
+                .any(|key| key == "close-busy-terminal")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_whole_tab_cannot_disappear_as_the_busy_flag_expires() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut h, _) = split_window(root.path(), false)?;
+        let (path, target) = pretend_active(&mut h, 2, false);
+        h.state_mut().close_or_ask(&path, 0);
+        h.run_steps(4);
+        h.get_by_label("Stop the running command?");
+        assert!(h.state().benches[&path].list[0].has_session(target));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        assert!(h.state().closing.is_none());
+        assert_eq!(
+            h.state().benches[&path]
+                .terminals()
+                .next()
+                .unwrap()
+                .leaves()
+                .len(),
+            3
+        );
+        Ok(())
+    }
+
     #[test]
     fn split_keys_close_into_the_sibling_at_the_freed_edge() -> io::Result<()> {
         for down in [false, true] {

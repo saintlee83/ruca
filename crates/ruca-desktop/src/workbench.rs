@@ -3117,28 +3117,6 @@ impl Desktop {
         }
     }
 
-    /// Stops one terminal pane; its tab goes with the last pane.
-    fn close_pane(&mut self, workspace: &Path, pane: Uuid) {
-        let Some(tabs) = self.benches.get_mut(workspace) else {
-            return;
-        };
-        let Some(index) = tabs.list.iter().position(|tab| tab.has_session(pane)) else {
-            return;
-        };
-        if single(tabs.list.get(index)) {
-            self.close_or_ask(workspace, index);
-            return;
-        }
-        let removed = tabs.remove_pane(index, pane);
-        if let Some(terminal) = removed
-            && !terminal.ended
-            && let Err(e) = terminal.stop()
-        {
-            self.error = Some(e.to_string());
-        }
-        self.history.refresh();
-    }
-
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         // Keys are waited for only while the shortcuts page is in front: leaving it by any
