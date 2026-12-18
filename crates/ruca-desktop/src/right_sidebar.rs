@@ -525,13 +525,42 @@ impl Desktop {
                 };
                 moved.map(|to| {
                     undo = Some((to.clone(), path.clone()));
-                    // The tabs of the documents that moved keep their places.
-                    let tabs = self.benches.get_mut(workspace).into_iter();
-                    for tab in tabs.flat_map(|t| &mut t.list) {
-                        if let Tab::File(open) | Tab::Image(open) = tab
-                            && let Some(now) = crate::explorer::moved(open, path, &to)
-                        {
-                            *open = now;
+                    // A file's path is also its tab key. Keep the active
+                    // group, pin, color and history attached to the same slot.
+                    if let Some(tabs) = self.benches.get_mut(workspace) {
+                        for i in 0..tabs.list.len() {
+                            let tab = &tabs.list[i];
+                            let (Tab::File(open) | Tab::Image(open)) = tab else {
+                                continue;
+                            };
+                            let Some(now) = crate::explorer::moved(open, path, &to) else {
+                                continue;
+                            };
+                            if self.previews.remove(open) {
+                                self.previews.insert(now.clone());
+                            }
+                            if self.side_previews.remove(open) {
+                                self.side_previews.insert(now.clone());
+                            }
+                            let moved = if matches!(tab, Tab::File(_)) {
+                                Tab::File(now)
+                            } else {
+                                Tab::Image(now)
+                            };
+                            let source = tabs.editor_id(workspace, open).with("source");
+                            if let Some(old) = tabs.replace_tab(i, moved)
+                                && self.page == crate::Page::Settings
+                                && let Tab::File(now) = &tabs.list[i]
+                            {
+                                self.settings_visit.remap_editor(
+                                    workspace,
+                                    (old.key(), source),
+                                    (
+                                        tabs.list[i].key(),
+                                        tabs.editor_id(workspace, now).with("source"),
+                                    ),
+                                );
+                            }
                         }
                     }
                 })

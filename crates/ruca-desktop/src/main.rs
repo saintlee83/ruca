@@ -1338,6 +1338,7 @@ impl Desktop {
         // The pinned tabs that came back, which stay at the strip's start.
         let mut pinned = 0;
         let colors = saved.colors.clone();
+        let mut titles = saved.titles;
         let mut browser_pages = browser::Pages::default();
         let mut drafts = std::collections::HashSet::new();
         let (saved_group, saved_group_down, saved_group_before) =
@@ -1349,6 +1350,7 @@ impl Desktop {
             let before = list.len();
             match tab {
                 SavedTab::Terminal(shape) => {
+                    let key = shape.leaves()[0].to_string();
                     // A running session comes back with Orca's note; one that ended keeps its
                     // place with its output and the card to start it again.
                     let split = shape.filter_map(&mut |id| {
@@ -1372,7 +1374,14 @@ impl Desktop {
                         }
                         Some(terminal)
                     });
-                    list.extend(split.map(Tab::Terminal));
+                    if let Some(split) = split {
+                        // A retired first session can change a surviving split's tab key.
+                        let tab = Tab::Terminal(split);
+                        if let Some(title) = titles.remove(&key) {
+                            titles.insert(tab.key(), title);
+                        }
+                        list.push(tab);
+                    }
                 }
                 SavedTab::File(path) => {
                     // A file that is gone or no longer opens simply has no tab.
@@ -1447,6 +1456,13 @@ impl Desktop {
         strip.side = side;
         strip.pinned = pinned;
         strip.colors = colors;
+        for tab in &strip.list {
+            if tab.accepts_title()
+                && let Some(title) = titles.remove(&tab.key())
+            {
+                strip.titles.insert(tab.key(), title);
+            }
+        }
         strip.browser_pages = browser_pages;
         if !saved_group.is_empty() {
             strip.group = Some(tabs::Group {
@@ -1634,6 +1650,7 @@ impl Desktop {
             }
             let mut saved = SavedTabs {
                 colors: tabs.colors.clone(),
+                titles: tabs.titles.clone(),
                 group: tabs
                     .group
                     .as_ref()
@@ -8497,7 +8514,7 @@ mod tests {
         harness.get_by_label("Chat").click();
         harness.run_steps(2);
         assert!(matches!(harness.state().front_tab(), Some(Tab::Draft(_))));
-        // The tab's menu moves it one place, as a drag does; only a terminal tab is named.
+        // A chat tab's menu can change its title and move it one place, as a drag does.
         let place = |app: &Desktop| {
             let tabs = &app.benches[app.workspace.as_ref().unwrap()];
             let chat = tabs
@@ -8512,7 +8529,7 @@ mod tests {
         let title = app.benches[app.workspace.as_ref().unwrap()].title(at);
         harness.get_by_label(&title).click_secondary();
         harness.run_steps(2);
-        assert!(harness.query_by_label("Change Title").is_none());
+        assert!(harness.query_by_label_contains("Change Title").is_some());
         assert!(harness.query_by_label("Move Right").is_some());
         harness.get_by_label("Move Left").click();
         harness.run_steps(2);

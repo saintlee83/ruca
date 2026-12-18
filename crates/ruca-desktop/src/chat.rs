@@ -103,6 +103,8 @@ pub(super) struct Chat {
     open_tab: Option<tabs::Open>,
     /// The new tab gets the keyboard as its launch menu closes.
     focus_composer: bool,
+    /// The currently editable input, for returning focus after a tab rename.
+    pub(crate) composer_input: Option<egui::Id>,
     /// The composer: a failure's Details shown, the queued message being edited, the
     /// whether the options changed since the last
     /// message, and each conversation's draft.
@@ -323,6 +325,7 @@ impl Default for Chat {
             pinned: false,
             open_tab: None,
             focus_composer: false,
+            composer_input: None,
             error_details: false,
             editing: None,
             restarts: false,
@@ -759,6 +762,7 @@ impl Chat {
         let field_id = ui
             .id()
             .with(("chat-prompt", cwd, self.pinned, self.current));
+        self.composer_input = editable.then_some(field_id);
         let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =
             (false, false, false, false, false);
         let mut exit_goal = false;

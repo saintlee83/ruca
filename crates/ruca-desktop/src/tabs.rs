@@ -78,6 +78,13 @@ impl Tab {
         }
     }
 
+    pub(crate) fn accepts_title(&self) -> bool {
+        matches!(
+            self,
+            Tab::Terminal(_) | Tab::Starting(_) | Tab::Draft(_) | Tab::Conversation(..)
+        )
+    }
+
     /// Who the tab is, whatever its place: its first session, its file, or its kind.
     pub fn key(&self) -> String {
         match self {
@@ -138,6 +145,9 @@ pub struct Tabs {
     recency: Vec<String>,
     /// Orca's Tab Color, `#rrggbb` by who the tab is.
     pub colors: std::collections::BTreeMap<String, String>,
+    /// User labels belong to tabs. They never overwrite an OSC title, pane name or conversation.
+    pub(crate) titles: std::collections::BTreeMap<String, String>,
+    pub(crate) renaming: Option<crate::workbench::TabRename>,
     pub(crate) browser_pages: crate::browser::Pages,
     /// Orca's second tab group, when the workbench is split in two.
     pub group: Option<Group>,
@@ -151,6 +161,7 @@ struct Position {
     place: usize,
     pinned: bool,
     color: Option<String>,
+    title: Option<String>,
 }
 
 /// A terminal close retains only the startup directory and a user-assigned name.
@@ -264,6 +275,12 @@ impl Tabs {
     /// same folder by the order they were started, `ruca`, `ruca · 2`, while more than one
     /// is open.
     pub fn title(&self, index: usize) -> String {
+        if !self.titles.is_empty()
+            && let Some(tab) = self.list.get(index)
+            && let Some(title) = self.titles.get(&tab.key())
+        {
+            return title.clone();
+        }
         if let Some(Tab::BrowserPage(id)) = self.list.get(index)
             && let Some(title) = self.browser_pages.title(*id)
         {
@@ -607,6 +624,9 @@ impl Tabs {
             } else {
                 index.max(self.pinned)
             };
+            if let Some(title) = position.title {
+                self.titles.insert(key.clone(), title);
+            }
             if let Some(color) = position.color {
                 self.colors.insert(key, color);
             }
@@ -701,6 +721,17 @@ impl Tabs {
         if let Some(color) = self.colors.remove(old) {
             self.colors.insert(new.to_owned(), color);
         }
+        if let Some(title) = self.titles.remove(old) {
+            self.titles.insert(new.to_owned(), title);
+        }
+        if let Some(edit) = &mut self.renaming {
+            if edit.key == old {
+                edit.key = new.to_owned();
+            }
+            if edit.front == old {
+                edit.front = new.to_owned();
+            }
+        }
         self.recency.retain(|k| k != new);
         for entry in &mut self.recency {
             if entry == old {
@@ -724,12 +755,16 @@ impl Tabs {
             .iter()
             .position(|i| *i == index)
             .unwrap_or(0);
+        if self.renaming.as_ref().is_some_and(|edit| edit.key == key) {
+            self.finish_title_edit();
+        }
         self.closed.removed(Position {
             key: key.clone(),
             group: Some(second),
             place: position,
             pinned: index < self.pinned,
             color: self.colors.remove(&key),
+            title: self.titles.remove(&key),
         });
         if index < self.pinned {
             self.pinned -= 1;

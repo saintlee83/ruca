@@ -215,7 +215,9 @@ impl Desktop {
         if let Some(title) = launch.title {
             terminal.title = title;
         }
-        if index != tabs.front {
+        // A title field can own the keyboard even on a background tab.
+        // An arrival must wait for the user to finish typing.
+        if index != tabs.front || tabs.renaming.is_some() {
             terminal.defer_focus();
         }
         if launch.replaces {
@@ -495,6 +497,78 @@ mod tests {
             assert_eq!(split.leaves().len(), 2);
             assert!(split.leaves().iter().all(|t| !t.expanded));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pending_launch_preserves_the_inline_tab_rename_and_its_focus() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let tx = request(&mut app, &path, false);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440., 900.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        let ctx = h.ctx.clone();
+        h.state_mut().run_command(&ctx, Command::RenameTab);
+        h.run_steps(4);
+        let field = ctx.memory(|m| m.focused()).unwrap();
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("Build".to_owned()));
+        h.run_steps(2);
+        let pane = terminal(h.state(), &path)?;
+        let id = pane.input_id();
+        assert!(tx.send(Ok(pane)).is_ok());
+        finish(h.state_mut(), 0);
+        h.run_steps(3);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let tabs = &h.state().benches[&path];
+        assert_eq!(tabs.title(tabs.front), "Build");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+        Ok(())
+    }
+
+    #[test]
+    fn background_tab_rename_keeps_the_keyboard_when_the_active_worker_arrives() -> io::Result<()> {
+        use egui_kittest::kittest::Queryable;
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let tx = request(&mut app, &path, false);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1440., 900.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        crate::configure_style(&h.ctx);
+        h.run_steps(3);
+        let tabs = &h.state().benches[&path];
+        let draft = tabs
+            .list
+            .iter()
+            .position(|t| matches!(t, Tab::Draft(_)))
+            .unwrap();
+        h.get_by_label(&tabs.title(draft)).click_secondary();
+        h.run_steps(3);
+        h.get_by_label_contains("Change Title").click();
+        h.run_steps(4);
+        let input = h.ctx.memory(|m| m.focused()).unwrap();
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("Notes".to_owned()));
+        h.run_steps(2);
+        let pane = terminal(h.state(), &path)?;
+        assert!(tx.send(Ok(pane)).is_ok());
+        finish(h.state_mut(), 0);
+        h.run_steps(4);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(input));
+        h.input_mut()
+            .events
+            .push(egui::Event::Text(" draft".to_owned()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().benches[&path].title(draft), "Notes draft");
         Ok(())
     }
 

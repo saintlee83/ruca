@@ -171,7 +171,7 @@ pub enum Command {
     PreviousPane,
     /// `terminal.expandPane`
     ExpandPane,
-    /// `tab.rename`: a terminal tab goes by the pane in focus
+    /// `tab.rename`: edit the active terminal or chat tab's label
     RenameTab,
     /// `terminal.search`
     Find,
@@ -305,7 +305,7 @@ impl Command {
             Self::NextPane => "Next pane",
             Self::PreviousPane => "Previous pane",
             Self::ExpandPane => "Expand or restore pane",
-            Self::RenameTab => "Rename terminal",
+            Self::RenameTab => "Rename active tab",
             Self::Find => "Find in terminal, file, chat or Explorer",
             Self::ToggleSidebar => "Toggle left sidebar",
             Self::ToggleRightSidebar => "Toggle right sidebar",
