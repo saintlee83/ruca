@@ -72,17 +72,28 @@ pub fn read_changes_against(
     bounded_output(git)
 }
 
-pub(crate) fn bounded_output(mut git: std::process::Command) -> io::Result<Changes> {
-    const LIMIT: usize = 256 * 1024;
+pub(crate) fn bounded_output(git: std::process::Command) -> io::Result<Changes> {
+    let (bytes, truncated) = bounded_bytes(git, 256 * 1024)?;
+    Ok(Changes {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        truncated,
+    })
+}
+
+/// An editor must decode raw blob bytes with the same rules as its draft.
+pub(crate) fn bounded_bytes(
+    mut git: std::process::Command,
+    limit: usize,
+) -> io::Result<(Vec<u8>, bool)> {
     let mut child = git.stdout(Stdio::piped()).spawn()?;
     let mut bytes = Vec::new();
     let read = child
         .stdout
         .take()
         .unwrap()
-        .take((LIMIT + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut bytes);
-    let truncated = bytes.len() > LIMIT;
+    let truncated = bytes.len() > limit;
     if read.is_err() || truncated {
         let _ = child.kill();
     }
@@ -91,9 +102,6 @@ pub(crate) fn bounded_output(mut git: std::process::Command) -> io::Result<Chang
     if !truncated && !status.success() {
         return Err(io::Error::other(format!("Git exited with {status}")));
     }
-    bytes.truncate(LIMIT);
-    Ok(Changes {
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-        truncated,
-    })
+    bytes.truncate(limit);
+    Ok((bytes, truncated))
 }

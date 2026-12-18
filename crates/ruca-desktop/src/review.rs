@@ -719,7 +719,7 @@ pub struct Review {
     committed_only: bool,
     branch_scope: Load,
     /// Invalidate independent file tabs even while they are hidden.
-    file_generation: u64,
+    pub(crate) file_generation: u64,
     /// Orca's line counts by path and whether staged, the read in flight, and the status
     /// generation they were read for.
     counts: LineCounts,

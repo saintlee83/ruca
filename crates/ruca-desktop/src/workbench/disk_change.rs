@@ -1,6 +1,6 @@
 //! External edits are decisions about a specific open buffer and a specific
 //! disk revision. A tab index and a path alone can both be reused.
-mod lines;
+pub(super) mod lines;
 
 use super::{Desktop, Icon, Page, Tab, controls, egui, theme};
 use crate::{

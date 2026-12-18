@@ -147,6 +147,8 @@ pub struct Tabs {
     pub(crate) untitled: std::collections::HashMap<PathBuf, crate::new_markdown::Note>,
     /// A new note's editor keeps its identity when Save as changes its file key.
     pub(crate) note_editors: std::collections::HashMap<PathBuf, Uuid>,
+    /// Changes is a view of this workspace's existing file tab, not another tab.
+    pub(crate) changes: HashMap<PathBuf, crate::workbench::changes_mode::Mode>,
     /// Rendered Markdown shows metadata unless the user hides it for this open file.
     pub(crate) hidden_front_matter: HashSet<PathBuf>,
     /// How many tabs at the start of the strip are pinned, as Orca's Pin Tab keeps them.
@@ -720,6 +722,11 @@ impl Tabs {
             return None;
         }
         let replaced = std::mem::replace(&mut self.list[index], tab);
+        if old != key
+            && let Tab::File(from) = &replaced
+        {
+            self.changes.remove(from);
+        }
         if let Tab::File(from) = &replaced
             && let Some(editor) = self.note_editors.remove(from)
             && let Tab::File(to) = &self.list[index]
@@ -813,6 +820,7 @@ impl Tabs {
         self.recency.retain(|k| k != &key);
         if let Tab::File(path) = &closed {
             self.note_editors.remove(path);
+            self.changes.remove(path);
             self.hidden_front_matter.remove(path);
             if self.preview.as_ref() == Some(path) {
                 self.preview = None;

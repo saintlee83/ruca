@@ -3,7 +3,7 @@
 use crate::{egui, theme};
 use std::collections::HashMap;
 
-pub(super) struct Lines {
+pub(in crate::workbench) struct Lines {
     // One-based line numbers. A zero pads the shorter side of a change.
     rows: Vec<[u32; 2]>,
     offsets: [Vec<usize>; 2],
@@ -61,7 +61,7 @@ fn matches(left: &[&str], right: &[&str]) -> Vec<(usize, usize)> {
 }
 
 impl Lines {
-    pub(super) fn new(disk: &str, draft: &str) -> Self {
+    pub(in crate::workbench) fn new(disk: &str, draft: &str) -> Self {
         let offsets = [offsets(disk), offsets(draft)];
         let [a, b] = offsets.each_ref().map(Vec::len);
         let equal = |i, j| line(disk, &offsets[0], i) == line(draft, &offsets[1], j);
@@ -127,6 +127,21 @@ impl Lines {
                 .checked_sub(1)
                 .map(|i| line(buffers[side], &self.offsets[side], i as usize))
         })
+    }
+
+    pub(in crate::workbench) fn aligned<'a>(
+        &'a self,
+        old: &'a str,
+        new: &'a str,
+    ) -> impl Iterator<Item = ([u32; 2], bool)> + 'a {
+        self.rows.iter().copied().map(move |row| {
+            let [left, right] = self.text([old, new], row);
+            (row, left != right)
+        })
+    }
+
+    pub(in crate::workbench) fn original<'a>(&self, old: &'a str, number: u32) -> &'a str {
+        line(old, &self.offsets[0], number as usize - 1)
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, disk: &str, draft: &str) {
