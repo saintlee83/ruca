@@ -438,6 +438,18 @@ impl Terminal {
         }
     }
 
+    /// Only the terminal under an internal file drop may receive these
+    /// words. Reject the whole drop if a name could type a control key.
+    pub(crate) fn paste_paths(
+        &mut self,
+        root: &Path,
+        paths: &[std::path::PathBuf],
+    ) -> io::Result<()> {
+        let words = drop_words(root, paths)?;
+        let bracketed = self.session.with_screen(|s| s.bracketed_paste());
+        self.send_input(&paste(&words, bracketed))
+    }
+
     /// Pastes text at the program's prompt without running it.
     pub fn paste(&mut self, text: &str) {
         let bracketed = self.session.with_screen(|s| s.bracketed_paste());
@@ -1396,6 +1408,21 @@ struct Colors {
 fn rgb(value: u32) -> Color32 {
     let [_, r, g, b] = value.to_be_bytes();
     Color32::from_rgb(r, g, b)
+}
+
+fn drop_words(root: &Path, paths: &[std::path::PathBuf]) -> io::Result<String> {
+    let mut words = String::new();
+    for relative in paths {
+        let path = root.join(relative);
+        let word = path
+            .to_str()
+            .filter(|text| !text.chars().any(char::is_control))
+            .and_then(|_| shell_word(&path))
+            .ok_or_else(|| io::Error::other("A path cannot be safely typed into this shell."))?;
+        words.push_str(&word);
+        words.push(' ');
+    }
+    Ok(words)
 }
 
 /// A path as a shell would need it typed: quoted when it holds anything a shell reads.

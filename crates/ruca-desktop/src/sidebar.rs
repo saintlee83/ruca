@@ -1,8 +1,14 @@
 //! The left sidebar: app header, navigation, projects with their worktree cards, and the toolbar.
 
 mod agents;
+mod card_drop;
+mod sections;
+pub(crate) use card_drop::Placement;
+use sections::{Lane, Section};
 #[cfg(test)]
 mod child_tests;
+#[cfg(test)]
+mod drop_tests;
 mod lineage;
 pub(crate) mod project_badges;
 mod recent_tabs;
@@ -30,7 +36,6 @@ use ruca_workspace::github::PullRequest;
 use ruca_workspace::lineage::Removal;
 use ruca_workspace::workspace_meta::Metadata;
 use ruca_workspace::workspace_meta::Patch;
-use ruca_workspace::worktree_order::Target;
 use ruca_workspace::{Project, ProjectKind, Workspace};
 use std::collections::BTreeMap;
 use std::io;
@@ -898,6 +903,7 @@ fn worktree_card(
     ui: &mut Ui,
     p: &Palette,
     card: &Card,
+    owner: &Path,
     workspace: &Path,
     project: Option<(&str, &(String, Color32))>,
 ) -> (Response, Option<CardHit>) {
@@ -914,9 +920,13 @@ fn worktree_card(
         + if card.notice.is_some() { 20.0 } else { 0.0 }
         + if card.agents.is_empty() { 0.0 } else { 4.0 }
         + AGENT_LINE * agent_lines(card) as f32;
-    // Dragging gives the open project's cards their order, so a card senses drags too.
-    let (whole, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+    // Rows can move while a pointer is down. Capture the card, not the slot.
+    let (_, whole) = ui.allocate_space(vec2(ui.available_width(), height));
+    let response = ui.interact(
+        whole,
+        ui.id().with(("workspace-card", owner, workspace)),
+        Sense::click_and_drag(),
+    );
     // A child sits under its parent, indented, with Orca's guide at its leading edge.
     let indent = lineage::indent(whole, card.depth);
     let rect = whole.with_min_x(whole.left() + indent);
@@ -2002,6 +2012,22 @@ impl Desktop {
                         }
                         ui.separator();
                         ui.label(
+                            RichText::new("Group by")
+                                .size(11.0)
+                                .color(p.muted_foreground),
+                        );
+                        ui.selectable_value(
+                            &mut self.settings.group_by_workspace_status,
+                            false,
+                            "Project",
+                        );
+                        ui.selectable_value(
+                            &mut self.settings.group_by_workspace_status,
+                            true,
+                            "Workspace status",
+                        );
+                        ui.separator();
+                        ui.label(
                             RichText::new("Sort by")
                                 .size(11.0)
                                 .color(p.muted_foreground),
@@ -2098,12 +2124,22 @@ impl Desktop {
                         }
                     });
                 // Orca's toggle says what it will do: expand when every project is folded.
-                let folded = !self.projects.is_empty()
-                    && self
-                        .projects
-                        .iter()
-                        .all(|p| self.collapsed.contains(&p.path));
-                let (icon, label) = if folded {
+                let grouped = self.settings.group_by_workspace_status;
+                let folded = if grouped {
+                    let keys = self.card_group_keys();
+                    !keys.is_empty() && keys.iter().all(|key| self.collapsed.contains(key))
+                } else {
+                    !self.projects.is_empty()
+                        && self
+                            .projects
+                            .iter()
+                            .all(|p| self.collapsed.contains(&p.path))
+                };
+                let (icon, label) = if grouped && folded {
+                    (Icon::ChevronsUpDown, "Expand all statuses")
+                } else if grouped {
+                    (Icon::ChevronsDownUp, "Collapse all statuses")
+                } else if folded {
                     (Icon::ChevronsUpDown, "Expand all projects")
                 } else {
                     (Icon::ChevronsDownUp, "Collapse all projects")
@@ -2292,6 +2328,7 @@ impl Desktop {
     }
 
     fn project_list(&mut self, ui: &mut Ui, p: &Palette, fill: RowFill) {
+        self.finish_card_drop(ui.ctx());
         let scroll_to_current = std::mem::take(&mut self.scroll_to_current);
         if scroll_to_current {
             self.reveal_card_ancestors();
@@ -2317,7 +2354,7 @@ impl Desktop {
         {
             (self.settings.sort_by_name, self.settings.sort_by_activity) = sorted;
         }
-        let mut moved = None;
+        let mut drag = card_drop::Drag::default();
         let mut open_workspace = None;
         let mut agent_line = None;
         let mut continue_agent = None;
@@ -2430,9 +2467,11 @@ impl Desktop {
         }
         let mut group_rects: Vec<(String, Rect)> = vec![];
         let (mut request_prompt, mut new_subgroup, mut refresh) = (None, None, false);
-        for row in rows {
-            let index = match row {
-                ProjectRow::Group(group) => {
+        let mut delete_group = None;
+        let parents = card_drop::parents(&self.metadata);
+        for section in self.card_sections(rows, &excluded) {
+            let (lane, mut cards) = match section {
+                Section::Group(group) => {
                     let group = &self.groups[group];
                     let key = group_key(&group.id);
                     let expanded = !self.collapsed.contains(&key);
@@ -2498,191 +2537,167 @@ impl Desktop {
                         ui.separator();
                         let delete = RichText::new("Delete group").color(p.destructive);
                         if ui.button(delete).clicked() {
-                            self.deleting_group = Some((group.id.clone(), group.name.clone()));
+                            delete_group = Some((group.id.clone(), group.name.clone()));
                             ui.close();
                         }
                     });
                     continue;
                 }
-                ProjectRow::Project(index) => index,
+                Section::Cards(lane, cards) => (lane, cards),
             };
-            let project = &self.projects[index];
-            let current = self.project.as_ref() == Some(project);
-            let git = project.kind == ProjectKind::Git;
-            // The open project's list is the live one; the others come from the last read.
-            let (workspaces, metadata) = self.listed(project);
-            let mut cards: Vec<(&Workspace, Card)> = workspaces
-                .iter()
-                .filter(|w| self.visible_by_activity(project, w))
-                .map(|w| {
-                    let mut card = Card::of(w, metadata.get(&w.path), git);
-                    card.muted = self
-                        .settings
-                        .muted_workspaces
-                        .iter()
-                        .any(|m| Path::new(m) == w.path);
-                    // Output nobody has looked at marks the card like an unread result does.
-                    // Known before the order is set: the activity order sorts by them.
-                    let (working, unseen) = self.session_marks(&w.path);
-                    card.working = working;
-                    card.unread |= unseen;
-                    (w, card)
-                })
-                .filter(|(_, card)| matches(&self.filter, project, card))
-                .collect();
-            arrange(
-                &mut cards,
-                self.settings.sort_by_name,
-                self.settings.sort_by_activity,
-            );
-            let parents: BTreeMap<&Path, &Path> = metadata
-                .iter()
-                .filter_map(|(child, m)| Some((child.as_path(), m.parent.as_deref()?)))
-                .collect();
-            let mut cards = nest(cards, |w| w.path.clone(), &parents);
-            if cards.is_empty()
-                && (!self.filter.trim().is_empty()
-                    || (self.settings.hide_sleeping_workspaces && !workspaces.is_empty()))
-            {
-                continue;
-            }
             any_card = true;
-            let pulls = self.listings.get(&project.path).map(|l| &l.pulls[..]);
-            let expanded = !self.collapsed.contains(&project.path);
-            let (rect, response) = controls::row(ui, 28.0, false, true, fill, &project.name);
-            // Orca's project order: a header is dragged to its place among the others.
-            let response = response.interact(Sense::click_and_drag());
-            if response.drag_started() || response.dragged() || response.drag_stopped() {
-                header_drag = Some((headers.len(), response.drag_stopped()));
-            }
-            headers.push((index, rect));
-            let middle = rect.center().y;
-            let (letters, color) = &marks[index];
-            mark(
-                ui,
-                Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(16.0, 16.0)),
-                letters,
-                *color,
-            );
-            // A failed scan's mark follows the name, clear of the hover actions.
-            let failed = self
-                .listings
-                .get(&project.path)
-                .and_then(|l| l.failed.clone());
-            let used = controls::text(
-                ui,
-                pos2(rect.left() + 28.0, middle),
-                rect.width() - if failed.is_some() { 122.0 } else { 56.0 },
-                &project.name,
-                theme::sans(13.0),
-                if current {
-                    p.foreground
+            if let Lane::Project(index) = lane {
+                let project = &self.projects[index];
+                let current = self.project.as_ref() == Some(project);
+                let git = project.kind == ProjectKind::Git;
+                let expanded = !self.collapsed.contains(&project.path);
+                let (rect, response) = controls::row(ui, 28.0, false, true, fill, &project.name);
+                // Orca's project order: a header is dragged to its place among the others.
+                let response = response.interact(Sense::click_and_drag());
+                if response.drag_started() || response.dragged() || response.drag_stopped() {
+                    header_drag = Some((headers.len(), response.drag_stopped()));
+                }
+                headers.push((index, rect));
+                let middle = rect.center().y;
+                let (letters, color) = &marks[index];
+                mark(
+                    ui,
+                    Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(16.0, 16.0)),
+                    letters,
+                    *color,
+                );
+                // A failed scan's mark follows the name, clear of the hover actions.
+                let failed = self
+                    .listings
+                    .get(&project.path)
+                    .and_then(|l| l.failed.clone());
+                let used = controls::text(
+                    ui,
+                    pos2(rect.left() + 28.0, middle),
+                    rect.width() - if failed.is_some() { 122.0 } else { 56.0 },
+                    &project.name,
+                    theme::sans(13.0),
+                    if current {
+                        p.foreground
+                    } else {
+                        theme::mix(p.foreground, 0.85, p.worktree_sidebar)
+                    },
+                );
+                // The fold arrow sits at the trailing edge, turned while the project is folded.
+                icons::paint(
+                    ui.painter(),
+                    Rect::from_center_size(pos2(rect.right() - 14.0, middle), vec2(14.0, 14.0)),
+                    if expanded {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    p.muted_foreground,
+                );
+                // One tooltip at a time: on the scan's mark, its card rather than the path.
+                let scan_mark = Rect::from_center_size(
+                    pos2(rect.left() + 42.0 + used, middle),
+                    vec2(16.0, 16.0),
+                );
+                let response = if failed.is_some() && ui.rect_contains_pointer(scan_mark) {
+                    response
                 } else {
-                    theme::mix(p.foreground, 0.85, p.worktree_sidebar)
-                },
-            );
-            // The fold arrow sits at the trailing edge, turned while the project is folded.
-            icons::paint(
-                ui.painter(),
-                Rect::from_center_size(pos2(rect.right() - 14.0, middle), vec2(14.0, 14.0)),
-                if expanded {
-                    Icon::ChevronDown
-                } else {
-                    Icon::ChevronRight
-                },
-                p.muted_foreground,
-            );
-            // One tooltip at a time: on the scan's mark, its card rather than the path.
-            let scan_mark =
-                Rect::from_center_size(pos2(rect.left() + 42.0 + used, middle), vec2(16.0, 16.0));
-            let response = if failed.is_some() && ui.rect_contains_pointer(scan_mark) {
-                response
+                    response.on_hover_text(project.path.display().to_string())
+                };
+                if let Some(failed) = &failed {
+                    let scanning = self.listings_job.is_some();
+                    retry_scan |= scan_failure(ui, scan_mark, project, failed, scanning);
+                }
+                // Orca's hover actions: the project's menu and a new workspace in it, before the arrow.
+                let hovering = ui
+                    .ctx()
+                    .pointer_hover_pos()
+                    .is_some_and(|pos| rect.contains(pos));
+                let mut menu_button = None;
+                if hovering {
+                    let actions =
+                        Rect::from_center_size(pos2(rect.right() - 36.0, middle), vec2(20.0, 20.0));
+                    let create =
+                        Rect::from_center_size(pos2(rect.right() - 58.0, middle), vec2(20.0, 20.0));
+                    let menu = ui.put(actions, |ui: &mut Ui| {
+                        controls::small_icon_button(ui, Icon::Ellipsis, "Project actions")
+                    });
+                    let can_create = current && git && self.creation.is_none();
+                    let new = ui.put(create, |ui: &mut Ui| {
+                        ui.add_enabled_ui(can_create, |ui| {
+                            controls::small_icon_button(ui, Icon::Plus, "Create workspace")
+                        })
+                        .inner
+                    });
+                    if new.clicked() {
+                        create_in = true;
+                    }
+                    menu_button = Some(menu);
+                }
+                if response.clicked() {
+                    toggle = Some(project.path.clone());
+                }
+                let mut items = |ui: &mut Ui| {
+                    if let Some(action) = project_menu(ui, project, &self.groups) {
+                        project_action = Some((project.clone(), action));
+                        ui.close();
+                    }
+                };
+                response.context_menu(&mut items);
+                if let Some(menu) = &menu_button {
+                    egui::Popup::menu(menu).show(&mut items);
+                }
+                if !expanded {
+                    continue;
+                }
+                // Orca's Loading workspaces… while another project's list is first read.
+                if !current
+                    && self.listings_job.is_some()
+                    && !self.listings.contains_key(&project.path)
+                {
+                    controls::strip(ui, 26.0, 0.0, |ui| {
+                        ui.add_space(26.0);
+                        ui.add(egui::Spinner::new().size(11.0));
+                        ui.label(RichText::new("Loading workspaces…").size(12.0).weak());
+                    });
+                }
             } else {
-                response.on_hover_text(project.path.display().to_string())
-            };
-            if let Some(failed) = &failed {
-                let scanning = self.listings_job.is_some();
-                retry_scan |= scan_failure(ui, scan_mark, project, failed, scanning);
-            }
-            // Orca's hover actions: the project's menu and a new workspace in it, before the arrow.
-            let hovering = ui
-                .ctx()
-                .pointer_hover_pos()
-                .is_some_and(|pos| rect.contains(pos));
-            let mut menu_button = None;
-            if hovering {
-                let actions =
-                    Rect::from_center_size(pos2(rect.right() - 36.0, middle), vec2(20.0, 20.0));
-                let create =
-                    Rect::from_center_size(pos2(rect.right() - 58.0, middle), vec2(20.0, 20.0));
-                let menu = ui.put(actions, |ui: &mut Ui| {
-                    controls::small_icon_button(ui, Icon::Ellipsis, "Project actions")
-                });
-                let can_create = current && git && self.creation.is_none();
-                let new = ui.put(create, |ui: &mut Ui| {
-                    ui.add_enabled_ui(can_create, |ui| {
-                        controls::small_icon_button(ui, Icon::Plus, "Create workspace")
-                    })
-                    .inner
-                });
-                if new.clicked() {
-                    create_in = true;
+                let key = lane.fold_key(self);
+                let expanded = !self.collapsed.contains(&key);
+                let (rect, response) =
+                    self.status_header(ui, p, fill, &lane, cards.len(), expanded);
+                drag.header(&lane, rect);
+                if response.clicked() {
+                    toggle = Some(key);
                 }
-                menu_button = Some(menu);
-            }
-            if response.clicked() {
-                toggle = Some(project.path.clone());
-            }
-            let mut items = |ui: &mut Ui| {
-                if let Some(action) = project_menu(ui, project, &self.groups) {
-                    project_action = Some((project.clone(), action));
-                    ui.close();
+                if !expanded {
+                    continue;
                 }
-            };
-            response.context_menu(&mut items);
-            if let Some(menu) = &menu_button {
-                egui::Popup::menu(menu).show(&mut items);
             }
-            if !expanded {
-                continue;
-            }
-            // Orca's Loading workspaces… while another project's list is first read.
-            if !current && self.listings_job.is_some() && !self.listings.contains_key(&project.path)
-            {
-                controls::strip(ui, 26.0, 0.0, |ui| {
-                    ui.add_space(26.0);
-                    ui.add(egui::Spinner::new().size(11.0));
-                    ui.label(RichText::new("Loading workspaces…").size(12.0).weak());
-                });
-            }
-
-            // The open project's cards take the order they are dragged into. A list in the
-            // order of its names, or narrowed to some of its cards, has no places to give.
-            // A sorted list can be dragged too: the drop switches it to Manual, as Orca's does.
-            let movable = current
-                && git
-                && self.filter.trim().is_empty()
-                && !self.settings.hide_sleeping_workspaces
-                && self.ordering.is_none();
-            let mut rows = Vec::new();
-            let mut dragged = None;
             // Populate each card once, including folded descendants. These are
             // the same cached rows drawn below, never another session read.
-            let lineage = lineage::rows(cards.iter_mut().map(|(w, card)| {
+            let lineage = lineage::rows(cards.iter_mut().map(|((index, w), card)| {
                 card.agents = self.card_agents(&w.path);
-                card.current = self.workspace.as_ref() == Some(&w.path);
+                card.current = self.project.as_ref() == Some(&self.projects[*index])
+                    && self.workspace.as_ref() == Some(&w.path);
                 (
                     card.depth,
                     self.collapsed.contains(&children_key(&w.path)),
                     lineage::Signal::of(card),
                 )
             }));
-            for ((w, mut card), row) in cards.into_iter().zip(lineage) {
+            for (((index, w), mut card), row) in cards.into_iter().zip(lineage) {
                 if !row.visible {
+                    drag.row(&lane, index, w, card.depth, None);
                     continue;
                 }
+                let project = &self.projects[index];
+                let current = self.project.as_ref() == Some(project);
+                let git = project.kind == ProjectKind::Git;
+                let (workspaces, metadata) = self.listed(project);
+                let pulls = self.listings.get(&project.path).map(|l| &l.pulls[..]);
                 row.apply(&mut card);
-                card.deletable = git && !w.is_main;
+                card.deletable = current && git && !w.is_main;
                 card.notice = self.card_notices.get(&w.path).map(String::as_str);
                 let compact = self.settings.compact_cards;
                 card.agents_folded =
@@ -2702,13 +2717,12 @@ impl Desktop {
                     .iter()
                     .any(|a| matches!(a.key, ThreadKey::Chat(_)));
                 let depth = card.depth;
-                // Project headers already identify their grouped rows. Only a pinned
-                // workspace gets its own project mark in this list.
+                // The owner of a card in a shared lane is independent of the open project.
                 let badge = (self.settings.card_project_icon
-                    && card.pinned
+                    && !matches!(lane, Lane::Project(_))
                     && renaming.as_ref().is_none_or(|(path, _)| *path != w.path))
                 .then_some((project.name.as_str(), &marks[index]));
-                let (card, hit) = worktree_card(ui, p, &card, &w.path, badge);
+                let (card, hit) = worktree_card(ui, p, &card, &project.path, &w.path, badge);
                 let control_clicked = hit.is_some();
                 return_to_input |= matches!(
                     hit,
@@ -2861,12 +2875,7 @@ impl Desktop {
                         }
                     }
                 });
-                if movable {
-                    if card.dragged() || card.drag_stopped() {
-                        dragged = Some((rows.len(), card.drag_stopped()));
-                    }
-                    rows.push((w.path.clone(), card.rect));
-                }
+                drag.row(&lane, index, w, depth, Some(&card));
                 // A card leads back to the workbench, as in Orca.
                 if card.clicked() && !control_clicked {
                     leave_page = true;
@@ -3054,95 +3063,31 @@ impl Desktop {
                     });
                 });
             }
-            let rects: Vec<Rect> = rows.iter().map(|(_, rect)| *rect).collect();
-            // Orca's lineage drop: over the middle of another card, the dragged one goes under
-            // it, unless that would close a loop or move the main checkout.
-            let nest_on = dragged.and_then(|(from, _)| {
-                let pointer = ui.ctx().pointer_latest_pos()?;
-                let to = rects.iter().position(|r| {
-                    let band = r.height() * 0.25;
-                    r.x_range().contains(pointer.x)
-                        && (r.top() + band..r.bottom() - band).contains(&pointer.y)
-                })?;
-                let (child, parent) = (&rows[from].0, &rows[to].0);
-                let eligible = to != from
-                    && *child != project.path
-                    && parents.get(child.as_path()) != Some(&parent.as_path())
-                    && !descends_from(parent, child, &parents);
-                eligible.then_some(to)
-            });
-            if let (Some((from, dropped)), Some(to)) = (dragged, nest_on) {
-                if dropped {
-                    parent_change = Some((rows[from].0.clone(), Some(rows[to].0.clone())));
-                } else {
-                    ui.painter().rect_stroke(
-                        rects[to],
-                        8,
-                        (1.5, p.primary),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-            } else if let Some((from, dropped)) = dragged
-                && let Some(pointer) = ui.ctx().pointer_latest_pos()
-                && let Some((to, line)) = landing(&rects, from, pointer.y)
-            {
-                if dropped {
-                    let mut paths: Vec<PathBuf> = rows.into_iter().map(|(path, _)| path).collect();
-                    let path = paths.remove(from);
-                    paths.insert(to, path);
-                    moved = Some(paths);
-                } else {
-                    ui.painter()
-                        .hline(rects[from].x_range(), line, (2.0, p.foreground));
-                }
+            if let Lane::Project(index) = lane {
+                self.sidebar_extras(ui, p, fill, &self.projects[index], &mut archive_change);
             }
-            if self
-                .creation
-                .as_ref()
-                .is_some_and(|c| &c.project == project)
-            {
-                controls::strip(ui, 28.0, 0.0, |ui| {
-                    ui.add_space(8.0);
-                    ui.add(egui::Spinner::new().size(12.0));
-                    ui.add(
-                        Label::new(RichText::new("Creating workspace…").size(12.0).weak())
-                            .selectable(false),
-                    );
-                });
+        }
+        if self.settings.group_by_workspace_status
+            && let Some(project) = &self.project
+            && !excluded.iter().any(|path| Path::new(path) == project.path)
+        {
+            self.sidebar_extras(ui, p, fill, project, &mut archive_change);
+        }
+        let placement = drag.finish(ui, p, self);
+        if let Some(group) = delete_group {
+            self.deleting_group = Some(group);
+        }
+        match placement {
+            Ok(Some(card_drop::Drop::Parent(child, parent))) => {
+                parent_change = Some((child, Some(parent)))
             }
-            if current && !self.archived.is_empty() {
-                let label = format!("Archived, {} worktrees", self.archived.len());
-                let (rect, response) = controls::row(ui, 28.0, false, true, fill, &label);
-                let middle = rect.center().y;
-                let used = controls::text(
-                    ui,
-                    pos2(rect.left() + 26.0, middle),
-                    rect.width() - 34.0,
-                    "Archived",
-                    theme::sans(12.0),
-                    p.muted_foreground,
-                );
-                controls::text(
-                    ui,
-                    pos2(rect.left() + 34.0 + used, middle),
-                    rect.width() - 42.0 - used,
-                    &self.archived.len().to_string(),
-                    theme::sans(11.0),
-                    p.muted_foreground,
-                );
-                egui::Popup::menu(&response).show(|ui| {
-                    ui.add(
-                        Label::new(RichText::new("Restore archived worktree").size(12.0).weak())
-                            .selectable(false),
-                    );
-                    for w in &self.archived {
-                        if ui.button(w.path.display().to_string()).clicked() {
-                            archive_change = Some((w.path.clone(), false));
-                            ui.close();
-                        }
-                    }
-                });
-            }
+            Ok(Some(card_drop::Drop::Save {
+                rows,
+                ordered,
+                reveal,
+            })) => self.save_card_drop(ui.ctx(), rows, ordered, reveal),
+            Err(error) => self.error = Some(error.to_string()),
+            Ok(None) => (),
         }
         if let Some(prompt) = request_prompt {
             self.prompt = Some(prompt);
@@ -3413,45 +3358,6 @@ impl Desktop {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        if let Some(job) = &self.ordering
-            && let Some(result) = job.poll()
-        {
-            self.ordering = None;
-            self.error = result.err().map(|e| e.to_string());
-        }
-        if let Some(paths) = moved
-            && let Some(project) = self.project.clone()
-        {
-            // Orca's switch to Manual: the drop keeps its place, and the toast can go back.
-            let sorted = (self.settings.sort_by_name, self.settings.sort_by_activity);
-            if sorted != (false, false) {
-                self.manual_switch = Some(sorted);
-                (self.settings.sort_by_name, self.settings.sort_by_activity) = (false, false);
-                let label = if sorted.0 { "Name" } else { "Agent Activity" };
-                crate::toast::action(
-                    ui.ctx(),
-                    "Sort changed to Manual",
-                    "Manual keeps workspaces where you drop them.",
-                    format!("Back to {label}"),
-                    BACK_TO_SORT,
-                    8.0,
-                );
-            }
-            // The cards move at once; the store, which reads Git for each, learns of it off
-            // the UI thread and lists them in this order from then on.
-            let place = |w: &Workspace| paths.iter().position(|path| path == &w.path);
-            self.workspaces
-                .sort_by_key(|w| place(w).unwrap_or(usize::MAX));
-            let store = self.store.clone();
-            self.ordering = Some(Job::start(ui.ctx(), move || {
-                let targets = paths
-                    .iter()
-                    .map(|path| Target::capture(&store, &project, path));
-                let targets = targets.collect::<io::Result<Vec<_>>>()?;
-                store.persist_worktree_order(&targets.iter().collect::<Vec<_>>())?;
-                Ok(())
-            }));
-        }
         if let Some((target, archived)) = archive_change
             && let Some(project) = &self.project
         {
@@ -3502,6 +3408,17 @@ impl Desktop {
     /// `sidebar.projects.toggleCollapse`: folds every project, or unfolds them all when
     /// none is open.
     pub(crate) fn collapse_projects(&mut self) {
+        if self.settings.group_by_workspace_status {
+            let keys = self.card_group_keys();
+            if keys.iter().all(|key| self.collapsed.contains(key)) {
+                for key in keys {
+                    self.collapsed.remove(&key);
+                }
+            } else {
+                self.collapsed.extend(keys);
+            }
+            return;
+        }
         let all = self.projects.iter().map(|project| project.path.clone());
         if self
             .projects
@@ -4603,7 +4520,7 @@ mod tests {
             (paths[4], paths[5]),
             (paths[5], paths[4]),
         ]);
-        let nested = nest(cards, |p| p.to_path_buf(), &parents);
+        let nested = nest(cards, |p| *p, &parents);
         let shown: Vec<_> = nested.iter().map(|(_, c)| (c.title, c.depth)).collect();
         assert_eq!(
             shown,

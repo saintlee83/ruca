@@ -1985,6 +1985,9 @@ impl Review {
                                 let (rect, response) = ui.push_id(identity, |ui| {
                                     controls::row(ui, 24.0, picked || active.is_some(), true, fill, &label)
                                 }).inner;
+                                let response = if entry.openable && comparison::file::valid_path(&entry.path) {
+                                    crate::workbench::file_drop::row(response, worktree, Path::new(&entry.path), None)
+                                } else { response };
                                 let middle = rect.center().y;
                                 ui.painter().text(
                                     pos2(rect.right() - 14.0, middle),

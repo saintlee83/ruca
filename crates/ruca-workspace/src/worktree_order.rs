@@ -1,6 +1,8 @@
 //! Persist a desktop list's descending ranks in one catalog transaction.
+mod card_drop;
 pub use crate::workspace_meta::Target;
 use crate::{Store, invalid};
+pub use card_drop::{CardChange, CardPosition};
 use std::{
     collections::BTreeSet,
     io,

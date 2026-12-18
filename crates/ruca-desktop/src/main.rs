@@ -815,8 +815,8 @@ struct Desktop {
     /// The worktrees of every project, by project path, as last read in the background.
     listings: HashMap<PathBuf, sidebar::Listing>,
     listings_job: Option<job::Job<HashMap<PathBuf, sidebar::Listing>>>,
-    /// The store is taking in the order the open project's cards were dragged into.
-    ordering: Option<job::Job<()>>,
+    /// A sidebar placement awaiting its atomic catalog write.
+    ordering: Option<job::Job<sidebar::Placement>>,
     listings_stale: bool,
     /// Projects folded in the sidebar.
     collapsed: std::collections::BTreeSet<PathBuf>,
@@ -3477,6 +3477,7 @@ impl Desktop {
         self.jump_palette(ctx);
         self.quick_open(ctx);
         self.terminal_preview(ctx);
+        self.finish_file_drop(ctx);
         self.finish_navigation(ctx);
         self.finish_chat_drafts(ctx);
         self.finish_terminal_keys(ctx);

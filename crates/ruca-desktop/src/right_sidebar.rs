@@ -12,7 +12,7 @@ use crate::shortcuts::Command;
 use crate::sidebar::Prompt;
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT};
-use crate::workbench::agent_drop::SessionTarget;
+use crate::workbench::{agent_drop::SessionTarget, file_drop};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
@@ -72,10 +72,6 @@ fn arranged(mut items: Vec<Item>, order: &[String]) -> Vec<Item> {
     items.sort_by_key(|item| order.iter().position(|k| k == item.4).unwrap_or(usize::MAX));
     items
 }
-
-/// The payload of a tree row being dragged: its path in the workspace.
-#[derive(Clone)]
-struct TreeDrag(PathBuf);
 
 /// Actions shared by the tree and Explorer's file-name results.
 pub(super) enum RowAsk {
@@ -356,6 +352,25 @@ impl Desktop {
 
     /// Carries out a confirmed file prompt in the open workspace. A refused one stays open.
     pub(crate) fn change_entry(&mut self, prompt: Prompt) -> io::Result<()> {
+        self.change_entry_at(prompt, None)
+    }
+
+    /// A drop uses the folder's literal name, including surrounding spaces.
+    pub(crate) fn move_dragged(&mut self, path: PathBuf, folder: &Path) -> io::Result<()> {
+        let result = self.change_entry_at(
+            Prompt::Move {
+                path,
+                folder: String::new(),
+            },
+            Some(folder),
+        );
+        if result.is_err() {
+            self.prompt = None;
+        }
+        result
+    }
+
+    fn change_entry_at(&mut self, prompt: Prompt, drop_folder: Option<&Path>) -> io::Result<()> {
         let (Some(workspace), Some(explorer)) = (&self.workspace, &mut self.explorer) else {
             return Ok(());
         };
@@ -390,7 +405,7 @@ impl Desktop {
                 let moved = match &prompt {
                     Prompt::Move { folder, .. } => {
                         let folder = folder.trim().trim_matches('/');
-                        explorer.move_into(path, Path::new(folder))
+                        explorer.move_into(path, drop_folder.unwrap_or(Path::new(folder)))
                     }
                     Prompt::Rename { name, .. } => explorer.rename(path, name.trim()),
                     _ => unreachable!("matched above"),
@@ -565,8 +580,7 @@ impl Desktop {
                         .unwrap_or_default();
                     self.change_entry(Prompt::Rename { path: now, name })
                 } else {
-                    let folder = was.parent().unwrap_or(Path::new("")).display().to_string();
-                    self.change_entry(Prompt::Move { path: now, folder })
+                    self.move_dragged(now, was.parent().unwrap_or(Path::new("")))
                 };
                 // The undo is not itself undone by the next Command-Z.
                 self.tree_undo = None;
@@ -719,7 +733,6 @@ impl Desktop {
         let scroll_to = self.tree_scroll.take();
         let mut order: Vec<(PathBuf, bool, bool)> = vec![];
         let mut clicked = None::<(PathBuf, egui::Modifiers)>;
-        let mut dropped = None::<(PathBuf, PathBuf)>;
         let mut hovered_folder = None::<PathBuf>;
         let mut empty_clicked = false;
         let can_paste = self.file_copy.can_paste();
@@ -740,19 +753,23 @@ impl Desktop {
                             let name = entry.name.to_string_lossy();
                             order.push((row.path.clone(), entry.is_dir, row.expanded));
                             let picked = selection.contains(&row.path);
-                            let (rect, response) = controls::row(
-                                ui,
-                                24.0,
-                                current == Some(row.path.as_path()) || picked,
-                                entry.can_open,
-                                fill,
-                                &name,
-                            );
-                            // Orca's drag: a row onto a folder moves it there.
-                            let response = response.interact(Sense::click_and_drag());
-                            if response.drag_started() {
-                                response.dnd_set_drag_payload(TreeDrag(row.path.clone()));
-                            }
+                            let (rect, response) = ui
+                                .push_id((&workspace, &row.path), |ui| {
+                                    controls::row(
+                                        ui,
+                                        24.0,
+                                        current == Some(row.path.as_path()) || picked,
+                                        entry.can_open,
+                                        fill,
+                                        &name,
+                                    )
+                                })
+                                .inner;
+                            let response = if entry.can_open {
+                                file_drop::row(response, &workspace, &row.path, Some(selection))
+                            } else {
+                                response
+                            };
                             if response.hovered() {
                                 hovered_folder = Some(if entry.is_dir {
                                     row.path.clone()
@@ -760,21 +777,13 @@ impl Desktop {
                                     row.path.parent().map(Path::to_owned).unwrap_or_default()
                                 });
                             }
-                            if entry.is_dir {
-                                if response
-                                    .dnd_hover_payload::<TreeDrag>()
-                                    .is_some_and(|d| d.0 != row.path)
-                                {
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        4.0,
-                                        (1.0, p.ring),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                }
-                                if let Some(dragged) = response.dnd_release_payload::<TreeDrag>() {
-                                    dropped = Some((dragged.0.clone(), row.path.clone()));
-                                }
+                            if entry.is_dir && entry.can_open {
+                                file_drop::folder(
+                                    ui,
+                                    response.interact_rect,
+                                    &workspace,
+                                    &row.path,
+                                );
                             }
                             if arrived == Some(row.path.as_path())
                                 || scroll_to.as_deref() == Some(row.path.as_path())
@@ -928,9 +937,7 @@ impl Desktop {
                             WidgetInfo::labeled(WidgetType::Other, true, "Explorer background")
                         });
                         // A row dropped under the tree goes to the workspace's top.
-                        if let Some(dragged) = empty.dnd_release_payload::<TreeDrag>() {
-                            dropped = Some((dragged.0.clone(), PathBuf::new()));
-                        }
+                        file_drop::folder(ui, empty.interact_rect, &workspace, Path::new(""));
                         empty_clicked = empty.clicked() || empty.secondary_clicked();
                         empty.context_menu(|ui| {
                             for (label, folder) in [("New File", false), ("New Folder", true)] {
@@ -959,25 +966,6 @@ impl Desktop {
         }
         if let Some((path, held)) = clicked {
             self.select_row(&order, path, held);
-        }
-        if let Some((from, folder)) = dropped {
-            // The whole pick moves when the row dragged is in it.
-            let moving = if self.tree_selection.contains(&from) {
-                self.tree_selection.clone()
-            } else {
-                vec![from]
-            };
-            for path in moving
-                .into_iter()
-                .filter(|p| p.parent() != Some(folder.as_path()))
-            {
-                let to = folder.display().to_string();
-                if let Err(e) = self.change_entry(Prompt::Move { path, folder: to }) {
-                    self.error = Some(e.to_string());
-                    self.prompt = None;
-                    break;
-                }
-            }
         }
         // Orca's import: files dropped from the system are copied in, into the folder of
         // the row under the pointer, or the workspace's top.

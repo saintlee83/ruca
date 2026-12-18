@@ -232,6 +232,16 @@ impl Modules {
                                 controls::row(ui, 24., current, target.is_some(), fill, &name)
                             })
                             .inner;
+                        let response = if target.is_some() && kind != "deleted" {
+                            crate::workbench::file_drop::row(
+                                response,
+                                worktree,
+                                Path::new(&full),
+                                None,
+                            )
+                        } else {
+                            response
+                        };
                         let mid = rect.center().y;
                         icons::paint(
                             ui.painter(),
