@@ -13,6 +13,7 @@ mod tab_rename;
 mod tab_switcher;
 #[cfg(target_os = "macos")]
 pub(crate) mod terminal_app;
+mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
@@ -768,7 +769,7 @@ impl Desktop {
         ui.set_min_width(260.0);
         let commands = self.quick_commands_here();
         let terminal = self.benches.get(workspace).is_some_and(|tabs| {
-            matches!(tabs.front(), Some(Tab::Terminal(split)) if split.leaves().iter().any(|t| !t.ended))
+            matches!(tabs.front(), Some(Tab::Terminal(split)) if !split.focused().ended && !split.focused().chat_visible())
         });
         let (mut run, mut edit, mut remove) = (None, None, None);
         for command in &commands {
@@ -1951,7 +1952,7 @@ impl Desktop {
             .into_iter()
             .flat_map(|tabs| tabs.terminals())
             .flat_map(|split| split.leaves())
-            .filter(|terminal| !terminal.ended)
+            .filter(|terminal| !terminal.ended && !terminal.chat_visible())
             .map(|terminal| (terminal.id(), terminal.label().to_owned()))
             .collect();
         let focused = self
@@ -1995,6 +1996,9 @@ impl Desktop {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                Some((pane, Action::SwitchChat)) => {
+                    self.switch_terminal_view(ui.ctx(), &path, index, pane)
+                }
                 Some((pane, Action::Swap(other))) => {
                     let old = split.leaves()[0].id().to_string();
                     split.swap(&|t: &Terminal| t.id() == pane, &|t: &Terminal| {
@@ -2007,9 +2011,22 @@ impl Desktop {
                 }
                 Some((pane, Action::Restart)) => {
                     let ended = split.leaves().into_iter().find(|t| t.id() == pane);
-                    if let Some(argv) = ended.map(|t| t.restart_argv(&self.installed_agents)) {
+                    if let Some(terminal) = ended {
                         let count = self.session_starts.len();
-                        self.start_session(ui.ctx(), path, argv, Some((pane, false)));
+                        if let Some(source) = terminal.chat_source() {
+                            let second = self.active_group(&path);
+                            self.start_terminal_in_group(
+                                ui.ctx(),
+                                path,
+                                vec![],
+                                Some((pane, false)),
+                                second,
+                                Some(source),
+                            );
+                        } else {
+                            let argv = terminal.restart_argv(&self.installed_agents);
+                            self.start_session(ui.ctx(), path, argv, Some((pane, false)));
+                        }
                         if let Some(launch) = self.session_starts.get_mut(count) {
                             launch.replaces = true;
                         }
@@ -2045,6 +2062,7 @@ impl Desktop {
                         details.as_ref(),
                     );
                 });
+                resume = chat.continue_cli.take();
             }
             Some(Tab::Chat) => {
                 let chat = self.chat_panes.entry(path.clone()).or_default();
@@ -2185,8 +2203,7 @@ impl Desktop {
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }
         if let Some(resume) = resume {
-            let second = self.active_group(&here);
-            self.start_terminal_in_group(ui.ctx(), here, resume.argv, None, second, resume.session);
+            self.continue_in_cli(ui.ctx(), here, index, resume);
         }
     }
 
@@ -3245,7 +3262,7 @@ impl Desktop {
             .and_then(|w| self.benches.get(w))
             .and_then(|tabs| tabs.front())
             .is_some_and(|tab| {
-                matches!(tab, Tab::Terminal(split) if split.leaves().iter().any(|t| t.focused))
+                matches!(tab, Tab::Terminal(split) if split.leaves().iter().any(|t| t.focused && !t.chat_visible()))
             })
     }
 
@@ -3563,8 +3580,10 @@ impl Desktop {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
                     // Opening takes the keyboard from the terminal so the bar can claim it.
                     let pane = split.focused_mut();
-                    pane.open_find();
-                    ui_focus_release(ctx);
+                    if !pane.chat_visible() {
+                        pane.open_find();
+                        ui_focus_release(ctx);
+                    }
                 }
             }
             (Command::RenameTab, _) if tabs.front().is_some() => {

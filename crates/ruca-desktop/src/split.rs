@@ -229,6 +229,7 @@ pub enum Action {
     Stop,
     /// Starts the ended session's command again in the same pane.
     Restart,
+    SwitchChat,
     /// Opens a link the pane's program printed, as it was clicked.
     Open(Link, LinkClick),
     /// Trades places with the pane dragged onto this one.
@@ -466,20 +467,24 @@ fn pane_body(
     // Orca's E′ header heads every pane of a split, and a lone pane once it has a name; the
     // others are chromeless, their controls over the terminal's top while the pointer is there.
     let titled = terminal.name.is_some() || terminal.naming.is_some();
-    let headed = (split && !terminal.expanded) || titled;
+    let headed = (split && !terminal.expanded) || titled || terminal.chat_visible();
     if headed {
         header(ui, terminal, commands, split, &mut action);
     }
-    if terminal.find.is_some() {
+    if !terminal.chat_visible() && terminal.find.is_some() {
         find_bar(ui, terminal);
     }
     // The window's padding around the text, and Orca's dimming of a pane out of focus.
     let prefs = theme::terminal_prefs(ui.ctx());
     let (x, y) = prefs.padding;
-    let (link, surface) = Frame::new()
-        .inner_margin(egui::Margin::symmetric(x as i8, y as i8))
-        .show(ui, |ui| terminal.show_in(ui, workspace))
-        .inner;
+    let (link, surface) = if terminal.chat_visible() {
+        (None, terminal.draw_chat(ui))
+    } else {
+        Frame::new()
+            .inner_margin(egui::Margin::symmetric(x as i8, y as i8))
+            .show(ui, |ui| terminal.show_in(ui, workspace))
+            .inner
+    };
     // Orca's Terminal attention: the pane outlined until it is used.
     let attention = ui.data(|d| {
         d.get_temp::<bool>(egui::Id::new(ATTENTION))
@@ -537,6 +542,9 @@ fn pane_body(
         Some(true) => action = Some(Action::Restart),
         Some(false) => action = Some(Action::Stop),
         None => {}
+    }
+    if terminal.chat_visible() {
+        return action.map(|action| (terminal.id(), action));
     }
     // Orca's Right-click to paste: a right click pastes, and Control with it opens the menu.
     let ctrl = ui.input(|i| i.modifiers.ctrl);
@@ -644,6 +652,12 @@ fn copy_context_item(ui: &mut Ui, terminal: &mut Terminal) {
 fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Option<Action>) {
     let ctx = ui.ctx().clone();
     let keys = |command| shortcuts::shared_keys(&ctx, command);
+    if let Some((icon, label)) = terminal.switch_action()
+        && controls::menu_item(ui, icon, label).clicked()
+    {
+        *action = Some(Action::SwitchChat);
+        ui.close();
+    }
     if split {
         if controls::menu_item(ui, Icon::named("PanelsTopLeft"), "Equalize Pane Sizes").clicked() {
             *action = Some(Action::Equalize);
@@ -701,6 +715,9 @@ fn pane_menu(ui: &mut Ui, terminal: &mut Terminal, split: bool, action: &mut Opt
     if ui.add(close).clicked() {
         *action = Some(Action::Stop);
         ui.close();
+    }
+    if terminal.chat_visible() {
+        return;
     }
     ui.separator();
     let clear = menu_row(ui, Icon::named("Eraser"), "Clear Screen");
@@ -774,6 +791,10 @@ fn header(
                     place = place.invisible();
                 }
                 ui.scope_builder(place, |ui| pane_buttons(ui, terminal, commands, action));
+            } else if terminal.chat_visible()
+                && controls::small_icon_button(ui, Icon::Terminal, "Continue in terminal").clicked()
+            {
+                *action = Some(Action::SwitchChat);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let lead_ink = ink.gamma_multiply(0.78);
@@ -873,6 +894,14 @@ fn pane_buttons(
     }
     if controls::small_icon_button(ui, Icon::SplitRight, "Split Terminal Right").clicked() {
         *action = Some(Action::Split { down: false });
+    }
+    if let Some((icon, label)) = terminal.switch_action()
+        && controls::small_icon_button(ui, icon, label).clicked()
+    {
+        *action = Some(Action::SwitchChat);
+    }
+    if terminal.chat_visible() {
+        return;
     }
     // An agent's prompts are offered only where an agent runs.
     let agent = terminal.agent().is_some();

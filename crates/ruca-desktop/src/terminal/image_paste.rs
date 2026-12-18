@@ -81,6 +81,10 @@ pub(super) struct Images {
 }
 
 impl Images {
+    pub(super) fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
     fn start(&mut self, ctx: &Context, data: Vec<u8>, bracketed: bool) -> io::Result<()> {
         if self.pending.is_some() {
             return Err(io::Error::other(
@@ -180,8 +184,14 @@ impl Terminal {
         let Some(images) = &mut self.pasted else {
             return;
         };
-        match images.poll(|input| self.session.send(input)) {
+        let mut pending = false;
+        let result = images.poll(|input| {
+            pending = !input.ends_with(b"\r");
+            self.session.send(input)
+        });
+        match result {
             Some(Ok(chip)) => {
+                self.terminal_input(pending);
                 self.remember_image(chip);
                 self.selection = None;
                 self.session.scroll(isize::MIN);

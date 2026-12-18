@@ -691,6 +691,8 @@ struct Launch {
     target: workbench::LaunchTarget,
     /// The new pane takes the place of the one it is started beside, whose session ended.
     replaces: bool,
+    /// Repeated Continue in CLI requests join a pending launch.
+    source: Option<ruca_sessions::TerminalChat>,
     /// The name the pane goes by instead of its program's.
     title: Option<String>,
     result: job::Job<Terminal>,
@@ -1356,6 +1358,7 @@ impl Desktop {
                     let key = shape.leaves()[0].to_string();
                     // A running session comes back with Orca's note; one that ended keeps its
                     // place with its output and the card to start it again.
+                    let mut showing_chat = false;
                     let split = shape.filter_map(&mut |id| {
                         let restored = match running.iter().position(|r| *r == id) {
                             Some(at) => {
@@ -1374,6 +1377,10 @@ impl Desktop {
                         if restored {
                             let now = std::time::Instant::now();
                             terminal.note = Some(("--- session restored ---", now));
+                            terminal.terminal_input(saved.terminal_drafts.contains(&id));
+                            if !showing_chat && saved.terminal_chats.contains(&id) {
+                                showing_chat = terminal.show_chat(&here).is_ok();
+                            }
                         }
                         Some(terminal)
                     });
@@ -1679,6 +1686,14 @@ impl Desktop {
                         if matches!(split, split::Split::Branch { .. }) {
                             let active = split.focused();
                             saved.active_panes.insert(active.id(), active.expanded);
+                        }
+                        for pane in split.leaves() {
+                            if pane.chat_visible() {
+                                saved.terminal_chats.push(pane.id());
+                            }
+                            if pane.has_terminal_input() {
+                                saved.terminal_drafts.push(pane.id());
+                            }
                         }
                         Some(SavedTab::Terminal(split.map(&Terminal::id)))
                     }

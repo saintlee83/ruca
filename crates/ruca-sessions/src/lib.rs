@@ -9,6 +9,8 @@ mod private;
 pub use private::approved_installation;
 pub mod resources;
 pub mod stop;
+mod terminal_chat;
+pub use terminal_chat::TerminalChat;
 mod worker;
 #[cfg(windows)]
 pub use worker::bind_process_tree;
@@ -142,6 +144,12 @@ pub struct Session {
     has_mode_reset: bool,
     has_keyboard: bool,
 }
+#[derive(Clone, Copy)]
+enum Purpose<'a> {
+    Turn(&'a str),
+    Continue(TerminalChat),
+}
+
 #[derive(Serialize, Deserialize)]
 struct Bootstrap {
     profile: OsString,
@@ -319,7 +327,7 @@ impl Store {
         cwd: &Path,
         argv: &[OsString],
         worker_exe: &Path,
-        title: Option<&str>,
+        purpose: Option<Purpose<'_>>,
         launch: Option<ApprovedLaunch<'_>>,
     ) -> io::Result<Session> {
         let approval = launch.map(|l| l.approval);
@@ -327,6 +335,14 @@ impl Store {
         if !cwd.is_dir() {
             return Err(invalid("workspace must be a directory"));
         }
+        let title = match purpose {
+            Some(Purpose::Turn(title)) => Some(title),
+            Some(Purpose::Continue(source)) => {
+                source.verify(&self.chats()?, &cwd)?;
+                None
+            }
+            None => None,
+        };
         let worker_exe = worker_exe.canonicalize()?;
         // Serialize reservation and publication so independent CLI processes see a starting worker.
         let mut policy = self.capacity_db()?;
@@ -396,6 +412,9 @@ impl Store {
                 params![serde_json::to_vec(cwd.as_os_str())?, title, now()],
             )
             .map_err(db_err)?;
+            if let Some(Purpose::Continue(source)) = purpose {
+                source.record(&db, id)?;
+            }
             if let Some(claim) = &claim {
                 db.execute_batch("CREATE TABLE approved_start(fingerprint BLOB NOT NULL, recovered INTEGER NOT NULL)")
                     .map_err(db_err)?;

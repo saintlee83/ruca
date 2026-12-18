@@ -1,3 +1,4 @@
+mod agent_chat;
 mod braille;
 mod cells;
 mod context;
@@ -49,8 +50,8 @@ struct Chip {
 pub struct Terminal {
     session: Attachment,
     /// Only a known Continue in CLI handoff can supply this provider ID.
-    /// A shell or a reattached session has no such validated association.
     pub(crate) provider_session: Option<ruca_sessions::Uuid>,
+    linked_chat: Option<Box<agent_chat::LinkedChat>>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -235,6 +236,7 @@ impl Terminal {
         rows: usize,
     ) -> io::Result<Self> {
         let info = session.info()?;
+        let source = session.terminal_chat().ok().flatten();
         let session = Attachment::new(session, rows, &info.cwd)?;
         Ok(Self {
             cwd: info.cwd,
@@ -246,7 +248,8 @@ impl Terminal {
             naming: None,
             expanded: false,
             session,
-            provider_session: None,
+            provider_session: source.map(|s| s.thread()),
+            linked_chat: source.map(agent_chat::LinkedChat::new),
             argv: None,
             ended: false,
             working: false,
@@ -296,7 +299,12 @@ impl Terminal {
     }
     /// A session keeps its input widget as the surrounding panel moves or collapses.
     pub(crate) fn input_id(&self) -> egui::Id {
-        egui::Id::new(("terminal-input", self.id()))
+        let name = if self.chat_visible() {
+            "terminal-chat-input"
+        } else {
+            "terminal-input"
+        };
+        egui::Id::new((name, self.id()))
     }
 
     /// An inactive strip can also be visible while its terminal finishes starting.
@@ -410,7 +418,10 @@ impl Terminal {
     pub fn run(&mut self, command: &str) {
         match self.send_input(format!("{command}\r").as_bytes()) {
             // Back to the newest output, where the command's result appears.
-            Ok(()) => self.session.scroll(isize::MIN),
+            Ok(()) => {
+                self.terminal_input(false);
+                self.session.scroll(isize::MIN);
+            }
             Err(err) => self.error = Some(err.to_string()),
         }
     }
@@ -424,7 +435,10 @@ impl Terminal {
         self.paste(text);
         if enter {
             match self.send_input(b"\r") {
-                Ok(()) => self.session.scroll(isize::MIN),
+                Ok(()) => {
+                    self.terminal_input(false);
+                    self.session.scroll(isize::MIN);
+                }
                 Err(err) => self.error = Some(err.to_string()),
             }
         }
@@ -435,6 +449,8 @@ impl Terminal {
         let bracketed = self.session.with_screen(|s| s.bracketed_paste());
         if let Err(err) = self.send_input(&paste(text, bracketed)) {
             self.error = Some(err.to_string());
+        } else if !text.is_empty() {
+            self.terminal_input(true);
         }
     }
 
@@ -770,11 +786,8 @@ impl Terminal {
                     });
                 }
             }
-            let bracketed = self.session.with_screen(|s| s.bracketed_paste());
-            if !words.is_empty()
-                && let Err(err) = self.send_input(&paste(&(words.join(" ") + " "), bracketed))
-            {
-                self.error = Some(err.to_string());
+            if !words.is_empty() {
+                self.paste(&(words.join(" ") + " "));
             }
         }
         if focused {
@@ -800,6 +813,10 @@ impl Terminal {
             };
             let mut events = ui.input(|i| i.events.clone()).into_iter().peekable();
             while let Some(event) = events.next() {
+                let pending = self
+                    .linked_chat
+                    .as_ref()
+                    .and_then(|_| agent_chat::draft_change(&event, events.peek()));
                 let bytes = match event {
                     Event::Copy | Event::Cut => {
                         let source =
@@ -873,6 +890,9 @@ impl Terminal {
                 if running && !bytes.is_empty() {
                     match self.send_input(&bytes) {
                         Ok(()) => {
+                            if let Some(pending) = pending {
+                                self.terminal_input(pending);
+                            }
                             self.selection = None;
                             self.session.scroll(isize::MIN);
                             self.error = None;

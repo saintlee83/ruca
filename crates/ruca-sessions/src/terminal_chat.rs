@@ -1,0 +1,304 @@
+//! A private link from an interactive PTY launched by Continue in CLI to the
+//! exact local conversation and provider thread supplied to that launch.
+use super::{Connection, OsString, Path, Session, Store, Uuid, db_err, invalid, io, params};
+use crate::chat::{Chats, Provider, Turn};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TerminalChat {
+    chat: Uuid,
+    provider: Provider,
+    thread: Uuid,
+}
+
+impl TerminalChat {
+    pub fn new(chat: Uuid, provider: Provider, thread: &str) -> Option<Self> {
+        let thread = Uuid::parse_str(thread).ok()?;
+        if chat.is_nil() || thread.is_nil() || provider == Provider::OpenCode {
+            return None;
+        }
+        Some(Self {
+            chat,
+            provider,
+            thread,
+        })
+    }
+
+    pub fn chat(self) -> Uuid {
+        self.chat
+    }
+    pub fn thread(self) -> Uuid {
+        self.thread
+    }
+    pub fn provider(self) -> Provider {
+        self.provider
+    }
+
+    pub fn command(self) -> Vec<OsString> {
+        vec![
+            self.provider.name().into(),
+            if self.provider == Provider::Codex {
+                "resume"
+            } else {
+                "--resume"
+            }
+            .into(),
+            self.thread.to_string().into(),
+        ]
+    }
+
+    pub(super) fn verify(self, chats: &Chats, cwd: &Path) -> io::Result<()> {
+        let owner = chats.info(self.chat)?;
+        if owner.cwd != cwd
+            || owner.provider != self.provider
+            || owner.imported.is_some()
+            || owner.account.is_some()
+            || chats
+                .thread(self.chat)?
+                .and_then(|id| id.parse::<Uuid>().ok())
+                != Some(self.thread)
+        {
+            return Err(invalid(
+                "The terminal's original conversation is no longer available here.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn record(self, db: &Connection, terminal: Uuid) -> io::Result<()> {
+        db.execute_batch(
+            "CREATE TABLE terminal_chat(terminal TEXT PRIMARY KEY, chat TEXT NOT NULL,
+                provider TEXT NOT NULL, thread TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0);
+             ALTER TABLE input ADD COLUMN chat_enter INTEGER NOT NULL DEFAULT 0",
+        )
+        .map_err(db_err)?;
+        db.execute(
+            "INSERT INTO terminal_chat(terminal, chat, provider, thread) VALUES(?,?,?,?)",
+            params![
+                terminal.to_string(),
+                self.chat.to_string(),
+                self.provider.name(),
+                self.thread.to_string()
+            ],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Build the resume command here so a regular shell or user-supplied
+    /// argv can never acquire a link by imitating an agent's command line.
+    pub fn start_chat_terminal(
+        &self,
+        cwd: &Path,
+        source: TerminalChat,
+        worker: &Path,
+    ) -> io::Result<Session> {
+        self.start_as(
+            Uuid::new_v4(),
+            cwd,
+            &source.command(),
+            worker,
+            Some(super::Purpose::Continue(source)),
+            None,
+        )
+    }
+}
+
+impl Session {
+    fn conversation(&self, require_ready: bool) -> io::Result<Option<(TerminalChat, Chats)>> {
+        let known = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='terminal_chat')",
+            [], |r|r.get::<_,bool>(0)).map_err(db_err)?;
+        if !known {
+            return Ok(None);
+        }
+        let (chat, provider, thread, ready): (String, String, String, bool) = self
+            .db
+            .query_row(
+                "SELECT chat,provider,thread,ready FROM terminal_chat WHERE terminal=?1",
+                [self.id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .map_err(db_err)?;
+        if require_ready && !ready {
+            return Ok(None);
+        }
+        let source = TerminalChat::new(
+            chat.parse().map_err(io::Error::other)?,
+            Provider::parse(&provider)?,
+            &thread,
+        )
+        .ok_or_else(|| invalid("Invalid terminal conversation."))?;
+        let info = self.info()?;
+        if info.title != source.provider.name() {
+            return Err(invalid("The terminal does not match this agent."));
+        }
+        let root = self
+            .directory
+            .parent()
+            .ok_or_else(|| invalid("Missing session profile."))?;
+        let chats = Store {
+            root: root.to_owned(),
+        }
+        .chats()?;
+        source.verify(&chats, &info.cwd)?;
+        Ok(Some((source, chats)))
+    }
+
+    /// Only an owner that understands the ordered chat Enter marker may
+    /// opt in. A launch handled by an older worker stays an ordinary PTY.
+    pub(super) fn enable_terminal_chat(&self, argv: &[OsString]) -> io::Result<bool> {
+        let Some((source, _)) = self.conversation(false)? else {
+            return Ok(false);
+        };
+        if source.command() != argv {
+            return Err(invalid(
+                "The launch command does not resume the original conversation.",
+            ));
+        }
+        self.db
+            .execute(
+                "UPDATE terminal_chat SET ready=1 WHERE terminal=?",
+                [self.id.to_string()],
+            )
+            .map_err(db_err)?;
+        Ok(true)
+    }
+
+    /// Publish both writes together. The owning worker keeps the delayed
+    /// Enter ahead of later local and remote input, even if the view changes.
+    pub fn submit_terminal_chat(&mut self, source: TerminalChat, body: &[u8]) -> io::Result<()> {
+        if self.terminal_chat()? != Some(source) || self.info()?.state != super::State::Running {
+            return Err(invalid("The conversation is no longer connected."));
+        }
+        if body.is_empty() || body.len() > super::INPUT_LIMIT {
+            return Err(invalid("Enter a message of at most 1 MiB."));
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(super::TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        Self::queue_input(&tx, body)?;
+        Self::queue_input(&tx, b"\r")?;
+        tx.execute(
+            "UPDATE input SET chat_enter=1 WHERE id=last_insert_rowid()",
+            [],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// Legacy and unlinked terminals have no association. The title and
+    /// program output are never used to discover one.
+    pub fn terminal_chat(&self) -> io::Result<Option<TerminalChat>> {
+        Ok(self.conversation(true)?.map(|(source, _)| source))
+    }
+
+    pub fn terminal_chat_history(
+        &self,
+        source: TerminalChat,
+        before: Option<u64>,
+        limit: u16,
+    ) -> io::Result<Vec<Turn>> {
+        let Some((owner, chats)) = self.conversation(true)? else {
+            return Err(invalid("Unlinked terminal."));
+        };
+        if source != owner {
+            return Err(invalid("This conversation belongs to another terminal."));
+        }
+        chats.history(owner.chat, before, limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_uuid_resume_commands_can_link_to_a_chat() {
+        let id = Uuid::new_v4();
+        let thread = Uuid::new_v4().to_string();
+        for (provider, program, flag) in [
+            (Provider::Codex, "codex", "resume"),
+            (Provider::Claude, "claude", "--resume"),
+            (Provider::Gemini, "gemini", "--resume"),
+        ] {
+            let source = TerminalChat::new(id, provider, &thread).unwrap();
+            assert_eq!(
+                source.command(),
+                [program, flag, &thread].map(OsString::from)
+            );
+            for invalid in ["", "latest", "--help", &Uuid::nil().to_string()] {
+                assert!(TerminalChat::new(id, provider, invalid).is_none());
+            }
+        }
+        assert!(TerminalChat::new(id, Provider::OpenCode, &thread).is_none());
+        assert!(TerminalChat::new(Uuid::nil(), Provider::Claude, &thread).is_none());
+    }
+
+    #[test]
+    fn the_session_record_and_chat_owner_must_agree_on_reattachment() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let store = Store::at(&root.join("profile"))?;
+        let chats = store.chats()?;
+        let id = chats.create(root, Provider::Codex)?;
+        let thread = Uuid::new_v4().to_string();
+        let source = TerminalChat::new(id, Provider::Codex, &thread).unwrap();
+        let db = Connection::open(store.root.join("chats.sqlite3")).unwrap();
+        db.execute("UPDATE chats SET thread=?", [&thread]).unwrap();
+        let other = TerminalChat::new(id, Provider::Claude, &thread).unwrap();
+        assert!(store.start_chat_terminal(root, other, root).is_err());
+        assert!(
+            store
+                .start_chat_terminal(&root.join("profile"), source, root)
+                .is_err()
+        );
+        assert!(store.list()?.is_empty());
+
+        // A matching argv and title do not make a plain terminal a handoff.
+        assert!(store.start(root, &source.command(), root).is_err());
+        let ordinary = store.list()?[0].id;
+        assert_eq!(store.open(ordinary)?.terminal_chat()?, None);
+
+        // A directory cannot be executed. Even that failed PTY has a real
+        // attachment record, and can be tested without any provider present.
+        assert!(store.start_chat_terminal(root, source, root).is_err());
+        let terminal = store
+            .list()?
+            .into_iter()
+            .find(|t| t.id != ordinary)
+            .unwrap()
+            .id;
+        let reopened = store.open(terminal)?;
+        assert_eq!(reopened.terminal_chat()?, None);
+        assert!(reopened.enable_terminal_chat(&other.command()).is_err());
+        assert_eq!(reopened.terminal_chat()?, None);
+        assert!(reopened.enable_terminal_chat(&source.command())?);
+        assert_eq!(reopened.terminal_chat()?, Some(source));
+        assert!(reopened.terminal_chat_history(other, None, 1).is_err());
+        db.execute(
+            "INSERT INTO provider_accounts(id,provider,name,home) VALUES(1,'codex','other',X'')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_provider_accounts VALUES(?,1)",
+            [id.to_string()],
+        )
+        .unwrap();
+        assert!(reopened.terminal_chat().is_err());
+        db.execute("DELETE FROM chat_provider_accounts", [])
+            .unwrap();
+        reopened
+            .db
+            .execute(
+                "UPDATE terminal_chat SET terminal=?",
+                [ordinary.to_string()],
+            )
+            .unwrap();
+        assert!(reopened.terminal_chat().is_err());
+        Ok(())
+    }
+}
