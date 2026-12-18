@@ -91,6 +91,36 @@ impl Store {
         ws: &Workspace,
         patch: Patch,
     ) -> io::Result<Metadata> {
+        self.apply_metadata(project, ws, patch, None)
+    }
+
+    /// Edit only the notes seen by the caller. Check the previous value under
+    /// the same catalog lock as the write so another window's notes survive.
+    pub fn save_workspace_notes(
+        &self,
+        project: &Project,
+        ws: &Workspace,
+        previous: &str,
+        comment: String,
+    ) -> io::Result<Metadata> {
+        self.apply_metadata(
+            project,
+            ws,
+            Patch {
+                comment: Some(comment),
+                ..Default::default()
+            },
+            Some(previous),
+        )
+    }
+
+    fn apply_metadata(
+        &self,
+        project: &Project,
+        ws: &Workspace,
+        patch: Patch,
+        previous: Option<&str>,
+    ) -> io::Result<Metadata> {
         if patch == Patch::default() {
             return Ok(self
                 .catalog()?
@@ -103,6 +133,12 @@ impl Store {
         patch.validate()?;
         self.change_catalog(|c| {
             let p = &c.projects[project_index(&c.projects, &project.path)?];
+            if previous.is_some()
+                && (p.path != project.path || p.kind != project.kind
+                    || c.archived.get(&p.path).is_some_and(|paths|paths.contains(&ws.path)))
+            {
+                return Err(invalid("The workspace is no longer active."));
+            }
             if !workspaces(p)?.iter().any(|w| w.path == ws.path) {
                 return Err(invalid("Unknown workspace"));
             }
@@ -112,6 +148,9 @@ impl Store {
                 .or_default()
                 .entry(ws.path.clone())
                 .or_default();
+            if previous.is_some_and(|original| original != m.comment) {
+                return Err(invalid("Notes changed since you opened them. Copy your draft and reopen the editor to see the latest notes."));
+            }
             patch.apply(m);
             if p.kind == crate::ProjectKind::Folder {
                 m.folder.touch()?;

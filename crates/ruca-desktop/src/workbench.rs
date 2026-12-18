@@ -1,12 +1,15 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
 pub(crate) mod agent_drop;
+mod agent_fork;
+pub(crate) use agent_fork::AgentFork;
 mod create_menu;
 mod disk_change;
 pub(crate) use disk_change::DiskChange;
 #[cfg(test)]
 mod editor_tests;
 mod editor_view;
+mod preview_find;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
@@ -1966,6 +1969,12 @@ impl Desktop {
             .is_some_and(|tabs| tabs.front == index);
         let quick = self.quick_commands_here();
         let details = self.composer_details(&path);
+        let fork_agents = (self.is_git()
+            && self
+                .workspaces
+                .iter()
+                .any(|w| w.path == path && w.branch.is_some() && w.head.is_some()))
+        .then_some(self.installed_agents.as_slice());
         // Show Beside allows a secondary terminal to receive input without
         // selecting its tab. Only an actual split has separate active groups.
         let inactive_group = !focused
@@ -1996,7 +2005,15 @@ impl Desktop {
                 root: &explorer.root,
             });
         match front {
-            Some(Tab::Terminal(split)) => match split.show(ui, &quick, groups, links) {
+            Some(Tab::Terminal(split)) => match split.show(
+                ui,
+                &quick,
+                groups,
+                crate::split::PaneContext { links, fork_agents },
+            ) {
+                Some((pane, Action::ForkAgent)) => {
+                    self.prepare_agent_fork(ui.ctx(), &path, index, pane)
+                }
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
@@ -2409,6 +2426,14 @@ impl Desktop {
             if !self.previews.remove(&doc.path) {
                 self.previews.insert(doc.path.clone());
             }
+            if focused {
+                let target = if preview {
+                    preview_find::body(id)
+                } else {
+                    id.with("source")
+                };
+                ui.memory_mut(|m| m.request_focus(target));
+            }
         }
         // Orca's Markdown: its table of contents, and a preview in place or to the side.
         let side = markdown && self.side_previews.contains(&doc.path);
@@ -2506,27 +2531,14 @@ impl Desktop {
                 );
                 let scroll_to = view.md_scroll_to.take();
                 let cache = &mut self.markdown;
+                let content = preview_find::Content {
+                    text: &shown,
+                    first_line,
+                    front: front.as_deref(),
+                    scroll_to,
+                };
                 let mut draw = |ui: &mut Ui| {
-                    editor_view::scroll(
-                        ui,
-                        id.with("preview-scroll"),
-                        egui::ScrollArea::vertical(),
-                        |ui| {
-                            Frame::new()
-                                .inner_margin(Margin::symmetric(24, 16))
-                                .show(ui, |ui| {
-                                    ui.set_max_width(ui.available_width().min(820.0));
-                                    crate::markdown::show(
-                                        ui,
-                                        cache,
-                                        &shown,
-                                        first_line,
-                                        front.as_deref(),
-                                        scroll_to,
-                                    );
-                                });
-                        },
-                    );
+                    content.show(ui, id, focused, cache);
                 };
                 if preview {
                     draw(ui);
@@ -2561,7 +2573,11 @@ impl Desktop {
         let mut closed = false;
         if let Some(find) = &mut view.find {
             let now = find.found(&doc.text);
-            let step = find.bar(ui, &now, focused);
+            let step = find.bar(
+                ui,
+                &now,
+                focused && !(side && preview_find::owns(ui.ctx(), id)),
+            );
             match step {
                 Some(Step::Next | Step::Previous) => {
                     reveal = match find::line_query(&find.query) {
@@ -3116,6 +3132,7 @@ impl Desktop {
             (self.mission_control, self.mission_control_read) = (None, None);
         }
         if self.form.is_some()
+            || self.agent_fork.is_some()
             || self.prompt.is_some()
             || self.markdown_dialog.is_some()
             || self.disk_change.comparing()
@@ -3562,10 +3579,15 @@ impl Desktop {
             (Command::Find, None) => match tabs.front() {
                 Some(Tab::File(file)) => {
                     let id = tabs.editor_id(&workspace, file);
+                    let preview = self.previews.contains(file)
+                        || (self.side_previews.contains(file) && preview_find::owns(ctx, id));
                     self.activate_editor(ctx, id);
-                    // Opening takes the keyboard from the editor so the bar can claim it.
-                    self.find.get_or_insert_default();
                     ui_focus_release(ctx);
+                    if preview {
+                        preview_find::open(ctx, id);
+                    } else {
+                        self.find.get_or_insert_default();
+                    }
                 }
                 Some(Tab::Draft(id)) if self.page == Page::Workbench => {
                     tabs.chat_draft(*id, &self.installed_agents).open_find();
