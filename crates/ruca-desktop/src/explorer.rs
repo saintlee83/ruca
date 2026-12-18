@@ -1,10 +1,11 @@
-use crate::document::Document;
+use crate::document::{Document, FileIdentity};
 use cap_std::fs::{Dir, OpenOptions};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 const MAX_ENTRIES: usize = 512;
 pub(crate) const MAX_DOCUMENTS: usize = 64;
@@ -358,7 +359,11 @@ impl Explorer {
         self.marks = git_marks(&self.path);
         for doc in &mut self.documents {
             if !doc.dirty() {
-                if let Ok(fresh) = Document::open(&self.root, doc.path.clone()) {
+                // A watcher echo must not invalidate a pending Undo on a
+                // freshly reloaded document that has not actually changed.
+                if let Ok(fresh) = Document::open(&self.root, doc.path.clone())
+                    && (doc.read_only || doc.stale || !doc.same_disk(&fresh))
+                {
                     *doc = fresh;
                 }
             } else {
@@ -598,45 +603,51 @@ impl Explorer {
         true
     }
 
-    /// Orca's Keep My Edits for the document in front.
-    pub fn keep_edits(&mut self) -> io::Result<()> {
-        match self.documents.get_mut(self.active) {
-            Some(doc) => doc.adopt_disk(&self.root),
-            None => Ok(()),
-        }
-    }
-
+    /// The header checks a dirty file. Only the banner or comparison can
+    /// explicitly discard its draft.
     pub fn reload(&mut self) -> io::Result<()> {
         if let Some(doc) = self.documents.get_mut(self.active) {
-            *doc = Document::open(&self.root, doc.path.clone())?;
+            if doc.dirty() {
+                doc.stale = doc.changed_on_disk(&self.root);
+            } else {
+                *doc = Document::open(&self.root, doc.path.clone())?;
+            }
         }
         Ok(())
     }
 
-    /// Lays Orca's save options over every document with edits.
-    pub fn prepare(&mut self, final_newline: bool, crlf: Option<bool>) {
-        for doc in self.documents.iter_mut().filter(|d| d.dirty()) {
-            doc.prepare(final_newline, crlf);
-        }
-    }
-
-    pub fn save(&mut self) -> io::Result<()> {
+    pub fn save(
+        &mut self,
+        final_newline: bool,
+        crlf: Option<bool>,
+        formatted: Option<String>,
+    ) -> io::Result<()> {
         if let Some(doc) = self.documents.get_mut(self.active) {
-            doc.save(&self.root)?;
+            doc.save_prepared(&self.root, final_newline, crlf, formatted)?;
         }
         Ok(())
     }
 
-    /// Saves every document with edits. One that cannot be saved keeps its edits and does
-    /// not stop the others; the first refusal is reported.
+    /// Skip unresolved conflicts and retained drafts. A newly detected
+    /// conflict reports its first refusal without blocking other files.
     pub fn save_all(
         &mut self,
-        mut saved: impl FnMut(&Document, &crate::document::FileIdentity),
+        final_newline: bool,
+        crlf: Option<bool>,
+        comparing: Option<&Arc<FileIdentity>>,
+        mut saved: impl FnMut(&Document, &FileIdentity),
     ) -> io::Result<()> {
         let mut first = Ok(());
-        for doc in self.documents.iter_mut().filter(|doc| doc.dirty()) {
+        for doc in self.documents.iter_mut().filter(|doc| {
+            doc.dirty()
+                && !doc.stale
+                && comparing.is_none_or(|owner| !Arc::ptr_eq(owner, &doc.identity))
+        }) {
             let previous = doc.identity.clone();
-            match doc.save(&self.root) {
+            match doc
+                .check_save(&self.root)
+                .and_then(|()| doc.save_prepared(&self.root, final_newline, crlf, None))
+            {
                 Ok(()) => saved(doc, &previous),
                 Err(refused) if first.is_ok() => first = Err(refused),
                 Err(_) => {}
@@ -788,7 +799,7 @@ mod tests {
         assert_eq!(moved(&file, &src, &lib), Some("lib/c.rs".into()));
         e.documents[0].text.push('!');
         assert!(e.removable(&lib).is_err());
-        e.save()?;
+        e.save(false, None, None)?;
         assert_eq!(fs::read_to_string(root.join("lib/c.rs"))?, "kept!");
 
         // An entry moves into another folder under its own name, never out of the workspace,
@@ -869,7 +880,7 @@ mod tests {
         e.preview("one".into())?;
         assert_eq!(e.documents.len(), 2);
         assert_eq!(e.documents[e.active].text, "first!");
-        e.save()?;
+        e.save(false, None, None)?;
         e.close_active();
         assert_eq!(e.documents[e.active].text, "second?");
         assert_eq!(fs::read_to_string(root.path().join("sub/two"))?, "second");

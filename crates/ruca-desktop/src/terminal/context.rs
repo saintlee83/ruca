@@ -8,8 +8,31 @@ const LIMIT: usize = 36_000;
 const RAW_LIMIT: usize = LIMIT * 4;
 
 impl Terminal {
+    pub(crate) fn fork_provider(
+        &self,
+        installed: &[ruca_terminal::agents::Agent],
+    ) -> Option<ruca_sessions::chat::Provider> {
+        if self.ended {
+            return None;
+        }
+        if let Some(source) = self.chat_source() {
+            return Some(source.provider());
+        }
+        // Only an actual launch in this window carries the complete argv.
+        // Never infer a fork from a PTY title or text on its screen.
+        let program = ruca_terminal::agents::program(self.argv.as_deref()?)?;
+        let agent = installed
+            .iter()
+            .find(|agent| agent.executable.as_os_str() == program)?;
+        crate::chat::provider_of(agent.id)
+    }
+
+    pub(crate) fn captured_context(&self) -> Option<String> {
+        self.session.with_screen(transcript)
+    }
+
     pub(crate) fn copy_context(&mut self, ctx: &egui::Context) {
-        if let Some(text) = self.session.with_screen(transcript) {
+        if let Some(text) = self.captured_context() {
             ctx.copy_text(text);
             crate::toast::info(ctx, "Context copied");
         } else {
@@ -64,7 +87,7 @@ fn tail(text: &str, mut units: usize) -> &str {
     text
 }
 
-fn transcript(screen: &Screen) -> Option<String> {
+pub(super) fn transcript(screen: &Screen) -> Option<String> {
     let mut raw = VecDeque::new();
     buffer(&mut raw, screen.retained_rows(false, HISTORY_ROWS));
     if screen.alternate_screen() {

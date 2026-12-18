@@ -19,6 +19,7 @@ mod explorer;
 mod file_icons;
 mod find;
 mod format;
+mod github_refresh;
 mod history;
 mod icons;
 mod image_decode;
@@ -125,6 +126,10 @@ fn run_desktop() -> eframe::Result {
         options,
         Box::new(|cc| {
             let mut desktop = Desktop::new(store?)?;
+            #[cfg(target_os = "macos")]
+            {
+                desktop.window_close = lifecycle::WindowClose::native();
+            }
             desktop.prepare_window(&cc.egui_ctx);
             Ok(Box::new(desktop))
         }),
@@ -445,15 +450,6 @@ const REOPEN_DRAFT: &str = "reopen-workspace-draft";
 /// The key of Orca's Session restore failed toast's Restart now.
 const RESTORE_FAILED: &str = "session-restore-failed";
 
-/// Starts a new window and closes this one; sessions run on without either.
-fn restart(ctx: &egui::Context) -> io::Result<()> {
-    if !cfg!(test) {
-        std::process::Command::new(std::env::current_exe()?).spawn()?;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-    }
-    Ok(())
-}
-
 /// Why a new project's name will not do, as Orca checks it: empty, a path rather than a
 /// folder name, or a folder already in the parent.
 fn project_name_problem(name: &str, parent: &str) -> Option<String> {
@@ -691,6 +687,8 @@ struct Launch {
     target: workbench::LaunchTarget,
     /// The new pane takes the place of the one it is started beside, whose session ended.
     replaces: bool,
+    /// Repeated Continue in CLI requests join a pending launch.
+    source: Option<ruca_sessions::TerminalChat>,
     /// The name the pane goes by instead of its program's.
     title: Option<String>,
     result: job::Job<Terminal>,
@@ -726,6 +724,8 @@ struct Desktop {
     settings: state::Settings,
     /// Native full screen waits until the first window has appeared.
     fullscreen_pending: bool,
+    #[cfg(target_os = "macos")]
+    window_close: lifecycle::WindowClose,
     activity: right_sidebar::Activity,
     review: review::Review,
     /// The task lists for the workspace last shown in Tasks.
@@ -742,6 +742,7 @@ struct Desktop {
     reveal_line: Option<(PathBuf, usize)>,
     /// When the editor's text last changed, until those edits are saved by themselves.
     edited_at: Option<std::time::Instant>,
+    disk_change: workbench::DiskChange,
     /// The saved file the editor last drew and the line its cursor was on.
     caret: Option<(PathBuf, u32)>,
     blame: blame::Blame,
@@ -878,6 +879,7 @@ struct Desktop {
     renaming_entry: Option<(PathBuf, String)>,
     /// Orca's agent launch picker while it is open.
     agent_launch: Option<launch::AgentLaunch>,
+    agent_fork: Option<workbench::AgentFork>,
     /// Git's user.name, once read: Orca's Git username prefix.
     git_username: Option<Option<String>>,
     /// The group Delete group waits to be confirmed for, by id and name.
@@ -958,7 +960,6 @@ struct Desktop {
     /// Orca's Activity in the sidebar's place for the projects, how it groups the threads,
     /// and whether it shows only the unread ones.
     activity_view: bool,
-    activity_group: activity::Group,
     inbox: activity::Inbox,
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
@@ -1015,6 +1016,8 @@ impl Desktop {
             onboarding: (!cfg!(test) && !saved.settings.onboarded)
                 .then(onboarding::Onboarding::new),
             fullscreen_pending: saved.window.fullscreen,
+            #[cfg(target_os = "macos")]
+            window_close: lifecycle::WindowClose::default(),
             saved,
             save_locked,
             restore_notice: save_locked,
@@ -1033,6 +1036,7 @@ impl Desktop {
             shown_file: None,
             reveal_line: None,
             edited_at: None,
+            disk_change: Default::default(),
             caret: None,
             blame: Default::default(),
             usage: Default::default(),
@@ -1108,6 +1112,7 @@ impl Desktop {
             settings_sub: None,
             git_username: None,
             agent_launch: None,
+            agent_fork: None,
             renaming_entry: None,
             header_rename: None,
             selection_note: String::new(),
@@ -1161,7 +1166,6 @@ impl Desktop {
             artifacts: Default::default(),
             new_bot: None,
             renaming_bot: None,
-            activity_group: Default::default(),
             inbox: Default::default(),
             agent_search: String::new(),
             clearing_search: false,
@@ -1368,6 +1372,7 @@ impl Desktop {
                     let key = shape.leaves()[0].to_string();
                     // A running session comes back with Orca's note; one that ended keeps its
                     // place with its output and the card to start it again.
+                    let mut showing_chat = false;
                     let split = shape.filter_map(&mut |id| {
                         let restored = match running.iter().position(|r| *r == id) {
                             Some(at) => {
@@ -1386,6 +1391,9 @@ impl Desktop {
                         if restored {
                             let now = std::time::Instant::now();
                             terminal.note = Some(("--- session restored ---", now));
+                            if !showing_chat && saved.terminal_chats.contains(&id) {
+                                showing_chat = terminal.show_chat(&here).is_ok();
+                            }
                         }
                         Some(terminal)
                     });
@@ -1702,6 +1710,11 @@ impl Desktop {
                         if matches!(split, split::Split::Branch { .. }) {
                             let active = split.focused();
                             saved.active_panes.insert(active.id(), active.expanded);
+                        }
+                        for pane in split.leaves() {
+                            if pane.chat_visible() {
+                                saved.terminal_chats.push(pane.id());
+                            }
                         }
                         Some(SavedTab::Terminal(split.map(&Terminal::id)))
                     }
@@ -2023,7 +2036,7 @@ impl Desktop {
         };
         (
             terminals().any(|terminal| terminal.working),
-            terminals().any(|terminal| terminal.unseen),
+            terminals().any(|terminal| self.inbox.unread(terminal)),
         )
     }
 
@@ -3108,20 +3121,25 @@ impl Desktop {
             return;
         }
         self.edited_at = None;
-        self.prepare_save();
+        let crlf = self.save_line_endings();
         if let Some(explorer) = &mut self.explorer {
             let mut tabs = self
                 .workspace
                 .as_ref()
                 .and_then(|w| self.benches.get_mut(w));
-            match explorer.save_all(|doc, previous| {
-                if let Some(note) = tabs
-                    .as_mut()
-                    .and_then(|tabs| tabs.untitled.get_mut(&doc.path))
-                {
-                    note.autosaved(doc, previous);
-                }
-            }) {
+            match explorer.save_all(
+                self.settings.final_newline,
+                crlf,
+                self.disk_change.held_buffer(),
+                |doc, previous| {
+                    if let Some(note) = tabs
+                        .as_mut()
+                        .and_then(|tabs| tabs.untitled.get_mut(&doc.path))
+                    {
+                        note.autosaved(doc, previous);
+                    }
+                },
+            ) {
                 Ok(()) => self.review.invalidate(),
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -3187,7 +3205,16 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        if github_refresh::observe(ctx) {
+            self.refresh_stale_pull_badges();
+        }
         self.poll_picker(ctx);
+        // A toast action is read one frame after the click. Enter before the
+        // focus snapshot can be replaced by the now-dismissed action button.
+        if toast::acted(ctx, shortcuts::OPEN_POLICY) {
+            self.open_settings(ctx, Some(settings::Pane::Shortcuts));
+            self.settings_target = Some(("Shortcuts in terminal".into(), None));
+        }
         self.settings_frame(ctx);
         // Before anything takes a key from this frame: a key in it ends a double-tap.
         ctx.input(|i| self.taps.step(i));
@@ -3332,6 +3359,7 @@ impl Desktop {
             self.right_sidebar(ctx);
         }
         self.workbench(ctx);
+        self.disk_change_dialog(ctx);
         self.history_dialog(ctx);
         self.review.base_dialog(
             ctx,
@@ -3345,6 +3373,7 @@ impl Desktop {
         self.zoom_overlay(ctx);
         self.nested_import_dialog(ctx);
         self.agent_launch_dialog(ctx);
+        self.agent_fork_dialog(ctx);
         self.open_failed_dialog(ctx);
         if std::mem::take(&mut self.restore_notice) {
             crate::toast::action(
@@ -3356,10 +3385,8 @@ impl Desktop {
                 f64::INFINITY,
             );
         }
-        if crate::toast::acted(ctx, RESTORE_FAILED)
-            && let Err(e) = restart(ctx)
-        {
-            self.error = Some(e.to_string());
+        if crate::toast::acted(ctx, RESTORE_FAILED) && self.next.is_none() {
+            self.next = Some(Navigation::Restart);
         }
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
@@ -3405,6 +3432,7 @@ impl eframe::App for Desktop {
             for tabs in self.benches.values_mut() {
                 tabs.browser_pages.embed(ctx, frame);
             }
+            self.window_close.finish_frame();
         }
     }
 }

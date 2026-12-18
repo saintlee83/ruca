@@ -1,3 +1,4 @@
+mod agent_chat;
 mod braille;
 mod cells;
 mod context;
@@ -49,8 +50,8 @@ struct Chip {
 pub struct Terminal {
     session: Attachment,
     /// Only a known Continue in CLI handoff can supply this provider ID.
-    /// A shell or a reattached session has no such validated association.
     pub(crate) provider_session: Option<ruca_sessions::Uuid>,
+    linked_chat: Option<Box<agent_chat::LinkedChat>>,
     /// The program the session was started with.
     pub title: String,
     /// The name the user gave the pane, shown in place of the program's.
@@ -235,6 +236,7 @@ impl Terminal {
         rows: usize,
     ) -> io::Result<Self> {
         let info = session.info()?;
+        let source = session.terminal_chat().ok().flatten();
         let session = Attachment::new(session, rows, &info.cwd)?;
         Ok(Self {
             cwd: info.cwd,
@@ -246,7 +248,8 @@ impl Terminal {
             naming: None,
             expanded: false,
             session,
-            provider_session: None,
+            provider_session: source.map(|s| s.thread()),
+            linked_chat: source.map(agent_chat::LinkedChat::new),
             argv: None,
             ended: false,
             working: false,
@@ -296,7 +299,12 @@ impl Terminal {
     }
     /// A session keeps its input widget as the surrounding panel moves or collapses.
     pub(crate) fn input_id(&self) -> egui::Id {
-        egui::Id::new(("terminal-input", self.id()))
+        let name = if self.chat_visible() {
+            "terminal-chat-input"
+        } else {
+            "terminal-input"
+        };
+        egui::Id::new((name, self.id()))
     }
 
     /// An inactive strip can also be visible while its terminal finishes starting.

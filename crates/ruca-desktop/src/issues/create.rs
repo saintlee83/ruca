@@ -121,6 +121,10 @@ impl Picker {
 }
 
 impl Dialog {
+    pub(super) fn idle(&self) -> bool {
+        !self.visible && self.pending.is_none() && self.checking.is_none()
+    }
+
     fn has_draft(&self) -> bool {
         !self.draft.title.is_empty()
             || !self.draft.body.is_empty()

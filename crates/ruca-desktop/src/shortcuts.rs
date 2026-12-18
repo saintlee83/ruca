@@ -356,6 +356,7 @@ pub fn said(ctx: &egui::Context, chord: &Chord) -> String {
 
 /// Where the bindings are handed to code drawn without the settings, such as a pane's menu.
 const SHARED: &str = "shortcut-chords";
+pub const OPEN_POLICY: &str = "show-terminal-shortcut-policy";
 
 /// Hands this frame's bindings to [`shared_keys`].
 pub fn share(ctx: &egui::Context, chords: &Chords) {
@@ -368,6 +369,15 @@ pub fn shared_keys(ctx: &egui::Context, command: Command) -> String {
         .data(|d| d.get_temp(egui::Id::new(SHARED)))
         .unwrap_or_default();
     keys(ctx, &chords, command).unwrap_or_default()
+}
+
+pub fn shared_tip(ctx: &egui::Context, label: &str, command: Command) -> String {
+    let keys = shared_keys(ctx, command);
+    if keys.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label}  {keys}")
+    }
 }
 
 /// `label` with the keys of `command` after it, as Orca's tooltips show them.
@@ -407,11 +417,13 @@ pub fn listed(chords: &Chords) -> Vec<(Command, Vec<Chord>)> {
 
 /// The keys a command has now, as chords to change: the user's, or else its usual ones.
 pub fn current(chords: &Chords, command: Command) -> Vec<Chord> {
-    listed(chords)
+    // Only the Settings table groups numbered commands under the first row.
+    // A shortcut notice needs the exact key of the command that was taken.
+    bindings(chords)
         .into_iter()
-        .find(|(c, _)| *c == command)
-        .map(|(_, keys)| keys)
-        .unwrap_or_default()
+        .filter(|(c, ..)| *c == command)
+        .map(|(_, modifiers, key)| Chord::of_binding(modifiers, key))
+        .collect()
 }
 
 /// Whether the user changed a command's keys: Orca's Modified.
@@ -813,6 +825,29 @@ mod tests {
     #[test]
     fn every_binding_reaches_its_own_command() {
         each_reaches_its_own(&Chords::new());
+    }
+
+    #[test]
+    fn numbered_shortcuts_have_individual_bindings_but_share_settings_rows() {
+        let mut chords = Chords::new();
+        let rows = listed(&chords);
+        for number in 1..=9 {
+            for action in [Command::SelectTab(number), Command::SelectWorkspace(number)] {
+                assert_eq!(rows.iter().any(|(c, _)| *c == action), number == 1);
+                let keys = current(&chords, action);
+                assert_eq!(keys.len(), 1);
+                let (mods, key) = keys[0].keys().unwrap();
+                assert_eq!(press(&chords, frame(mods, key), false, None), Some(action));
+            }
+        }
+        let action = Command::SelectWorkspace(9);
+        let changed = Chord::of(action, Modifiers::NONE, Key::F9).unwrap();
+        chords.insert(name(action), changed.clone().into());
+        assert_eq!(current(&chords, action), [changed]);
+        assert_ne!(
+            current(&chords, action),
+            current(&chords, Command::SelectWorkspace(1))
+        );
     }
 
     #[test]

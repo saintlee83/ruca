@@ -78,6 +78,14 @@ impl Details {
         self.pending.is_some()
     }
 
+    pub(super) fn can_refresh_automatically(&self) -> bool {
+        !self.busy()
+            && self.edit.is_none()
+            && !self.dirty()
+            && !self.leaving
+            && self.error.is_none()
+    }
+
     pub fn refresh(&mut self, issue: &Issue, path: &Path, ctx: &egui::Context) {
         self.submit(Action::Read(self.page), issue, path, ctx);
     }
@@ -559,6 +567,26 @@ mod tests {
 
     fn comment(id: u64) -> Value {
         json!({"id":id,"body":"A reply","user":{"login":"bob"},"created_at":"2026-01-01T09:00:00Z"})
+    }
+
+    #[test]
+    fn returning_to_an_issue_never_replaces_an_edit_or_a_pending_comment() {
+        let mut detail = Details::new(0);
+        assert!(detail.can_refresh_automatically());
+        detail.edit = Some(Edit {
+            original: String::new(),
+            editor: Editor::default(),
+        });
+        assert!(!detail.can_refresh_automatically());
+        detail.edit = None;
+        detail.comment.text = "draft".into();
+        assert!(!detail.can_refresh_automatically());
+        detail.comment.text.clear();
+        detail.error = Some((Action::Post, io::Error::other("check before posting again")));
+        assert!(!detail.can_refresh_automatically());
+        detail.error = None;
+        detail.leaving = true;
+        assert!(!detail.can_refresh_automatically());
     }
 
     struct Fixture {

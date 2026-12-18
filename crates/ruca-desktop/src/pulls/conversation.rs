@@ -129,6 +129,16 @@ fn outdated(item: &Value, revision: &Revision) -> bool {
 }
 
 impl Conversation {
+    pub(super) fn collect(&mut self, ctx: &egui::Context) {
+        self.comments.collect(ctx, Collection::Comments);
+        self.reviews.collect(ctx, Collection::Reviews);
+        self.threads.collect(ctx, Collection::Threads);
+    }
+
+    pub(super) fn settled(&self) -> bool {
+        self.comments.settled() && self.reviews.settled() && self.threads.settled()
+    }
+
     #[cfg(test)]
     pub(super) fn fixture(threads: Vec<Value>) -> Self {
         let page = |rows| Pages {

@@ -5112,6 +5112,7 @@ dependencies = [
  "ruca-terminal",
  "ruca-update",
  "ruca-workspace",
+ "rusqlite",
  "rustybuzz",
  "same-file",
  "serde",

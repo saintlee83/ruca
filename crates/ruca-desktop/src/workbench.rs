@@ -1,11 +1,16 @@
 //! The workbench column: the tab strip and the pane of the tab in front.
 
 pub(crate) mod agent_drop;
+mod agent_fork;
+pub(crate) use agent_fork::AgentFork;
 mod create_menu;
+mod disk_change;
+pub(crate) use disk_change::DiskChange;
 #[cfg(test)]
 mod editor_tests;
 mod editor_view;
 mod file_diff;
+mod preview_find;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
@@ -14,6 +19,7 @@ mod tab_rename;
 mod tab_switcher;
 #[cfg(target_os = "macos")]
 pub(crate) mod terminal_app;
+mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
@@ -769,7 +775,7 @@ impl Desktop {
         ui.set_min_width(260.0);
         let commands = self.quick_commands_here();
         let terminal = self.benches.get(workspace).is_some_and(|tabs| {
-            matches!(tabs.front(), Some(Tab::Terminal(split)) if split.leaves().iter().any(|t| !t.ended))
+            matches!(tabs.front(), Some(Tab::Terminal(split)) if !split.focused().ended && !split.focused().chat_visible())
         });
         let (mut run, mut edit, mut remove) = (None, None, None);
         for command in &commands {
@@ -1345,7 +1351,10 @@ impl Desktop {
             let (working, unseen) = match tab {
                 Tab::Terminal(split) => (
                     split.leaves().iter().any(|terminal| terminal.working),
-                    split.leaves().iter().any(|terminal| terminal.unseen),
+                    split
+                        .leaves()
+                        .iter()
+                        .any(|terminal| self.inbox.unread(terminal)),
                 ),
                 _ => (false, false),
             };
@@ -1356,8 +1365,8 @@ impl Desktop {
             // Orca's words for an agent's state.
             let state = match (rung, unseen, working) {
                 (true, ..) => Some("Needs attention".to_owned()),
-                (_, true, _) => Some("Done".to_owned()),
                 (.., true) => Some("Working".to_owned()),
+                (_, true, _) => Some("Done".to_owned()),
                 _ => None,
             };
             let edit = editor.as_mut().filter(|edit| edit.key == tab.key());
@@ -1962,7 +1971,7 @@ impl Desktop {
             .into_iter()
             .flat_map(|tabs| tabs.terminals())
             .flat_map(|split| split.leaves())
-            .filter(|terminal| !terminal.ended)
+            .filter(|terminal| !terminal.ended && !terminal.chat_visible())
             .map(|terminal| (terminal.id(), terminal.label().to_owned()))
             .collect();
         let focused = self
@@ -1971,6 +1980,12 @@ impl Desktop {
             .is_some_and(|tabs| tabs.front == index);
         let quick = self.quick_commands_here();
         let details = self.composer_details(&path);
+        let fork_agents = (self.is_git()
+            && self
+                .workspaces
+                .iter()
+                .any(|w| w.path == path && w.branch.is_some() && w.head.is_some()))
+        .then_some(self.installed_agents.as_slice());
         // Show Beside allows a secondary terminal to receive input without
         // selecting its tab. Only an actual split has separate active groups.
         let inactive_group = !focused
@@ -2001,11 +2016,22 @@ impl Desktop {
                 root: &explorer.root,
             });
         match front {
-            Some(Tab::Terminal(split)) => match split.show(ui, &quick, groups, links) {
+            Some(Tab::Terminal(split)) => match split.show(
+                ui,
+                &quick,
+                groups,
+                crate::split::PaneContext { links, fork_agents },
+            ) {
+                Some((pane, Action::ForkAgent)) => {
+                    self.prepare_agent_fork(ui.ctx(), &path, index, pane)
+                }
                 Some((pane, Action::Split { down })) => {
                     self.start_session(ui.ctx(), path, vec![], Some((pane, down)));
                 }
                 Some((pane, Action::Stop)) => self.close_pane(&path, pane),
+                Some((pane, Action::SwitchChat)) => {
+                    self.switch_terminal_view(ui.ctx(), &path, index, pane)
+                }
                 Some((pane, Action::Swap(other))) => {
                     let old = split.leaves()[0].id().to_string();
                     split.swap(&|t: &Terminal| t.id() == pane, &|t: &Terminal| {
@@ -2018,9 +2044,22 @@ impl Desktop {
                 }
                 Some((pane, Action::Restart)) => {
                     let ended = split.leaves().into_iter().find(|t| t.id() == pane);
-                    if let Some(argv) = ended.map(|t| t.restart_argv(&self.installed_agents)) {
+                    if let Some(terminal) = ended {
                         let count = self.session_starts.len();
-                        self.start_session(ui.ctx(), path, argv, Some((pane, false)));
+                        if let Some(source) = terminal.chat_source() {
+                            let second = self.active_group(&path);
+                            self.start_terminal_in_group(
+                                ui.ctx(),
+                                path,
+                                vec![],
+                                Some((pane, false)),
+                                second,
+                                Some(source),
+                            );
+                        } else {
+                            let argv = terminal.restart_argv(&self.installed_agents);
+                            self.start_session(ui.ctx(), path, argv, Some((pane, false)));
+                        }
                         if let Some(launch) = self.session_starts.get_mut(count) {
                             launch.replaces = true;
                         }
@@ -2056,6 +2095,7 @@ impl Desktop {
                         details.as_ref(),
                     );
                 });
+                resume = chat.continue_cli.take();
             }
             Some(Tab::Chat) => {
                 let chat = self.chat_panes.entry(path.clone()).or_default();
@@ -2199,8 +2239,7 @@ impl Desktop {
             Some(Tab::NewSession) | None => self.session_page(ui, path),
         }
         if let Some(resume) = resume {
-            let second = self.active_group(&here);
-            self.start_terminal_in_group(ui.ctx(), here, resume.argv, None, second, resume.session);
+            self.continue_in_cli(ui.ctx(), here, index, resume);
         }
     }
 
@@ -2225,6 +2264,9 @@ impl Desktop {
         let Some(doc) = explorer.documents.get_mut(index) else {
             return;
         };
+        // A comparison owns the keyboard, including raw Save and Find
+        // shortcuts that bypass egui's modal hit testing.
+        let focused = focused && !self.disk_change.comparing();
         let mut save = false;
         let untitled = self
             .workspace
@@ -2368,50 +2410,12 @@ impl Desktop {
         if focused && header_rename.is_some() {
             self.header_rename = header_rename;
         }
-        // Orca's banner for edits over a file that changed on disk.
-        let mut disk = None;
-        if doc.dirty() && doc.stale {
-            let warn = theme::palette(ui.ctx()).status_warning;
-            controls::toolbar(ui, p.card, |ui| {
-                ui.colored_label(warn, "⚠");
-                ui.label(
-                    RichText::new(
-                        "This file changed on disk while you have unsaved edits. Overwrite replaces the newer disk content.",
-                    )
-                    .size(12.0),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if controls::ghost_button(ui, true, "Keep My Edits")
-                        .on_hover_text(
-                            "Keeps your version. Your next save replaces the version on disk.",
-                        )
-                        .clicked()
-                    {
-                        disk = Some(Disk::Keep);
-                    }
-                    if controls::ghost_button(ui, true, "Overwrite").clicked() {
-                        disk = Some(Disk::Overwrite);
-                    }
-                    if controls::ghost_button(ui, true, "Reload from Disk").clicked() {
-                        disk = Some(Disk::Reload);
-                    }
-                });
-            });
-        }
-        if focused && let Some(disk) = disk {
-            let Some(explorer) = &mut self.explorer else {
-                return;
-            };
-            let done = match disk {
-                Disk::Reload => explorer.reload(),
-                Disk::Keep => explorer.keep_edits(),
-                Disk::Overwrite => explorer.keep_edits().map(|()| {
-                    self.save_file();
-                }),
-            };
-            if let Err(e) = done {
-                self.error = Some(e.to_string());
-            }
+        if doc.dirty()
+            && doc.stale
+            && let Some(action) = disk_change::banner(ui)
+            && focused
+        {
+            self.disk_action(ui.ctx(), index, action);
             return;
         }
         // The header's rename, kept with Enter and dropped when the field is left.
@@ -2435,6 +2439,14 @@ impl Desktop {
             preview = !preview;
             if !self.previews.remove(&doc.path) {
                 self.previews.insert(doc.path.clone());
+            }
+            if focused {
+                let target = if preview {
+                    preview_find::body(id)
+                } else {
+                    id.with("source")
+                };
+                ui.memory_mut(|m| m.request_focus(target));
             }
         }
         // Orca's Markdown: its table of contents, and a preview in place or to the side.
@@ -2533,27 +2545,14 @@ impl Desktop {
                 );
                 let scroll_to = view.md_scroll_to.take();
                 let cache = &mut self.markdown;
+                let content = preview_find::Content {
+                    text: &shown,
+                    first_line,
+                    front: front.as_deref(),
+                    scroll_to,
+                };
                 let mut draw = |ui: &mut Ui| {
-                    editor_view::scroll(
-                        ui,
-                        id.with("preview-scroll"),
-                        egui::ScrollArea::vertical(),
-                        |ui| {
-                            Frame::new()
-                                .inner_margin(Margin::symmetric(24, 16))
-                                .show(ui, |ui| {
-                                    ui.set_max_width(ui.available_width().min(820.0));
-                                    crate::markdown::show(
-                                        ui,
-                                        cache,
-                                        &shown,
-                                        first_line,
-                                        front.as_deref(),
-                                        scroll_to,
-                                    );
-                                });
-                        },
-                    );
+                    content.show(ui, id, focused, cache);
                 };
                 if preview {
                     draw(ui);
@@ -2588,7 +2587,11 @@ impl Desktop {
         let mut closed = false;
         if let Some(find) = &mut view.find {
             let now = find.found(&doc.text);
-            let step = find.bar(ui, &now, focused);
+            let step = find.bar(
+                ui,
+                &now,
+                focused && !(side && preview_find::owns(ui.ctx(), id)),
+            );
             match step {
                 Some(Step::Next | Step::Previous) => {
                     reveal = match find::line_query(&find.query) {
@@ -3144,8 +3147,10 @@ impl Desktop {
             (self.mission_control, self.mission_control_read) = (None, None);
         }
         if self.form.is_some()
+            || self.agent_fork.is_some()
             || self.prompt.is_some()
             || self.markdown_dialog.is_some()
+            || self.disk_change.comparing()
             || self.palette.is_some()
             || self.quick_open.is_some()
             || self.closing.is_some()
@@ -3172,6 +3177,40 @@ impl Desktop {
         else {
             return;
         };
+        // Explain only key presses that the terminal could have received.
+        // Pane navigation, modifier double taps and menu actions never compete
+        // with the shell. Check the current widget as well as the last frame.
+        if terminal
+            && !terminal_first
+            && !command.in_terminal()
+            && self.taps.tapped.is_none()
+            && let Some(id) = ctx.memory(|m| m.focused())
+            && matches!(self.front_tab(), Some(Tab::Terminal(panes))
+                if panes.leaves().iter().any(|pane| pane.input_id() == id))
+            && self
+                .settings
+                .terminal_shortcut_notices
+                .insert(shortcuts::name(command))
+        {
+            let bindings = shortcuts::current(chords, command)
+                .iter()
+                .map(|chord| shortcuts::said(ctx, chord))
+                .filter(|keys| !keys.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            crate::toast::card(
+                ctx,
+                shortcuts::OPEN_POLICY,
+                "Terminal shortcut handled",
+                format!("{} ({bindings})", command.title()),
+                Some(("Open Shortcuts".into(), shortcuts::OPEN_POLICY)),
+                crate::toast::Card {
+                    dismissible: true,
+                    ..Default::default()
+                },
+                20.0,
+            );
+        }
         self.run_command(ctx, command);
     }
 
@@ -3260,7 +3299,7 @@ impl Desktop {
             .and_then(|w| self.benches.get(w))
             .and_then(|tabs| tabs.front())
             .is_some_and(|tab| {
-                matches!(tab, Tab::Terminal(split) if split.leaves().iter().any(|t| t.focused))
+                matches!(tab, Tab::Terminal(split) if split.leaves().iter().any(|t| t.focused && !t.chat_visible()))
             })
     }
 
@@ -3555,10 +3594,15 @@ impl Desktop {
             (Command::Find, None) => match tabs.front() {
                 Some(Tab::File(file)) => {
                     let id = tabs.editor_id(&workspace, file);
+                    let preview = self.previews.contains(file)
+                        || (self.side_previews.contains(file) && preview_find::owns(ctx, id));
                     self.activate_editor(ctx, id);
-                    // Opening takes the keyboard from the editor so the bar can claim it.
-                    self.find.get_or_insert_default();
                     ui_focus_release(ctx);
+                    if preview {
+                        preview_find::open(ctx, id);
+                    } else {
+                        self.find.get_or_insert_default();
+                    }
                 }
                 Some(Tab::Draft(id)) if self.page == Page::Workbench => {
                     tabs.chat_draft(*id, &self.installed_agents).open_find();
@@ -3578,8 +3622,10 @@ impl Desktop {
                 if let Some(Tab::Terminal(split)) = tabs.list.get_mut(front) {
                     // Opening takes the keyboard from the terminal so the bar can claim it.
                     let pane = split.focused_mut();
-                    pane.open_find();
-                    ui_focus_release(ctx);
+                    if !pane.chat_visible() {
+                        pane.open_find();
+                        ui_focus_release(ctx);
+                    }
                 }
             }
             (Command::RenameTab, _) if tabs.front().is_some() => {
@@ -3802,15 +3848,6 @@ impl Desktop {
             self.history_open = None;
         }
     }
-}
-
-/// What Orca's disk change banner was asked: the disk's version, the edits kept, or the
-/// edits written over it now.
-#[derive(Clone, Copy)]
-enum Disk {
-    Reload,
-    Keep,
-    Overwrite,
 }
 
 /// What the gutter's menu copies.

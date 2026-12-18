@@ -161,9 +161,14 @@ pub struct Settings {
     /// Orca's right sidebar tabs: the order the user gave them and those hidden, by key.
     pub activity_order: Vec<String>,
     pub activity_hidden: Vec<String>,
+    /// Display preferences for the sidebar inbox. Search terms stay in memory.
+    pub activity_threads: crate::activity::View,
     /// Orca's Shortcuts in terminal: Terminal first leaves a focused terminal the keys of the
     /// commands that do not run there.
     pub terminal_first: bool,
+    /// Commands whose first terminal capture already explained the shortcut policy.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub terminal_shortcut_notices: std::collections::BTreeSet<String>,
     /// Orca's file explorer: Git-ignored files listed, and symlinked folders opened.
     pub show_git_ignored: bool,
     /// Orca's Show Dotfiles.
@@ -424,8 +429,10 @@ impl Default for Settings {
             bots_folded: false,
             hidden_bots: Vec::new(),
             terminal_first: false,
+            terminal_shortcut_notices: Default::default(),
             activity_order: vec![],
             activity_hidden: vec![],
+            activity_threads: Default::default(),
             compare_upstream: false,
             action_recipes: BTreeMap::new(),
             source_control_agent: String::new(),
@@ -511,6 +518,9 @@ pub struct SavedTabs {
     /// One session per split terminal tab, mapped to whether its pane was expanded.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub active_panes: BTreeMap<Uuid, bool>,
+    /// Pane identities only. Resume credentials and unsent text never enter window state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminal_chats: Vec<Uuid>,
     /// The tab shown beside the front one.
     #[serde(default)]
     pub side: Option<usize>,
@@ -712,6 +722,7 @@ mod tests {
                     ],
                     front: 1,
                     active_panes: BTreeMap::from([(pane, true)]),
+                    terminal_chats: vec![pane],
                     side: Some(0),
                     pinned: 1,
                     colors: BTreeMap::from([(pane.to_string(), "#3b82f6".to_owned())]),

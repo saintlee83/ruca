@@ -12,6 +12,7 @@ use egui::{Id, Response, Sense, WidgetInfo, WidgetType, containers::menu::SubMen
 pub(super) enum Action {
     MoveToSplit { down: bool, before: bool },
     Split(Command),
+    SwitchChat(Uuid),
     Pin(bool),
     Duplicate,
     CopyId,
@@ -116,7 +117,14 @@ fn layout(ui: &mut Ui, tabs: &Tabs, index: usize, chords: &Chords) -> Option<Act
             }
         });
     }
-    if matches!(&tabs.list[index], Tab::Terminal(_)) {
+    if let Tab::Terminal(split) = &tabs.list[index] {
+        let pane = split.focused();
+        if let Some((icon, label)) = pane.switch_action()
+            && controls::menu_item(ui, icon, label).clicked()
+        {
+            action = Some(Action::SwitchChat(pane.id()));
+            ui.close();
+        }
         submenu(ui, Icon::Terminal, "Split terminal", |ui| {
             for (label, icon, binding) in [
                 (
@@ -510,6 +518,7 @@ impl Desktop {
             Action::MoveToSplit { down, before } => {
                 tabs.move_to_group(index, !tabs.in_group(index), down, before);
             }
+            Action::SwitchChat(pane) => self.switch_terminal_view(ctx, workspace, index, pane),
             Action::Split(binding) => {
                 tabs.focus(index);
                 self.run_command(ctx, binding);

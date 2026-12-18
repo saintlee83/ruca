@@ -148,6 +148,7 @@ mod tests {
             workspace: first.path.clone(),
             target: crate::workbench::LaunchTarget::Tab(Uuid::new_v4()),
             replaces: false,
+            source: None,
             title: Some("Agent".to_owned()),
             result: Job::start(&ctx, || Err(io::Error::other("test launch"))),
         });

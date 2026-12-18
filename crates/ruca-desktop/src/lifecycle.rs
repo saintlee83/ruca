@@ -1,8 +1,54 @@
 //! macOS desktop events. The system log can retain these messages, so pass only
 //! fixed labels and compiler source locations. Leave panic and error text out.
 
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use std::ffi::{CStr, CString};
 use std::panic;
+
+/// Closing the last window keeps a regular Mac app available from the Dock.
+/// A helper without a Dock icon must still be able to exit.
+#[derive(Default, PartialEq)]
+pub(super) enum WindowClose {
+    #[default]
+    Exit,
+    Dock,
+    Hide,
+}
+
+impl WindowClose {
+    pub(super) fn native() -> Self {
+        if let Some(mtm) = MainThreadMarker::new()
+            && NSApplication::sharedApplication(mtm).activationPolicy()
+                == NSApplicationActivationPolicy::Regular
+        {
+            Self::Dock
+        } else {
+            Self::Exit
+        }
+    }
+
+    pub(super) fn accept(&mut self, ctx: &eframe::egui::Context) {
+        if *self == Self::Exit {
+            record(c"window close accepted");
+        } else {
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::CancelClose);
+            *self = Self::Hide;
+        }
+    }
+
+    /// Run after the last frame has saved its layout. AppKit restores the same
+    /// window on Dock activation, including the selected tab and live panes.
+    pub(super) fn finish_frame(&mut self) {
+        if *self == Self::Hide {
+            *self = Self::Dock;
+            if let Some(mtm) = MainThreadMarker::new() {
+                record(c"window hidden to Dock");
+                NSApplication::sharedApplication(mtm).hide(None);
+            }
+        }
+    }
+}
 
 pub(super) fn record(event: &CStr) {
     // SAFETY: the fixed format has one %s and both C strings live through the call.
@@ -61,6 +107,85 @@ pub(super) fn run(desktop: impl FnOnce() -> eframe::Result) -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Desktop, Navigation, Tab, egui};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use std::io;
+
+    fn request_close(h: &mut Harness<'_, Desktop>) -> bool {
+        h.input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        h.run_steps(1);
+        h.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose)
+    }
+
+    #[test]
+    fn closing_a_regular_window_keeps_the_workspace_and_restart_releases_it() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        h.state_mut().window_close = WindowClose::Dock;
+        let workspace = h.state().workspace.clone().unwrap();
+        let layout = h.state().benches[&workspace]
+            .list
+            .iter()
+            .map(Tab::key)
+            .collect::<Vec<_>>();
+        assert!(request_close(&mut h));
+        assert!(h.state().window_close == WindowClose::Hide);
+        assert_eq!(h.state().workspace.as_ref(), Some(&workspace));
+        assert!(
+            h.state().benches[&workspace]
+                .list
+                .iter()
+                .map(Tab::key)
+                .eq(layout)
+        );
+        h.state_mut().next = Some(Navigation::Restart);
+        h.run_steps(1);
+        assert!(h.state().window_close == WindowClose::Exit);
+        assert!(!request_close(&mut h));
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_dirty_window_close_or_restart_keeps_the_editor_visible() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut h = crate::tests::window(temp.path())?;
+        let app = h.state_mut();
+        app.window_close = WindowClose::Dock;
+        app.explorer.as_mut().unwrap().preview("notes".into())?;
+        app.benches
+            .get_mut(app.workspace.as_ref().unwrap())
+            .unwrap()
+            .reveal(Tab::File("notes".into()));
+        app.explorer.as_mut().unwrap().documents[0].text = "unfinished".into();
+        assert!(request_close(&mut h));
+        for restart in [false, true] {
+            if restart {
+                h.state_mut().next = Some(Navigation::Restart);
+            }
+            h.run_steps(3);
+            h.get_by_label("Unsaved Changes");
+            h.get_by_label("Cancel").click();
+            h.run_steps(4);
+            assert!(h.state().window_close == WindowClose::Dock);
+            assert!(h.state().next.is_none());
+            assert_eq!(
+                h.state().explorer.as_ref().unwrap().documents[0].text,
+                "unfinished"
+            );
+            assert_eq!(
+                std::fs::read(temp.path().join("project/notes"))?,
+                b"local-only"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn panic_locations_exclude_directories_and_unexpected_text() {

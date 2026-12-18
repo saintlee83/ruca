@@ -81,6 +81,10 @@ pub(super) struct Images {
 }
 
 impl Images {
+    pub(super) fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
     fn start(&mut self, ctx: &Context, data: Vec<u8>, bracketed: bool) -> io::Result<()> {
         if self.pending.is_some() {
             return Err(io::Error::other(
