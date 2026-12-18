@@ -29,6 +29,25 @@ pub struct PtySession {
     output_finished: Arc<AtomicBool>,
 }
 
+/// Recover the normal screen after a TUI has left stale input modes behind.
+/// Keep the grid, cursor and scrollback. A new decoder drops a partial escape
+/// sequence without completing a truncated title or clipboard write.
+pub fn reset_input_modes<C: vt100::Callbacks + Clone>(parser: &mut vt100::Parser<C>) {
+    let mut fresh = vt100::Parser::new_with_callbacks(
+        NonZeroU16::MIN,
+        NonZeroU16::MIN,
+        0,
+        parser.callbacks().clone(),
+    );
+    std::mem::swap(parser.screen_mut(), fresh.screen_mut());
+    *parser = fresh;
+    // Save first: leaving the alternate screen restores the normal screen's
+    // saved cursor even when the normal screen was already visible.
+    parser.process(b"\x1b7\x1b[?1049l\x1b[?9;1000;1002;1003;1005;1006l");
+    parser.process(b"\x1b[?2004;1l\x1b>\x1b[?25h\x1b[0 q\x1b[0m\x1b7");
+}
+
+#[derive(Clone)]
 struct Replies(SyncSender<Vec<u8>>);
 
 impl vt100::Callbacks for Replies {
@@ -220,6 +239,14 @@ impl PtySession {
 
     pub fn with_screen<T>(&self, f: impl FnOnce(&vt100::Screen) -> T) -> T {
         f(self.screen.lock().unwrap().screen())
+    }
+
+    /// Reset and capture under the same output lock, so the published
+    /// position is exactly where subsequent output can enable modes again.
+    pub fn reset_input_modes<T>(&self, capture: impl FnOnce(&vt100::Screen) -> T) -> T {
+        let mut parser = self.screen.lock().unwrap();
+        reset_input_modes(&mut parser);
+        capture(parser.screen())
     }
 
     pub fn scroll(&self, delta: isize) {
