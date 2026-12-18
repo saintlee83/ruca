@@ -1147,6 +1147,28 @@ Use the path as printed by the terminal. Ruca checks the last 128 KiB of that PT
 
 A selected file inside the worktree returns a `worktree-file` target. Its subsequent read uses the corresponding ordinary file sharing permission. Add `--share-files /projects/demo` for text or stat and `--share-binary-files /projects/demo` for preview or chunk. The host never issues a write grant here. At most sixteen exact approvals are allowed, with a 10 MiB limit for each selected file. Text and preview keep their respective 512 KiB and Base64 transport limits. Desktop and SSH runtime pairings are supported. Mobile pairing, automatic cross-workspace lookup and native-chat selectors have no terminal file grant.
 
+### Save a selected terminal text file
+
+Use `--edit-terminal-file WORKTREE PTY FILE` in place of the read-only
+`--share-terminal-file` for that one file. The owner also shares this
+running terminal's worktree with `--share-terminals`. A separate editor
+grant over the whole folder is unnecessary. The selected file is accessible
+only after the live PTY has printed the complete path. The connection gets
+a short-lived grant to a single physical file, including for a selected
+path inside the checkout. Use UTF-8 text of at most 128 KiB without NULs.
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-file --worktree "$ROOT"   --terminal "$PTY" --path "$PRINTED"
+ruca-remote --pairing-file "$LINK" terminal-file-write --worktree "$ROOT"   --terminal "$PTY" --path "$PRINTED" --expected-sha256 "$ORIGINAL" --input edited.txt
+```
+
+Review the original content and use its `openTarget.sha256`. The client
+resolves the link again on its authenticated connection. The host checks
+the terminal incarnation, checkout registration, file identity, version
+and digest before publishing. A successful replacement retires the original
+physical file grant. Reapprove the replacement for a later edit. If a
+response is lost, check the saved file before granting access again.
+
 ### File change subscriptions
 
 Start the host with `--watch-files /registered/worktree src` to watch the visible tree under `src`. Select `.` explicitly to watch the whole registered worktree. Each worktree accepts one directory. Open a runtime pairing and run the following command.

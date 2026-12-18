@@ -1643,6 +1643,20 @@ enum Action {
         #[arg(long, value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64))]
         after_byte: Option<u64>,
     },
+    /// Save an owner-approved terminal text file at a previously reviewed SHA-256.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    TerminalFileWrite {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        terminal: uuid::Uuid,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        expected_sha256: String,
+        #[arg(long)]
+        input: PathBuf,
+    },
     /// Resolve a link printed by an approved live PTY and optionally read it on the same socket.
     TerminalFile {
         #[arg(long)]
@@ -3844,6 +3858,20 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             limit,
             preview,
+        },
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::TerminalFileWrite {
+            worktree,
+            terminal,
+            path,
+            expected_sha256,
+            input,
+        } => RuntimeRequest::TerminalFileWrite {
+            worktree,
+            terminal,
+            path,
+            expected_sha256,
+            content: read_edit_text(&input, pairing_stdin, 128 * 1024)?,
         },
         Action::TerminalFile {
             worktree,

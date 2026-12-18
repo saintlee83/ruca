@@ -224,6 +224,9 @@ pub(super) struct GitlabOptions {
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct SessionOptions {
+    /// Permit one guarded text replacement of an exact file printed by a shared live PTY.
+    #[arg(long,num_args=3,value_names=["WORKTREE","PTY","FILE"],action=clap::ArgAction::Append)]
+    pub(super) edit_terminal_file: Vec<PathBuf>,
     /// Require a chat introduction or a previous server approval for new requests addressed to this local bot.
     #[arg(long, value_name = "BOT_ID")]
     pub(super) require_server_introductions: Vec<uuid::Uuid>,

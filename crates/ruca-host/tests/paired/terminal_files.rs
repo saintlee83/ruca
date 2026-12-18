@@ -186,3 +186,135 @@ async fn terminal_links_require_the_printed_file_live_incarnation_peer_and_uncha
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn text_replacements_require_a_live_write_grant_and_original_digest() -> Result<()> {
+    use ruca_remote::RuntimeRequest;
+    let tmp = tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    let home = dir.join("home");
+    let root = dir.join("project");
+    let out = dir.join("reports");
+    fs::create_dir(&out)?;
+    fs::create_dir(&root)?;
+    Store::new(home.clone()).add_as(&root, ProjectKind::Folder)?;
+    let writable = out.join("edit.md");
+    let concurrent = out.join("changed.md");
+    let readonly = out.join("read.txt");
+    let local = root.join("local.txt");
+    for path in [&writable, &concurrent, &readonly, &local] {
+        fs::write(path, b"reviewed")?;
+    }
+    let session = Running(Sessions::at(&home)?.start(
+        &root,
+        &[
+            "/bin/sh".into(),
+            "-c".into(),
+            r#"printf '%s\n' "$@"; exec sleep 110"#.into(),
+            "links".into(),
+            writable.clone().into(),
+            concurrent.clone().into(),
+            readonly.clone().into(),
+            "local.txt".into(),
+        ],
+        &std::env::current_exe()?,
+    )?);
+    let id = session.0.id();
+    let runtime = home.join("runtime");
+    let phone = home.join("mobile");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command.arg("--share-terminals").arg(&root);
+    for path in [&writable, &concurrent, &local] {
+        command
+            .arg("--edit-terminal-file")
+            .arg(&root)
+            .arg(id.to_string())
+            .arg(path);
+    }
+    command
+        .arg("--share-terminal-file")
+        .arg(&root)
+        .arg(id.to_string())
+        .arg(&readonly);
+    let _host = start_command(command, &home, "127.0.0.1:0", &runtime, Some(&phone), &[])?;
+    let mut peer = Peer::open(&runtime).await?;
+    let mut other = Peer::open(&runtime).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(phone)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let params = |path: &Path| json!({"worktree":root,"terminal":id,"pathText":path});
+    let resolve = "files.resolveTerminalPath";
+    let write = "files.writeTerminalArtifact";
+    let edit = |value: &Value| {
+        let open = &value["result"]["openTarget"];
+        json!({"worktree":root,"grantId":open["grantId"],"absolutePath":open["absolutePath"],"expectedSha256":open["sha256"],"content":"updated"})
+    };
+    let found = peer.call(resolve, params(&writable)).await?;
+    assert_eq!(found["result"]["openTarget"]["readOnly"], false, "{found}");
+    let expected = found["result"]["openTarget"]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let request = edit(&found);
+    assert_eq!(
+        other.call(write, request.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        phone.call(write, request.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let read = peer.call(resolve, params(&readonly)).await?;
+    assert_eq!(
+        peer.call(write, edit(&read)).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut wrong = request.clone();
+    wrong["expectedSha256"] = json!("a".repeat(64));
+    assert_eq!(
+        peer.call(write, wrong).await?["error"]["code"],
+        "terminal_file_grant_stale"
+    );
+    assert_eq!(fs::read(&writable)?, b"reviewed");
+    let changed = peer.call(resolve, params(&concurrent)).await?;
+    fs::write(&concurrent, b"external")?;
+    assert_eq!(
+        peer.call(write, edit(&changed)).await?["error"]["code"],
+        "terminal_file_grant_stale"
+    );
+    assert_eq!(fs::read(&concurrent)?, b"external");
+    let content = "한".repeat(40_000);
+    let client = RuntimeRequest::TerminalFileWrite {
+        worktree: root.to_string_lossy().into_owned(),
+        terminal: id,
+        path: writable.to_string_lossy().into_owned(),
+        expected_sha256: expected,
+        content: content.clone(),
+    };
+    let saved = inspect(Offer::read_file(&runtime)?, client).await?;
+    assert_eq!(saved["result"]["ok"], true, "{saved}");
+    assert_eq!(fs::read_to_string(&writable)?, content);
+    assert_eq!(
+        peer.call(write, request).await?["error"]["code"],
+        "terminal_file_grant_stale"
+    );
+    assert_eq!(
+        peer.call(resolve, params(&writable)).await?["error"]["code"],
+        "terminal_file_grant_stale"
+    );
+    let local_edit = peer.call(resolve, params(Path::new("local.txt"))).await?;
+    assert_eq!(local_edit["result"]["openTarget"]["readOnly"], false);
+    session.0.stop()?;
+    session
+        .0
+        .wait_stopped(Instant::now() + Duration::from_secs(5))?;
+    assert_eq!(
+        peer.call(write, edit(&local_edit)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(fs::read(&local)?, b"reviewed");
+    assert_eq!(fs::read(&readonly)?, b"reviewed");
+    Ok(())
+}

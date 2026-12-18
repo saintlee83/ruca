@@ -727,6 +727,11 @@ type Socket = ruca_relay_client::Socket;
 impl Host {
     // Use the same grants for the initial WebSocket limit and the authenticated method check.
     fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        if self.terminal_files.writable()
+            && method.is_none_or(|m| m == "files.writeTerminalArtifact")
+        {
+            return true;
+        }
         if self.github_writes.enabled()
             && matches!(
                 method,
@@ -3442,6 +3447,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         let caps = result["capabilities"].as_array_mut().unwrap();
                         caps.push(json!(ruca_transport::catalog::APPROVED_TERMINAL_LINKS));
                         caps.extend(files::terminal_links::METHODS.iter().map(|m| json!(m)));
+                        if worker.terminal_files.writable() {
+                            caps.push(json!(ruca_transport::catalog::TERMINAL_TEXT_EDIT));
+                        }
                     }
                     if !worker.git_links.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
@@ -4486,6 +4494,7 @@ async fn serve_with_token(
         &terminals,
         &active_terminals,
         &args.share_terminal_file,
+        &args.sessions.edit_terminal_file,
         credentials,
     )?;
     let terminal_start = terminals::launch::Grant::open(

@@ -223,6 +223,7 @@ pub const APPROVED_SSH_ADD: &str = "ssh.addTarget.approved.v1";
 pub const APPROVED_SSH_LABEL: &str = "ssh.update.label.v1";
 /// Start only a fixed operator-approved PTY command in its registered workspace.
 pub const APPROVED_LEGACY_RESTORE: &str = "terminal.create.legacyRestore.approved.v1";
+pub const TERMINAL_TEXT_EDIT: &str = "files.writeTerminalArtifact.sha256.v1";
 pub const APPROVED_TERMINAL_LINKS: &str = "files.resolveTerminalPath.approved.v1";
 pub const APPROVED_TERMINAL_CREATE: &str = "terminal.create.approved.v1";
 

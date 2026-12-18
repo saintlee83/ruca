@@ -1072,6 +1072,14 @@ pub enum RuntimeRequest {
         limit: Option<u16>,
         preview: bool,
     },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    TerminalFileWrite {
+        worktree: String,
+        terminal: uuid::Uuid,
+        path: String,
+        expected_sha256: String,
+        content: String,
+    },
     TerminalFile {
         worktree: String,
         terminal: uuid::Uuid,
@@ -2862,6 +2870,10 @@ impl RuntimeRequest {
                 }
                 ("terminal.list", Some(p))
             }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::TerminalFileWrite { .. } => {
+                unreachable!("terminal file grants must be resolved on this connection")
+            }
             Self::TerminalFile {
                 worktree,
                 terminal,
@@ -3398,6 +3410,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 ruca_transport::catalog::APPROVED_REPO_CREATE,
                 "Destination did not advertise operator-approved project creation",
             )),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            RuntimeRequest::TerminalFileWrite { .. } => Some((
+                ruca_transport::catalog::TERMINAL_TEXT_EDIT,
+                "The owner did not approve terminal file edits",
+            )),
             RuntimeRequest::TerminalFile { .. } => Some((
                 ruca_transport::catalog::APPROVED_TERMINAL_LINKS,
                 "The destination has no owner-approved terminal file links",
@@ -3462,6 +3479,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         if let RuntimeRequest::ClipboardImage(bytes) = request {
             return self.clipboard_image(&bytes).await;
         }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if let RuntimeRequest::TerminalFileWrite {
+            worktree,
+            terminal,
+            path,
+            expected_sha256,
+            content,
+        } = request
+        {
+            return self
+                .write_terminal_text(worktree, terminal, path, &expected_sha256, &content)
+                .await;
+        }
         if let RuntimeRequest::TerminalFile {
             worktree,
             terminal,
@@ -3496,6 +3526,73 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         if method == "ssh.listEditableTargets" && reply["error"]["code"] == "method_not_found" {
             // Earlier ruca hosts returned saved endpoints through the legacy target list.
             return self.call("ssh.listTargets", None).await;
+        }
+        Ok(reply)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    async fn write_terminal_text(
+        &mut self,
+        worktree: String,
+        terminal: uuid::Uuid,
+        path: String,
+        expected: &str,
+        content: &str,
+    ) -> Result<Value> {
+        use ring::digest::{SHA256, digest};
+        ensure!(
+            expected.len() == 64
+                && expected
+                    .bytes()
+                    .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v)),
+            "Choose the SHA-256 from the original terminal file"
+        );
+        ensure!(
+            content.len() <= 128 * 1024 && !content.contains('\0'),
+            "Choose UTF-8 text up to 128 KiB without NUL bytes"
+        );
+        let resolved = self
+            .terminal_file(
+                worktree.clone(),
+                terminal,
+                path,
+                TerminalFileView::Resolve,
+                None,
+                None,
+            )
+            .await?;
+        if resolved["ok"] != true {
+            return Ok(resolved);
+        }
+        let target = &resolved["result"]["openTarget"];
+        ensure!(
+            target["kind"] == "absolute-file"
+                && target["readOnly"] == false
+                && target["sha256"] == expected
+                && target["absolutePath"].is_string()
+                && target["absolutePath"] == resolved["result"]["absolutePath"],
+            "Check the selected terminal file, edit permission and expected SHA-256"
+        );
+        let grant: uuid::Uuid = serde_json::from_value(target["grantId"].clone())?;
+        let new_sha: String = digest(&SHA256, content.as_bytes())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let reply = self
+            .call(
+                "files.writeTerminalArtifact",
+                Some(serde_json::json!({"worktree":worktree,"grantId":grant,
+            "absolutePath":target["absolutePath"],"expectedSha256":expected,"content":content})),
+            )
+            .await
+            .context("Terminal edit response unavailable. Check the file before another edit")?;
+        if reply["ok"] == true && reply["result"]["ok"] != false {
+            ensure!(
+                reply["result"]["ok"] == true
+                    && reply["result"]["bytesWritten"] == content.len()
+                    && reply["result"]["sha256"] == new_sha,
+                "Check the terminal file before retrying. The receipt was incomplete"
+            );
         }
         Ok(reply)
     }
