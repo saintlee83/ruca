@@ -214,6 +214,8 @@ fn split_first_send_moves_the_pane_with_its_color_position_and_group() -> io::Re
     tabs.colors
         .insert(Tab::Draft(right).key(), "#123456".into());
     let at = tabs.front;
+    tabs.titles
+        .insert(tabs.list[at].key(), "Release notes".into());
     let other = tabs.index_of(&Tab::Draft(left).key()).unwrap();
     tabs.focus(other);
     let fronts = tabs.group_fronts();
@@ -248,6 +250,8 @@ fn split_first_send_moves_the_pane_with_its_color_position_and_group() -> io::Re
     assert!(matches!(tabs.list[at], Tab::Conversation(saved, _) if saved == id));
     assert_eq!(tabs.colors[&tabs.list[at].key()], "#123456");
     assert!(!tabs.colors.contains_key(&Tab::Draft(right).key()));
+    assert_eq!(tabs.title(at), "Release notes");
+    assert!(!tabs.titles.contains_key(&Tab::Draft(right).key()));
     assert_eq!(app.conversations[&id].conversation(), Some(id));
     assert_eq!(app.conversations[&id].composer(), "");
     Ok(())

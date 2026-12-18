@@ -1,3 +1,4 @@
+mod directory;
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid};
 use ruca_terminal::{Callbacks, Parser, Screen};
@@ -35,7 +36,7 @@ pub(super) struct Attachment {
 struct Titles(
     String,
     u32,
-    Option<std::path::PathBuf>,
+    directory::Directory,
     Option<String>,
     /// The kitty keyboard flags the program pushed, the latest last, and whether it asked
     /// for them and waits for the answer.
@@ -59,9 +60,7 @@ impl Callbacks for Titles {
     fn unhandled_osc(&mut self, _: &mut Screen, params: &[&[u8]]) {
         match params {
             [b"7", rest @ ..] => {
-                if let Some(dir) = reported_dir(&rest.join(&b';')) {
-                    self.2 = Some(dir);
-                }
+                self.2.report(&rest.join(&b';'));
             }
             [b"9", b"4", state, rest @ ..] => {
                 let number = |bytes: &[u8]| std::str::from_utf8(bytes).ok()?.parse::<u8>().ok();
@@ -118,39 +117,21 @@ impl Callbacks for Titles {
     }
 }
 
-/// The directory an OSC 7 report names: a `file://` address, its host left out and its
-/// escapes read.
-fn reported_dir(url: &[u8]) -> Option<std::path::PathBuf> {
-    let url = std::str::from_utf8(url).ok()?;
-    let rest = url.strip_prefix("file://")?;
-    let path = &rest[rest.find('/')?..];
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let hex = bytes
-            .get(at + 1..at + 3)
-            .and_then(|h| std::str::from_utf8(h).ok());
-        match (bytes[at], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                at += 3;
-            }
-            (byte, _) => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    Some(std::path::PathBuf::from(String::from_utf8(out).ok()?))
-}
-
 fn reset_modes(parser: &mut Parser<Titles>) {
     ruca_terminal::reset_input_modes(parser);
     // Kitty state lives in our callbacks, outside the VT grid.
     let state = parser.callbacks_mut();
     state.4.clear();
     state.5 = false;
+}
+
+/// Only old workers and ended sessions need an immediate local reset.
+/// A live owner may have unread TUI output before its reset marker. Keep
+/// the alternate grid active until replay actually reaches that boundary.
+fn after_reset_request(parser: &mut Parser<Titles>, owner_accepted: bool) {
+    if !owner_accepted {
+        reset_modes(parser);
+    }
 }
 
 /// Every reset matters. Otherwise shell lines between two interrupted TUIs
@@ -198,7 +179,7 @@ impl Attachment {
 
     /// The directory the shell last said it is in, by OSC 7.
     pub fn reported_dir(&self) -> Option<&std::path::Path> {
-        self.parser.callbacks().2.as_deref()
+        self.parser.callbacks().2.current.as_deref()
     }
 
     /// Whether the program rang the bell since the last ask.
@@ -206,14 +187,18 @@ impl Attachment {
         std::mem::take(&mut self.parser.callbacks_mut().1) > 0
     }
 
-    pub(super) fn new(session: Session, rows: usize) -> io::Result<Self> {
+    pub(super) fn new(session: Session, rows: usize, cwd: &Path) -> io::Result<Self> {
+        let titles = Titles {
+            2: directory::Directory::new(cwd),
+            ..Default::default()
+        };
         let mut view = Self {
             session,
             parser: Parser::new_with_callbacks(
                 NonZeroU16::new(24).unwrap(),
                 NonZeroU16::new(80).unwrap(),
                 scrollback_rows(rows),
-                Titles::default(),
+                titles,
             ),
             position: 0,
             revision: u64::MAX,
@@ -321,12 +306,11 @@ impl Attachment {
         let s = self.parser.screen_mut();
         s.set_scrollback(s.scrollback().saturating_add_signed(lines));
     }
-    /// Reset the pane immediately and ask a compatible owner to retain this
-    /// boundary for the next attachment. Older workers still get a local reset.
     pub(super) fn reset_input_modes(&mut self) -> io::Result<()> {
-        reset_modes(&mut self.parser);
+        let accepted = self.session.request_input_mode_reset()?;
+        after_reset_request(&mut self.parser, accepted);
         self.active_at = Instant::now();
-        self.session.request_input_mode_reset().map(|_| ())
+        Ok(())
     }
     /// Drops the output kept here and has the program draw its screen again.
     pub(super) fn clear(&mut self) -> io::Result<()> {
@@ -466,7 +450,11 @@ mod tests {
 
     #[test]
     fn an_osc_7_report_names_its_directory() {
-        let dir = |url: &str| reported_dir(url.as_bytes());
+        let dir = |url: &str| {
+            let mut reported = directory::Directory::default();
+            reported.report(url.as_bytes());
+            reported.current
+        };
         assert_eq!(
             dir("file://mac.local/Users/me/my%20repo"),
             Some("/Users/me/my repo".into())
@@ -478,7 +466,7 @@ mod tests {
         let mut parser = Parser::new_with_callbacks(size(3), size(10), 10, Titles::default());
         parser.process(b"\x1b]7;file://h/a;b\x07");
         assert_eq!(
-            parser.callbacks().2.as_deref(),
+            parser.callbacks().2.current.as_deref(),
             Some(std::path::Path::new("/a;b"))
         );
         // The kitty keyboard flags are pushed, set, popped, and told when asked.
@@ -655,6 +643,46 @@ mod tests {
         replay(&mut parser, 300, b"\x1b[>2u", &[100]);
         assert_eq!(parser.callbacks().4, [2]);
         assert!(!parser.screen().bracketed_paste());
+    }
+
+    #[test]
+    fn pending_tui_output_stays_on_the_alternate_grid_until_the_owner_resets() {
+        let n = |size| NonZeroU16::new(size).unwrap();
+        let make = || Parser::new_with_callbacks(n(3), n(24), 24, Titles::default());
+        let mut clicked = make();
+        let mut worker = make();
+        let start = b"history\r\nshell\r\n$ \x1b[?1049h\x1b[?25l";
+        let pending = b"tui 1\r\ntui 2\r\ntui 3\r\ntui 4\r\n";
+        let after = b"normal\r\n\x1b[?2004h";
+        worker.process(start);
+        clicked.process(start);
+        worker.process(pending);
+        after_reset_request(&mut clicked, true);
+        assert!(clicked.screen().alternate_screen());
+        reset_modes(&mut worker);
+        worker.process(after);
+        let offset = start.len() as u64;
+        let bytes = [pending.as_slice(), after.as_slice()].concat();
+        replay(
+            &mut clicked,
+            offset,
+            &bytes,
+            &[offset + pending.len() as u64],
+        );
+        assert_eq!(
+            clicked.screen().state_formatted(),
+            worker.screen().state_formatted()
+        );
+        let history = all_lines(clicked.screen_mut());
+        assert_eq!(history, all_lines(worker.screen_mut()));
+        assert!(!history.iter().any(|line| line.contains("tui")));
+        assert!(clicked.screen().bracketed_paste());
+        // No marker will arrive for a legacy worker.
+        clicked.process(b"\x1b[?1049h\x1b[?25l");
+        after_reset_request(&mut clicked, false);
+        assert!(!clicked.screen().alternate_screen());
+        assert!(!clicked.screen().hide_cursor());
+        assert_eq!(all_lines(clicked.screen_mut()), history);
     }
 
     #[test]

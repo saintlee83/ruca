@@ -525,13 +525,42 @@ impl Desktop {
                 };
                 moved.map(|to| {
                     undo = Some((to.clone(), path.clone()));
-                    // The tabs of the documents that moved keep their places.
-                    let tabs = self.benches.get_mut(workspace).into_iter();
-                    for tab in tabs.flat_map(|t| &mut t.list) {
-                        if let Tab::File(open) | Tab::Image(open) = tab
-                            && let Some(now) = crate::explorer::moved(open, path, &to)
-                        {
-                            *open = now;
+                    // A file's path is also its tab key. Keep the active
+                    // group, pin, color and history attached to the same slot.
+                    if let Some(tabs) = self.benches.get_mut(workspace) {
+                        for i in 0..tabs.list.len() {
+                            let tab = &tabs.list[i];
+                            let (Tab::File(open) | Tab::Image(open)) = tab else {
+                                continue;
+                            };
+                            let Some(now) = crate::explorer::moved(open, path, &to) else {
+                                continue;
+                            };
+                            if self.previews.remove(open) {
+                                self.previews.insert(now.clone());
+                            }
+                            if self.side_previews.remove(open) {
+                                self.side_previews.insert(now.clone());
+                            }
+                            let moved = if matches!(tab, Tab::File(_)) {
+                                Tab::File(now)
+                            } else {
+                                Tab::Image(now)
+                            };
+                            let source = tabs.editor_id(workspace, open).with("source");
+                            if let Some(old) = tabs.replace_tab(i, moved)
+                                && self.page == crate::Page::Settings
+                                && let Tab::File(now) = &tabs.list[i]
+                            {
+                                self.settings_visit.remap_editor(
+                                    workspace,
+                                    (old.key(), source),
+                                    (
+                                        tabs.list[i].key(),
+                                        tabs.editor_id(workspace, now).with("source"),
+                                    ),
+                                );
+                            }
                         }
                     }
                 })
@@ -1356,6 +1385,10 @@ impl Desktop {
                             let title = row.title.split_whitespace().collect::<Vec<_>>().join(" ");
                             let (rect, response) =
                                 controls::row(ui, 28.0, false, true, fill, &title);
+                            let response = response.interact(Sense::click_and_drag());
+                            if response.drag_started_by(egui::PointerButton::Primary) {
+                                crate::workbench::agent_drop::begin(&response, workspace, row.chat);
+                            }
                             let middle = rect.center().y;
                             icons::paint_agent(
                                 ui.painter(),
@@ -1508,7 +1541,7 @@ impl Desktop {
 impl Desktop {
     /// The workspace a session's folder is, by the path the app knows it under; the folder
     /// itself when it is none of them. The open one is `open`.
-    fn workspace_of(&self, folder: &Path, open: &Path) -> PathBuf {
+    pub(crate) fn workspace_of(&self, folder: &Path, open: &Path) -> PathBuf {
         let known = std::iter::once(open.to_owned()).chain(
             self.listings
                 .values()

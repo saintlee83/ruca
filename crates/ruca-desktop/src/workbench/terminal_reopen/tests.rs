@@ -72,6 +72,8 @@ fn a_closed_split_reopens_as_one_fresh_configured_shell_without_replaying_its_co
     };
     tabs.reveal(Tab::Terminal(split));
     tabs.colors.insert(previous.to_string(), "#abcdef".into());
+    tabs.titles
+        .insert(previous.to_string(), "Build tools".into());
     tabs.pin(tabs.front);
     let index = tabs.front;
     assert!(tabs.in_group(index) && index < tabs.pinned);
@@ -112,6 +114,8 @@ fn a_closed_split_reopens_as_one_fresh_configured_shell_without_replaying_its_co
     assert_eq!(reopened.startup_cwd(), cwd);
     assert_eq!(reopened.name.as_deref(), Some("Build pane"));
     assert_eq!(tabs.colors[&reopened.id().to_string()], "#abcdef");
+    assert_eq!(tabs.title(index), "Build tools");
+    assert!(!tabs.titles.contains_key(&previous.to_string()));
     assert!(index < tabs.pinned && tabs.in_group(index));
     Ok(())
 }
