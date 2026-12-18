@@ -64,7 +64,8 @@ impl crate::Desktop {
     /// Forget releases they missed, without sending input to a hidden PTY.
     pub(crate) fn finish_terminal_keys(&mut self, ctx: &eframe::egui::Context) {
         let frame = ctx.cumulative_frame_nr();
-        let previous = ime::owner(ctx);
+        let stream = ime::Stream::get(ctx);
+        let previous = stream.owner;
         let focused = ctx.memory(|m| m.focused());
         let mut current = None;
         let mut ended = false;
@@ -82,20 +83,19 @@ impl crate::Desktop {
             {
                 return;
             }
-            // An explicit start also supersedes the previous owner, even
-            // if the first candidate will arrive in a separate frame.
             let focused = focused.filter(|_| input.focused);
-            let blur = events
-                .iter()
-                .any(|event| matches!(event, Event::WindowFocused(false)));
-            ended = events.iter().any(|event| match event {
-                Event::Ime(ImeEvent::Enabled | ImeEvent::Commit(_) | ImeEvent::Disabled) => true,
-                // Plain input in the *same* field after a blank prediction
-                // must not arm cancellation for a future unrelated commit.
-                Event::Text(_) | Event::Paste(_) => previous == focused && !blur,
-                _ => false,
-            });
-            let continuing = previous.filter(|_| !ended && !blur);
+            // Only the final composition transition describes an empty
+            // selection. A Disabled alone can be winit's synthetic clear
+            // before a commit that arrives in the next batch.
+            for event in &input.events {
+                match event {
+                    Event::Ime(ImeEvent::Enabled | ImeEvent::Commit(_)) => ended = true,
+                    Event::Ime(ImeEvent::Preedit(_)) | Event::WindowFocused(false) => ended = false,
+                    Event::Text(_) | Event::Paste(_) if previous == focused => ended = true,
+                    _ => (),
+                }
+            }
+            let continuing = previous.filter(|_| !ended && !stream.transferred);
             for split in self
                 .benches
                 .values_mut()
@@ -104,7 +104,7 @@ impl crate::Desktop {
                 split.release_hidden_keys(frame, events, focused, continuing, &mut current);
             }
         });
-        ime::finish(ctx, previous, current, ended);
+        stream.finish(ctx, current, ended);
     }
 }
 

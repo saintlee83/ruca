@@ -862,6 +862,15 @@ impl Terminal {
                         self.preedit.clear();
                         mode.text(&s)
                     }
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } if !response.interact_rect.contains(pos) => {
+                        self.preedit.clear();
+                        continue;
+                    }
                     Event::WindowFocused(false) | Event::Ime(egui::ImeEvent::Disabled) => {
                         self.preedit.clear();
                         continue;

@@ -383,3 +383,196 @@ fn an_empty_candidate_then_plain_text_does_not_cancel_a_later_direct_commit() ->
     assert_eq!(left.bytes(), "plain문".as_bytes());
     Ok(())
 }
+
+// winit 0.30 emits a synthetic blank Preedit with no cursor just
+// before Commit. The pinned egui-winit maps that pair to three events.
+fn native_commit(s: &str) -> [Event; 3] {
+    [
+        Event::Ime(Disabled),
+        Event::Ime(Commit(s.into())),
+        Event::Ime(Disabled),
+    ]
+}
+
+#[test]
+fn a_native_precommit_clear_cannot_release_the_abandoned_text() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    right.click(&mut h);
+    h.input_mut().events.extend(native_commit("한"));
+    h.run_steps(2);
+    assert!(right.bytes().is_empty());
+    assert!(left.bytes().is_empty());
+    type_line(&mut h, "fresh");
+    assert_eq!(right.bytes(), b"fresh\r");
+    Ok(())
+}
+
+#[test]
+fn the_confirm_key_can_be_alone_between_an_abandoned_preedit_and_commit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    right.click(&mut h);
+    h.input_mut().events.push(Event::Ime(Preedit("한".into())));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(right.bytes().is_empty());
+    h.input_mut().events.extend(native_commit("한"));
+    h.run_steps(2);
+    type_line(&mut h, "after");
+    assert_eq!(right.bytes(), b"after\r");
+    Ok(())
+}
+
+#[test]
+fn a_click_and_late_preedit_in_the_same_pass_cannot_populate_find() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, _) = window(root.path(), false)?;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    let find = left.input.with("find");
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(find));
+    left.click(&mut h);
+    left.composing(&mut h);
+    let pos = h.ctx.read_response(find).unwrap().rect.center();
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: NONE,
+    };
+    h.input_mut().events.extend([
+        Event::PointerMoved(pos),
+        button(true),
+        button(false),
+        Event::Ime(Preedit("한".into())),
+    ]);
+    h.run_steps(2);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(find));
+    let search = |h: &Window| {
+        let Some(Tab::Terminal(split)) = h.state().front_tab() else {
+            panic!("missing grid")
+        };
+        split.focused().find.clone().unwrap()
+    };
+    assert_eq!(search(&h), "");
+    h.input_mut().events.extend(native_commit("한"));
+    h.run_steps(2);
+    assert_eq!(search(&h), "");
+    h.input_mut().events.extend([
+        Event::Ime(Enabled),
+        Event::Ime(Preedit("새".into())),
+        Event::Ime(Commit("새".into())),
+        Event::Ime(Disabled),
+    ]);
+    h.run_steps(2);
+    assert_eq!(search(&h), "새");
+    assert!(left.bytes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn discarded_candidates_do_not_become_kitty_all_keys_presses() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    let path = h.state().workspace.clone().unwrap();
+    let pane = h
+        .state_mut()
+        .benches
+        .get_mut(&path)
+        .unwrap()
+        .terminals_mut()
+        .next()
+        .unwrap()
+        .leaves_mut()
+        .remove(1);
+    pane.seed_find_rows("\x1b[>8u");
+    assert_eq!(pane.session.kitty_flags(), Flags::ALL_KEYS);
+    left.composing(&mut h);
+    right.click(&mut h);
+    h.input_mut().events.extend([
+        stroke(Key::G, NONE, 1),
+        Event::Ime(Preedit("ㅎ".into())),
+        stroke(Key::G, NONE, 3),
+    ]);
+    h.run_steps(2);
+    assert!(right.bytes().is_empty(), "{:?}", right.bytes());
+    h.input_mut().events.extend(native_commit("한"));
+    h.run_steps(2);
+    assert!(right.bytes().is_empty());
+    h.input_mut().events.extend([
+        stroke(Key::G, NONE, 1),
+        Event::Text("g".into()),
+        stroke(Key::G, NONE, 3),
+    ]);
+    h.run_steps(2);
+    assert_eq!(right.bytes(), b"\x1b[103u");
+    Ok(())
+}
+
+#[test]
+fn a_prior_syllables_commit_cannot_mask_a_later_composition_blur() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, _) = window(root.path(), false)?;
+    left.composing(&mut h);
+    h.input_mut().events.extend([
+        Event::Ime(Commit("한".into())),
+        Event::Ime(Disabled),
+        Event::Ime(Enabled),
+        Event::Ime(Preedit("ㄱ".into())),
+        Event::WindowFocused(false),
+        Event::WindowFocused(true),
+    ]);
+    h.run_steps(2);
+    assert_eq!(left.bytes(), "한".as_bytes());
+    h.input_mut().events.extend([
+        Event::Ime(Preedit("구".into())),
+        Event::Ime(Commit("국".into())),
+        Event::Ime(Disabled),
+    ]);
+    h.run_steps(2);
+    assert_eq!(left.bytes(), "한".as_bytes());
+    type_line(&mut h, "ok");
+    assert_eq!(left.bytes(), "한ok\r".as_bytes());
+    Ok(())
+}
+
+#[test]
+fn native_clear_then_commit_can_cross_frames_with_or_without_a_transfer() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    h.input_mut().events.push(Event::Ime(Disabled));
+    h.run_steps(2);
+    right.click(&mut h);
+    h.input_mut()
+        .events
+        .extend([Event::Ime(Commit("한".into())), Event::Ime(Disabled)]);
+    h.run_steps(2);
+    assert!(left.bytes().is_empty() && right.bytes().is_empty());
+    right.composing(&mut h);
+    h.input_mut().events.push(Event::Ime(Disabled));
+    h.run_steps(2);
+    h.input_mut()
+        .events
+        .extend([Event::Ime(Commit("한".into())), Event::Ime(Disabled)]);
+    h.run_steps(2);
+    assert_eq!(right.bytes(), "한".as_bytes());
+    Ok(())
+}
+
+#[test]
+fn an_independent_enter_after_a_quiet_transfer_still_works() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    right.click(&mut h);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(right.bytes(), b"\r");
+    assert!(left.bytes().is_empty());
+    Ok(())
+}

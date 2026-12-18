@@ -1,124 +1,212 @@
-//! One native IME stream belongs to the terminal that drew its candidate.
-//! A focus change can precede the platform's final Commit or Disabled.
-use eframe::egui::{Context, Event, Id, ImeEvent, Key};
+//! Keep one terminal composition per viewport. A native commit, its
+//! clearing event and the confirmation key can straddle several frames.
+use eframe::egui::{Context, Event, Id, ImeEvent, Key, PointerButton, Rect};
 use std::sync::Arc;
 
-fn owner_key(ctx: &Context) -> Id {
-    ctx.viewport_id().0.with("terminal-ime-owner")
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tail {
+    #[default]
+    None,
+    // Ignore a late update or commit, but allow independent input.
+    Pending,
+    // A discarded candidate still owns its confirmation key.
+    Candidate,
+    // winit's Preedit("", None) is translated to Disabled, immediately
+    // before Commit. The adapter emits a second Disabled after it.
+    Cleared,
 }
 
-pub(super) fn owner(ctx: &Context) -> Option<Id> {
-    let key = owner_key(ctx);
-    ctx.data(|d| d.get_temp(key))
+#[derive(Clone, Copy, Default)]
+pub(super) struct Stream {
+    pub owner: Option<Id>,
+    tail: Tail,
+    pub transferred: bool,
 }
 
-fn cancelled_key(ctx: &Context) -> Id {
-    ctx.viewport_id().0.with("terminal-ime-cancelled")
-}
-
-// Only discard the end of the previous terminal's composition. A new
-// Enabled starts fresh, even in the same batch as the abandoned commit.
-fn discard_tail(ctx: &Context) {
-    let key = cancelled_key(ctx);
-    if !ctx.data(|d| d.get_temp::<bool>(key).is_some()) {
-        return;
+impl Stream {
+    fn key(ctx: &Context) -> Id {
+        ctx.viewport_id().0.with("terminal-ime")
     }
-    let mut cancelled = true;
-    ctx.input_mut(|i| {
-        // Enter may be reported immediately before or after the late
-        // commit. Never take Enter from an ordinary text-only batch.
-        let mut confirming = i
-            .events
-            .iter()
-            .find_map(|event| match event {
-                Event::Ime(ImeEvent::Preedit(_) | ImeEvent::Commit(_)) => Some(true),
-                Event::Ime(_) | Event::Text(_) | Event::Paste(_) => Some(false),
-                _ => None,
-            })
-            .unwrap_or(false);
-        i.events.retain(|event| match event {
-            Event::Ime(ImeEvent::Enabled) => {
-                confirming = false;
-                cancelled = false;
-                true
-            }
-            Event::Ime(ImeEvent::Disabled) => {
-                confirming = false;
-                !std::mem::take(&mut cancelled)
-            }
-            Event::Ime(ImeEvent::Commit(_)) if cancelled => {
-                confirming = true;
-                cancelled = false;
-                false
-            }
-            Event::Ime(ImeEvent::Preedit(_)) if cancelled => {
-                confirming = true;
-                false
-            }
-            Event::Key {
-                key: Key::Enter,
-                pressed: true,
-                modifiers,
-                ..
-            } if confirming && modifiers.is_none() => false,
-            Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Key { pressed: true, .. } => {
-                confirming = false;
-                true
-            }
-            _ => true,
+    pub fn get(ctx: &Context) -> Self {
+        let key = Self::key(ctx);
+        ctx.data(|d| d.get_temp(key).unwrap_or_default())
+    }
+    fn store(self, ctx: &Context) {
+        let key = Self::key(ctx);
+        let install = ctx.data_mut(|d| {
+            d.insert_temp(key, self);
+            let installed = d.get_temp_mut_or_default::<bool>(Id::new("terminal-ime-filter"));
+            !std::mem::replace(installed, true)
         });
-    });
-    if !cancelled {
-        ctx.data_mut(|d| d.remove::<bool>(key));
-    }
-}
-
-fn cancel(ctx: &Context) {
-    let key = cancelled_key(ctx);
-    let install = ctx.data_mut(|d| {
-        d.insert_temp(key, true);
-        let installed = d.get_temp_mut_or_default::<bool>(Id::new("terminal-ime-filter"));
-        !std::mem::replace(installed, true)
-    });
-    if install {
-        // The next recipient can be an ordinary editor or the settings
-        // search box. Remove trailing IME events before widgets see them.
-        ctx.on_begin_pass("terminal-ime", Arc::new(discard_tail));
-    }
-}
-
-/// A tab shortcut can change focus during this very pass, before the
-/// previous owner has been retired at the end of the frame.
-pub(in crate::terminal) fn before_input(ctx: &Context, field: Id) {
-    let Some(owner) = owner(ctx) else {
-        return;
-    };
-    // A very short loss and return of OS focus can arrive in one batch,
-    // in which case Response::has_focus() only reports the final state.
-    let lost = ctx.input(|i| {
-        i.events
-            .iter()
-            .find_map(|event| match event {
-                Event::WindowFocused(false) => Some(true),
-                Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => Some(false),
-                _ => None,
-            })
-            .unwrap_or(false)
-    });
-    if owner != field || lost {
-        cancel(ctx);
-        discard_tail(ctx);
-    }
-}
-
-pub(super) fn finish(ctx: &Context, previous: Option<Id>, current: Option<Id>, ended: bool) {
-    let key = owner_key(ctx);
-    if let Some(input) = current {
-        ctx.data_mut(|d| d.insert_temp(key, input));
-    } else if previous.is_some() {
-        ctx.data_mut(|d| d.remove::<Id>(key));
-        if !ended {
-            cancel(ctx);
+        if install {
+            // The next recipient may draw before the terminal, e.g. Find.
+            ctx.on_begin_pass("terminal-ime", Arc::new(begin));
         }
     }
+
+    pub fn finish(mut self, ctx: &Context, current: Option<Id>, ended: bool) {
+        if !self.transferred && self.owner.is_none() && current.is_none() {
+            return;
+        }
+        if !self.transferred && self.owner.is_some() && current.is_none() && !ended {
+            // Keyboard navigation hid the old pane without another grid
+            // taking its place. Guard the next pass's first recipient.
+            self.tail = Tail::Pending;
+        }
+        self.owner = current.filter(|_| self.tail == Tail::None);
+        self.transferred = false;
+        if self.owner.is_some() || self.tail != Tail::None {
+            self.store(ctx);
+        } else {
+            let key = Self::key(ctx);
+            ctx.data_mut(|d| d.remove::<Self>(key));
+        }
+    }
+}
+
+// A printable press with no text partner is normally suppressed by
+// Keyboard::key when the next event is IME. Keep that pairing intact.
+fn paired(event: &Event) -> bool {
+    let Event::Key {
+        pressed: true,
+        key,
+        modifiers,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    !modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd && super::character(*key).is_some()
+}
+
+fn transfer(event: &Event, rect: Option<Rect>) -> bool {
+    match event {
+        Event::WindowFocused(false) => true,
+        Event::PointerButton {
+            pos,
+            pressed: true,
+            button: PointerButton::Primary,
+            ..
+        } => rect.is_some_and(|r| !r.contains(*pos)),
+        _ => false,
+    }
+}
+
+fn begin(ctx: &Context) {
+    let stream = Stream::get(ctx);
+    if stream.owner.is_none() && stream.tail == Tail::None {
+        return;
+    }
+    let rect = stream
+        .owner
+        .and_then(|id| ctx.read_response(id))
+        .map(|r| r.interact_rect);
+    let away = stream
+        .owner
+        .is_some_and(|id| ctx.memory(|m| m.focused() != Some(id)));
+    route(ctx, stream, away, rect);
+}
+
+/// A shortcut can change focus after the pass began, before either
+/// terminal has had a chance to see this batch.
+pub(in crate::terminal) fn before_input(ctx: &Context, field: Id) {
+    let stream = Stream::get(ctx);
+    if !stream.transferred {
+        route(
+            ctx,
+            stream,
+            stream.owner.is_some_and(|id| id != field),
+            None,
+        );
+    }
+}
+
+fn route(ctx: &Context, mut stream: Stream, away: bool, rect: Option<Rect>) {
+    let mut active = stream.owner.is_some();
+    if away {
+        stream.tail = Tail::Pending;
+        active = false;
+    }
+    if !away
+        && !ctx.input(|i| {
+            !i.events.is_empty()
+                && (stream.tail != Tail::None || i.events.iter().any(|e| transfer(e, rect)))
+        })
+    {
+        return;
+    }
+    stream.transferred = true;
+    let mut after_commit = false;
+    ctx.input_mut(|input| {
+        let mut events = std::mem::take(&mut input.events).into_iter().peekable();
+        let mut kept = Vec::with_capacity(events.len());
+        while let Some(event) = events.next() {
+            if transfer(&event, rect) && active {
+                stream.tail = Tail::Pending;
+                active = false;
+            }
+            let stale_partner = stream.tail != Tail::None
+                && matches!(
+                    events.peek(),
+                    Some(Event::Ime(
+                        ImeEvent::Preedit(_) | ImeEvent::Commit(_) | ImeEvent::Disabled
+                    ))
+                );
+            if stale_partner && paired(&event) {
+                continue;
+            }
+            match &event {
+                Event::Ime(ImeEvent::Enabled) => {
+                    stream.tail = Tail::None;
+                    after_commit = false;
+                    active = false;
+                }
+                Event::Ime(ImeEvent::Preedit(_)) if stream.tail != Tail::None => {
+                    stream.tail = Tail::Candidate;
+                    continue;
+                }
+                Event::Ime(ImeEvent::Disabled) if stream.tail != Tail::None => {
+                    stream.tail = Tail::Cleared;
+                    continue;
+                }
+                Event::Ime(ImeEvent::Commit(_)) if stream.tail != Tail::None => {
+                    stream.tail = Tail::None;
+                    after_commit = true;
+                    continue;
+                }
+                Event::Ime(ImeEvent::Commit(_)) => {
+                    active = false;
+                    after_commit = false;
+                }
+                // Disabled alone can be the adapter's pre-commit clear.
+                Event::Ime(ImeEvent::Disabled) => after_commit = false,
+                Event::Ime(ImeEvent::Preedit(_)) => active = true,
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none()
+                    && (after_commit || stale_partner || stream.tail == Tail::Candidate) =>
+                {
+                    continue;
+                }
+                Event::Text(_)
+                | Event::Paste(_)
+                | Event::Cut
+                | Event::Key { pressed: true, .. } => {
+                    after_commit = false;
+                    stream.tail = match stream.tail {
+                        Tail::Candidate => Tail::Pending,
+                        Tail::Cleared => Tail::None,
+                        other => other,
+                    };
+                }
+                _ => (),
+            }
+            kept.push(event);
+        }
+        input.events = kept;
+    });
+    stream.store(ctx);
 }
