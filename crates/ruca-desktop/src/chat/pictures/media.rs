@@ -1,8 +1,8 @@
 //! Attachment state is local to this chat pane. A gallery captures the
 //! visible message order, not the contents of the whole conversation.
 
-mod local;
-mod text;
+pub(in crate::chat) mod local;
+pub(in crate::chat) mod text;
 
 use super::{Gallery, Job, Load, Pictures, Ready, Viewer, controls, data, egui, theme, tile};
 use crate::{icons::Icon, image_decode::Revision, terminal::LinkWorkspace, toast};
@@ -215,7 +215,13 @@ impl Media {
         Some(current)
     }
 
-    pub fn show_text(&mut self, ui: &Ui, scope: Option<Scope<'_>>, turns: &[Turn]) -> bool {
+    pub fn show_text(
+        &mut self,
+        ui: &Ui,
+        scope: Option<Scope<'_>>,
+        turns: &[Turn],
+        documents: Option<&mut crate::chat::documents::Documents>,
+    ) -> bool {
         let Some(mut text) = self.text.take() else {
             return false;
         };
@@ -225,7 +231,7 @@ impl Media {
             self.closed();
             return false;
         }
-        if text.show(ui, scope) {
+        if text.show(ui, scope, documents) {
             self.closed();
         } else {
             self.text = Some(text);

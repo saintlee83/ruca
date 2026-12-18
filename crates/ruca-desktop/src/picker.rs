@@ -160,6 +160,19 @@ pub(crate) fn file(
     take(ctx, id)?.pop()
 }
 
+pub(crate) fn files(button: &Response, field: Id) -> Option<Paths> {
+    let id = field.with("choose-chat-files");
+    if button.clicked() {
+        queue(
+            &button.ctx,
+            Target::Field(id),
+            Kind::Files,
+            rfd::AsyncFileDialog::new(),
+        );
+    }
+    take(&button.ctx, id).filter(|v| !v.is_empty())
+}
+
 pub(crate) fn images(button: &Response, field: Id, types: &[&str]) -> Option<Paths> {
     let id = field.with("choose-images");
     if button.clicked() {
@@ -242,6 +255,15 @@ fn one(f: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static) -> Sel
 impl Desktop {
     pub(crate) fn present_picker(&mut self, ctx: &Context, frame: &eframe::Frame) {
         self.start_picker(ctx, |kind, dialog| open(frame, kind, dialog));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mock_selected_files(&mut self, ctx: &Context, paths: Paths) {
+        self.start_picker(ctx, move |kind, _| {
+            assert!(matches!(kind, Kind::Files));
+            Ok(Box::pin(std::future::ready(paths)))
+        });
+        assert!(self.native_picker.is_some());
     }
 
     fn start_picker(
