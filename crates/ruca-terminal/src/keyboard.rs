@@ -1,5 +1,5 @@
 //! Kitty keyboard negotiation, shared by the live PTY and legacy session replay.
-//! https://sw.kovidgoyal.net/kitty/keyboard-protocol/#progressive-enhancement
+//! See [progressive enhancement](https://sw.kovidgoyal.net/kitty/keyboard-protocol/#progressive-enhancement).
 
 #[derive(Clone, Default)]
 pub struct KeyboardModes {

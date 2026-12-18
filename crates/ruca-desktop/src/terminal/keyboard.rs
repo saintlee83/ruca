@@ -1,5 +1,5 @@
 //! Encode the keyboard events supplied by egui for the negotiated kitty mode.
-//! https://sw.kovidgoyal.net/kitty/keyboard-protocol/
+//! See the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/).
 use super::{key_char, key_input};
 use eframe::egui::{Event, Key, Modifiers};
 use ruca_terminal::KeyboardModes as Flags;
