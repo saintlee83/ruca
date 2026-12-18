@@ -533,6 +533,9 @@ struct Args {
     /// Permit bounded byte-range reads in this registered worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_binary_files: Vec<PathBuf>,
+    /// Let clients send staged and branch diffs from this worktree to one local Ollama model.
+    #[arg(long,num_args=3,value_names=["WORKTREE","PORT","MODEL"],action=clap::ArgAction::Append)]
+    allow_git_draft: Vec<String>,
     /// Share worktree status and this entire repository's Git history with runtime clients.
     #[arg(long, value_name = "WORKTREE")]
     share_git: Vec<PathBuf>,
@@ -855,6 +858,7 @@ struct Host {
     watches: files::watch::Grants,
     formatters: files::format::Grants,
     directory_pages: Arc<files::pages::Cache>,
+    drafts: git_inspection::drafts::Grants,
     git: git_inspection::Grants,
     git_links: git_inspection::Grants,
     git_index: git_inspection::Grants,
@@ -1182,6 +1186,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut account_installation = None;
     let mut update_events: Option<(String, tokio::sync::broadcast::Receiver<&'static str>)> = None;
     let cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
+    let mut draft = git_inspection::drafts::Connection::default();
     let mut history_reads = history::Connection::default();
     let file_reads = Arc::new(files::Reads::default());
     let mut streams = terminal_stream::Streams::default();
@@ -1205,7 +1210,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if watch.is_some() || history_reads.active() || update_events.is_some() => {
+            _ = heartbeat.tick(), if watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
@@ -1217,6 +1222,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             result = async {update_events.as_mut().unwrap().1.recv().await}, if update_events.is_some()=>{
                 let agent=result.context("Agent update subscriber fell behind")?;
                 terminal_stream::emit(&mut ws,&mut channel,&host.id,&update_events.as_ref().unwrap().0,json!({"agent":agent})).await?;
+                continue;
+            }
+            (id,event)=draft.next(), if draft.active()=>{
+                use git_inspection::drafts::Event;
+                match event {
+                    Event::Delta(value)=>terminal_stream::emit(&mut ws,&mut channel,&host.id,&id,value).await?,
+                    Event::Finished(answer)=>timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,answer))).await??,
+                }
                 continue;
             }
             (id,usage) = history_reads.next(), if history_reads.active() => {
@@ -1651,6 +1664,26 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                 }
                 _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "git.discoverCommitMessageModels"
+                | "git.generateCommitMessage"
+                | "git.generatePullRequestFields"
+                | "git.cancelGenerateCommitMessage"
+                | "git.cancelGeneratePullRequestFields"
+        ) {
+            if caller.is_some() || !host.drafts.enabled() {
+                Err(shares::DENIED)
+            } else if method == "git.discoverCommitMessageModels" {
+                host.drafts.models(&host.store, params).await
+            } else if method.starts_with("git.cancel") {
+                host.drafts.cancel(&method, params)
+            } else {
+                match draft.start(&host, &method, id, params) {
+                    Ok(()) => continue,
+                    Err(e) => Err(e),
+                }
             }
         } else if method == "terminal.wait" {
             if caller.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
@@ -3408,6 +3441,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("git.remoteFileUrl.v1"),
                         ]);
                     }
+                    if worker.drafts.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.git.drafts.v1"));
+                    }
                     if !worker.git.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3959,6 +3998,7 @@ async fn serve_with_token(
     credentials.extend(pending_ssh.credentials().map(Some));
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
+    let drafts = git_inspection::drafts::Grants::open(&store, &args.allow_git_draft, credentials)?;
     let cleanup =
         git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
     if !args.share_clone_parent.is_empty() {
@@ -4586,6 +4626,7 @@ async fn serve_with_token(
         watches,
         formatters,
         directory_pages,
+        drafts,
         git,
         git_links,
         git_index,

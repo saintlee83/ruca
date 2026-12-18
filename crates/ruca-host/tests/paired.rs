@@ -1494,6 +1494,8 @@ mod ports;
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;
 
+#[path = "paired/drafts.rs"]
+mod drafts;
 #[path = "paired/preflight.rs"]
 mod preflight;
 #[path = "paired/skills.rs"]

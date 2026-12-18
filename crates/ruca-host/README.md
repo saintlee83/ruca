@@ -2233,3 +2233,33 @@ belongs to one runtime connection. The host accepts identical repeated chunks
 and discards a canceled, disconnected or expired upload. The client and host
 both verify the complete package before installation. A repeat upload of the
 already installed and unchanged version reports `changed: false`.
+
+### Cancellable Git drafts from a local model
+
+`--allow-git-draft WORKTREE PORT MODEL` permits a runtime client to send
+staged or committed changes in the selected Git checkout to one Ollama model
+on the host's IPv4 loopback interface. Only grant access to trusted clients
+and a trusted local service. Drafts may reveal repository content. The
+client cannot override the model, endpoint or launch command.
+
+```sh
+ruca-host --pairing-file "$LINK" --allow-git-draft "$WORKTREE" 11434 "$MODEL"
+ruca-remote --pairing-file "$LINK" git-draft-models --worktree "$WORKTREE"
+ruca-remote --pairing-file "$LINK" git-draft --worktree "$WORKTREE" --stream
+ruca-remote --pairing-file "$LINK" git-draft --worktree "$WORKTREE" --review-base main
+ruca-remote --pairing-file "$LINK" git-cancel-draft --worktree "$WORKTREE" --generation-id "$ID" --review
+```
+
+Without `--review-base` the source is the staged diff. A review uses the
+merge base of HEAD and a local branch or a fully qualified local or tracking
+ref. The host rejects empty diffs and diffs above 256 KiB. It checks the diff
+again before returning the final draft. Drafting does not create a commit or
+publish a review.
+
+The client prints the generation UUID to stderr before sending the request.
+To cancel from a second connection, supply that UUID and the same workspace.
+Use `--review` only for review drafts. At most one generation can run in
+each approved checkout. Closing the connection drops its model request.
+With `--stream`, JSON lines on stderr contain provisional response fragments.
+Use the validated final title and body on stdout. The local owner CLI also
+accepts `ruca git --worktree PATH draft --model MODEL --stream`.

@@ -1261,7 +1261,7 @@ fn git_drafts_send_only_the_selected_diff_to_the_loopback_model() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
     let mock = thread::spawn(move || {
-        for (i, stream) in listener.incoming().take(3).enumerate() {
+        for (i, stream) in listener.incoming().take(4).enumerate() {
             let mut stream = stream.unwrap();
             let mut r = BufReader::new(&stream);
             let mut first = String::new();
@@ -1286,6 +1286,7 @@ fn git_drafts_send_only_the_selected_diff_to_the_loopback_model() {
                 let mut body=vec![0;len];r.read_exact(&mut body).unwrap();
                 let data:Value=serde_json::from_slice(&body).unwrap();
                 assert_eq!(data["model"],"demo:1");
+                assert_eq!(data["stream"],i==2);
                 assert!(data["prompt"].as_str().unwrap().contains("picked-context"));
                 assert!(!data["prompt"].as_str().unwrap().contains("untracked-secret"));
                 json!({"done":true,"response":json!({"title":"Document the change","body":"Describe behavior."}).to_string()})
@@ -1313,6 +1314,22 @@ fn git_drafts_send_only_the_selected_diff_to_the_loopback_model() {
         ]
     };
     assert_eq!(ok(root, &draft())["draft"]["title"], "Document the change");
+    let mut streaming = draft();
+    streaming.push("--stream");
+    let reply = run(root, &streaming);
+    assert!(reply.status.success());
+    let event: Value = serde_json::from_slice(&reply.stderr).unwrap();
+    assert!(
+        event["delta"]
+            .as_str()
+            .unwrap()
+            .contains("Document the change")
+    );
+    let final_reply: Value = serde_json::from_slice(&reply.stdout).unwrap();
+    assert_eq!(
+        final_reply["result"]["draft"]["title"],
+        "Document the change"
+    );
     assert_eq!(git(&["rev-parse", "HEAD"]), base);
     git(&["commit", "-m", "add fixture"]);
     let mut request = draft();

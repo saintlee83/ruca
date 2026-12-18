@@ -856,6 +856,32 @@ enum Action {
         #[arg(long)]
         worktree: String,
     },
+    /// Check availability of the Ollama model selected by this host.
+    GitDraftModels {
+        #[arg(long)]
+        worktree: String,
+    },
+    /// Draft a commit from staged changes, or a PR from a local base branch.
+    GitDraft {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        review_base: Option<String>,
+        #[arg(long)]
+        generation_id: Option<uuid::Uuid>,
+        /// Emit response fragments as JSON lines on stderr.
+        #[arg(long)]
+        stream: bool,
+    },
+    /// Cancel an in-progress draft by UUID. Use --review for a PR draft.
+    GitCancelDraft {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        review: bool,
+        #[arg(long)]
+        generation_id: uuid::Uuid,
+    },
     GitStatus {
         #[arg(long)]
         worktree: String,
@@ -2584,6 +2610,31 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitConflictOperation { worktree } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::ConflictOperation,
+        },
+        Action::GitDraftModels { worktree } => RuntimeRequest::GitDraftModels { worktree },
+        Action::GitDraft {
+            worktree,
+            review_base,
+            stream,
+            generation_id,
+        } => {
+            let generation_id = generation_id.unwrap_or_else(uuid::Uuid::new_v4);
+            eprintln!("{}", serde_json::json!({"generationId":generation_id}));
+            RuntimeRequest::GitDraft {
+                worktree,
+                base: review_base,
+                stream,
+                generation_id,
+            }
+        }
+        Action::GitCancelDraft {
+            worktree,
+            review,
+            generation_id,
+        } => RuntimeRequest::GitCancelDraft {
+            worktree,
+            review,
+            generation_id,
         },
         Action::GitStatus {
             worktree,

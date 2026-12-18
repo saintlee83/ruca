@@ -11,6 +11,7 @@ pub(crate) mod cleanup;
 pub(crate) mod commit;
 mod compare;
 pub(crate) mod conflict;
+pub(crate) mod drafts;
 mod history;
 mod index_edit;
 mod local;

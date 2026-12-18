@@ -1,8 +1,8 @@
 # Remaining Ruca features
 
-**This audit covers 90 headless workflows.** 0 have no dedicated entry point, 74 are partially supported, 16 are supported within the documented scope, and 0 need more evidence. In total, 74 headless workflows have known gaps. Shared workflows require both a host and a client. They include browser automation from the CLI, mobile streaming of remote terminals, and push notifications.
+**This audit covers 90 headless workflows.** 0 have no dedicated entry point, 73 are partially supported, 17 are supported within the documented scope, and 0 need more evidence. In total, 73 headless workflows have known gaps. Shared workflows require both a host and a client. They include browser automation from the CLI, mobile streaming of remote terminals, and push notifications.
 
-The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 354 of those names. The other 805 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
+The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in 73 namespaces. The Rust pairing host dispatches 359 of those names. The other 800 have no matching dispatch entry. For example, a repository owner can switch or merge branches with the local Git CLI even if the host lacks the upstream Git mutation RPC. [Pinned RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host](../crates/ruca-host/README.md)
 
 ## Counting method
 
@@ -16,18 +16,18 @@ The pinned Orca commit is `5340578cddee`. Its runtime defines 1,159 RPC names in
 
 | Scope | Supported | Partial | Unavailable | Unverified | Workflows |
 | --- | --- | --- | --- | --- | --- |
-| Headless | 16 | 74 | 0 | 0 | 90 |
+| Headless | 17 | 73 | 0 | 0 | 90 |
 | Shared | 0 | 9 | 7 | 5 | 21 |
 | App | 4 | 10 | 4 | 1 | 19 |
 | Unclassified | 0 | 0 | 0 | 0 | 0 |
-| Total | 20 | 93 | 11 | 6 | 130 |
+| Total | 21 | 92 | 11 | 6 | 130 |
 
 ### Headless gaps by area
 
 | Area | Headless workflows audited | Unavailable | Partial | Unverified |
 | --- | --- | --- | --- | --- |
 | Projects, worktrees, and files | 15 | 0 | 13 | 0 |
-| Git and hosting services | 25 | 0 | 18 | 0 |
+| Git and hosting services | 25 | 0 | 17 | 0 |
 | Agents, terminals, and bots | 27 | 0 | 26 | 0 |
 | Hosts, developer tools, and distribution | 16 | 0 | 14 | 0 |
 | Cloud operations outside RPC | 7 | 0 | 3 | 0 |
@@ -67,7 +67,7 @@ Upstream links point to a representative RPC declaration or implementation outsi
 | Stage and unstage selected files and commit the index | Headless | Supported | Maintains Git hooks and file-level boundaries within registered local checkouts. A pairing client with separate write permissions can also stage or unstage selected regular files individually or en masse. In addition to the owner CLI, it commits index hashes of approved SHA-1 and SHA-256 checkouts via pairing or SSH. It rejects commits if the branch, parent, or staging tree differs, and performs commits requiring hooks, signatures, or group sharing permissions locally within Git. | [Upstream RPCs (3)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1611) · `crates/ruca-cli/src/git.rs` · `crates/ruca-cli/tests/workflow.rs` · `crates/ruca-host/tests/git/index_edit.rs` · `crates/ruca-host/tests/git/staged_commit.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Branch, merge, rebase, cherry-pick, revert, and recover from conflicts | Headless | Partial | The local CLI supports fixed commits and conflict resolution with continue/abort options. Users can mark a selected file as resolved or choose to keep or delete it, while preserving other staged items. A paired or SSH client with independent permissions creates a local branch while maintaining the current checkout from the full object ID. It checks for concurrent creation, duplication, and locking in the files ref repository. A separately permitted clean worktree can be switched to an existing local branch. The active terminal/agent, uncommitted changes, and conflicts involving ignored files are verified. Files approved via direct connection or SSH can be marked as resolved or kept/deleted. If index and working file items change after approval, the process is aborted and a backup copy is retained for files selected for deletion. Other remote change RPCs and graphical conflict editors remain available. | [Upstream RPCs (13)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1597) · `crates/ruca-cli/src/git.rs` · `crates/ruca-cli/tests/workflow.rs` · `crates/ruca-host/tests/git/branch_switch.rs` · `crates/ruca-host/src/git_inspection/conflict.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Synchronize Git remotes and forks | Headless | Supported | Provides fetch, pull, push, and GitHub fork branch synchronization from registered Git repositories. A fork checks against a specified upstream and updates it if a fast-forward is possible. | [Upstream RPCs (4)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1621) · `crates/ruca-cli/tests/git_remote.rs` · `crates/ruca-cli/src/git.rs` · [Usage guide](../crates/ruca-cli/README.md) |
-| Generate commit messages and PR fields with AI | Headless | Partial | Generates a PR title and body with commit messages or reference refs and HEAD diff for a locally hosted Ollama model. Selects by hosting provider; streaming and dedicated cancellation APIs remain available. | [Upstream RPCs (5)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1606) · `crates/ruca-cli/tests/projects.rs` · `crates/ruca-cli/src/main.rs` · [Usage guide](../crates/ruca-cli/README.md) |
+| Generate commit messages and PR fields with AI | Headless | Supported | The local CLI and approved runtime and SSH clients can discover a local Ollama model and generate a commit message from staged changes or a PR title and body from committed branch changes. Both CLIs stream provisional fragments. The paired host supports cancellation by generation UUID and rejects a final draft if the diff changed. Integration tests use a loopback model fixture. | [Upstream RPCs (5)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1606) · `crates/ruca-cli/tests/projects.rs` · `crates/ruca-cli/src/main.rs` · `crates/ruca-host/tests/paired/drafts.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Discard changes and inspect risky files and submodules | Headless | Partial | Checks local submodules' status and direct submodule states path-by-path and en masse; verifies a list of risky files and compares approved file contents and main checkout contents against ignore rules to classify recovery risks, and separately reads the HEAD, branch, tracking, conflict, and up to 1,000-line state of fixed submodules. Files outside of permissions are marked as incomplete. Remote deletions and bulk deletions remain. | [Upstream RPCs (4)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1599) · `crates/ruca-cli/tests/git_remote.rs` · `crates/ruca-cli/src/git.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Read, create, edit, comment on, review, and merge GitHub issues and PRs | Headless | Partial | Provides local API commands. Equivalence between all source fields and remote call paths has not been verified. | [Upstream RPCs (12)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1644) · `crates/ruca-cli/src/pull.rs` · `crates/ruca-cli/src/issue.rs` · [Usage guide](../crates/ruca-cli/README.md) |
 | Check GitHub PR checks and commit status | Headless | Supported | GitHub.com·Lists and details of approved Enterprise Server PRs, checks, commits, and pending reviews are read directly via the owner's CLI and SSH pairing. List and detail access is project-level independent permissions, with lists verifying the PR head in both forward and backward directions. Enterprise account and log storage are fixed to HTTPS host and port. Supports ETag validation on a host periodic basis, shared concurrent downloads, log excerpting, and manual refresh. If the owner specifies 1–60 seconds of reuse, timer polling is omitted during provider calls. Period changes take effect during runtime, with the latest full results taking precedence over delayed responses. Default and manual polling are real-time. The provided scope includes only these two RPCs; operations on Enterprise Server are unverified. | [Upstream RPCs (2)](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts#L1658) · `crates/ruca-cli/src/pull.rs` · `crates/ruca-workspace/src/github/checks/tests.rs` · `crates/ruca-workspace/src/github/checks/list.rs` · `crates/ruca-host/tests/git/github_check_details.rs` · `crates/ruca-workspace/src/github/instance.rs` · `crates/ruca-workspace/src/github/checks/refresh.rs` · `crates/ruca-workspace/src/github/checks/polling.rs` · [Usage guide](../crates/ruca-cli/README.md) |
@@ -230,7 +230,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `environment` | 1 | 1 | 0 | 0 |
 | `files` | 42 | 30 | 12 | 0 |
 | `folderWorkspace` | 5 | 5 | 0 | 0 |
-| `git` | 47 | 26 | 21 | 0 |
+| `git` | 47 | 31 | 16 | 0 |
 | `github` | 54 | 14 | 40 | 0 |
 | `gitlab` | 22 | 22 | 0 | 0 |
 | `google` | 43 | 0 | 43 | 0 |
@@ -280,7 +280,7 @@ The unassessed column counts names in unverified rows or names without a workflo
 | `workspaceCleanup` | 7 | 3 | 4 | 0 |
 | `workspacePorts` | 5 | 5 | 0 | 0 |
 | `worktree` | 24 | 15 | 9 | 0 |
-| Total | 1159 | 354 | 805 | 76 |
+| Total | 1159 | 359 | 800 | 76 |
 
 ## Reproduce the audit
 

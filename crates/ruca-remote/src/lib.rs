@@ -750,6 +750,20 @@ pub enum RuntimeRequest {
         archived: bool,
         limit: u16,
     },
+    GitDraftModels {
+        worktree: String,
+    },
+    GitDraft {
+        worktree: String,
+        base: Option<String>,
+        generation_id: uuid::Uuid,
+        stream: bool,
+    },
+    GitCancelDraft {
+        worktree: String,
+        review: bool,
+        generation_id: uuid::Uuid,
+    },
     Git {
         worktree: String,
         operation: GitOperation,
@@ -1556,7 +1570,10 @@ impl RuntimeRequest {
         if matches!(self, Self::Skills(_)) {
             return Duration::from_secs(180);
         }
-        if matches!(self, Self::RepoClone { .. }) {
+        if matches!(
+            self,
+            Self::RepoClone { .. } | Self::GitDraft { .. } | Self::GitDraftModels { .. }
+        ) {
             return Duration::from_secs(135);
         }
         if matches!(
@@ -1740,6 +1757,43 @@ impl RuntimeRequest {
             ),
             Self::Projects => ("project.list", None),
             Self::ProjectSetups => ("projectHostSetup.list", None),
+            Self::GitDraftModels { worktree } => (
+                "git.discoverCommitMessageModels",
+                Some(serde_json::json!({"worktree":worktree,"agentId":"ollama"})),
+            ),
+            Self::GitDraft {
+                worktree,
+                base,
+                generation_id,
+                stream,
+            } => {
+                let method = if base.is_some() {
+                    "git.generatePullRequestFields"
+                } else {
+                    "git.generateCommitMessage"
+                };
+                (
+                    method,
+                    Some(
+                        serde_json::json!({"worktree":worktree,"generationId":generation_id,"base":base,"stream":stream}),
+                    ),
+                )
+            }
+            Self::GitCancelDraft {
+                worktree,
+                review,
+                generation_id,
+            } => {
+                let method = if review {
+                    "git.cancelGeneratePullRequestFields"
+                } else {
+                    "git.cancelGenerateCommitMessage"
+                };
+                (
+                    method,
+                    Some(serde_json::json!({"worktree":worktree,"generationId":generation_id})),
+                )
+            }
             Self::Git {
                 worktree,
                 operation,
@@ -3148,6 +3202,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return self.skills(*request).await;
         }
         let approval = match &request {
+            RuntimeRequest::GitDraftModels { .. }
+            | RuntimeRequest::GitDraft { .. }
+            | RuntimeRequest::GitCancelDraft { .. } => Some((
+                "ruca.git.drafts.v1",
+                "Host did not approve local model drafts",
+            )),
             RuntimeRequest::GitlabTodos { .. } => {
                 Some(("ruca.gitlab.todos.v1", "Host does not share project to-dos"))
             }
@@ -3396,6 +3456,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let socket = &mut self.socket;
         let channel = &mut self.channel;
         let id = id.to_string();
+        let streaming = matches!(
+            method,
+            "git.generateCommitMessage" | "git.generatePullRequestFields"
+        ) && params.as_ref().is_some_and(|p| p["stream"] == true);
+        let generation = params.as_ref().map(|p| p["generationId"].clone());
         let rpc = rpc_request(&id, method, &self.token, params);
         socket
             .send(Message::text(channel.seal_text(&rpc.to_string())?))
@@ -3406,6 +3471,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 continue;
             }
             check_reply(&reply, &id).map_err(anyhow::Error::msg)?;
+            if streaming && reply["streaming"] == true {
+                let event = &reply["result"];
+                ensure!(
+                    event["delta"].is_string()
+                        && Some(&event["generationId"]) == generation.as_ref(),
+                    "Invalid draft delta"
+                );
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"generationId":event["generationId"],"delta":event["delta"]})
+                );
+                continue;
+            }
             return Ok(reply);
         }
     }
