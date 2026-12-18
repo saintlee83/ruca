@@ -10,6 +10,11 @@ pub(crate) struct FailedOpen {
     pub why: String,
 }
 
+pub(crate) enum ChatTarget {
+    Conversation(ruca_sessions::Uuid),
+    Terminal(ruca_sessions::TerminalChat),
+}
+
 pub enum Navigation {
     Refresh,
     AddProject(PathBuf),
@@ -21,7 +26,7 @@ pub enum Navigation {
         crate::workbench::agent_drop::SessionTarget,
     ),
     Activity(PathBuf, Option<ruca_sessions::Uuid>),
-    ChatActivity(PathBuf, ruca_sessions::Uuid),
+    ChatActivity(PathBuf, ChatTarget),
     OpenTab(crate::sidebar::TabTarget),
     /// A workspace of any project.
     Open(Project, PathBuf),
@@ -362,7 +367,12 @@ impl Desktop {
             Navigation::AddProject(path) => self.add_project(&path),
             Navigation::Refresh => self.refresh(None),
             Navigation::Activity(path, pane) => self.visit_activity(path, pane),
-            Navigation::ChatActivity(path, id) => self.visit_chat_thread(path, id),
+            Navigation::ChatActivity(path, ChatTarget::Conversation(id)) => {
+                self.visit_chat_thread(path, id)
+            }
+            Navigation::ChatActivity(path, ChatTarget::Terminal(source)) => {
+                self.visit_chat_terminal(ctx, path, source)
+            }
             Navigation::OpenTab(target) => self.visit_open_tab(target),
             Navigation::ResumeConversation(path, chat, target) => {
                 self.visit_agent_session(path, chat, target)

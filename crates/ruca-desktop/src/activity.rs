@@ -18,7 +18,7 @@ use ruca_sessions::Uuid;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
-enum ThreadKey {
+pub(crate) enum ThreadKey {
     Terminal(Uuid),
     Chat(Uuid),
 }
@@ -26,14 +26,14 @@ pub(crate) use view::View;
 
 /// One agent's thread: where it runs, and what it is doing.
 #[derive(Clone)]
-struct Thread {
+pub(crate) struct Thread {
     workspace: PathBuf,
-    tab: usize,
-    key: ThreadKey,
-    agent: &'static str,
-    title: String,
-    status: &'static str,
-    unread: bool,
+    pub(crate) tab: usize,
+    pub(crate) key: ThreadKey,
+    pub(crate) agent: &'static str,
+    pub(crate) title: String,
+    pub(crate) status: &'static str,
+    pub(crate) unread: bool,
     quiet_since: Option<std::time::Instant>,
 }
 
@@ -94,7 +94,12 @@ impl Desktop {
                 }
             }
         }
-        self.add_chat_threads(&mut found);
+        // A newly created, turnless session belongs to its card. It does
+        // not enter the Activity inbox until there is a turn to read.
+        found.extend(
+            self.native_threads(None)
+                .filter_map(|(row, has_turn)| has_turn.then_some(row)),
+        );
         found.sort_by(|a, b| a.workspace.cmp(&b.workspace).then(a.tab.cmp(&b.tab)));
         found
     }
@@ -405,21 +410,7 @@ impl Desktop {
             Some(Ask::EditNotes(path)) => self.edit_activity_notes(&path),
             Some(Ask::Open(workspace, key)) => {
                 self.inbox.cursor = Some(key);
-                match key {
-                    ThreadKey::Terminal(pane) if self.workspace.as_ref() == Some(&workspace) => {
-                        self.page = crate::Page::Workbench;
-                        self.focus_agent_pane(&workspace, pane);
-                    }
-                    ThreadKey::Chat(chat) if self.workspace.as_ref() == Some(&workspace) => {
-                        self.visit_chat_thread(workspace, chat)
-                    }
-                    ThreadKey::Terminal(pane) => {
-                        self.next = Some(Navigation::Activity(workspace, Some(pane)))
-                    }
-                    ThreadKey::Chat(chat) => {
-                        self.next = Some(Navigation::ChatActivity(workspace, chat))
-                    }
-                }
+                self.open_thread(workspace, key);
             }
             Some(Ask::Workspace(workspace)) => {
                 self.next = Some(Navigation::Activity(workspace, None))
@@ -474,6 +465,29 @@ impl Desktop {
         self.focus_agent_pane(&workspace, pane);
     }
 
+    /// Only the successful visit changes read state or composer focus. A
+    /// cross-workspace request still passes through Save / Discard / Cancel.
+    pub(crate) fn open_thread(&mut self, workspace: PathBuf, key: ThreadKey) {
+        match key {
+            ThreadKey::Terminal(pane) if self.workspace.as_ref() == Some(&workspace) => {
+                self.page = crate::Page::Workbench;
+                self.focus_agent_pane(&workspace, pane);
+            }
+            ThreadKey::Chat(chat) if self.workspace.as_ref() == Some(&workspace) => {
+                self.visit_chat_thread(workspace, chat)
+            }
+            ThreadKey::Terminal(pane) => {
+                self.next = Some(Navigation::Activity(workspace, Some(pane)))
+            }
+            ThreadKey::Chat(chat) => {
+                self.next = Some(Navigation::ChatActivity(
+                    workspace,
+                    crate::navigation::ChatTarget::Conversation(chat),
+                ))
+            }
+        }
+    }
+
     pub(crate) fn focus_agent_pane(&mut self, workspace: &std::path::Path, pane: Uuid) {
         if self.workspace.as_deref() != Some(workspace) {
             return;
@@ -503,6 +517,7 @@ impl Desktop {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn mark_threads(&mut self, panes: &[Uuid], read: bool) {
         self.mark_items(
             &panes
@@ -514,7 +529,7 @@ impl Desktop {
         );
     }
 
-    fn mark_items(&mut self, panes: &[ThreadKey], read: bool) {
+    pub(crate) fn mark_items(&mut self, panes: &[ThreadKey], read: bool) {
         // A visible terminal drops its automatic unread flag on every paint.
         // An explicit Activity mark lasts until the user reads or opens that row.
         let panes: std::collections::HashSet<_> = panes.iter().copied().collect();
