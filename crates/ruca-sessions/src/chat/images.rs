@@ -54,11 +54,15 @@ fn load(db: &Connection, chat: Uuid, id: Uuid, remaining: u64) -> io::Result<Ima
 }
 
 fn verify_pixels(image: &Image) -> io::Result<()> {
+    check_image(&image.bytes, image.format)
+}
+
+pub(super) fn check_image(bytes: &[u8], format: ImageFormat) -> io::Result<()> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
-    let mut reader = ImageReader::with_format(Cursor::new(&image.bytes), image.format);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits);
     reader
         .decode()

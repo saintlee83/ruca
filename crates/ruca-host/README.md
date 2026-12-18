@@ -2312,3 +2312,24 @@ are recorded separately under `refs/ruca/reviews/`. Results include the
 reference and the verified commit for a subsequent worktree operation.
 A deleted review or a changed origin is an error. Failed fetches may leave
 unreferenced objects. Worktree creation requires its own approval.
+
+### Temporary image transfers
+
+The host flag `--receive-clipboard-images` allows runtime credentials to
+upload a PNG or JPEG and receive its temporary path on the host. Use this
+for an image already saved to a file. The CLI does not read or change
+the system clipboard. An SSH client can use the same commands on its target.
+
+```sh
+ruca-remote --pairing-file "$LINK" clipboard-image ./diagram.png
+ruca-remote --pairing-file "$LINK" release-image "$HOST_IMAGE_PATH"
+```
+
+Uploads are connection-specific, expire after five minutes of inactivity,
+and are capped at 18 MiB. Each CLI upload verifies a SHA-256 digest. The host
+decodes the image with bounded dimensions and memory before creating a file.
+The client cannot choose its directory or file name. Only files held by this
+host instance can be released. Finished images expire after 15 minutes and
+are cleaned up on orderly shutdown. A forced process exit can leave files
+in the profile's `clipboard-images` directory. The host keeps at most 64
+images and 128 MiB of retained image bytes per instance.

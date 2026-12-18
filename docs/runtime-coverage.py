@@ -18,6 +18,7 @@ DISPATCHERS = (
     "crates/ruca-host/src/main.rs",
     "crates/ruca-host/src/catalog.rs",
     "crates/ruca-host/src/catalog_edits.rs",
+    "crates/ruca-host/src/clipboard.rs",
     "crates/ruca-host/src/user_webhooks.rs",
     "crates/ruca-host/src/bots.rs",
     "crates/ruca-host/src/skills.rs",
@@ -34,6 +35,7 @@ STATES = {"Y": "Supported", "P": "Partial", "N": "Unavailable", "U": "Unverified
 
 # Evidence is an owner-visible entry point, an implementation, a documented boundary or a test.
 EVIDENCE = {
+    "paired-clipboard": "crates/ruca-host/tests/paired/clipboard.rs",
     "paired-fetch": "crates/ruca-host/tests/paired/fetch.rs",
     "paired-schedules": "crates/ruca-host/tests/paired/schedules.rs", "calendar": "crates/ruca-sessions/src/chat/schedule/calendar.rs",
     "paired-drafts": "crates/ruca-host/tests/paired/drafts.rs",
@@ -245,7 +247,7 @@ HP|Inspect plugin activation, reload plugins, and review logs|plugins:getLogs,re
 SN|Automate the browser, target pages, capture navigation snapshots, and send input|browser:* desktopBrowserBridge:* network:browserTunnel|browser,cli|Rust Desktop creates a separate native WebView window. It does not include the browser control and automation bridge or tunnel available in the original CLI.
 SN|Use OS accessibility, computer input, and emulator control|computer:* emulator:*|cli,desktop|The original CLI directly controls apps, windows, and simulators. There is no dedicated control entry point corresponding to Rust.
 SN|Dictate with speech recognition, download models, and manage keys|speech:*|cli,desktop|There is no reception stream or model management connecting to the original CLI and app.
-SN|Upload clipboard images and transfer temporary files|clipboard:*|host,desktop|No start, chunk, or commit agreement for image uploads separate from text files.
+SP|Upload clipboard images and transfer temporary files|clipboard:*|host,desktop,paired-clipboard|An explicitly enabled runtime accepts PNG and JPEG images from paired and SSH clients, in one request or connection-bound chunks. It decodes the image before publishing a private temporary file and supports explicit release, abort and expiration. Native clipboard capture and mobile upload access remain open.
 SP|Deliver the mobile relay catalog and web bundle from the host|mobileRelay:* mobileWeb:*|mobile,web,edge|Paired mobile and web applications query the host and repository. The original mobile bundle chunk and host section contracts remain.
 SP|Register push devices, send and review notifications, and track desktop presence|notifications:*|push,mobile|There is a registration and transmission path for an independent push gateway. It failed to verify the subscription, absence history, and desktop existence status for an app runtime with the same name.
 SP|Operate tabs, panels, and layouts and sync their state|layout:* session:tabs.* terminal:split,focus,reveal,closeTab|desktop,host|There is a basic desktop tool interface. The original CLI, tab navigation across other clients, and window layout and subscription features remain.

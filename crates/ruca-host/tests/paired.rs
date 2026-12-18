@@ -1494,6 +1494,8 @@ mod ports;
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;
 
+#[path = "paired/clipboard.rs"]
+mod clipboard;
 #[path = "paired/drafts.rs"]
 mod drafts;
 #[path = "paired/fetch.rs"]

@@ -3,6 +3,17 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use std::io;
 
+/// Validate a temporary image without associating it with a chat or reading a clipboard.
+pub fn temporary_image_suffix(bytes: &[u8]) -> io::Result<&'static str> {
+    let (format, extension) = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => (image::ImageFormat::Png, ".png"),
+        Ok(image::ImageFormat::Jpeg) => (image::ImageFormat::Jpeg, ".jpg"),
+        _ => return Err(invalid("Choose a PNG or JPEG image")),
+    };
+    super::images::check_image(bytes, format)?;
+    Ok(extension)
+}
+
 pub const CHUNK: usize = 64 * 1024;
 pub const WRITE_CHUNK: usize = 384 * 1024;
 pub const READ_CHUNK: usize = 256 * 1024;

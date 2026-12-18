@@ -1896,6 +1896,15 @@ enum Action {
         #[arg(long)]
         snapshot: Option<String>,
     },
+    /// Save a selected PNG or JPEG as a private temporary file on the runtime.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    ClipboardImage {
+        path: PathBuf,
+    },
+    /// Release a temporary host image by its returned path.
+    ReleaseImage {
+        path: String,
+    },
     /// Upload a local file to one approved chat. The receipt includes its attachment ID.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     ChatUpload {
@@ -3057,6 +3066,23 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::WorktreeOrder { ids } => RuntimeRequest::WorktreeOrder(ids),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::Skills(request) => RuntimeRequest::Skills(Box::new(request)),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::ClipboardImage { path } => {
+            let limit = ruca_transport::catalog::CLIPBOARD_MAX / 4 * 3;
+            let meta = std::fs::symlink_metadata(&path)?;
+            anyhow::ensure!(
+                meta.is_file() && meta.len() > 0 && meta.len() <= limit as u64,
+                "Select a regular image up to 18 MiB"
+            );
+            let mut bytes = Vec::new();
+            File::open(path)?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            anyhow::ensure!(bytes.len() <= limit, "Image grew beyond the upload limit");
+            ruca_sessions::chat::attachments::temporary_image_suffix(&bytes)?;
+            RuntimeRequest::ClipboardImage(bytes)
+        }
+        Action::ReleaseImage { path } => RuntimeRequest::ReleaseImage(path),
         Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
         Action::Schedule { command } => RuntimeRequest::Schedule(Box::new(command)),

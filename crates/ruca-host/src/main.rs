@@ -11,6 +11,7 @@ mod catalog_edits;
 mod chat_store;
 mod chat_upload;
 mod child_tree;
+mod clipboard;
 mod devices;
 mod executable;
 mod files;
@@ -458,6 +459,9 @@ struct Args {
     /// Let runtime clients decide pending requests for this bot, including future approval of the sending host.
     #[arg(long, value_name = "BOT_ID")]
     decide_server_asks: Vec<uuid::Uuid>,
+    /// Accept validated PNG/JPEG uploads into private temporary files on this runtime.
+    #[arg(long)]
+    receive_clipboard_images: bool,
     /// Receive runtime attachment uploads into this local chat without starting a turn.
     #[arg(long, value_name = "CHAT_ID")]
     receive_chat_attachments: Vec<uuid::Uuid>,
@@ -883,6 +887,7 @@ struct Host {
     creates: shares::Shares,
     uploads: shares::Shares,
     upload_protected: Vec<same_file::Handle>,
+    clipboard: Option<clipboard::Images>,
     upload_slots: Arc<Semaphore>,
     resumable_uploads: files::resume::Service,
     directory_copies: files::copy_directory::Grants,
@@ -978,6 +983,8 @@ impl Host {
             return true;
         }
         [
+            ("clipboard.saveImageAsTempFile", self.clipboard.is_some()),
+            ("clipboard.appendImageUploadChunk", self.clipboard.is_some()),
             ("skills.uploadChunk", self.skills.can_upload()),
             ("worktree.set", self.worktree_annotations.enabled()),
             ("worktree.persistSortOrder", self.worktree_order.enabled()),
@@ -1189,6 +1196,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     };
     let mut upload = files::upload::Session::default();
     let resume = files::resume::Connection::new(&host.resumable_uploads);
+    let mut image_upload = clipboard::Session::default();
     let mut skill_upload = skills::Session::default();
     let mut chat_upload = chat_upload::Session::default();
     let mut terminal_file_links = files::terminal_links::Connection::default();
@@ -1215,6 +1223,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         upload.expire();
         chat_upload.expire();
         skill_upload.expire();
+        image_upload.expire();
         let frame = tokio::select! {
             frame = timeout(Duration::from_secs(60), receive(&mut ws, limit)) => frame??,
             _ = tick.tick(), if streams.active() => {
@@ -1535,6 +1544,30 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     Err(fault) => Err(fault),
                 }
+            }
+        } else if matches!(
+            method.as_str(),
+            "clipboard.startImageUpload"
+                | "clipboard.appendImageUploadChunk"
+                | "clipboard.commitImageUpload"
+                | "clipboard.abortImageUpload"
+                | "clipboard.saveImageAsTempFile"
+                | "ruca.clipboard.release"
+        ) {
+            if caller.is_some() || worker.clipboard.is_none() {
+                Err(shares::DENIED)
+            } else {
+                let (session, result) = tokio::task::spawn_blocking(move || {
+                    let reply = image_upload.request(
+                        worker.clipboard.as_ref().expect("enabled"),
+                        &method,
+                        params,
+                    );
+                    (image_upload, reply)
+                })
+                .await?;
+                image_upload = session;
+                result
             }
         } else if skills::handles(&method) {
             if caller.is_some() {
@@ -3200,6 +3233,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.clipboard.is_some() {
+                            caps.push(json!(ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD));
+                        }
                         if worker.gitlab_retries.enabled() {
                             caps.push(json!("ruca.gitlab.retryJob.v1"));
                         }
@@ -4578,7 +4614,12 @@ async fn serve_with_token(
         &args.allow_sample_webhook,
         &args.allow_delete_webhook,
     )?;
+    let clipboard = args
+        .receive_clipboard_images
+        .then(|| clipboard::Images::open(store.profile_dir()))
+        .transpose()?;
     let host = Arc::new(Host {
+        clipboard,
         preflight,
         schedules,
         skills,
@@ -4760,13 +4801,18 @@ async fn serve_with_token(
         persistent_identity: args.identity_file.is_some(),
         devices: Mutex::new(devices),
     });
-    if host.resumable_uploads.enabled() {
+    if host.resumable_uploads.enabled() || host.clipboard.is_some() {
         let weak = Arc::downgrade(&host);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let Some(host) = weak.upgrade() else { break };
-                host.resumable_uploads.expire();
+                if let Some(images) = &host.clipboard {
+                    images.expire();
+                }
+                if host.resumable_uploads.enabled() {
+                    host.resumable_uploads.expire();
+                }
             }
         });
     }

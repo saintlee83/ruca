@@ -22,6 +22,8 @@ pub use hook_source::{HookSource, HookSourceArgs};
 pub mod agent_chat;
 pub mod bots;
 mod caller_parent;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod clipboard;
 pub mod orchestration;
 mod rpc_commands;
 pub mod schedules;
@@ -519,6 +521,9 @@ pub enum RuntimeRequest {
     },
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     Skills(Box<skills::Request>),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    ClipboardImage(Vec<u8>),
+    ReleaseImage(String),
     Chat(Box<agent_chat::Request>),
     Run(Box<orchestration::Request>),
     Schedule(Box<schedules::Command>),
@@ -1582,7 +1587,7 @@ impl From<Query> for RuntimeRequest {
 impl RuntimeRequest {
     fn query_timeout(&self, default_seconds: u64) -> Duration {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        if matches!(self, Self::Skills(_)) {
+        if matches!(self, Self::Skills(_) | Self::ClipboardImage(_)) {
             return Duration::from_secs(180);
         }
         if matches!(
@@ -2204,6 +2209,14 @@ impl RuntimeRequest {
             Self::Skills(_) => {
                 unreachable!("skill requests use the connection-bound transfer protocol")
             }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::ClipboardImage(_) => {
+                unreachable!("clipboard images use connection-bound uploads")
+            }
+            Self::ReleaseImage(path) => (
+                "ruca.clipboard.release",
+                Some(serde_json::json!({"path":path})),
+            ),
             Self::Chat(request) => request.into_rpc(),
             Self::Run(request) => request.into_rpc(),
             Self::Schedule(command) => command.rpc(),
@@ -3251,6 +3264,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return self.skills(*request).await;
         }
         let approval = match &request {
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            RuntimeRequest::ClipboardImage(_) => Some((
+                ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD,
+                "Host did not enable temporary image uploads",
+            )),
+            RuntimeRequest::ReleaseImage(_) => Some((
+                ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD,
+                "Host did not enable temporary image uploads",
+            )),
             RuntimeRequest::GitFetch { .. }
             | RuntimeRequest::WorktreePrefetch { .. }
             | RuntimeRequest::ReviewBase { .. } => Some((
@@ -3387,6 +3409,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                         .is_some_and(|caps| caps.iter().any(|c| c == required)),
                 "{message}"
             );
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if let RuntimeRequest::ClipboardImage(bytes) = request {
+            return self.clipboard_image(&bytes).await;
         }
         if let RuntimeRequest::TerminalFile {
             worktree,
