@@ -63,17 +63,19 @@ impl Desktop {
             .unwrap_or(tabs.front);
         let owner = ctx.memory(|m| m.focused());
         let pass = ctx.cumulative_pass_nr();
-        let input = match current {
+        // Each accepted press establishes its own pre-traversal widget.
+        // Never adopt a new owner from outside this switch transaction.
+        let authorized = match current {
             Some(s) => s
                 .input
-                .filter(|input| owner.is_none() || owner == input.owner || owner == input.traversal)
-                .map(|input| SwitchInput { pass, ..input }),
-            None => (owner.is_none() || owner == self.tab_content_input()).then_some(SwitchInput {
-                owner,
-                traversal: None,
-                pass,
-            }),
+                .is_some_and(|old| owner.is_none() || owner == old.owner || owner == old.traversal),
+            None => owner.is_none_or(|id| self.owns_tab_input(id)),
         };
+        let input = authorized.then_some(SwitchInput {
+            owner,
+            traversal: None,
+            pass,
+        });
         let Some(at) = rows.iter().position(|i| *i == from) else {
             self.switcher = None;
             return;

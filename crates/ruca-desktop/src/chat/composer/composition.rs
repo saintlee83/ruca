@@ -21,11 +21,8 @@ pub(super) enum Phase {
 
 impl Phase {
     pub fn get(ui: &Ui, id: Id) -> Self {
-        Self::observed(ui.ctx(), id)
-    }
-    pub fn observed(ctx: &egui::Context, id: Id) -> Self {
-        let key = (ctx.viewport_id(), id);
-        ctx.memory_mut(|m| {
+        let key = (ui.ctx().viewport_id(), id);
+        ui.memory_mut(|m| {
             m.caches
                 .cache::<Frames<Self>>()
                 .get(&key)

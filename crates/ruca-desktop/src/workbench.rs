@@ -19,6 +19,7 @@ mod quick;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
+mod tab_input;
 mod tab_menu;
 mod tab_rename;
 mod tab_switcher;
@@ -28,6 +29,7 @@ mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
+pub(crate) use tab_input::QueuedSwitch;
 pub(crate) use tab_menu::reference as tab_reference;
 pub(crate) use tab_rename::TabRename;
 pub(crate) use tab_switcher::TabSwitcher;
@@ -1487,7 +1489,7 @@ impl Desktop {
             return;
         }
         if let Some(index) = select {
-            let previous = self.tab_content_input();
+            let previous = self.departing_input();
             if let Some(tabs) = self.benches.get_mut(&workspace) {
                 tabs.focus(index);
                 self.selected_chat_input(ui.ctx(), previous);
@@ -1980,6 +1982,7 @@ impl Desktop {
                 root: &explorer.root,
             });
         let chat_workspace = crate::chat::Workspace {
+            active: focused && self.return_input.is_none(),
             drafts: self.chat_text.host(match front.as_deref() {
                 Some(Tab::Draft(id)) => Some(*id),
                 _ => None,
@@ -3244,6 +3247,7 @@ impl Desktop {
 
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        let queued = self.queued_tab_switch.take();
         // Keys are waited for only while the shortcuts page is in front: leaving it by any
         // way gives up the change, so the app's keys never stay off.
         if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
@@ -3268,6 +3272,11 @@ impl Desktop {
         {
             return;
         }
+        if let Some(switch) = queued
+            && switch.resume(self, ctx)
+        {
+            return;
+        }
         self.zoom_keys(ctx);
         let terminal = self.terminal_has_keyboard();
         // A terminal on another page is not drawn and does not have the keys.
@@ -3281,7 +3290,7 @@ impl Desktop {
         let chords = &self.settings.shortcuts;
         let changes_available = chords.contains_key(&shortcuts::name(Command::ToggleChangesView))
             && self.changes_shortcut_available(ctx);
-        let Some(command) = shortcuts::pressed(
+        let Some((command, at)) = shortcuts::pressed_at(
             ctx,
             chords,
             terminal_first,
@@ -3290,6 +3299,9 @@ impl Desktop {
         ) else {
             return;
         };
+        if self.finish_input_first(ctx, command, at) {
+            return;
+        }
         // Explain only key presses that the terminal could have received.
         // Pane navigation, modifier double taps and menu actions never compete
         // with the shell. Check the current widget as well as the last frame.
@@ -3305,7 +3317,7 @@ impl Desktop {
                 .terminal_shortcut_notices
                 .insert(shortcuts::name(command))
         {
-            let bindings = shortcuts::current(chords, command)
+            let bindings = shortcuts::current(&self.settings.shortcuts, command)
                 .iter()
                 .map(|chord| shortcuts::said(ctx, chord))
                 .filter(|keys| !keys.is_empty())
@@ -3660,7 +3672,7 @@ impl Desktop {
                 | Command::PreviousSameType
                 | Command::ReopenClosedTab
         )
-        .then(|| (self.front_tab().map(Tab::key), self.tab_content_input()));
+        .then(|| (self.front_tab().map(Tab::key), self.departing_input()));
         let tabs = self.benches.entry(workspace.clone()).or_default();
         let front = tabs.front;
         let pane = match tabs.front() {

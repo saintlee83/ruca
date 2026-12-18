@@ -523,6 +523,10 @@ impl Pages {
             .or_else(|| self.closed.get(&id).map(String::as_str))
     }
 
+    pub(crate) fn address_input(&self, id: Uuid) -> Option<egui::Id> {
+        self.open.get(&id)?.address_input
+    }
+
     pub fn title(&self, id: Uuid) -> Option<String> {
         let url = self.open.get(&id)?.committed.as_ref()?;
         (url.scheme() != LOCAL)
@@ -555,6 +559,7 @@ pub struct Browser {
     url: String,
     committed: Option<Url>,
     focus_address: bool,
+    pub(crate) address_input: Option<egui::Id>,
     /// A local file grant belongs to one browser only. Each native view captures
     /// its own copy, so later navigation cannot grant it another workspace.
     local_root: Option<PathBuf>,
@@ -894,6 +899,7 @@ impl Browser {
                         )
                     })
                     .inner;
+                self.address_input = Some(field.id);
                 if std::mem::take(&mut self.focus_address) {
                     field.request_focus();
                 }
@@ -1039,6 +1045,7 @@ impl Browser {
                         .desired_width(f32::INFINITY),
                 )
                 .labelled_by(label.id);
+            self.address_input = Some(field.id);
             if std::mem::take(&mut self.focus_address) {
                 field.request_focus();
             }

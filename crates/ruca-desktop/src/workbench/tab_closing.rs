@@ -56,47 +56,23 @@ pub(crate) struct ReturnInput {
     confirmed: bool,
     retried: bool,
     composing: bool,
+    palette: Option<egui::Id>,
 }
 
 impl ReturnInput {
-    // The outgoing field may no longer exist when the IME delivers a
-    // commit. Keep ownership until the host ends or cancels composition.
+    // A commit can arrive several passes after its owner disappeared.
     fn hold_ime(&mut self, ctx: &egui::Context, departing: bool) -> bool {
-        self.composing |= self
-            .previous
-            .is_some_and(|id| crate::chat::was_composing(ctx, id));
         if !self.composing && !departing {
             return false;
         }
-        let mut finishing = false;
-        ctx.input(|i| {
-            for event in &i.events {
-                match event {
-                    egui::Event::Ime(egui::ImeEvent::Preedit(text)) if !text.is_empty() => {
-                        self.composing = true
-                    }
-                    egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
-                        finishing = true;
-                        self.composing = false;
-                    }
-                    egui::Event::Ime(egui::ImeEvent::Disabled) => self.composing = false,
-                    // Plain input can follow a canceled candidate without
-                    // a final Disabled event on some hosts.
-                    egui::Event::Text(_)
-                    | egui::Event::Paste(_)
-                    | egui::Event::Key {
-                        key: egui::Key::Escape,
-                        pressed: true,
-                        ..
-                    } => self.composing = false,
-                    _ => {}
-                }
-            }
-        });
-        if finishing {
+        let (marked, commit) = super::tab_input::composition(ctx);
+        if let Some(marked) = marked {
+            self.composing = marked;
+        }
+        if commit {
             ctx.request_repaint();
         }
-        self.composing || finishing
+        self.composing || commit
     }
 }
 
@@ -152,6 +128,12 @@ impl ClosingTabs {
 }
 
 impl Desktop {
+    pub(crate) fn palette_handoff(&mut self, id: egui::Id) {
+        if let Some(target) = &mut self.return_input {
+            target.palette = Some(id);
+        }
+    }
+
     /// The close button, pane menu and shortcut all identify the exact session.
     pub(super) fn close_pane(&mut self, workspace: &Path, pane: Uuid) {
         if self.closing.is_some() || self.next.is_some() {
@@ -294,7 +276,7 @@ impl Desktop {
                     | Tab::Chat
             )
         );
-        let previous = self.tab_content_input();
+        let previous = self.departing_input();
         self.close_tab(workspace, index);
         // A dirty document may still be waiting for a close decision.
         if self.next.is_none() {
@@ -315,7 +297,8 @@ impl Desktop {
             previous,
             confirmed,
             retried: false,
-            composing: false,
+            composing: previous.is_some() && self.tab_ime_owner.take() == previous,
+            palette: None,
         });
     }
 
@@ -329,13 +312,18 @@ impl Desktop {
     }
 
     pub(super) fn restore_tab_input(&mut self, ctx: &egui::Context) {
+        // A dirty active editor can close before the remaining background
+        // editors. Keep its destination until the plan ends, then revalidate.
+        if self.closing.is_some() || matches!(self.next, Some(crate::Navigation::CloseFile { .. }))
+        {
+            return;
+        }
         let Some(mut target) = self.return_input.take() else {
             return;
         };
         if self.workspace.as_ref() != Some(&target.workspace)
             || self.page != Page::Workbench
             || self.next.is_some()
-            || self.closing.is_some()
             || self.form.is_some()
             || self.onboarding.is_some()
             || self.agent_fork.is_some()
@@ -359,9 +347,10 @@ impl Desktop {
         }
         // egui retains the stop dialog's modal layer for one more frame.
         // Defer once for that dismissal, never past another modal.
-        if ctx.memory(|m| m.top_modal_layer().is_some()) {
-            if target.confirmed {
+        if let Some(layer) = ctx.memory(|m| m.top_modal_layer()) {
+            if target.confirmed || target.palette == Some(layer.id) {
                 target.confirmed = false;
+                target.palette = None;
                 self.return_input = Some(target);
                 ctx.request_repaint();
             }

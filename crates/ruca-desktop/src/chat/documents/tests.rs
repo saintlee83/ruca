@@ -454,6 +454,7 @@ fn destination_and_approval_are_rechecked_before_delivery_and_selection_stays_bo
         identity: Some(identity(&chats.info(id)?)),
         sessions: &store,
         workspace: Workspace {
+            active: true,
             drafts: None,
             cwd: path,
             files: Some(crate::terminal::LinkWorkspace { path, root: &dir }),

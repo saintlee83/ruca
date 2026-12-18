@@ -37,11 +37,7 @@ impl Field {
 }
 
 pub(super) fn has_preedit(ui: &Ui, id: Id) -> bool {
-    was_composing(ui.ctx(), id)
-}
-
-pub(crate) fn was_composing(ctx: &egui::Context, id: Id) -> bool {
-    Phase::observed(ctx, id) == Phase::Preedit
+    Phase::get(ui, id) == Phase::Preedit
 }
 
 /// An IME can send its Enter in a frame between Preedit and Commit.

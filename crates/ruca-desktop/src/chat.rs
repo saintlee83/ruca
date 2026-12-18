@@ -15,7 +15,6 @@ use std::{
 
 pub(crate) mod appearance;
 mod composer;
-pub(crate) use composer::was_composing;
 mod continuation;
 mod documents;
 pub(crate) mod drafts;
@@ -61,6 +60,8 @@ pub(crate) fn provider_of(agent: &str) -> Option<Provider> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Workspace<'a> {
+    /// Only the selected surface may claim an unowned keyboard command.
+    pub active: bool,
     pub drafts: Option<drafts::Host<'a>>,
     pub cwd: &'a Path,
     pub files: Option<crate::terminal::LinkWorkspace<'a>>,
@@ -670,6 +671,7 @@ impl Chat {
             ui,
             sessions,
             Workspace {
+                active: true,
                 cwd,
                 files: None,
                 drafts: None,
@@ -1190,7 +1192,7 @@ impl Chat {
                         .show(ui, |ui| {
                             jump_to_reply = self.replies.composer(ui, self.current);
                             let activating = self.activation_pass.take() == Some(ui.ctx().cumulative_pass_nr());
-                            if editable && (std::mem::take(&mut self.replies.focus)
+                            if workspace.active && editable && (std::mem::take(&mut self.replies.focus)
                                 || (!egui::Popup::is_any_open(ui.ctx())
                                     && (std::mem::take(&mut self.focus_composer) || activating))) {
                                 ui.memory_mut(|m| m.request_focus(field_id));
@@ -1353,7 +1355,7 @@ impl Chat {
                                 pane: pane_height,
                                 images: !self.pictures.is_empty(),
                                 picker: !picks.is_empty(),
-                                command: !self.find.open && self.editing.is_none(),
+                                command: workspace.active && !self.find.open && self.editing.is_none(),
                             };
                             let before_edit=self.transcript.marker(self.current).map(|_|self.prompt.clone());
                             self.recovery.before(&self.prompt);
@@ -2146,6 +2148,22 @@ impl Chat {
             && let Err(e) = self.unqueue(sessions, index)
         {
             self.error = Some(e.to_string());
+        }
+        // Exercise real shortcut routing in isolated tests without submitting
+        // anything to a provider or queue.
+        #[cfg(test)]
+        if send
+            && ui.data_mut(|d| {
+                let key = egui::Id::new("capture-chat-submission");
+                let Some(mut fields) = d.get_temp::<Vec<egui::Id>>(key) else {
+                    return false;
+                };
+                fields.push(field_id);
+                d.insert_temp(key, fields);
+                true
+            })
+        {
+            return;
         }
         if send {
             self.continuation.dismiss();

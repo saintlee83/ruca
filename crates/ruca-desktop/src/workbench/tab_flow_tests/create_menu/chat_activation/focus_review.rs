@@ -262,3 +262,5 @@ fn a_preedit_seen_before_close_is_reserved_through_disabled_or_a_delayed_commit(
     }
     Ok(())
 }
+
+mod ordered;

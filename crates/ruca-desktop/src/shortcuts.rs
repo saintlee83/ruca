@@ -575,10 +575,7 @@ fn defaults() -> Vec<(Command, Modifiers, Key)> {
     bindings
 }
 
-/// The command whose keys were pressed this frame, or whose modifier was `tapped` twice. The
-/// key press is consumed, so the widget in focus, a terminal included, does not see it.
-/// With Orca's Terminal first and a terminal in focus, only the commands that still run
-/// there are taken; the terminal gets the other keys.
+#[cfg(test)]
 pub fn pressed(
     ctx: &egui::Context,
     chords: &Chords,
@@ -586,6 +583,20 @@ pub fn pressed(
     tapped: Option<Modifiers>,
     changes_available: bool,
 ) -> Option<Command> {
+    pressed_at(ctx, chords, terminal_first, tapped, changes_available).map(|(command, _)| command)
+}
+
+/// The command whose keys were pressed this frame, or whose modifier was `tapped` twice. The
+/// key press is consumed, so the widget in focus, a terminal included, does not see it.
+/// With Orca's Terminal first and a terminal in focus, only the commands that still run
+/// there are taken; the terminal gets the other keys.
+pub fn pressed_at(
+    ctx: &egui::Context,
+    chords: &Chords,
+    terminal_first: bool,
+    tapped: Option<Modifiers>,
+    changes_available: bool,
+) -> Option<(Command, usize)> {
     // Terminal Find and other editable fields keep their keys while typing.
     let editing = ctx
         .memory(|m| m.focused())
@@ -603,7 +614,7 @@ pub fn pressed(
     if let Some(tapped) = tapped {
         return bindings
             .find(|(_, modifiers, key)| key.is_none() && held(*modifiers) == held(tapped))
-            .map(|(command, ..)| command);
+            .map(|(command, ..)| (command, 0));
     }
     ctx.input_mut(|input| {
         // egui accepts extra Alt for a plain B binding. When the split chord
@@ -636,7 +647,7 @@ pub fn pressed(
                         matched = Some(matched.unwrap_or(false) || !repeat);
                         false
                     });
-                    return matched.map(|first| first.then_some(command));
+                    return matched.map(|first| first.then_some((command, 0)));
                 }
                 if alt_b && key == Key::B && !modifiers.alt {
                     return None;
@@ -655,19 +666,57 @@ pub fn pressed(
                         | Command::CloseAllTabs
                         | Command::ReopenClosedTab
                 );
-                let first = !once
-                    || input.events.iter().any(|event| {
-                        matches!(event,
-                            Event::Key { key: k, pressed: true, repeat: false, modifiers: m, .. }
-                            if *k == key && m.matches_logically(modifiers)
-                        )
-                    });
-                input
-                    .consume_shortcut(&KeyboardShortcut::new(modifiers, key))
-                    .then_some(first.then_some(command))
+                consume_press(&mut input.events, command, modifiers, key, once)
             })
             .flatten()
     })
+}
+
+/// Keep the position of the first matching press. The caller uses it to
+/// separate input for the two tabs when a frame spans a switch.
+fn consume_press(
+    events: &mut Vec<Event>,
+    command: Command,
+    modifiers: Modifiers,
+    key: Key,
+    once: bool,
+) -> Option<Option<(Command, usize)>> {
+    let matches_key = |actual: Key, m: Modifiers| actual == key && m.matches_logically(modifiers);
+    let at = events.iter().position(
+        |e| matches!(e, Event::Key{key:k,pressed:true,modifiers:m,..} if matches_key(*k,*m)),
+    )?;
+    let mut first = !once;
+    let mut paired = false;
+    events.retain(|event| {
+        // egui-winit emits Alt+digit as Key, Text on Windows and Linux.
+        // Only consume the immediately adjacent, matching digit.
+        let digit = paired && matches!(event,Event::Text(s) if s==key.name());
+        paired = false;
+        if let Event::Key {
+            key: k,
+            pressed: true,
+            repeat,
+            modifiers: m,
+            ..
+        } = event
+            && matches_key(*k, *m)
+        {
+            paired = matches!(command, Command::SelectTab(_))
+                && m.alt
+                && !m.ctrl
+                && !m.command
+                && !m.mac_cmd
+                && key
+                    .name()
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_digit);
+            first |= !*repeat;
+            return false;
+        }
+        !digit
+    });
+    Some(first.then_some((command, at)))
 }
 
 /// Orca's Switch input source (native) while a terminal has the keyboard: its key presses,
