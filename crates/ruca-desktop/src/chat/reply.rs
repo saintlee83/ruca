@@ -314,8 +314,11 @@ pub(super) fn menu(
     let mut find = false;
     let asked =
         ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(response.rect);
+    // The same turn can be visible in both the workspace chat and a
+    // dedicated conversation. Keep popup state with the invoking widget.
+    let target_id = response.id.with("reply-target");
     if asked && let Some(message) = message {
-        message.set_menu(ui);
+        message.set_menu(ui, target_id);
     }
     let popup = egui::Popup::menu(response)
         .open_memory(asked.then_some(egui::SetOpenCommand::Bool(true)))
@@ -323,7 +326,7 @@ pub(super) fn menu(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             if let Some(message) = message {
-                message.menu(ui);
+                message.menu(ui, target_id);
             }
             if enabled && controls::menu_item(ui, Icon::Reply, "Reply").clicked() {
                 reply = true;
@@ -338,10 +341,10 @@ pub(super) fn menu(
                 ui.close();
             }
         });
-    if popup.is_none()
+    if popup.as_ref().is_none_or(|p| p.response.should_close())
         && let Some(message) = message
     {
-        message.clear_menu(ui);
+        message.clear_menu(ui, target_id);
     }
     (reply, find)
 }

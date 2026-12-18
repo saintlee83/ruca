@@ -188,3 +188,72 @@ fn rejected_local_targets_never_escape_to_browser_and_web_links_still_open() -> 
     ));
     Ok(())
 }
+
+#[test]
+fn find_reveals_offscreen_code_without_counting_fence_labels_or_reference_destinations()
+-> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let text = format!(
+        "[documentation][more]\n\n```needle\n{}needle\n```\n\n[more]: https://example.invalid/needle",
+        "한글abcdef".repeat(50)
+    );
+    let (mut h, _, _) = window(temp.path(), &text)?;
+    h.get_by_label("Find in chat").click();
+    h.run_steps(3);
+    h.input_mut()
+        .events
+        .push(egui::Event::Text("needle".into()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while h.query_by_label("1/1").is_none() {
+        h.run_steps(2);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected a single visible hit"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    h.run_steps(6);
+    let warning = theme::palette(&h.ctx).status_warning;
+    let check = |h: &Window| {
+        assert!(
+            h.output().shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Rect(rect) if rect.stroke.color==warning && rect.stroke.width==1.5
+                    && shape.clip_rect.intersects(rect.rect)
+                    && rect.rect.right()<1400.
+                    && rect.rect.left()>600.
+            )),
+            "the hit should scroll into the code block's viewport"
+        );
+    };
+    check(&h);
+    h.get_by_label("Wrap lines").click();
+    h.run_steps(3);
+    check(&h);
+    h.get_by_label("Disable line wrap").click();
+    h.run_steps(3);
+    check(&h);
+    Ok(())
+}
+
+#[test]
+fn a_second_view_of_the_same_turn_cannot_clear_the_first_views_menu() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, path, id) = window(temp.path(), "[site](https://example.invalid/same)")?;
+    let app = h.state_mut();
+    app.chat_panes
+        .insert(path.clone(), crate::chat::Chat::of(id));
+    let mut tabs = Tabs::new(vec![Tab::Chat, Tab::Conversation(id, "Copy".into())], 0);
+    tabs.move_to_group(1, true, false, false);
+    tabs.focus(0);
+    app.benches.insert(path, tabs);
+    h.run_steps(4);
+    assert_eq!(h.get_all_by_role_and_label(Role::Link, "site").count(), 2);
+    h.get_all_by_role_and_label(Role::Link, "site")
+        .next()
+        .unwrap()
+        .click_secondary();
+    h.run_steps(4);
+    h.get_by_label("Copy link").click();
+    copied(&mut h, "https://example.invalid/same");
+    Ok(())
+}

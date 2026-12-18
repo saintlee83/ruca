@@ -1637,7 +1637,7 @@ impl Chat {
                                     let answer = self.find.message(
                                         ui,
                                         t.number,
-                                        find::Body::Reply(&t.answer),
+                                        find::Body::Reply(&t.answer, &message),
                                         |ui| message.show(ui, &mut self.markdown, &t.answer),
                                     );
                                     self.replies.reveal(ui, t.number, true, answer.rect);

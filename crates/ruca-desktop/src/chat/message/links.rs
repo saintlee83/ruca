@@ -7,7 +7,7 @@ use crate::{
 use std::path::Path;
 
 pub(super) fn external(href: &str) -> bool {
-    let Some((scheme, _)) = href.split_once(':') else {
+    let Some((scheme, rest)) = href.split_once(':') else {
         return false;
     };
     if !["http", "https", "mailto"]
@@ -18,7 +18,12 @@ pub(super) fn external(href: &str) -> bool {
         return false;
     }
     url::Url::parse(href).is_ok_and(|url| match url.scheme() {
-        "http" | "https" => url.host().is_some(),
+        "http" | "https" => {
+            rest.starts_with("//")
+                && !rest.starts_with("///")
+                && !rest.contains('\\')
+                && url.host().is_some()
+        }
         "mailto" => !url.path().is_empty(),
         _ => false,
     })
@@ -31,7 +36,7 @@ fn fragment(text: &str) -> Option<SourcePosition> {
         .or_else(|| lower.strip_prefix("line"))
         .or_else(|| lower.strip_prefix('l'))?;
     // GitHub-style ranges open at their first location.
-    let first = text.split('-').next()?;
+    let first = text.split(['-', '#']).next()?;
     let (line, column) = match first.split_once(['c', ':']) {
         Some((line, column)) => (line, Some(column.parse().ok()?)),
         None => (first, None),
@@ -81,16 +86,31 @@ fn path_text(path: &str) -> Option<String> {
 
 pub(crate) fn resolve(href: &str, workspace: LinkWorkspace<'_>) -> Option<Source> {
     let href = href.trim();
-    if external(href) || href.starts_with('#') || href.chars().any(char::is_control) {
+    if external(href) || href.chars().any(char::is_control) {
         return None;
     }
-    let (path, hash) = href
-        .split_once('#')
-        .map_or((href, None), |(name, hash)| (name, Some(hash)));
-    let decoded = path_text(path.split('?').next()?)?;
+    // Orca's wrapped tool paths reserve '#' and '?' for the filename.
+    // Decode at most once and never redirect a nested value to a browser.
+    if let Some(encoded) = href.strip_prefix("#orca-native-chat-file-path=") {
+        let name = decode_uri_path(encoded)?;
+        return workspace.source(workspace.path, &name, None);
+    }
+    let (decoded, location) = if let Some(encoded) = href.strip_prefix("#orca-native-chat-file=") {
+        (decode_uri_path(encoded)?, None)
+    } else {
+        if href.starts_with('#') {
+            return None;
+        }
+        let (path, hash) = href
+            .split_once('#')
+            .map_or((href, None), |(path, hash)| (path, Some(hash)));
+        let position = hash.and_then(|hash| fragment(hash.split('?').next()?));
+        (path_text(path.split('?').next()?)?, position)
+    };
+    // Some linters print zero for the first column. Keep the named line.
     let (file, at) = source_diagnostic(&decoded)
+        .or_else(|| decoded.strip_suffix(":0").and_then(source_diagnostic))
         .map_or((decoded.as_str(), None), |(name, pos)| (name, Some(pos)));
-    let fragment = hash.and_then(|hash| fragment(hash.split('?').next()?));
     // Reject URI schemes, drive-relative paths and Windows device names.
     // The diagnostic suffix has already been split off.
     let mut plain = file;
@@ -100,7 +120,7 @@ pub(crate) fn resolve(href: &str, workspace: LinkWorkspace<'_>) -> Option<Source
     if plain.contains(':') || file.ends_with(['/', '\\']) {
         return None;
     }
-    workspace.source(workspace.path, file, fragment.or(at))
+    workspace.source(workspace.path, file, location.or(at))
 }
 
 #[cfg(test)]
@@ -127,6 +147,7 @@ mod tests {
         for href in [
             format!("{source}:2:3"),
             "./src/%ED%95%9C%20%EA%B8%80.md:2:3".into(),
+            "#orca-native-chat-file=src%2F%ED%95%9C%20%EA%B8%80.md%3A2%3A3".into(),
             "src/한%20글.md?x=1#L2C3-L4C2".into(),
             "src/한%20글.md:1:1#line-2C3".into(),
             "src/한%20글.md#%4C2C3".into(),
@@ -140,6 +161,20 @@ mod tests {
         }
         assert_eq!(
             resolve("src/%2520", scope).unwrap().path,
+            Path::new("src/%20")
+        );
+        assert_eq!(
+            resolve("src/한%20글.md:2:0", scope)
+                .unwrap()
+                .position
+                .unwrap()
+                .byte("one\ntwo"),
+            4
+        );
+        assert_eq!(
+            resolve("#orca-native-chat-file-path=src%2F%2520", scope)
+                .unwrap()
+                .path,
             Path::new("src/%20")
         );
         for href in [
@@ -176,9 +211,9 @@ mod tests {
             assert!(resolve("alias", scope).is_none());
             assert!(
                 resolve(
-                    &url::Url::from_file_path(outside.path().join("other"))
+                    url::Url::from_file_path(outside.path().join("other"))
                         .unwrap()
-                        .to_string(),
+                        .as_str(),
                     scope
                 )
                 .is_none()

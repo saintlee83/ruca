@@ -5,7 +5,7 @@ use crate::{controls, icons::Icon, theme, toast};
 use eframe::egui::{self, Align, Id, Layout, RichText, Ui};
 use ruca_sessions::Uuid;
 use std::sync::{
-    Arc, OnceLock,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -29,6 +29,38 @@ struct State {
     block: AtomicUsize,
     menu: OnceLock<Target>,
     file: OnceLock<FileAction>,
+    scrollers: Mutex<Vec<CodeScroll>>,
+}
+
+/// Find measures the full message at horizontal offset zero. Translate
+/// only hits on the lines whose code viewport has moved since then.
+pub(super) struct CodeScroll {
+    id: Id,
+    viewport: egui::Rect,
+    offset: f32,
+    limit: f32,
+}
+
+impl CodeScroll {
+    pub(super) fn contains(&self, rect: egui::Rect) -> bool {
+        self.viewport.y_range().contains(rect.center().y)
+    }
+
+    pub(super) fn visible(&self, rect: egui::Rect) -> egui::Rect {
+        rect.translate(egui::vec2(-self.offset, 0.))
+            .intersect(self.viewport)
+    }
+
+    pub(super) fn reveal(&self, ctx: &egui::Context, rect: egui::Rect) {
+        let visible = self.visible(rect);
+        if visible.width() < rect.width()
+            && let Some(mut state) = egui::scroll_area::State::load(ctx, self.id)
+        {
+            state.offset.x = (rect.center().x - self.viewport.center().x).clamp(0., self.limit);
+            state.store(ctx, self.id);
+            ctx.request_repaint();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -41,6 +73,7 @@ impl Message {
             block: AtomicUsize::new(0),
             menu: OnceLock::new(),
             file: OnceLock::new(),
+            scrollers: Mutex::default(),
         }))
     }
 
@@ -70,12 +103,15 @@ impl Message {
         .response
     }
 
+    pub fn scrollers(&self) -> Vec<CodeScroll> {
+        std::mem::take(&mut *self.0.scrollers.lock().unwrap())
+    }
+
     pub fn file(&self) -> Option<FileAction> {
         self.0.file.get().cloned()
     }
 
-    pub fn set_menu(&self, ui: &Ui) {
-        let id = self.0.id.with("menu");
+    pub fn set_menu(&self, ui: &Ui, id: Id) {
         ui.data_mut(|data| {
             data.remove::<Target>(id);
             if let Some(target) = self.0.menu.get() {
@@ -84,8 +120,8 @@ impl Message {
         });
     }
 
-    pub fn menu(&self, ui: &mut Ui) {
-        let Some(target) = ui.data(|data| data.get_temp::<Target>(self.0.id.with("menu"))) else {
+    pub fn menu(&self, ui: &mut Ui, id: Id) {
+        let Some(target) = ui.data(|data| data.get_temp::<Target>(id)) else {
             return;
         };
         let label = match target {
@@ -105,8 +141,8 @@ impl Message {
         }
     }
 
-    pub fn clear_menu(&self, ui: &Ui) {
-        ui.data_mut(|data| data.remove::<Target>(self.0.id.with("menu")));
+    pub fn clear_menu(&self, ui: &Ui, id: Id) {
+        ui.data_mut(|data| data.remove::<Target>(id));
     }
 }
 
@@ -185,9 +221,24 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
                                 } else {
                                     "Wrap lines"
                                 };
-                                if controls::small_icon_button(ui, Icon::named("WrapText"), label)
-                                    .clicked()
-                                {
+                                let fill = ui.painter().add(egui::Shape::Noop);
+                                let toggle =
+                                    controls::small_icon_button(ui, Icon::named("WrapText"), label);
+                                toggle.widget_info(|| {
+                                    egui::WidgetInfo::selected(
+                                        egui::WidgetType::Button,
+                                        ui.is_enabled(),
+                                        wrapped,
+                                        label,
+                                    )
+                                });
+                                if wrapped {
+                                    ui.painter().set(
+                                        fill,
+                                        egui::Shape::rect_filled(toggle.rect, 4, p.wash(0.12)),
+                                    );
+                                }
+                                if toggle.clicked() {
                                     ui.data_mut(|d| d.insert_temp(key, !wrapped));
                                     ui.ctx().request_repaint();
                                 }
@@ -214,12 +265,29 @@ fn render_code(ui: &mut Ui, lang: Option<&str>, code: &str, max_width: f32) {
                         job.wrap.break_anywhere = true;
                         ui.add(egui::Label::new(job).wrap().selectable(true));
                     } else {
-                        egui::ScrollArea::horizontal()
+                        let mut area = egui::ScrollArea::horizontal()
                             .id_salt(key.with("scroll"))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.add(egui::Label::new(job).extend().selectable(true));
+                            .auto_shrink([false, true]);
+                        if !ui.is_enabled() {
+                            area = area.horizontal_scroll_offset(0.);
+                        }
+                        let output = area.show(ui, |ui| {
+                            ui.add(egui::Label::new(job).extend().selectable(true)).rect
+                        });
+                        let limit = output.content_size.x - output.inner_rect.width();
+                        if limit > 0. && ui.is_enabled() {
+                            message.0.scrollers.lock().unwrap().push(CodeScroll {
+                                id: output.id,
+                                // Horizontal ScrollArea reports its initial
+                                // height, which can be zero in a wrapping row.
+                                viewport: egui::Rect::from_x_y_ranges(
+                                    output.inner_rect.x_range(),
+                                    output.inner.y_range(),
+                                ),
+                                offset: output.state.offset.x,
+                                limit,
                             });
+                        }
                     }
                 });
         })
