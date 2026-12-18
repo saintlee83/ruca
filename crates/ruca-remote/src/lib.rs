@@ -520,6 +520,13 @@ pub enum RuntimeRequest {
     Webhook(WebhookCommand),
     WorktreeLineageList,
     WorktreeOrder(Vec<String>),
+    RepoHidden {
+        repo: String,
+        hidden: bool,
+    },
+    RepoReorder(Vec<String>),
+    RepoUnregister(String),
+    WorktreeActivate(String),
     WorktreeSet(WorktreeSet),
     WorktreeResolveCallerParent(CallerContext),
     PhysicalArchive {
@@ -2021,6 +2028,16 @@ impl RuntimeRequest {
                 "worktree.resolveCallerParent",
                 Some(serde_json::json!(context)),
             ),
+            Self::RepoHidden { repo, hidden } => (
+                "repo.setHidden",
+                Some(serde_json::json!({"repo":repo,"hidden":hidden,"repoHostId":"local"})),
+            ),
+            Self::RepoReorder(ids) => ("repo.reorder", Some(serde_json::json!({"orderedIds":ids}))),
+            Self::RepoUnregister(repo) => ("repo.rm", Some(serde_json::json!({"repo":repo}))),
+            Self::WorktreeActivate(worktree) => (
+                "worktree.activate",
+                Some(serde_json::json!({"worktree":worktree,"notifyClients":false})),
+            ),
             Self::WorktreeSet(fields) => ("worktree.set", Some(serde_json::json!(fields))),
             Self::WorktreeOrder(ids) => (
                 "worktree.persistSortOrder",
@@ -3040,6 +3057,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
         }
         let approval = match &request {
+            RuntimeRequest::RepoHidden { .. } | RuntimeRequest::RepoReorder(_) => Some((
+                "ruca.repo.presentation.v1",
+                "Host did not enable project visibility and ordering changes",
+            )),
+            RuntimeRequest::RepoUnregister(_) => Some((
+                "ruca.repo.unregister.v1",
+                "Host did not enable project removal",
+            )),
+            RuntimeRequest::WorktreeActivate(_) => Some((
+                "ruca.worktree.select.v1",
+                "Host did not enable workspace selection",
+            )),
             RuntimeRequest::TerminalSetLimit { .. } => Some((
                 "ruca.terminal.setLimit.v1",
                 "Host did not enable changes to terminal limits",

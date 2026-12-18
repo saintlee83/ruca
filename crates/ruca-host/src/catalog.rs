@@ -356,11 +356,17 @@ pub(super) fn query(
             )
         }
         "repo.list" => {
-            let projects = store.list().map_err(|_| IO)?;
+            let (projects, hidden) = store.project_visibility().map_err(|_| IO)?;
             let locations = placements()?;
             let repos: Vec<_> = projects
                 .iter()
-                .map(|p| with_location(p, &locations))
+                .map(|p| {
+                    let mut row = with_location(p, &locations);
+                    if let Some(time) = hidden.get(&p.path) {
+                        row["hiddenAt"] = json!(time);
+                    }
+                    row
+                })
                 .collect();
             let mut result = json!({"repos":repos,"repoIconIds":{}});
             if let Some(after) = p.get("afterSnapshotId") {
@@ -561,7 +567,7 @@ pub(super) fn query(
                     "No repository matches this host and selector",
                 ));
             }
-            let projects = store.list().map_err(|_| IO)?;
+            let (projects, hidden) = store.project_visibility().map_err(|_| IO)?;
             let mut matches = projects.iter().filter(|p| repo_matches(p, selector));
             let project = matches
                 .next()
@@ -572,7 +578,11 @@ pub(super) fn query(
                     "Multiple repositories match this selector",
                 ));
             }
-            Ok(json!({"repo":with_location(project,&placements()?)}))
+            let mut row = with_location(project, &placements()?);
+            if let Some(time) = hidden.get(&project.path) {
+                row["hiddenAt"] = json!(time);
+            }
+            Ok(json!({"repo":row}))
         }
         "worktree.show" => {
             let selector = p

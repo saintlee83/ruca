@@ -2118,3 +2118,21 @@ and content after a lost admission reply. If delivery fails, check the
 queue and history before resubmitting. Moving prompts invalidates the
 revisions of all displaced rows. Use `cancel TURN` with the observed turn
 number so a late cancellation cannot interrupt the following message.
+
+### Catalog changes from a runtime client
+
+The operator can grant the following rights independently, repeating each
+flag for every permitted path. A replaced checkout or a new registration at
+the same path needs a new grant. Use the project IDs from `repositories` for project
+operations. Hidden projects remain in the catalog with a `hiddenAt` timestamp.
+This is a presentation preference and does not restrict access.
+
+| Host flag | Commands in `ruca-remote` |
+| --- | --- |
+| `--edit-project-list PROJECT_ROOT` | `repo-hide --id ID`, `repo-unhide --id ID`, `repo-reorder --id ID1 --id ID2` |
+| `--allow-activate-worktree PATH` | `worktree-activate --worktree ID_OR_PATH` selects the profile's active workspace for CLI operations |
+| `--allow-unregister-project PROJECT_ROOT` | `repo-unregister --id ID` forgets the project and removes its catalog metadata, including selection and workspace notes. Files and Git checkouts stay on disk. |
+
+Reordering moves only the named projects among their existing positions.
+An unauthorized or duplicate ID rejects the entire request. Activation does
+not open or switch desktop windows. Mobile credentials cannot change the catalog.

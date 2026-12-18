@@ -1000,6 +1000,31 @@ enum Action {
         #[arg(long, default_value="git",value_parser=["git","folder"])]
         kind: String,
     },
+    /// Hide a project in the catalog without unregistering it.
+    RepoHide {
+        #[arg(long, allow_hyphen_values = true)]
+        id: String,
+    },
+    /// Restore a hidden project to visible lists.
+    RepoUnhide {
+        #[arg(long, allow_hyphen_values = true)]
+        id: String,
+    },
+    /// Reorder only selected project slots. Repeat --id in the new order.
+    RepoReorder {
+        #[arg(long = "id", required = true, allow_hyphen_values = true)]
+        ids: Vec<String>,
+    },
+    /// Forget an approved project and its catalog metadata. Keeps files on disk.
+    RepoUnregister {
+        #[arg(long, allow_hyphen_values = true)]
+        id: String,
+    },
+    /// Set the active workspace for the host's CLI, without changing desktop windows.
+    WorktreeActivate {
+        #[arg(long, allow_hyphen_values = true)]
+        worktree: String,
+    },
     /// Register the exact existing project approved on the destination runtime.
     RepoAdd {
         path: String,
@@ -2960,6 +2985,17 @@ async fn run(cli: Cli) -> Result<bool> {
             name,
             folder: kind == "folder",
         },
+        Action::RepoHide { id } => RuntimeRequest::RepoHidden {
+            repo: id,
+            hidden: true,
+        },
+        Action::RepoUnhide { id } => RuntimeRequest::RepoHidden {
+            repo: id,
+            hidden: false,
+        },
+        Action::RepoReorder { ids } => RuntimeRequest::RepoReorder(ids),
+        Action::RepoUnregister { id } => RuntimeRequest::RepoUnregister(id),
+        Action::WorktreeActivate { worktree } => RuntimeRequest::WorktreeActivate(worktree),
         Action::RepoAdd {
             path,
             kind,

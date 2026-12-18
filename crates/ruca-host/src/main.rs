@@ -7,6 +7,7 @@ mod agent_updates;
 mod artifacts;
 mod bots;
 mod catalog;
+mod catalog_edits;
 mod chat_store;
 mod chat_upload;
 mod child_tree;
@@ -84,6 +85,8 @@ use tokio_tungstenite::{
 struct Args {
     #[command(flatten)]
     bots: bots::BotOptions,
+    #[command(flatten)]
+    catalog_edits: catalog_edits::CatalogOptions,
     #[command(flatten)]
     agent_chats: agent_chat::ChatOptions,
     #[command(flatten)]
@@ -783,6 +786,7 @@ struct Host {
     detected_worktrees: repo_settings::Grants,
     retired_worktrees: repo_settings::Grants,
     worktree_lineage: worktree_lineage::Grants,
+    catalog_edits: catalog_edits::Grants,
     worktree_order: worktree_edits::Grants,
     worktree_annotations: worktree_edits::Grants,
     caller_parents: worktree_lineage::Grants,
@@ -1752,6 +1756,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.base_edits.query(&worker.store, &method, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "repo.setHidden" | "repo.reorder" | "repo.rm" | "worktree.activate"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.catalog_edits.query(&worker.store, &method, &params);
                 }
                 if agent_chat::handles(&method) {
                     if caller.is_some() {
@@ -3245,6 +3258,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             ]);
                         }
                     }
+                    if result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(worker.catalog_edits.capabilities());
+                    }
                     if let Some(chats) = &worker.agent_chats
                         && result["deviceScope"] == "runtime"
                     {
@@ -4309,6 +4328,7 @@ async fn serve_with_token(
         }
     }
     let linear_views = linear_views::Grants::open(&store, &args.linear).await?;
+    let catalog_edits = catalog_edits::Grants::open(&store, args.catalog_edits, credentials)?;
     let agent_chats = agent_chat::Grants::open(
         &store,
         args.agent_chats,
@@ -4333,6 +4353,7 @@ async fn serve_with_token(
         &args.allow_delete_webhook,
     )?;
     let host = Arc::new(Host {
+        catalog_edits,
         agent_chats,
         runs,
         bots,

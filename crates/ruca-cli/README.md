@@ -727,3 +727,10 @@ ruca --json environment ssh-config --query build
 `ruca environment ssh-config --alias build-07` reads the `Host` pattern in order of specification to display the explicitly defined HostName·User·Port for a single connection name. Applies `*`, `?`, `!` exceptions and the Include from active blocks, with the first specified value taking precedence. Tokenization of HostName is displayed in the form specified in the configuration, and OpenSSH extends it at connection time. The Match conditions excluding `Match all` are delegated to OpenSSH at connection time. [OpenSSH configuration rules](https://man.openbsd.org/ssh_config#Host)
 
 A list without a name displays the aliases declared and the explicit values specified in the block. The wildcard default, Match conditions, proxy, and authentication settings are applied by OpenSSH. Relative Includes are resolved based on the directory of the main configuration file. File name patterns and home paths are supported, while Include paths that vary depending on the target are processed by OpenSSH after target selection.
+
+### Project visibility
+
+`ruca repo visibility --repo PATH` reports the catalog flag. Supply `--hide`
+or `--show` to change it. Use `ruca repo list --visible-only` for a filtered
+list. The ordinary list still includes hidden projects. Hiding a project
+preserves its selection and files and does not revoke sharing permissions.

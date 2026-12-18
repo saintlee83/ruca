@@ -1496,6 +1496,8 @@ mod published_artifacts;
 
 #[path = "paired/agent_chat.rs"]
 mod agent_chat;
+#[path = "paired/catalog_edits.rs"]
+mod catalog_edits;
 #[path = "paired/orchestration.rs"]
 mod orchestration;
 #[path = "paired/terminal_policy.rs"]

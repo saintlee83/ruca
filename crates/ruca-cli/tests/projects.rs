@@ -1606,3 +1606,31 @@ wait "$nested"
     );
     assert!(r.join("outer").is_dir() && r.join("inner").is_dir());
 }
+
+#[test]
+fn visibility_filters_lists_without_unregistering_the_project() {
+    let root = tempfile::tempdir().unwrap();
+    let r = root.path();
+    for name in ["visible", "hidden"] {
+        fs::create_dir(r.join(name)).unwrap();
+        ok(r, &["repo", "add", "--path", name, "--kind", "folder"]);
+    }
+    let hide = ["repo", "visibility", "--repo", "hidden", "--hide"];
+    let result = ok(r, &hide);
+    assert_eq!(result["visibility"]["hidden"], true);
+    assert!(result["visibility"]["hiddenAt"].is_number());
+    assert_eq!(ok(r, &hide), result);
+    assert_eq!(
+        ok(r, &["repo", "list"])["repos"].as_array().unwrap().len(),
+        2
+    );
+    let list = ["repo", "list", "--visible-only"];
+    let filtered = ok(r, &list);
+    assert_eq!(filtered["repos"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["repos"][0]["name"], "visible");
+    assert_eq!(
+        ok(r, &["repo", "visibility", "--repo", "hidden", "--show"])["visibility"]["hidden"],
+        false
+    );
+    assert_eq!(ok(r, &list)["repos"].as_array().unwrap().len(), 2);
+}
