@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 pub(crate) struct AgentLaunch {
     workspace: PathBuf,
+    recovery: bool,
     second: Option<bool>,
     query: String,
     /// The agent being set up; none while the list of agents shows.
@@ -24,6 +25,7 @@ impl AgentLaunch {
     pub(crate) fn new(workspace: PathBuf) -> Self {
         Self {
             workspace,
+            recovery: false,
             second: None,
             query: String::new(),
             chosen: None,
@@ -66,6 +68,7 @@ impl Desktop {
         let template = self.settings.action_recipes.get(action).map(String::as_str);
         let mut launch = AgentLaunch::new(workspace);
         launch.prompt = crate::recipes::render(template, prompt);
+        launch.recovery = matches!(action, "fixCommitFailure" | "fixPushFailure");
         let default = self.agent_preferences.default_tui_agent.as_deref();
         let agent = self
             .agents
@@ -100,6 +103,12 @@ impl Desktop {
     }
 
     pub(crate) fn agent_launch_dialog(&mut self, ctx: &egui::Context) {
+        if self.agent_launch.as_ref().is_some_and(|launch| {
+            launch.recovery && self.workspace.as_ref() != Some(&launch.workspace)
+        }) {
+            self.agent_launch = None;
+            return;
+        }
         if self.choose_handoff(ctx) {
             return;
         }
