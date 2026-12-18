@@ -435,3 +435,57 @@ fn unsupported_grammars_leave_brackets_available() {
         assert_eq!(Index::build("# // f(x)", syntax).pair(6), Some([6, 8]));
     }
 }
+
+#[test]
+fn python_interpolations_keep_code_but_skip_doubled_braces_and_literal_text() {
+    for prefix in ["f", "F", "rf", "Fr"] {
+        for quote in ["\"", "'", "\"\"\""] {
+            let source = format!(
+                "{prefix}{quote}한글 (literal) {{{{escaped[1]}}}} {{items[0]}}{{row[key]}} {quote}"
+            );
+            let index = Index::build(&source, Syntax::Python);
+            let at = |text: &str| source[..source.find(text).unwrap()].chars().count();
+            assert_eq!(index.pair(at("(literal")), None, "{source}");
+            assert_eq!(index.pair(at("[1]")), None, "{source}");
+            assert_eq!(index.jump(0), Some(at("{items")), "{source}");
+            assert_eq!(index.jump(at("{items")), Some(at("}{row")), "{source}");
+            assert_eq!(
+                index.pair(at("[0]")),
+                Some([at("[0]"), at("[0]") + 2]),
+                "{source}"
+            );
+            assert_eq!(
+                index.pair(at("[key]")),
+                Some([at("[key]"), at("[key]") + 4]),
+                "{source}"
+            );
+        }
+    }
+    let source = r#"f"{data['key)'][0]} {f'{items[1]}'}""#;
+    let at = source.find("[1]").unwrap();
+    assert_eq!(
+        Index::build(source, Syntax::Python).pair(at),
+        Some([at, at + 2])
+    );
+}
+
+#[test]
+fn shell_heredoc_quotes_cannot_hide_following_commands_or_expose_comment_brackets() {
+    for (word, end) in [
+        ("EOF", "EOF"),
+        ("'EOF'", "EOF"),
+        ("\"EOF\"", "EOF"),
+        ("-EOF", "\tEOF"),
+        (r"\EOF", "EOF"),
+    ] {
+        let source =
+            format!("cat <<{word}\nit's ) literal text\n{end}\necho $(date) # (comment) '\n");
+        let index = Index::build(&source, Syntax::Shell);
+        let at = source.find("(date)").unwrap();
+        assert_eq!(index.pair(at), Some([at, at + 5]), "{source}");
+        assert_eq!(index.pair(source.rfind('(').unwrap()), None, "{source}");
+    }
+    let code = "echo $((n << shift))\ncat <<< 'here'\necho $(date) # (comment)";
+    let index = Index::build(code, Syntax::Shell);
+    assert_eq!(index.pair(code.rfind('(').unwrap()), None);
+}

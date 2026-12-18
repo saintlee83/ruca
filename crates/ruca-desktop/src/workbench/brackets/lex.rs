@@ -123,13 +123,10 @@ impl Syntax {
     pub fn scan(self, source: &str, mut emit: impl FnMut(u32, u8)) {
         let bytes = source.as_bytes();
         let (mut at, mut character) = (0, 0);
-        let quote = match self {
-            Self::JavaScript => Some(b'`'),
-            Self::Shell => Some(b'"'),
-            _ => None,
-        };
         let mut expansions = Vec::new();
-        let mut resume = false;
+        let mut resume = None;
+        let mut heredocs = Vec::new();
+        let mut arithmetic = 0usize;
         let mut plain_until = 0;
         while at < bytes.len() {
             let c = bytes[at];
@@ -152,33 +149,66 @@ impl Syntax {
                 character += (at - start) as u32;
                 continue;
             }
-            if at >= plain_until
-                && let Some(quote) = quote
-                && (resume || c == quote)
-            {
-                let start = at + usize::from(!resume);
-                resume = false;
-                if let Some((end, opening)) = template(bytes, start, quote) {
-                    if let Some(opening) = opening {
-                        expansions.push((opening, 0usize));
+            if at >= plain_until && self == Self::Shell && resume.is_none() {
+                match c {
+                    b'(' if arithmetic > 0 || bytes.get(at + 1) == Some(&b'(') => arithmetic += 1,
+                    b')' => arithmetic = arithmetic.saturating_sub(1),
+                    b'<' if arithmetic == 0 && (at == 0 || bytes[at - 1] != b'<') => {
+                        if let Some(marker) = heredoc(&source[at..]) {
+                            heredocs.push(marker);
+                        }
                     }
-                    character += source[at..end].chars().count() as u32;
-                    at = end;
-                    continue;
+                    b'\n' if !heredocs.is_empty() => {
+                        if let Some(end) = heredoc_end(source, at + 1, &mut heredocs) {
+                            character += source[at..end].chars().count() as u32;
+                            at = end;
+                            continue;
+                        }
+                        plain_until = bytes.len();
+                    }
+                    _ => {}
                 }
-                plain_until = bytes.len();
+            }
+            if at >= plain_until && (resume.is_some() || matches!(c, b'`' | b'\'' | b'"')) {
+                let literal = resume.take().map(|delimiter| (delimiter, at)).or_else(|| {
+                    let width = match (self, c) {
+                        (Self::JavaScript, b'`') | (Self::Shell, b'"') => 1,
+                        (Self::Python, b'\'' | b'"') if formatted(&source[..at]) => {
+                            if bytes[at..].starts_with(&[c; 3]) {
+                                3
+                            } else {
+                                1
+                            }
+                        }
+                        _ => return None,
+                    };
+                    Some(((c, width), at + width))
+                });
+                if let Some((delimiter, start)) = literal {
+                    match template(bytes, start, delimiter, self) {
+                        Ok((end, opening)) => {
+                            if let Some(opening) = opening {
+                                expansions.push((opening, 0usize, delimiter));
+                            }
+                            character += source[at..end].chars().count() as u32;
+                            at = end;
+                            continue;
+                        }
+                        Err(Plain(end)) => plain_until = end,
+                    }
+                }
             }
             match c {
                 b'(' | b')' | b'[' | b']' | b'{' | b'}' => {
                     emit(character, c);
-                    if let Some((opening, depth)) = expansions.last_mut() {
+                    if let Some((opening, depth, delimiter)) = expansions.last_mut() {
                         if c == *opening {
                             *depth += 1;
                         } else if matches!((*opening, c), (b'{', b'}') | (b'(', b')')) {
                             *depth -= 1;
                             if *depth == 0 {
+                                resume = Some(*delimiter);
                                 expansions.pop();
-                                resume = true;
                             }
                         }
                     }
@@ -311,22 +341,83 @@ fn quoted(bytes: &[u8], delimiter: &[u8], multiline: bool, escapes: bool) -> Res
     Err(Plain(bytes.len()))
 }
 
-// JS templates and shell double quotes both contain ${...}; the shell also
-// has $(...). Resume the literal when the nested expression closes.
-fn template(bytes: &[u8], mut at: usize, quote: u8) -> Option<(usize, Option<u8>)> {
+// Python uses f, fr or rf as a complete, case-insensitive string prefix.
+fn formatted(before: &str) -> bool {
+    let n = match before.as_bytes() {
+        [.., b'f' | b'F', b'r' | b'R'] | [.., b'r' | b'R', b'f' | b'F'] => 2,
+        [.., b'f' | b'F'] => 1,
+        _ => return false,
+    };
+    !before[..before.len() - n].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+}
+
+// Stop at the opening bracket so the ordinary code scanner can process
+// the expression. Its closing bracket resumes this exact string delimiter.
+fn template(
+    bytes: &[u8],
+    mut at: usize,
+    (quote, width): (u8, usize),
+    language: Syntax,
+) -> Result<(usize, Option<u8>), Plain> {
+    let python = language == Syntax::Python;
     while at < bytes.len() {
         match bytes[at] {
-            c if c == quote => return Some((at + 1, None)),
-            b'$' => match bytes.get(at + 1) {
-                Some(b'{') => return Some((at + 1, Some(b'{'))),
-                Some(b'(') if quote == b'"' => return Some((at + 1, Some(b'('))),
+            c if c == quote && bytes[at..].starts_with(&[quote; 3][..width]) => {
+                return Ok((at + width, None));
+            }
+            b'\n' | b'\r' if python && width == 1 => return Err(Plain(at)),
+            c @ (b'{' | b'}') if python && bytes.get(at + 1) == Some(&c) => at += 2,
+            b'{' if python => return Ok((at, Some(b'{'))),
+            b'$' if !python => match bytes.get(at + 1) {
+                Some(b'{') => return Ok((at + 1, Some(b'{'))),
+                Some(b'(') if language == Syntax::Shell => return Ok((at + 1, Some(b'('))),
                 _ => at += 1,
             },
+            b'\\' if python && bytes.get(at + 1) == Some(&b'{') => at += 1,
             b'\\' => at += 2,
             _ => at += 1,
         }
     }
-    None
+    Err(Plain(bytes.len()))
+}
+
+// A shell reads heredocs after the rest of the command, in declaration order.
+// Here strings (<<<) and arithmetic shifts have no following document.
+fn heredoc(rest: &str) -> Option<(&str, bool)> {
+    let tail = rest.strip_prefix("<<")?;
+    if tail.starts_with('<') {
+        return None;
+    }
+    let tabs = tail.starts_with('-');
+    let word = tail
+        .strip_prefix('-')
+        .unwrap_or(tail)
+        .trim_start_matches([' ', '\t']);
+    let marker = match word.chars().next()? {
+        q @ ('\'' | '"') => word[1..].split([q, '\r', '\n']).next()?,
+        _ => word
+            .strip_prefix('\\')
+            .unwrap_or(word)
+            .split([' ', '\t', '\r', '\n', ';', '|', '&', '(', ')', '<', '>'])
+            .next()?,
+    };
+    (!marker.is_empty()).then_some((marker, tabs))
+}
+
+fn heredoc_end(source: &str, mut at: usize, markers: &mut Vec<(&str, bool)>) -> Option<usize> {
+    let mut lines = source[at..].split_inclusive('\n');
+    for (marker, tabs) in markers.drain(..) {
+        lines.find(|line| {
+            at += line.len();
+            let line = line.trim_end_matches(['\r', '\n']);
+            (if tabs {
+                line.trim_start_matches('\t')
+            } else {
+                line
+            }) == marker
+        })?;
+    }
+    Some(at)
 }
 
 // A quote in a YAML plain scalar is ordinary text. Only recognize quoted
