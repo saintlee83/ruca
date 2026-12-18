@@ -3201,3 +3201,35 @@ a different signed release requires another review. Only runtime pairings
 can see or change the selection. Check `healthy` and `stale` after a lost
 reply. Use `ruca-update runtime --root "$ROOT" path ruca-host` locally to
 obtain the verified executable path for a later owner-controlled restart.
+
+### Composio tool selections
+
+The runtime grant `--share-bot-tools BOT USER` shares the tool names already
+saved for one bot and one named Composio user in this profile. It also
+reports the names that a client may edit. It needs no project key. Grant
+individual edits with `--edit-bot-tool BOT SLUG` for each allowed tool.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-bot-tools "$BOT" user_123 \
+  --edit-bot-tool "$BOT" GMAIL_LIST_DRAFTS --edit-bot-tool "$BOT" GMAIL_GET_DRAFT
+ruca-remote --pairing-file "$LINK" bot-tools --bot "$BOT" list
+ruca-remote --pairing-file "$LINK" bot-tools --bot "$BOT" context
+ruca-remote --pairing-file "$LINK" bot-tools --bot "$BOT" add GMAIL_LIST_DRAFTS --version "$VERSION"
+```
+
+Use the latest returned `version` for every change. `remove SLUG` deselects
+one name. `update --tool SLUG --tool SLUG` replaces the editable subset,
+and `update --clear` clears only that subset. A change by the owner or a
+host restart can require a fresh version. None of these commands installs
+an MCP server, runs tools or sends a bot prompt.
+
+For live read-only discovery, additionally pass `--share-composio-catalog BOT`
+for `apps`, `app SLUG` and `details TOOL` or `--share-composio-connections BOT`
+for `connections`. Both require `--composio-key-stdin`. Supply a single key
+over noninteractive stdin and close the pipe. Google token input and SSH
+foreground mode also use stdin, so run those on a separate host process.
+The remote client receives app slugs and connection statuses without
+account identifiers, credentials or authorization links. Public descriptions
+are limited to 4 KiB. Pass the returned `next` as `--cursor` with unchanged
+filters for the next page. The operator CLI handles hosted sign-in links
+and disconnection. Mobile invitations have no access.

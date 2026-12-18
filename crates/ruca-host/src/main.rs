@@ -7,6 +7,7 @@ mod agent_updates;
 mod agents;
 mod artifacts;
 mod bot_admin;
+mod bot_tools;
 mod bots;
 mod catalog;
 mod catalog_edits;
@@ -40,6 +41,7 @@ mod plugins;
 mod ports;
 mod preflight;
 mod project_groups;
+mod provider_pages;
 mod relay;
 mod repo_settings;
 mod schedules;
@@ -102,6 +104,8 @@ struct Args {
     bots: bots::BotOptions,
     #[command(flatten)]
     bot_admin: bot_admin::Options,
+    #[command(flatten)]
+    bot_tools: Box<bot_tools::Options>,
     #[command(flatten)]
     plugins: plugins::Options,
     #[command(flatten)]
@@ -592,6 +596,7 @@ struct Host {
     bot_admin: Option<bot_admin::Grants>,
     plugins: plugins::Grants,
     google: Option<google::Grants>,
+    bot_tools: Option<bot_tools::Grants>,
     managed: Option<managed::Grant>,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
@@ -1900,6 +1905,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker
                         .managed
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&method, params);
+                }
+                if bot_tools::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .bot_tools
                         .as_ref()
                         .ok_or(shares::DENIED)?
                         .query(&method, params);
@@ -3426,6 +3441,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if let Some(installation) = &worker.managed {
                             installation.capabilities(caps);
                         }
+                        if worker.bot_tools.is_some() {
+                            caps.push(json!(ruca_remote::bot_tools::CAPABILITY));
+                        }
                         if worker.google.is_some() {
                             caps.push(json!(ruca_remote::google::CAPABILITY));
                         }
@@ -4249,6 +4267,10 @@ async fn serve_with_token(
     let notify_manager = service_token.is_some();
     let options = std::mem::take(&mut args.google);
     let google = tokio::task::spawn_blocking(move || google::Grants::open(options)).await??;
+    let options = std::mem::take(&mut args.bot_tools);
+    let profile = store.profile_dir().to_owned();
+    let bot_tools =
+        tokio::task::spawn_blocking(move || bot_tools::Grants::open(&profile, *options)).await??;
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
@@ -4958,6 +4980,7 @@ async fn serve_with_token(
         bot_admin,
         plugins,
         google,
+        bot_tools,
         managed,
         webhooks,
         linear_views,

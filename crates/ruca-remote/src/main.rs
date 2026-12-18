@@ -505,6 +505,8 @@ enum Action {
     FolderCreate(ruca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Check a bot's selected Composio tools and approved discovery metadata.
+    BotTools(ruca_remote::bot_tools::Request),
     /// Manage approved bot profiles, creation slots and group rosters.
     #[command(subcommand)]
     BotAdmin(ruca_remote::bot_admin::Command),
@@ -3291,6 +3293,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::ManagedRuntime(command) => RuntimeRequest::Managed(Box::new(command)),
         Action::Plugin(command) => RuntimeRequest::Plugin(Box::new(command)),
         Action::BotAdmin(command) => RuntimeRequest::BotAdmin(Box::new(command)),
+        Action::BotTools(request) => RuntimeRequest::BotTools(Box::new(request)),
         Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
         Action::Webhook { command } => RuntimeRequest::Webhook(command),
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,

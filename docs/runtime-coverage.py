@@ -22,6 +22,7 @@ DISPATCHERS = (
     "crates/ruca-host/src/user_webhooks.rs",
     "crates/ruca-host/src/bots.rs",
     "crates/ruca-host/src/bot_admin.rs",
+    "crates/ruca-host/src/bot_tools.rs",
     "crates/ruca-host/src/plugins.rs",
     "crates/ruca-host/src/google.rs",
     "crates/ruca-host/src/managed.rs",
@@ -175,6 +176,7 @@ EVIDENCE = {
     "web-ui": "crates/ruca-web/tests/browser.mjs",
     "projects": "crates/ruca-cli/tests/projects.rs", "refs": "crates/ruca-workspace/src/references.rs",
     "composio": "crates/ruca-workspace/src/composio/tests.rs",
+    "paired-tools":"crates/ruca-host/tests/paired/bot_tools.rs", "tool-projection":"crates/ruca-workspace/src/composio/paired.rs",
     "google-pair": "crates/ruca-host/tests/paired/google.rs", "google-grants": "crates/ruca-host/src/google.rs",
     "google": "crates/ruca-workspace/src/google/tests.rs", "skills": "crates/ruca-cli/tests/skills.rs",
     "agent-accounts": "crates/ruca-sessions/tests/accounts.rs",
@@ -254,7 +256,7 @@ HP|Federate orchestration, exchange peer messages, and control remote runs|orche
 HP|Query and respond to orchestration approval gates|orchestration:approvalAnswer,ask,gate*,reply,inbox|delegation,session,paired-runs|Local, paired and SSH clients can list questions and request approval for saved tasks. The host can authorize decisions on an existing gate, and separately enable executing its saved choice once. The host rechecks the saved prompt before launch. Federated decisions and approvals inside a provider turn remain open.
 HP|Manage bot groups, discussion threads, and task boards|bots:groups.*,items.*|session,items,paired-bots,bot-admin,owner-board,group-order|Owners manage members and discussions locally. Approved clients can create a group with a specified roster, edit its name, membership and order, stop replies, or remove an empty group with separate permission. Paired runtime and SSH clients can read selected groups, start threads and post owner notes without dispatching workers. Selected boards support summary counts, newest-first history, read markers and atomic status batches of up to 200 reviewed items. Writes check revisions and preserve request receipts. Cross-host membership and attachments remain open.
 HP|Edit and revert bot memory and publish shared memory|bots:memory.*,share.*|session,memory,paired-bots|Local, paired runtime and SSH clients can list facts, read retained changes, edit or forget a known version and undo a change. Writes require an explicit per-bot grant and affect future prompts. External review and publishing remain open.
-HP|Browse the bot tool catalog, connect Composio, and sign in|bots:tools.*,composio.*|composio,cli|Provides toolkit/tool search, user-specific private connection queries, hosting login links, connection termination, and bot functionality; also supports user-specific tool selection. Actual OAuth approval, provider token revocation, and execution of selected tools remain pending.
+HP|Browse the bot tool catalog, connect Composio, and sign in|bots:tools.*,composio.*|composio,cli,paired-tools,tool-projection|The owner CLI searches toolkits, creates hosted sign-in links and disconnects private accounts. Runtime clients can review a chosen bot’s Composio selections, edit only approved names at the observed version and separately query public app metadata and private connection states. OAuth approval, general MCP server configuration and tool execution remain open.
 HP|Adopt bots in an organization and manage external defaults and account permissions|bots:slack.*,github.*,linear.*,connect.*,access.*|hooks,session|Connects GitHub organization, installation, and repository with Linear organization and team bots and triggers to receive signed events. On disconnect, cancels pending work within the scope without duplicate retransmission handling. Slack app migration, provider OAuth, and member invitations remain.
 HP|Manage Google Workspace mail, calendars, documents, sheets, and Drive|google:* bots:googleSetup.*|google,google-pair,google-grants,cli|The local CLI and paired runtime support Gmail, Calendar, Drive, Docs, Sheets and Contacts. A host can grant exact resources, fixed mail searches, plain-text reads, label changes and revision-checked edits. Sheets uses a non-atomic value recheck. Interactive sign-in, token refresh, mail delivery, broad Drive management and live tenant validation remain open.
 HP|Send replies, reactions, and Slack mirrors through external connectors|connector:*|wake,hooks|The local owner posts a reply or reaction in the internal thread of the registered Slack trigger. Slack mirror, other connector emissions, and actual tenant verification remain.

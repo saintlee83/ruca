@@ -4,6 +4,7 @@ pub mod avatar;
 pub mod inbox;
 mod profile;
 pub mod suggestions;
+mod tools;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Role {

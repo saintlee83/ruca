@@ -24,6 +24,7 @@ pub mod agent_accounts;
 pub mod agent_chat;
 pub mod agents;
 pub mod bot_admin;
+pub mod bot_tools;
 pub mod bots;
 mod caller_parent;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -555,6 +556,7 @@ pub enum RuntimeRequest {
     Run(Box<orchestration::Request>),
     Schedule(Box<schedules::Command>),
     BotAdmin(Box<bot_admin::Command>),
+    BotTools(Box<bot_tools::Request>),
     Bot(Box<bots::Command>),
     Google(Box<google::Command>),
     Managed(Box<managed::Command>),
@@ -1736,6 +1738,7 @@ impl RuntimeRequest {
                 | Self::LinearTeams(..)
                 | Self::LinearProjects(_)
                 | Self::Google(_)
+                | Self::BotTools(_)
                 | Self::JiraConnection(..)
                 | Self::JiraProject(..)
                 | Self::JiraSite(..)
@@ -2338,6 +2341,7 @@ impl RuntimeRequest {
             Self::Managed(command) => command.rpc(),
             Self::Plugin(command) => command.rpc(),
             Self::BotAdmin(command) => command.rpc(),
+            Self::BotTools(request) => request.into_rpc(),
             Self::Bot(command) => command.rpc(),
             Self::Webhook(command) => match command {
                 WebhookCommand::Delete { hook } => {
@@ -3650,6 +3654,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Plugin(_) => Some((
                 plugins::CAPABILITY,
                 "The runtime has not shared plugin access",
+            )),
+            RuntimeRequest::BotTools(_) => Some((
+                bot_tools::CAPABILITY,
+                "The host has not shared selected Composio tools",
             )),
             RuntimeRequest::BotAdmin(_) => Some((
                 bot_admin::CAPABILITY,

@@ -2290,3 +2290,6 @@ mod google;
 
 #[path = "paired/managed.rs"]
 mod managed;
+
+#[path = "paired/bot_tools.rs"]
+mod bot_tools;
