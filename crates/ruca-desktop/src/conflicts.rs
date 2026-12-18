@@ -5,9 +5,11 @@ use crate::controls;
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
 use std::path::{Path, PathBuf};
+mod navigation;
+pub(crate) use navigation::editor_navigation;
 
-/// The most of a conflicted file the tab reads.
-const LIMIT: u64 = 4 * 1024 * 1024;
+use crate::document::Document;
+use cap_std::fs::Dir;
 
 /// One conflict of a file: the lines it spans, and its current and incoming sides.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,11 +33,18 @@ pub fn regions(text: &str) -> Vec<Region> {
         let start = at;
         let (mut current, mut incoming, mut side) = (String::new(), String::new(), 0);
         at += 1;
-        while at < lines.len() && !lines[at].starts_with(">>>>>>>") {
+        let width = lines[start].bytes().take_while(|b| *b == b'<').count();
+        // Git uses wider markers when file contents can contain shorter
+        // marker-like lines. Only a marker of this block's width is syntax.
+        let marker = |line: &str, byte| line.bytes().take_while(|b| *b == byte).count() == width;
+        while at < lines.len() && !marker(lines[at], b'>') && !marker(lines[at], b'<') {
             let line = lines[at];
-            if line.starts_with("|||||||") {
+            if side == 0 && marker(line, b'|') {
                 side = 2;
-            } else if line.starts_with("=======") {
+            } else if side != 1
+                && marker(line, b'=')
+                && line.trim_end_matches(['\r', '\n']).len() == width
+            {
                 side = 1;
             } else if side == 0 {
                 current.push_str(line);
@@ -44,7 +53,10 @@ pub fn regions(text: &str) -> Vec<Region> {
             }
             at += 1;
         }
-        if at < lines.len() {
+        if at < lines.len() && marker(lines[at], b'<') {
+            continue;
+        }
+        if at < lines.len() && side == 1 {
             found.push(Region {
                 start,
                 end: at,
@@ -89,14 +101,17 @@ fn unmerged(worktree: &Path) -> Vec<(String, String)> {
             "core.quotePath=false",
             "status",
             "--porcelain=v1",
+            "--no-renames",
+            "--untracked-files=no",
             "-z",
         ])
         .stderr(std::process::Stdio::null())
         .output();
     let Ok(out) = out else { return vec![] };
-    String::from_utf8_lossy(&out.stdout)
-        .split('\0')
+    out.stdout
+        .split(|b| *b == 0)
         .filter_map(|field| {
+            let field = std::str::from_utf8(field).ok()?;
             let (code, path) = (field.get(..2)?, field.get(3..)?);
             let conflicted = matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU");
             conflicted.then(|| (path.to_owned(), code.to_owned()))
@@ -158,6 +173,7 @@ impl ConflictReview {
             ui.button("Refresh").clicked()
         });
         if refresh {
+            self.error = None;
             self.refresh();
         }
         if let Some(error) = &self.error {
@@ -198,67 +214,55 @@ impl ConflictReview {
                 }
             });
         let path = self.selected.clone()?;
-        let file = self.worktree.join(&path);
-        // Only a regular file, and no more of it than is shown: a link could lead anywhere,
-        // even to a device that never ends.
-        let read = std::fs::symlink_metadata(&file)
-            .and_then(|meta| {
-                if meta.file_type().is_file() {
-                    Ok(())
-                } else {
-                    Err(std::io::Error::other("not a regular file"))
-                }
-            })
-            .and_then(|()| {
-                use std::io::Read;
-                let mut bytes = vec![];
-                std::fs::File::open(&file)?
-                    .take(LIMIT + 1)
-                    .read_to_end(&mut bytes)?;
-                Ok(bytes)
-            });
-        let text = match read {
-            // Only text read whole is offered for settling: it is written back whole.
-            Ok(bytes) if bytes.len() as u64 <= LIMIT && !bytes.contains(&0) => {
-                match String::from_utf8(bytes) {
-                    Ok(text) => text,
-                    Err(_) => {
-                        controls::empty_state(
-                            ui,
-                            "This file is not UTF-8 text: settle it in an editor that keeps its encoding.",
-                        );
-                        if ui.button("Open file").clicked() {
-                            return Some(PathBuf::from(&path));
-                        }
-                        return None;
-                    }
-                }
-            }
-            Ok(_) => {
-                controls::empty_state(ui, "Binary file — cannot display");
-                return None;
-            }
-            Err(_) => {
-                controls::empty_state(
-                    ui,
-                    "No working-tree file is available to edit for this conflict.",
-                );
+        // Use the editor's regular-file, encoding and disk identity checks.
+        let root = match Dir::open_ambient_dir(&self.worktree, cap_std::ambient_authority()) {
+            Ok(root) => root,
+            Err(e) => {
+                controls::empty_state(ui, &e.to_string());
                 return None;
             }
         };
-        let found = regions(&text);
+        let mut document = match Document::open(&root, PathBuf::from(&path)) {
+            Ok(doc) => doc,
+            Err(error) => {
+                controls::empty_state(ui, &error.to_string());
+                if root
+                    .symlink_metadata(&path)
+                    .is_ok_and(|meta| meta.is_file())
+                    && ui.button("Open file").clicked()
+                {
+                    return Some(path.into());
+                }
+                return None;
+            }
+        };
+        let found = regions(&document.text);
         let mut settle_with = None;
         let mut stage = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&path).monospace());
+        let navigation = egui::Id::new(("conflict-review", &self.worktree, &path));
+        let mut jump = None;
+        let mut selected = None;
+        ui.horizontal_wrapped(|ui| {
+            (selected, jump) = navigation::buttons(ui, navigation, found.len());
             if ui.button("Open file").clicked() {
                 open = Some(PathBuf::from(&path));
             }
+            ui.add(egui::Label::new(RichText::new(&path).monospace()).truncate())
+                .on_hover_text(&path);
+        });
+        if found.is_empty() {
             let live = self.now.contains(&path);
-            if live && found.is_empty() && ui.button("Mark resolved").clicked() {
+            if live && navigation::incomplete(&document.text) {
+                ui.colored_label(
+                    p.destructive,
+                    "Incomplete conflict markers. Open the file to finish resolving it.",
+                );
+                return open;
+            }
+            if live && ui.button("Mark resolved").clicked() {
                 stage = true;
             }
-        });
+        }
         egui::ScrollArea::vertical()
             .id_salt(("conflicts", &path))
             .show(ui, |ui| {
@@ -266,12 +270,16 @@ impl ConflictReview {
                     ui.label(RichText::new("No conflict markers are left in this file.").weak());
                 }
                 for (index, region) in found.iter().enumerate() {
-                    egui::Frame::new()
-                        .stroke(p.hairline())
+                    let frame = egui::Frame::new()
+                        .stroke(if Some(index) == selected {
+                            egui::Stroke::new(1.5, p.primary)
+                        } else {
+                            p.hairline()
+                        })
                         .corner_radius(6)
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(
                                     RichText::new(format!(
                                         "Conflict {} of {}",
@@ -295,20 +303,45 @@ impl ConflictReview {
                             ui.label(RichText::new("Incoming").size(11.0).color(p.link));
                             ui.label(RichText::new(region.incoming.trim_end()).monospace());
                         });
+                    if Some(index) == jump {
+                        let mut header = frame.response.rect;
+                        header.set_height(28.);
+                        ui.scroll_to_rect(header, Some(egui::Align::Min));
+                    }
                     ui.add_space(6.0);
                 }
             });
         if let Some((region, take)) = settle_with {
-            let settled = settle(&text, &region, take);
-            if let Err(e) = std::fs::write(&file, settled) {
+            if !unmerged(&self.worktree)
+                .iter()
+                .any(|(name, _)| name == &path)
+            {
+                self.error =
+                    Some("The conflict changed. Refresh the review before continuing.".into());
+                return open;
+            }
+            document.text = settle(&document.text, &region, take);
+            if let Err(e) = document.save(&root) {
                 self.error = Some(e.to_string());
+            } else {
+                self.error = None;
+                ui.data_mut(|d| d.remove::<usize>(navigation));
             }
         }
         if stage {
+            if !unmerged(&self.worktree)
+                .iter()
+                .any(|(name, _)| name == &path)
+                || document.changed_on_disk(&root)
+            {
+                self.error =
+                    Some("The file changed. Refresh the review before marking it resolved.".into());
+                return open;
+            }
             let staged = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&self.worktree)
-                .args(["add", "--"])
+                .args(["--literal-pathspecs", "add", "--"])
                 .arg(&path)
                 .status();
             match staged {

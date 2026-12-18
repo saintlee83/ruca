@@ -2673,6 +2673,11 @@ impl Desktop {
         }
         // Closing the bar gives the editor the keyboard back.
         let mut focus = closed;
+        // Explorer can open this file before either Git surface is mounted.
+        if let Some(marker) = crate::conflicts::editor_navigation(ui, id, &doc.text) {
+            reveal = Some(marker);
+            focus = true;
+        }
         // A line asked for from a search result, once its file is the one shown.
         if focused
             && self
