@@ -152,7 +152,7 @@ impl Pane {
             Self::Shortcuts => "Keyboard shortcuts for common actions.",
             Self::Stats => "Ruca stats: agents started, time agents ran and pull requests opened.",
             Self::Advanced => "Low-level compatibility settings for troubleshooting.",
-            Self::Plugins => "Add, turn on and remove plugins: background code and app themes.",
+            Self::Plugins => "Manage background plugins and app themes on this computer.",
         }
     }
 
@@ -335,7 +335,7 @@ impl Pane {
             }
             Self::Stats => "activity usage agents started time",
             Self::Advanced => "diagnostics doctor git token disk",
-            Self::Plugins => "plugin extension worker theme pack install",
+            Self::Plugins => "plugin extension worker theme pack install local only this computer",
         };
         self.title().to_lowercase().contains(wanted)
             || words.contains(wanted)

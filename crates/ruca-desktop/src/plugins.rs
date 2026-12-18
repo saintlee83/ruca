@@ -104,6 +104,12 @@ fn read(store: &ruca_workspace::Store) -> std::io::Result<Vec<Listed>> {
 
 impl Desktop {
     pub(crate) fn plugins_settings(&mut self, ui: &mut Ui) {
+        let local_only = self.remote.has_destination();
+        if local_only {
+            ui.strong("Local only");
+            ui.label("This page manages plugins on this computer. Changes here leave the selected remote runtime untouched.");
+            ui.add_space(8.);
+        }
         let quiet = |ui: &mut Ui, text: &str| {
             ui.label(RichText::new(text).size(12.5).weak());
         };
@@ -267,6 +273,9 @@ impl Desktop {
         let answer = egui::Modal::new(egui::Id::new("plugin-confirm")).show(ui.ctx(), |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new(&title).strong());
+            if local_only {
+                ui.weak("This action applies only to the current local profile.");
+            }
             ui.label(&body);
             ui.horizontal(|ui| {
                 if controls::primary_button(ui, true, action).clicked() {
