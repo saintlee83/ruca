@@ -16,9 +16,24 @@ struct PendingZoom {
     steps: i32,
 }
 
+// Shortcuts run before the toolbar is drawn. Remember this image's exact controls
+// so keyboard focus on a button stays local, even with two visible viewers.
+#[derive(Clone)]
+struct Toolbar([Id; 6]);
+
 pub(super) fn zoom_key(ctx: &Context, workspace: &Path, file: &Path, step: f32) -> bool {
     let id = id(workspace, file);
-    if egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.focused().is_some_and(|owner| owner != id))
+    if egui::Popup::is_any_open(ctx)
+        || ctx.memory(|m| {
+            m.top_modal_layer().is_some()
+                || m.focused().is_some_and(|owner| {
+                    owner != id
+                        && !m
+                            .data
+                            .get_temp::<Toolbar>(id)
+                            .is_some_and(|toolbar| toolbar.0.contains(&owner))
+                })
+        })
     {
         return false;
     }
@@ -201,69 +216,84 @@ impl Desktop {
                 }
             });
         }
-        controls::bar(ui, 34., 8., p.card, |ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
-            let compact = ui.available_width() < 460.;
-            ui.add_enabled_ui(ready, |ui| {
-                let mut next = None;
-                if controls::small_icon_button(ui, Icon::Minus, "Zoom out").clicked() {
-                    next = Some(view.zoom / STEP);
-                }
-                if controls::ghost_button(ui, true, "Fit")
-                    .on_hover_text("Fit to view")
-                    .clicked()
-                {
-                    view = View::new(size);
-                }
-                if controls::small_icon_button(ui, Icon::Plus, "Zoom in").clicked() {
-                    next = Some(view.zoom * STEP);
-                }
-                let percent = if ready {
-                    format!("{:.0}%", 100. * view.zoom * fit)
-                } else {
-                    "—".to_owned()
-                };
-                let actual = ui.button(percent).on_hover_text("Actual Size");
-                ui.ctx()
-                    .accesskit_node_builder(actual.id, |node| node.set_label("Actual Size"));
-                if actual.clicked() {
-                    next = Some(1. / fit);
-                }
-                if let Some(zoom) = next {
-                    view.zoom_at(area, fit, zoom, area.center());
-                }
-            });
-            reload = controls::small_icon_button(ui, Icon::Refresh, "Reload").clicked();
-            copy |= ui
-                .add_enabled_ui(ready, |ui| {
-                    if compact {
-                        controls::small_icon_button(ui, Icon::Copy, "Copy as PNG").clicked()
-                    } else {
-                        controls::ghost_button(ui, true, "Copy as PNG").clicked()
+        ui.push_id(id, |ui| {
+            controls::bar(ui, 34., 8., p.card, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                let compact = ui.available_width() < 460.;
+                let [minus, fit_id, plus, actual] = ui
+                    .add_enabled_ui(ready, |ui| {
+                        let mut next = None;
+                        let minus = controls::small_icon_button(ui, Icon::Minus, "Zoom out");
+                        if minus.clicked() {
+                            next = Some(view.zoom / STEP);
+                        }
+                        let fit_button =
+                            controls::ghost_button(ui, true, "Fit").on_hover_text("Fit to view");
+                        if fit_button.clicked() {
+                            view = View::new(size);
+                        }
+                        let plus = controls::small_icon_button(ui, Icon::Plus, "Zoom in");
+                        if plus.clicked() {
+                            next = Some(view.zoom * STEP);
+                        }
+                        let percent = if ready {
+                            format!("{:.0}%", 100. * view.zoom * fit)
+                        } else {
+                            "—".to_owned()
+                        };
+                        let actual = ui.button(percent).on_hover_text("Actual Size");
+                        ui.ctx().accesskit_node_builder(actual.id, |node| {
+                            node.set_label("Actual Size")
+                        });
+                        if actual.clicked() {
+                            next = Some(1. / fit);
+                        }
+                        if let Some(zoom) = next {
+                            view.zoom_at(area, fit, zoom, area.center());
+                        }
+                        [minus.id, fit_button.id, plus.id, actual.id]
+                    })
+                    .inner;
+                let refresh = controls::small_icon_button(ui, Icon::Refresh, "Reload");
+                reload = refresh.clicked();
+                let export = ui
+                    .add_enabled_ui(ready, |ui| {
+                        if compact {
+                            controls::small_icon_button(ui, Icon::Copy, "Copy as PNG")
+                        } else {
+                            controls::ghost_button(ui, true, "Copy as PNG")
+                        }
+                    })
+                    .inner;
+                copy |= export.clicked();
+                ui.data_mut(|d| {
+                    d.insert_temp(
+                        id,
+                        Toolbar([minus, fit_id, plus, actual, refresh.id, export.id]),
+                    )
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ready && ui.available_width() > 150. {
+                        ui.weak(format!(
+                            "{} × {}   {:.1} KiB",
+                            size.x,
+                            size.y,
+                            picture.bytes as f32 / 1024.
+                        ));
                     }
-                })
-                .inner;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ready && ui.available_width() > 150. {
-                    ui.weak(format!(
-                        "{} × {}   {:.1} KiB",
-                        size.x,
-                        size.y,
-                        picture.bytes as f32 / 1024.
-                    ));
-                }
-                if ui.available_width() > 30. {
-                    let copied = ui
-                        .data(|d| d.get_temp::<f64>(id.with("copied")))
-                        .is_some_and(|end| end > ui.input(|i| i.time));
-                    let title = if copied {
-                        "Copied picture".into()
-                    } else {
-                        file.display().to_string()
-                    };
-                    ui.add(egui::Label::new(title).truncate());
-                }
-            });
+                    if ui.available_width() > 30. {
+                        let copied = ui
+                            .data(|d| d.get_temp::<f64>(id.with("copied")))
+                            .is_some_and(|end| end > ui.input(|i| i.time));
+                        let title = if copied {
+                            "Copied picture".into()
+                        } else {
+                            file.display().to_string()
+                        };
+                        ui.add(egui::Label::new(title).truncate());
+                    }
+                });
+            })
         });
         if reload {
             self.pictures.remove(&key);
