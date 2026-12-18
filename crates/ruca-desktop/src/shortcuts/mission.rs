@@ -108,15 +108,22 @@ impl Probe {
             self.physical.clear();
             *shown = None;
         }
-        if !self.physical.is_empty()
-            && self
+        if !self.physical.is_empty() {
+            let visible = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
+            let interval = Duration::from_secs(1);
+            if self
                 .layout
-                .as_ref()
-                .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
-        {
-            let row = current_row();
-            *shown = Some(resolve(&self.physical, row));
-            self.layout = Some(Instant::now());
+                .is_none_or(|at| visible && at.elapsed() >= interval)
+            {
+                *shown = Some(resolve(&self.physical, current_row()));
+                self.layout = Some(Instant::now());
+            }
+            // Input sources can change while the window keeps focus. An
+            // otherwise idle Shortcuts page still needs a frame at the
+            // original deadline, even after intervening input events.
+            if visible && let Some(at) = self.layout {
+                ctx.request_repaint_after(interval.saturating_sub(at.elapsed()));
+            }
         }
         if shown.is_none() && self.reading.is_none() {
             self.reading = Some(Job::start(ctx, read));
@@ -127,6 +134,49 @@ impl Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mission_control_schedules_the_next_visible_layout_check_without_input() {
+        let ctx = egui::Context::default();
+        let mut probe = Probe {
+            physical: vec![(Modifiers::CTRL, 0)],
+            layout: Some(Instant::now()),
+            ..Default::default()
+        };
+        let mut shown = Some(vec![]);
+        let mut frame = |focused, minimized| {
+            let mut input = egui::RawInput {
+                focused,
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .minimized = Some(minimized);
+            ctx.run(input, |ctx| probe.update(ctx, &mut shown))
+                .viewport_output[&egui::ViewportId::ROOT]
+                .repaint_delay
+        };
+        for _ in 0..4 {
+            frame(true, false);
+        }
+        let delay = frame(true, false);
+        assert!(
+            delay > Duration::ZERO && delay <= Duration::from_secs(1),
+            "{delay:?}"
+        );
+        for _ in 0..3 {
+            frame(false, false);
+        }
+        assert!(frame(false, false) > Duration::from_secs(1));
+        for _ in 0..3 {
+            frame(true, true);
+        }
+        assert!(frame(true, true) > Duration::from_secs(1));
+        assert!(frame(true, false) <= Duration::from_secs(1));
+        assert!(probe.reading.is_none());
+    }
     #[test]
     fn mission_control_requires_an_unmodified_digit_in_the_same_position() {
         let ctrl = Modifiers::CTRL;
