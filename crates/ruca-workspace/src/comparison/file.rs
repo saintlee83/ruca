@@ -158,6 +158,11 @@ impl Target {
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
             ]);
+            if matches!(self.source, Source::Submodule { .. }) && self.old_path.is_some() {
+                // An edited copy source also produces an M record. Have Git
+                // select only the pair before capping and validating output.
+                git.args(["--find-copies", "--diff-filter=RC"]);
+            }
             match &self.source {
                 Source::Staged
                 | Source::Submodule {
@@ -170,7 +175,7 @@ impl Target {
                     view: SubmoduleView::Commits { from, to },
                     ..
                 } => {
-                    git.args(["--find-copies", from, to]);
+                    git.args([from, to]);
                 }
                 Source::Committed(rev) => {
                     git.arg(&rev.merge_base).arg(&rev.head);

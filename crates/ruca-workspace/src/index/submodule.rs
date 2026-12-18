@@ -339,10 +339,22 @@ fn load(worktree: &Path, relative: &Path, staged: bool, expanded: bool) -> io::R
                 entries.push(row(path, x, "untracked", None));
             } else {
                 if x != b' ' {
-                    entries.push(row(path, x, "staged", old));
+                    entries.push(row(
+                        path,
+                        x,
+                        "staged",
+                        old.filter(|_| matches!(x, b'R' | b'C')),
+                    ));
                 }
                 if y != b' ' {
-                    entries.push(row(path, y, "unstaged", old));
+                    // RM is an index rename followed by a working edit at
+                    // the new path. Each side owns its own raw comparison.
+                    entries.push(row(
+                        path,
+                        y,
+                        "unstaged",
+                        old.filter(|_| matches!(y, b'R' | b'C')),
+                    ));
                 }
             }
         }

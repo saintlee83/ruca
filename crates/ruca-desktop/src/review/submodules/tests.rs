@@ -171,6 +171,58 @@ fn a_staged_gitlink_compares_its_real_commits_and_working_children_are_independe
 }
 
 #[test]
+fn a_renamed_child_can_have_a_working_edit_at_its_new_path() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (parent, child) = repo(temp.path())?;
+    git(&child, &["mv", "renamed", "current"]);
+    fs::write(child.join("current"), "new work\n")?;
+    let status = submodule::expanded_status(&parent, Path::new(SUB), false)?;
+    let index = target(&status, false, "current", "index");
+    let working = target(&status, false, "current", "working");
+    assert_eq!(index.old_path.as_deref(), Some("deps/lib one/renamed"));
+    assert!(index.read(&parent)?.text.contains("rename to current"));
+    assert_eq!(working.old_path, None);
+    let patch = working.read(&parent)?.text;
+    assert!(patch.contains("+new work") && patch.contains("-stable"));
+    Ok(())
+}
+
+#[test]
+fn a_gitlink_copy_excludes_the_source_modification_in_either_sort_order() -> io::Result<()> {
+    for dest in ["a-copy", "z-copy"] {
+        let temp = tempfile::tempdir()?;
+        let (parent, child) = repo(temp.path())?;
+        git(&parent, &["commit", "-qm", "point at child"]);
+        fs::copy(child.join("renamed"), child.join(dest))?;
+        fs::write(child.join("renamed"), "source changed separately\n")?;
+        git(&child, &["add", "renamed", dest]);
+        git(&child, &["commit", "-qm", "make a copy"]);
+        for staged in [false, true] {
+            if staged {
+                git(&parent, &["add", SUB]);
+            }
+            let status = submodule::expanded_status(&parent, Path::new(SUB), staged)?;
+            let copy = target(&status, staged, dest, "range");
+            assert_eq!(copy.old_path.as_deref(), Some("deps/lib one/renamed"));
+            let text = copy.read(&parent)?.text;
+            assert_eq!(text.matches("diff --git ").count(), 1, "{text}");
+            assert!(
+                text.contains("copy from renamed") && text.contains(&format!("copy to {dest}")),
+                "{text}"
+            );
+            assert!(!text.contains("+source changed separately"));
+            assert!(
+                target(&status, staged, "renamed", "range")
+                    .read(&parent)?
+                    .text
+                    .contains("+source changed separately")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn refreshing_drops_a_late_result_for_a_module_that_no_longer_exists() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (parent, _) = repo(root.path())?;
