@@ -8,11 +8,14 @@ use objc2::{
 };
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSMenu, NSMenuItem};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString, ns_string};
+use std::cell::{Cell, OnceCell};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
 struct Dispatch {
     ctx: Context,
     send: SyncSender<usize>,
+    actions: OnceCell<Vec<Action>>,
+    state: Cell<Option<State>>,
 }
 
 define_class!(
@@ -25,16 +28,63 @@ define_class!(
     // SAFETY: No additional requirements for NSObjectProtocol.
     unsafe impl NSObjectProtocol for RucaMenuTarget {}
     impl RucaMenuTarget {
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_item(&self, sender: &NSMenuItem) -> bool {
+            self.may_select(sender)
+        }
+
         #[unsafe(method(rucaMenuSelected:))]
         fn selected(&self, sender: &NSMenuItem) {
-            if let Ok(index) = usize::try_from(sender.tag())
-                && self.ivars().send.try_send(index).is_ok()
-            {
-                self.ivars().ctx.request_repaint();
-            }
+            self.dispatch(sender);
         }
     }
 );
+
+impl RucaMenuTarget {
+    fn may_select(&self, sender: &NSMenuItem) -> bool {
+        let Some(action) = self.action_for(sender) else {
+            return false;
+        };
+        if let Some(selector) = action.edit_selector() {
+            // SAFETY: These are standard AppKit one-argument editing actions.
+            // Resolve at menu opening, including changes in native web focus
+            // that have not produced another egui frame.
+            let app = NSApplication::sharedApplication(self.mtm());
+            if unsafe { app.targetForAction(selector) }.is_some() {
+                return true;
+            }
+        }
+        self.ivars().state.get().is_some_and(|s| s.allowed(action))
+    }
+
+    fn dispatch(&self, sender: &NSMenuItem) {
+        let Some(action) = self.action_for(sender) else {
+            return;
+        };
+        if let Some(selector) = action.edit_selector() {
+            let app = NSApplication::sharedApplication(self.mtm());
+            // SAFETY: Cut, Copy, Paste and Select All take a single sender.
+            // A nil target lets the focused WebKit view or field editor
+            // handle the action before falling back to an egui widget.
+            if unsafe { app.sendAction_to_from(selector, None, Some(sender)) } {
+                return;
+            }
+        }
+        if let Ok(index) = usize::try_from(sender.tag())
+            && self.ivars().send.try_send(index).is_ok()
+        {
+            self.ivars().ctx.request_repaint();
+        }
+    }
+
+    fn action_for(&self, item: &NSMenuItem) -> Option<Action> {
+        self.ivars()
+            .actions
+            .get()?
+            .get(usize::try_from(item.tag()).ok()?)
+            .copied()
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -60,12 +110,23 @@ enum Action {
     Reports,
 }
 
+impl Action {
+    fn edit_selector(self) -> Option<Sel> {
+        match self {
+            Self::Cut => Some(sel!(cut:)),
+            Self::Copy => Some(sel!(copy:)),
+            Self::Paste => Some(sel!(paste:)),
+            Self::SelectAll => Some(sel!(selectAll:)),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Bar {
     // AppKit menu targets are weak references.
     target: Retained<RucaMenuTarget>,
     items: Vec<(Action, Retained<NSMenuItem>)>,
     clicks: Receiver<usize>,
-    previous: Option<State>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -119,7 +180,7 @@ impl State {
 
     fn allowed(self, action: Action) -> bool {
         if self.blocked {
-            return false;
+            return self.editing && action.edit_selector().is_some();
         }
         match action {
             Action::Tasks | Action::Automations => self.rail,
@@ -167,6 +228,8 @@ impl Bar {
         let this = RucaMenuTarget::alloc(mtm).set_ivars(Dispatch {
             ctx: ctx.clone(),
             send,
+            actions: OnceCell::new(),
+            state: Cell::new(None),
         });
         // SAFETY: NSObject's init returns an instance of this class.
         let target = unsafe { msg_send![super(this), init] };
@@ -174,7 +237,6 @@ impl Bar {
             target,
             items: Vec::new(),
             clicks,
-            previous: None,
         };
         let sep = |menu: &NSMenu| menu.addItem(&NSMenuItem::separatorItem(mtm));
 
@@ -193,7 +255,6 @@ impl Bar {
             application.insertItem_atIndex(&item, at + 1);
         }
         let edit = submenu(mtm, &root, "Edit");
-        edit.setAutoenablesItems(false);
         for (label, action) in [
             ("Cut", Action::Cut),
             ("Copy", Action::Copy),
@@ -239,6 +300,11 @@ impl Bar {
             help.addItem(&bar.item(label, action));
         }
         app.setHelpMenu(Some(&help));
+        bar.target
+            .ivars()
+            .actions
+            .set(bar.items.iter().map(|(action, _)| *action).collect())
+            .ok()?;
         Some(bar)
     }
 
@@ -266,14 +332,13 @@ impl Desktop {
         let Some(bar) = &mut self.mac_menu else {
             return;
         };
-        if bar.previous == Some(now) {
+        if bar.target.ivars().state.replace(Some(now)) == Some(now) {
             return;
         }
         for (action, item) in &bar.items {
             item.setEnabled(now.allowed(*action));
             item.setState(isize::from(now.checked(*action)));
         }
-        bar.previous = Some(now);
     }
 
     pub(crate) fn mac_menu_action(&mut self, ctx: &Context) {
@@ -380,6 +445,44 @@ impl Desktop {
 mod tests {
     use super::*;
     use std::io;
+
+    #[test]
+    fn modal_text_fields_keep_edit_commands_and_block_navigation() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let h = crate::tests::window(temp.path())?;
+        let ctx = Context::default();
+        let mut url = String::from("https://example.invalid/project");
+        for _ in 0..3 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::Modal::new(egui::Id::new("repository-dialog")).show(ctx, |ui| {
+                    ui.text_edit_singleline(&mut url).request_focus();
+                });
+            });
+        }
+        let state = State::read(h.state(), &ctx);
+        assert!(state.blocked && state.editing);
+        for action in [Action::Cut, Action::Copy, Action::Paste, Action::SelectAll] {
+            assert!(state.allowed(action));
+            assert!(action.edit_selector().is_some());
+            assert!(
+                !State {
+                    editing: false,
+                    ..state
+                }
+                .allowed(action)
+            );
+        }
+        for action in [
+            Action::Settings,
+            Action::Find,
+            Action::Workspace,
+            Action::Restart,
+        ] {
+            assert!(!state.allowed(action));
+            assert!(action.edit_selector().is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn checked_menu_choices_follow_settings_and_a_blocked_navigation_ignores_clicks()
