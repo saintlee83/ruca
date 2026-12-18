@@ -5,6 +5,9 @@ use tokio::time::{Duration, Instant, timeout_at};
 
 #[derive(clap::Args, Default, Clone)]
 pub(crate) struct SiteReads {
+    /// Share one exact image up to 2 MiB on a separately approved issue.
+    #[arg(long,requires="share_jira_issue",num_args=2,value_names=["ISSUE_KEY","ATTACHMENT_ID"],action=clap::ArgAction::Append)]
+    pub(super) share_jira_image: Vec<String>,
     /// Read the selected Jira account's favourite filters, including their JQL.
     #[arg(long, requires = "share_jira_site")]
     pub(super) share_jira_favourites: bool,

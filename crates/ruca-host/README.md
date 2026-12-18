@@ -2696,3 +2696,27 @@ Use `--revision` to edit an existing entry. Creation requires an unused ID.
 After a conflict or lost reply, list the scope again. These headless templates
 live separately from the desktop's saved window state. The [local owner CLI](../ruca-sessions/README.md#exchange-quick-commands)
 can read a selected desktop entry or export a template to a new file.
+
+### Browse selected Jira issues and attachments
+
+Use the existing `--share-jira-site SITE` and repeated
+`--share-jira-issue KEY` grants for runtime issue cards, full issues and
+comments. A page scans at most eight approved keys with two concurrent
+summary reads. Search compares the title and key locally, so the query
+is never passed to Jira as JQL. Read `unavailable` for skipped resources.
+Continue with `--after` and `nextAfter` even if a search page has no matches.
+For a large issue or comment page, use `jira-stream` instead of a single reply.
+
+```sh
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" list
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" search payments
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" get ENG-7
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" comments ENG-7 --limit 10
+```
+
+To share an image, add `--share-jira-image ENG-7 12345` on the host and run
+`jira-tasks --site "$SITE" image ENG-7 12345 --output diagram.png` on the client.
+The host verifies that the issue lists that numeric attachment and retrieves
+it from the selected API without following a response URL or a redirect.
+Only PNG, JPEG, GIF and WebP up to 2 MiB are supported here. The client checks
+the declared size, format signature and digest and creates a new local file.

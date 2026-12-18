@@ -326,6 +326,8 @@ enum Action {
         #[arg(long)]
         body: String,
     },
+    /// List, search and read approved Jira issues and comment pages.
+    JiraTasks(ruca_remote::jira_tasks::Request),
     /// Read the approved issue's summary, or available transitions and their required fields.
     JiraIssue {
         #[arg(value_enum)]
@@ -2354,6 +2356,19 @@ async fn run(cli: Cli) -> Result<bool> {
     use ruca_remote::GitOperation;
     let git_commit = matches!(&cli.query, Action::GitCommit { .. });
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let jira_output = match &cli.query {
+        Action::JiraTasks(ruca_remote::jira_tasks::Request {
+            command:
+                ruca_remote::jira_tasks::Command::Image {
+                    key,
+                    attachment_id,
+                    output: Some(path),
+                },
+            ..
+        }) => Some((key.clone(), attachment_id.clone(), path.clone())),
+        _ => None,
+    };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let avatar_output = match &cli.query {
         Action::Bot {
             command: ruca_remote::bots::Command::Avatar { output, .. },
@@ -3417,6 +3432,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::JiraAddComment { site, key, body } => {
             RuntimeRequest::JiraComment { site, key, body }
         }
+        Action::JiraTasks(request) => RuntimeRequest::JiraTasks(Box::new(request)),
         Action::JiraIssue {
             resource,
             site,
@@ -4336,6 +4352,18 @@ async fn run(cli: Cli) -> Result<bool> {
             inspect(offer, request).await?
         }
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Some((key, id, path)) = jira_output
+        && reply["ok"] == true
+    {
+        let saved = ruca_remote::jira_tasks::save_image(&reply["result"], &key, &id, &path)?;
+        serde_json::to_writer_pretty(
+            io::stdout().lock(),
+            &serde_json::json!({"ok":true,"result":saved}),
+        )?;
+        println!();
+        return Ok(true);
+    }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if let Some(path) = avatar_output
         && reply["ok"] == true

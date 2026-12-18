@@ -12,11 +12,13 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod cards;
 mod comment;
 mod connection;
 mod create;
 mod directory;
 mod field_write;
+mod images;
 mod issue_reads;
 mod project;
 mod transition_write;
@@ -88,6 +90,15 @@ impl Grant {
                 "Duplicate Jira issue key"
             );
         }
+        ensure!(
+            reads.share_jira_image.len() <= 128
+                && reads.share_jira_image.len().is_multiple_of(2)
+                && reads
+                    .share_jira_image
+                    .chunks_exact(2)
+                    .all(|p| issues.contains_key(&p[0].to_ascii_uppercase()) && numeric_id(&p[1])),
+            "Choose up to 64 numeric attachment IDs on approved Jira issues"
+        );
         Ok(Self {
             site,
             cloud: identity["cloudId"].as_str().map(str::to_owned),
@@ -153,12 +164,7 @@ async fn get_status(client: &Client, request: Request) -> Result<Result<Value, u
     response_status(client, request, 200).await
 }
 
-async fn response_status(
-    client: &Client,
-    request: Request,
-    expected: u16,
-) -> Result<Result<Value, u16>, Fault> {
-    const MAX: usize = 8 * 1024 * 1024;
+fn credential_parts(request: &Request) -> Result<(String, String), Fault> {
     let header = request
         .headers()
         .get(reqwest::header::AUTHORIZATION)
@@ -179,6 +185,16 @@ async fn response_status(
             .ok_or(UNAVAILABLE)?;
         (pat.to_owned(), pat.to_owned())
     };
+    Ok((token, encoded))
+}
+
+async fn response_status(
+    client: &Client,
+    request: Request,
+    expected: u16,
+) -> Result<Result<Value, u16>, Fault> {
+    const MAX: usize = 8 * 1024 * 1024;
+    let (token, encoded) = credential_parts(&request)?;
     let mut response = client.execute(request).await.map_err(|_| UNAVAILABLE)?;
     if response.status().as_u16() != expected {
         return Ok(Err(response.status().as_u16()));
@@ -239,14 +255,7 @@ impl Stream {
         params: Value,
         comments: bool,
     ) -> Result<(), Fault> {
-        let p: Selection = serde_json::from_value(params).map_err(|_| INVALID)?;
-        let (key, template) = grant.issue(&p.key, p.site_id.as_deref())?;
-        let mut issue = template.try_clone().ok_or(UNAVAILABLE)?;
-        if !comments && (p.start_at.is_some() || p.max_results.is_some())
-            || p.max_results.is_some_and(|n| !(1..=100).contains(&n))
-        {
-            return Err(INVALID);
-        }
+        let read = cards::Read::prepare(grant, params, comments)?;
         if self.active() {
             return Err(BUSY);
         }
@@ -255,38 +264,12 @@ impl Stream {
             .clone()
             .try_acquire_owned()
             .map_err(|_| BUSY)?;
-        let page = if comments {
-            Some(template.try_clone().ok_or(UNAVAILABLE)?)
-        } else {
-            None
-        };
-        if comments {
-            issue
-                .url_mut()
-                .query_pairs_mut()
-                .append_pair("fields", "key");
-        }
         let client = grant.client.clone();
         let (tx, rx) = mpsc::channel(1);
         let handle = tokio::spawn(async move {
             let _permit = permit;
             let result = async {
-                let mut value = get(&client, issue).await?;
-                if value["key"] != key {
-                    return Err(DENIED);
-                }
-                if let Some(mut request) = page {
-                    pin_resource(&mut request, &value, "comment")?;
-                    request
-                        .url_mut()
-                        .query_pairs_mut()
-                        .append_pair("startAt", &p.start_at.unwrap_or(0).to_string())
-                        .append_pair("maxResults", &p.max_results.unwrap_or(50).to_string());
-                    value = get(&client, request).await?;
-                    if !value["comments"].is_array() {
-                        return Err(UNAVAILABLE);
-                    }
-                }
+                let value = read.fetch(&client).await?;
                 for chunk in Payload::new(&value).map_err(|_| UNAVAILABLE)? {
                     tx.send(Ok(json!({"type":"chunk","content":chunk})))
                         .await

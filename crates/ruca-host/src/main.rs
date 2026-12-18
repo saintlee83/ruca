@@ -1512,6 +1512,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Some(grant) if device.is_none() => grant.read_issue(&method, params).await,
                 _ => Err(shares::DENIED),
             }
+        } else if method == "jira.attachmentImage" {
+            match &host.jira {
+                Some(grant) if device.is_none() && grant.has_images() => grant.image(params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.getIssue" | "jira.issueComments" | "jira.listIssues" | "jira.searchIssues"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => grant.cards(&method, params).await,
+                _ => Err(shares::DENIED),
+            }
         } else if matches!(
             method.as_str(),
             "jira.getIssueStream" | "jira.issueCommentsStream" | "ruca.jira.cancelStream"
@@ -3726,6 +3739,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("ruca.folderMetadataUpdate.v1"));
+                    }
+                    if worker.jira.as_ref().is_some_and(|g| g.has_images())
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::jira_tasks::IMAGE));
+                    }
+                    if worker.jira.as_ref().is_some_and(|g| g.has_cards())
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::jira_tasks::CAPABILITY));
                     }
                     if worker.jira.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]

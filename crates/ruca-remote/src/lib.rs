@@ -27,6 +27,7 @@ mod caller_parent;
 mod clipboard;
 pub mod github_change;
 pub mod github_items;
+pub mod jira_tasks;
 pub mod orchestration;
 mod rpc_commands;
 pub mod schedules;
@@ -469,6 +470,7 @@ pub enum RuntimeRequest {
     JiraConnection(JiraConnection),
     JiraSite(JiraSiteRead, String),
     JiraProject(JiraProjectRead, String, String),
+    JiraTasks(Box<jira_tasks::Request>),
     JiraIssue(JiraIssueRead, String, String),
     JiraCreate(Value),
     JiraFields {
@@ -1685,6 +1687,7 @@ impl RuntimeRequest {
                 | Self::JiraConnection(..)
                 | Self::JiraProject(..)
                 | Self::JiraSite(..)
+                | Self::JiraTasks(_)
                 | Self::JiraIssue(..)
                 | Self::JiraComment { .. }
                 | Self::JiraCreate(_)
@@ -1738,6 +1741,7 @@ impl RuntimeRequest {
                 "jira.addIssueComment",
                 Some(serde_json::json!({"key":key,"body":body,"siteId":site})),
             ),
+            Self::JiraTasks(request) => request.into_rpc(),
             Self::JiraIssue(resource, site, key) => (
                 match resource {
                     JiraIssueRead::Summary => "jira.lookupIssueSummary",
@@ -3348,6 +3352,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return self.skills(*request).await;
         }
         let approval = match &request {
+            RuntimeRequest::JiraTasks(request) => Some((
+                if matches!(request.command, jira_tasks::Command::Image { .. }) {
+                    jira_tasks::IMAGE
+                } else {
+                    jira_tasks::CAPABILITY
+                },
+                "The host did not share Jira issue keys",
+            )),
             RuntimeRequest::GithubChange(_) => Some((
                 github_change::CAPABILITY,
                 "Host did not approve GitHub changes",
