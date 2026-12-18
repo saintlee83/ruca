@@ -29,6 +29,10 @@ pub(super) struct Detail {
 }
 
 impl Detail {
+    pub(super) fn can_refresh_automatically(&self) -> bool {
+        self.conversation.settled() && self.files.settled() && self.runs.settled()
+    }
+
     pub fn new(header: Header, tab: Tab) -> Self {
         Self {
             header,
@@ -163,6 +167,10 @@ pub(super) struct Pages {
 }
 
 impl Pages {
+    pub(super) fn settled(&self) -> bool {
+        self.pending.is_none() && self.error.is_none()
+    }
+
     fn start(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, kind: Collection) {
         let (path, rev, page) = (path.to_owned(), rev.clone(), self.next.unwrap_or(1));
         self.error = None;
@@ -236,6 +244,21 @@ mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
+
+    #[test]
+    fn a_pending_or_failed_page_requires_an_explicit_decision_before_refresh() {
+        let mut page = Pages::default();
+        assert!(page.settled());
+        page.pending = Some(Job::start(&egui::Context::default(), || {
+            Err(io::Error::other("offline"))
+        }));
+        assert!(!page.settled());
+        page.pending = None;
+        page.error = Some(io::Error::other("try again"));
+        assert!(!page.settled());
+        page.error = None;
+        assert!(page.settled());
+    }
 
     struct Fixture {
         detail: Detail,

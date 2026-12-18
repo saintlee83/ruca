@@ -67,6 +67,11 @@ fn fetch(ctx: &egui::Context, path: &Path, rev: &Revision, row: &Check) -> Optio
 }
 
 impl Runs {
+    pub(super) fn settled(&self) -> bool {
+        matches!(self.report, None | Some(Load::Ready(Ok(_))))
+            && matches!(self.details, None | Some((_, Load::Ready(Ok(_)))))
+    }
+
     pub fn show(&mut self, ui: &mut Ui, path: &Path, rev: &Revision) -> Option<String> {
         let report = self.report.get_or_insert_with(|| {
             let (path, rev) = (path.to_owned(), rev.clone());
@@ -258,6 +263,24 @@ fn status_line(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_refresh_waits_for_checks_and_respects_manual_log_retries() {
+        let mut runs = Runs::default();
+        assert!(runs.settled());
+        runs.report = Some(Load::Ready(Err(io::Error::other("offline"))));
+        assert!(!runs.settled());
+        runs.report = None;
+        runs.details = Some((
+            2,
+            Load::Pending(Job::start(&egui::Context::default(), || Ok(Value::Null))),
+        ));
+        assert!(!runs.settled());
+        runs.details = Some((2, Load::Ready(Err(io::Error::other("retry")))));
+        assert!(!runs.settled());
+        runs.details = Some((2, Load::Ready(Ok(Value::Null))));
+        assert!(runs.settled());
+    }
     #[test]
     fn expanded_checks_show_annotations_jobs_and_steps_and_keep_logs_folded() {
         use egui_kittest::kittest::Queryable;

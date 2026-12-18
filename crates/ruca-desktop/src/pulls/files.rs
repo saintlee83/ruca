@@ -71,6 +71,10 @@ fn tree(rows: &[Value]) -> Vec<Node> {
 }
 
 impl Files {
+    pub(super) fn settled(&self) -> bool {
+        self.data.settled()
+    }
+
     #[cfg(test)]
     pub(super) fn fixture(rows: Vec<Value>) -> Self {
         Self {

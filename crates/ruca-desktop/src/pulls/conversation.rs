@@ -129,6 +129,10 @@ fn outdated(item: &Value, revision: &Revision) -> bool {
 }
 
 impl Conversation {
+    pub(super) fn settled(&self) -> bool {
+        self.comments.settled() && self.reviews.settled() && self.threads.settled()
+    }
+
     #[cfg(test)]
     pub(super) fn fixture(threads: Vec<Value>) -> Self {
         let page = |rows| Pages {
