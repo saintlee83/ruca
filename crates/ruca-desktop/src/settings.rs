@@ -256,6 +256,7 @@ impl Pane {
             ],
             Self::Notifications => &[
                 "Enable notifications",
+                "Low disk space",
                 "Agent task complete",
                 "Terminal bell",
                 "Notify about hidden workspaces",
@@ -319,7 +320,9 @@ impl Pane {
             Self::Input => {
                 "editor autosave save wrap lines preview tabs delay format newline end of line eol"
             }
-            Self::Notifications => "notify background quiet agent task complete bell test",
+            Self::Notifications => {
+                "notify background quiet agent task complete bell test storage disk space"
+            }
             Self::Integrations => {
                 "task sources github gitlab gh glab linear jira api rate limits budget cli accounts pr check frequency"
             }
@@ -1801,6 +1804,12 @@ impl Desktop {
                         s.notify_volume,
                     );
                 }
+                ui.separator();
+                controls::switch_row(ui, &mut self.settings.disk_space_notices, "Low disk space");
+                quiet(
+                    ui,
+                    "Show an in-app warning when a local workspace disk has less than 10 GiB or 5% available, whichever is smaller.",
+                );
             }
             Pane::Shortcuts => {
                 let quiet = |ui: &mut Ui, text: &str| {

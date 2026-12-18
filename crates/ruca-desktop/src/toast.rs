@@ -85,10 +85,7 @@ pub fn card(
     card: Card,
     stays: f64,
 ) {
-    ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<Vec<Notice>>(notices_id())
-            .retain(|n| n.key != Some(key))
-    });
+    dismiss(ctx, key);
     let detail: String = detail.into();
     push(
         ctx,
@@ -111,6 +108,13 @@ pub fn showing(ctx: &egui::Context, key: &'static str) -> bool {
             .iter()
             .any(|n| n.key == Some(key))
     })
+}
+
+pub(crate) fn dismiss(ctx: &egui::Context, key: &'static str) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Vec<Notice>>(notices_id())
+            .retain(|notice| notice.key != Some(key))
+    });
 }
 
 /// Whether the action of the toast under `key` was clicked since last asked.

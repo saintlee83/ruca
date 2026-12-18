@@ -56,6 +56,7 @@ mod split;
 mod startup;
 mod state;
 mod status_bar;
+mod storage_notice;
 mod tabs;
 mod terminal;
 mod terminal_session;
@@ -756,6 +757,7 @@ struct Desktop {
     caret: Option<(PathBuf, u32)>,
     blame: blame::Blame,
     usage: status_bar::Usage,
+    storage_notice: storage_notice::Monitor,
     /// The activity totals the settings page shows, and when they were read.
     stats: Option<(std::time::Instant, ruca_workspace::activity_stats::Summary)>,
     /// The command whose new keys the settings page is waiting for.
@@ -1050,6 +1052,7 @@ impl Desktop {
             caret: None,
             blame: Default::default(),
             usage: Default::default(),
+            storage_notice: Default::default(),
             stats: None,
             rebinding: None,
             shortcut_search: String::new(),
@@ -3444,6 +3447,7 @@ impl Desktop {
         }
         // A dialog that is open says its own error in place.
         let quiet = self.form.is_some() || self.prompt.is_some();
+        self.storage_notice(ctx, quiet);
         toast::show(ctx, &mut self.error, quiet);
         self.remote.show(ctx);
         self.updates.show(ctx);
