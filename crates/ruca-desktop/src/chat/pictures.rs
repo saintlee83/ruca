@@ -4,6 +4,7 @@
 mod data;
 mod mark;
 mod media;
+mod paste;
 pub(super) use media::Scope;
 mod viewer;
 
@@ -62,6 +63,7 @@ impl Ready {
 }
 
 struct Draft {
+    paste: Option<paste::Reservation>,
     data: Load<Ready>,
     notes: Vec<Note>,
 }
@@ -73,6 +75,7 @@ struct Cached {
 
 #[derive(Default)]
 pub(super) struct Pictures {
+    blank: Option<Uuid>,
     draft: Vec<Draft>,
     parked: HashMap<Option<Uuid>, Vec<Draft>>,
     saved: HashMap<(Uuid, Uuid), Cached>,
@@ -128,6 +131,7 @@ impl Pictures {
                     })
             });
             self.draft.push(Draft {
+                paste: None,
                 data: Load::Reading(job),
                 notes: Vec::new(),
             });
@@ -173,9 +177,7 @@ impl Pictures {
                 .filter(|v| matches!(v.gallery, Gallery::Draft));
         }
         let frame = ui.ctx().cumulative_frame_nr();
-        for picked in &mut self.draft {
-            picked.data.poll();
-        }
+        self.poll_images();
         self.saved.retain(|_, cached| {
             cached.data.poll();
             matches!(cached.data, Load::Reading(_)) || frame.saturating_sub(cached.frame) <= 1
@@ -322,6 +324,7 @@ impl Pictures {
             self.media.copied();
             viewer = Viewer::new(Gallery::Draft, self.draft.len());
             self.draft.push(Draft {
+                paste: None,
                 data: Load::Ready(picked),
                 notes: Vec::new(),
             });
@@ -356,6 +359,13 @@ impl Pictures {
         });
         if let Some(at) = remove {
             self.draft.remove(at);
+        }
+        if self
+            .draft
+            .iter()
+            .any(|p| p.paste.is_some() && matches!(p.data, Load::Reading(_)))
+        {
+            ui.label(egui::RichText::new("Saving pasted image…").weak());
         }
         for pick in &self.draft {
             if let Load::Failed(reason) = &pick.data {
