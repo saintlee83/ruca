@@ -135,12 +135,112 @@ fn spaced_frames_stay_inside_the_panes_directory_and_their_grid_spans() -> io::R
 }
 
 #[test]
+fn a_filename_before_a_space_does_not_hide_the_whole_diagnostic() -> io::Result<()> {
+    let path = "demo (copy)/a.test file.rs";
+    let wide = "demo (copy)/a.test 두  번째 파일.rs";
+    workspace(
+        &["demo (copy)/a.test", path, wide, "file.rs", "파일.rs"],
+        |w| {
+            for (prefix, name, suffix) in [
+                ("", path, ""),
+                ("    at fn (", path, ")."),
+                ("한글 at fn (", wide, ")"),
+                ("참고 ", wide, "."),
+            ] {
+                let printed = format!("{name}:12:11");
+                let row = sample(&format!("{prefix}{printed}{suffix}"));
+                let span = row.occurrences(&printed)[0].clone();
+                for col in span.clone() {
+                    assert_eq!(
+                        at(&row, col, Some(w), w.path, true),
+                        Some((span.clone(), file(name, 12, 11))),
+                        "grid column {col} in {printed}"
+                    );
+                }
+                assert!(at(&row, span.end, Some(w), w.path, true).is_none());
+            }
+        },
+    )
+}
+
+#[test]
+fn dotted_folder_names_remain_intact_next_to_separate_existing_files() -> io::Result<()> {
+    let direct = "demo.v1 (copy)/app.rs";
+    let longer = "demo.v1 name (copy)/app.rs";
+    let repeated = "demo.v1  (copy)/app.rs";
+    let first = "src/longer-than-the-following-path.ts";
+    let after = "name (copy)/app.rs";
+    workspace(&[direct, longer, repeated, after, first, "b.ts"], |w| {
+        for name in [direct, longer, repeated, after] {
+            let printed = format!("{name}:4:2");
+            let row = sample(&format!("{first} {printed} b.ts https://example.org"));
+            for (piece, target) in [
+                (first, file(first, 0, 0)),
+                (&printed, file(name, 4, 2)),
+                ("b.ts", file("b.ts", 0, 0)),
+                (
+                    "https://example.org",
+                    Link::Url("https://example.org".into()),
+                ),
+            ] {
+                let span = row.occurrences(piece)[0].clone();
+                for col in span.clone() {
+                    assert_eq!(
+                        at(&row, col, Some(w), w.path, true),
+                        Some((span.clone(), target.clone())),
+                        "{col} in {printed}"
+                    );
+                }
+                assert!(at(&row, span.end, Some(w), w.path, true).is_none());
+            }
+        }
+        let row = sample("demo.v1 (copy)/app.rs b.ts");
+        assert_eq!(
+            at(&row, 0, Some(w), w.path, true).unwrap().1,
+            file(direct, 0, 0)
+        );
+        assert_eq!(
+            at(&row, 22, Some(w), w.path, true).unwrap().1,
+            file("b.ts", 0, 0)
+        );
+    })
+}
+
+#[test]
+fn rejected_spaced_directory_cannot_reopen_its_suffix_in_the_pane() -> io::Result<()> {
+    workspace(
+        &["name (copy)/app.js", "name", "copy", "app.js", "file.rs"],
+        |w| {
+            for bad in [
+                "/outside/demo.v1 name (copy)/app.js:12:11",
+                "../outside/demo.v1 name (copy)/app.js:12:11",
+                ".git/private.v1 name (copy)/app.js:12:11",
+                "at fn (/outside/demo.v1 name (copy)/app.js:12:11)",
+                "/outside/path name (copy)/app.js:12:11",
+                "/outside/path name (copy)/a.test file.rs:12:11",
+                "/outside/demo.v1 name (copy)/app.js:12:match",
+                "/outside/demo.v1  name (copy)/app.js:12:11",
+            ] {
+                let row = sample(bad);
+                for col in 0..bad.len() {
+                    assert_eq!(
+                        at(&row, col, Some(w), w.path, true),
+                        None,
+                        "grid column {col} in {bad}"
+                    );
+                }
+            }
+        },
+    )
+}
+
+#[test]
 fn spaced_folder_boundaries_follow_stack_frame_syntax_on_both_platforms() {
     for path in ["/tmp/demo (copy)/app.js", r"C:\Users\me\proj (2)\app.js"] {
         let text = format!("    at fn ({path}:12:11)");
         let span = text.find(path).unwrap()..text.len() - 1;
         assert_eq!(
-            spaced_frames(&text, text.find("app.js").unwrap()),
+            spaced_frames(&text, text.find("app.js").unwrap(), |_| false),
             std::slice::from_ref(&span)
         );
         assert_eq!(
@@ -163,10 +263,13 @@ fn spaced_folder_boundaries_follow_stack_frame_syntax_on_both_platforms() {
         "https://example.org/demo (copy)/app.js",
         "/tmp/demo (two words)/app.js",
         "/tmp/demo ((copy))/app.js",
-        "/tmp/demo  (copy)/app.js",
+        "/tmp/demo\t(copy)/app.js",
         "/tmp/demo a b c d e f g h i j (copy)/app.js",
     ] {
-        assert!(spaced_frames(text, 1).is_empty(), "{text}");
+        assert!(
+            spaced_frames(text, 1, |name| name == "src/a.ts").is_empty(),
+            "{text}"
+        );
     }
 }
 
