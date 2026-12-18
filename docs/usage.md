@@ -14,6 +14,20 @@ cargo run --locked -p ruca-desktop
 2. Select a workspace in the left sidebar. Open a file from **Explorer** on the right, or choose **New workspace** to work on a separate branch.
 3. A first visit to an empty workspace opens one shell. Use <kbd>+</kbd> in either group to open a terminal, installed agent, chat, browser or Markdown note there. Ruca restores the last workspace and its selected tabs, panes and open files. A workspace you left empty stays empty.
 
+On macOS, closing the main window leaves Ruca in the Dock. Click the Dock icon to return to the same workspaces. Command+Q quits the desktop app. A running terminal can stay alive and reconnect when you return.
+
+Open **Getting started** from the sidebar, **Settings → General** or the macOS Help menu. Choose a step to open its settings or start a project, workspace or browser tab. **Review setup** reopens the first-launch wizard. The optional Tasks step reports GitHub CLI status and checks the local Linear account configuration. Use Tasks to verify Linear access.
+
+When you reopen Ruca, it checks the previous window bounds against the connected displays. If a monitor was removed, the operating system chooses a new position. Wayland controls window placement and Ruca restores only the size.
+
+### Desktop recovery
+
+**Settings → General → Desktop recovery** lets you save one recovery copy in your profile. The unencrypted copy contains settings, quick commands, review notes and tab locations. Save your files separately. Unwritten changes and unsent chat text stay outside the copy.
+
+If you see **Saving stopped**, fix the reported disk or permission issue and choose **Retry saving**. If another window has already changed the desktop state, save your edited files, then reopen Ruca to load the newer layout.
+
+If Ruca reports **Session restore failed**, you can restart after correcting the file yourself. For a damaged layout, choose **Review recovery**, select the saved copy or default settings, then confirm **Repair and restart**. Ruca checks that the files still match your selection and keeps the unreadable original in the profile. Project files and session history stay in place.
+
 ### If Ruca closes unexpectedly on macOS
 
 Check recent desktop events in the macOS system log with this command.
@@ -55,17 +69,31 @@ The relay, push gateway, connector wake service, and terminal use `RUCA_RELAY_*`
 
 Use a project’s menu to set its name, default branch, and format-on-save rules. Filter or sort workspace cards by name, agent activity, or manual order. Pinned cards stay first. Cards show the open PR number and active terminal agents. Use **Parent & Children** to nest worktrees or **Board** to drag workspaces between status columns. In **Create workspace**, choose the first program and decide whether to run the project’s setup script.
 
+To reduce clutter, turn on **Hide sleeping** in the workspace list. Use **Except default branch** to keep primary workspaces visible. A folded parent summarizes the activity of its children. Expand a compact card’s **+N** row to see its other agents. Open a chat from the row menu to return to its tab, or mark it as read without opening it.
+
+Choose **Group by → Workspace status** to organize the list by status. Drag a card to **Pinned** to keep its status, or to a status header to change it. A collapsed header leaves the order alone. If the move switches sorting to Manual, **Back** restores the previous sort. Use the card menu to make the first pin or assign a status with no visible section.
+
 ### Navigation
 
 The sidebar’s **Search** opens the jump palette. **Go to File** searches filenames, and Explorer can search file contents. Explorer follows the active file and handles creation, renaming, moving, duplication, and deletion. Right-click a file, project, or workspace to open it in VS Code, Cursor, or Zed if its launcher is installed.
 
-Open multiple UTF-8 files from **Explorer** and edit them in separate tabs. Buffers remain open when you switch folders or tabs. When you leave the workspace or close the app, you can save or discard each modified file. The editor colors code by file type up to 64 KiB and supports up to 1 MiB per file and 512 entries per directory. It detects file replacement and external edits during save and preserves the buffer on conflict. A process that ignores the operating system lock can still write between the final check and replacement.
+Use **Copy** on selected files or folders in Explorer, then **Paste** in the destination folder. Ruca adds a copy suffix if a name is already taken. You can paste between local workspaces. Recopy the selection if the source has changed.
 
-The editor supports find and replace, line numbers, Markdown previews, and PNG and JPEG viewing. The status bar identifies the last author of the current line.
+You can also drag files from Explorer or a Source Control row. Drop on an editor to open the current working file in that group. Drop on a terminal pane to type the quoted path without pressing Enter. Drop on the chat input to add a file for review. Dropping on the transcript leaves the draft unchanged.
+
+Open UTF-8 or byte-order-marked UTF-16 files in separate tabs. The editor preserves their encoding and supports files up to 4 MiB, with syntax coloring through 256 KiB. Put the caret next to a bracket and press Command+Shift+Backslash on macOS or Ctrl+Shift+Backslash elsewhere to jump to its partner. Matching uses language-specific rules for common comments and strings.
+
+When another tool changes an edited file, choose **Compare** to see the disk version beside your draft. **Reload from Disk** offers a short **Undo** window. **Keep My Edits** keeps the draft and allows the next save, including autosave, to replace the version you just reviewed. A process that ignores the operating system lock can still write between the final check and replacement.
+
+In a Git workspace, **Changes** compares the current buffer with the committed file, including unsaved edits. Switch between unified and side-by-side views, edit the draft, then choose **Edit** to return to your previous view. You can assign a key to **Toggle Changes View** in Shortcuts. The original side is read-only. For a deeply nested submodule, open its own worktree.
+
+Markdown preview supports Find and a front matter toggle. Select Markdown text to add a review note. Image previews support PNG, JPEG, GIF, WebP and SVG, with size and playback limits for large images.
 
 ### Review changes
 
-**Source control** handles staging, commits, branches, merges, rebases, and remote operations. When a merge or rebase stops, resolve individual files, then continue or abort. In **Changes**, view diffs inline or side by side, use F7 and Shift+F7 to step through changes, or open the branch history and commit graph. Right-click a changed line to add a review note for a running terminal.
+Use **Settings → Input & Editing → Diffs** to select a layout and set word wrap, the default file tree and how to show leading and trailing whitespace changes. In a combined comparison, **Show file tree**, **Collapse All** and **Expand All** adjust the current view. The original patch still determines what gets staged. Inspect the original spacing before staging a change that may include indentation.
+
+**Source control** handles staging, commits, branches, merges, rebases and remote operations. When a merge or rebase stops, resolve individual files, then continue or abort. In **Changes**, click a file to preview the diff, double-click to keep its tab, or Alt-click to open it in the other group. Command/Ctrl and Shift still select multiple editable rows. Use F7 and Shift+F7 to step through changes. You can mark files Viewed and attach notes to a line or range.
 
 In **Changes**, choose **Unstaged** or **Staged** to inspect local edits. Choose **All changes** to compare the branch with its base. For a GitHub.com origin, open a pull request to see its diff, checks, reviews, and line comments. **New pull request** uses the branch as it appears on GitHub and requires write access.
 
@@ -81,7 +109,20 @@ Choose **Open in a window** to use a separate native WebView. Linux and Windows 
 
 In **Chat**, expand a turn to see how long the agent worked, which files it read and edited, and which commands it ran. The **Agents** sidebar lists the workspace’s conversations and searches their contents. Choose **Reply** to quote a message.
 
-The composer lets you pick a Claude or Codex model and attach up to four images totaling 8 MiB. Preview an image and add numbered notes before sending it. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. See [chat, attachments, and profile upgrades](orca-ui-plan.md#chat-and-queued-images).
+Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
+
+Choose **Attach images**, drop files or paste an image from the clipboard. Preview an image and add numbered notes before sending. Supported conversations accept up to four images totaling 8 MiB. See [chat, attachments, and profile upgrades](orca-ui-plan.md#chat-and-queued-images).
+
+Choose **Attach files** or drop a document, then decide how to include it.
+
+- **Use @reference** adds the workspace-relative path. An agent with file access can read the file at that location.
+- **Review contents** shows the text. Choose **Include contents** to send that copy with the message and save it in chat history. An external file contributes its name and approved text. Check for sensitive information before including it.
+
+Ruca checks the file again before sending. If it changed, review it again. Text attachments must be complete UTF-8 documents of at most 64 KiB each. Attach up to 16 files within the 128 KiB limit for the full message.
+
+To recover unsent text between launches, enable **Settings → Chat → Remember unsent chat text**. The default is off. Ruca keeps up to 128 drafts of 64 KiB each in an unencrypted, private local database. Drafts expire after 30 days. Turning this off deletes the profile’s stored drafts and leaves the text in open composers.
+
+Only text you type or paste is eligible. Attachments, reply selections, unfinished input-method composition and automatically generated prompts stay out of draft storage. Some recognizable credentials are filtered. Avoid typing secrets, since other sensitive text can still be saved.
 
 ### Project settings
 
@@ -104,6 +145,8 @@ Archiving a worktree hides it from the active list and preserves its files, bran
 
 ### Themes and plugins
 
+**Settings → Plugins** manages the local profile. With a remote destination selected, **Local only** indicates that the controls still apply to this computer.
+
 In **Settings**, choose **Install theme pack…** to select a theme pack directory in the upstream `orca-plugin.json` v2 format, then apply a theme from **Theme**. Ruca stores installed packs and the selection in its profile. The CLI commands are `ruca plugin install --path <directory>`, `ruca theme list`, and `ruca theme use --id <pack>/<theme>`. Install executable v2 plugins from the CLI to run their commands and events and give them private storage. [Plugin commands and permissions](../crates/ruca-cli/README.md)
 
 ## Terminal, chat, and bots
@@ -115,6 +158,8 @@ In **Settings → Terminal → Terminal application**, choose **Ruca (built-in)*
 Command+T, **New Terminal** in the **+** menu, and blank shells from the workspace landing page, agent picker and session history open the selected app at the workspace folder. **Open in Terminal** in Explorer uses the folder you clicked. External apps manage their own windows, shell settings, and history. To start in the requested folder, Ruca launches Ghostty with window restoration disabled and kitty with its startup session disabled. These options apply to that launch only. Startup shells, split panes, agents and restored sessions stay inside Ruca. **Terminal shell** and **Shell arguments** configure Ruca's own shells.
 
 ### Panes and tabs
+
+After saving a quick command, use its button on the tab strip to open a fresh built-in terminal in that group. Turn off **Append Enter** to review the command before running it. Agent prompts open the launch picker for review. Each group remembers its own recent command.
 
 Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. With the built-in terminal, press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
 
@@ -132,11 +177,13 @@ A busy pane asks for confirmation before closing. Cancel returns to the same pan
 
 In **Settings → Terminal**, leave **Font family** empty for JetBrains Mono or enter an installed family such as Fira Code. **Font ligatures** defaults to **Auto** for supported coding families. Choose **On** to try another font’s OpenType substitutions or **Off** to draw operators separately. The preview uses the same grid as the terminal. Copying or editing `=>` still operates on two characters.
 
-The bundled Symbols Nerd Font Mono supplies missing prompt icons, including Apple, Linux and the clock. Powerlevel10k chooses the symbols for each shell. A remote shell may show a different operating system. Open a fresh terminal after updating Ruca to pick up its color environment. Shell startup files can still turn color off.
+The bundled Symbols Nerd Font Mono supplies missing prompt icons, including Apple, Linux and the clock. In Powerlevel10k, the **os_icon** segment follows the operating system of the shell. Its position depends on the left and right prompt element lists in your Powerlevel10k configuration. The **time** segment has its own clock icon. A remote shell may show a different operating system.
+
+Open a fresh terminal after updating Ruca to pick up its color environment. The built-in terminal advertises xterm-256color and true color. If Claude or Codex still opens in monochrome, check whether your shell startup files or the tool’s own settings disable color. External terminal applications use their own profiles.
 
 **Settings → Terminal → Scrollback rows** applies immediately to all Ruca panes. Choose 5k, 10k, 25k, 50k or **Custom**. Commit a custom value from 1,000 to 50,000 with Enter or by moving focus. Lowering the limit discards older rows in the view. Raising it provides room for future output.
 
-On macOS, paste a clipboard image with Command+V or the terminal’s **Paste** action. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. Linux and Windows support dropping image files into the terminal.
+Use the terminal’s **Paste** action, or Command+V on macOS, to insert a clipboard image. Ruca inserts a quoted path to a private PNG and displays a preview. Clipboard text takes priority when both formats are present. Removing the preview leaves the file available until the pane closes. On Windows and Linux, clipboard support depends on the available image format and desktop clipboard service. You can also drop an image file into the terminal.
 
 ### Terminal activity
 
@@ -144,9 +191,19 @@ Press Command+F on macOS or Ctrl+F elsewhere to find text in the current termina
 
 Command-click a path on macOS or Ctrl-click elsewhere to open a workspace file. Locations such as `src/main.rs:24:7`, grep context lines and Git rename summaries can take you to the source. Relative paths use the shell’s most recent valid directory report.
 
-A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. The status bar shows CPU and memory use, **Ports** lists listening processes, and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, a pane going quiet can trigger a desktop notification while the app is in the background.
+A dot on the tab and workspace card marks sessions producing output or finishing in the background. Restart an ended command from its pane. **Ports** lists listening processes and **Checks** opens checks for the branch’s GitHub pull request. On macOS and Linux, a pane going quiet can trigger a desktop notification while the app is in the background.
+
+Open **Activity** to filter or group terminal and chat threads across workspaces. A terminal preview is read-only. Clearing an activity item keeps the session running.
+
+In the operating system’s window list, **◌ Ruca** means an agent is working. **● Ruca** takes precedence when an agent rings the bell or a chat failure needs attention. The title uses just the status symbol and application name.
+
+Click the PTY count in the status bar to open **Resource Manager**. CPU and memory measurements refresh while the panel is open and Ruca is in the foreground. Expand a project or workspace to see its individual terminals. Review the listed panes before confirming a stop, as running commands and unsaved terminal work can be lost.
+
+Choose a notification sound during onboarding or in Settings. Selecting a preset or custom file plays a preview. Windows custom sounds use WAV files at system volume. On Linux, custom sounds and presets need pw-play or paplay.
 
 ### Tasks and automations
+
+In **Settings → Git & Source Control → Jira issue key case**, choose **Lowercase** or **Uppercase key**. Starting a workspace from a Jira issue proposes a name and branch such as **proj-123** or **PROJ-123**. This choice only affects new suggestions. Existing branches, manually entered names and the prompt keep their spelling.
 
 In **Tasks**, choose GitHub, GitLab, Linear, or Jira. Choose **Start** on a GitHub issue to open a worktree form with the issue as the agent’s first prompt. Review the prompt and permissions before creating the workspace. [Available actions by provider](orca-ui-plan.md#tasks)
 
@@ -155,6 +212,10 @@ In **Tasks**, choose GitHub, GitLab, Linear, or Jira. Choose **Start** on a GitH
 ### Settings
 
 Open Settings from the gear menu, or press Command+Comma on macOS. Reopening Settings clears the search while keeping your section. **Back to app** returns to the original page and restores input focus. During text composition the input method handles Enter and Escape.
+
+**General** shows the running version and whether this build has a configured update source. Search for **Workspace directory** or **Folder per project** to open the corresponding control inside **Workspace folder**. The General breadcrumb takes you back.
+
+On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Control’s desktop switches. This check uses the current layout’s unmodified digit keys. Remap the shortcut in Ruca or change the corresponding entry in System Settings.
 
 Search settings to configure worktree locations and branch prefixes, agents and launch arguments, terminal appearance and scrollback, keyboard shortcuts, quick commands, autosave, line wrapping, preview tabs, and notifications. Each workspace can mute its own notifications. Settings also shows profile activity and checks Git, GitHub credentials, workspace tools, and available disk space. The profile stores the desktop layout in `desktop.json`.
 
@@ -165,6 +226,8 @@ Open **Agents** in the right sidebar. **View options** groups local history by p
 Drag a conversation onto a workbench group to resume it without sending text to the underlying shell. An open conversation returns to its existing tab. A session from another folder opens in its original workspace after any unsaved changes are handled.
 
 To pass context to another agent, open the row menu and choose **Hand off to agent**. Check the destination workspace and select an agent. **Latest status** takes the most recent 1–32 completed or imported turns, eight by default, up to 2,048 characters per message. **Full transcript** includes unfinished turns and can consume more credits. **Review prompt** prepares a local snapshot and shows what will be shared. Review the permissions and prompt before launching. **Launch chat** opens an unsent draft. Cancel discards the prepared preview.
+
+From an eligible local Claude, Codex or Gemini conversation, **Continue in CLI** opens a managed terminal. Use **Continue in chat** or **Continue in terminal** to switch views in that pane. Messages sent from the linked chat go to the running terminal agent. **Fork Agent Session** creates a separate Git worktree and opens a bounded copy of the context as an unsent draft for review.
 
 ### Sessions and bots
 

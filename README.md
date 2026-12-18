@@ -173,6 +173,10 @@ cargo app
 
 Choose **Back to app** in Settings to resume the page and input you left. [Settings and tab shortcuts](docs/orca-ui-plan.md#settings-and-tab-workflows)
 
+On macOS, choose a [terminal application](docs/usage.md#terminal-application-on-macos) in **Settings → Terminal**. You can open new shells in iTerm2, Ghostty or WezTerm. Split panes and managed agents stay in Ruca. Open a fresh terminal after an update to pick up the [font and color settings](docs/usage.md#terminal-fonts-and-colors).
+
+For a local backup of settings and tabs, open [Desktop recovery](docs/usage.md#desktop-recovery) in **Settings → General**. [Unsent chat text](docs/usage.md#agent-chat) has its own opt-in setting.
+
 ### Try the CLI
 
 The desktop app and CLI share a project list. Run these commands from the repository root with an unused branch name and destination.
@@ -189,7 +193,7 @@ cargo run --locked -- worktree list --json
 
 Ruca builds from its own Cargo workspace. Its source and protocol baseline is [Orca 1.4.214 (`5340578`)](https://github.com/stablyai/orca/tree/5340578cddee7aae140a9008ab41160cca1fd015).
 
-As of December 18, 2026, **208 of 463 [desktop UI tasks](docs/orca-ui-plan.md) were complete (44.9%)**. Another 136 were partially implemented and 119 had yet to start. Each task counts once, regardless of size.
+As of December 19, 2026, **260 of 463 [desktop UI tasks](docs/orca-ui-plan.md) were complete (56.2%)**. Another 99 were partially implemented and 104 had yet to start. Each task counts once, regardless of size.
 
 - [Build and test Ruca](BUILD.md#verification) or [build the offline guide](BUILD.md#build-targets).
 - Learn about [terminal tabs and panes](docs/usage.md#panes-and-tabs) and [agent history and handoff](docs/usage.md#agent-history-and-handoff).
