@@ -70,11 +70,17 @@ fn fixture(root: &Path) -> io::Result<Window> {
 
 fn wait(h: &mut Window, text: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut was_visible = false;
     loop {
-        h.run_steps(2);
-        if h.query_by_label(text).is_some() {
+        // A Git result can first arrive in either frame. The access tree
+        // has that frame's labels, but egui swaps its widget passes on
+        // exit, so read_response can still point at the loading layout.
+        h.run_steps(1);
+        let visible = h.query_by_label(text).is_some();
+        if was_visible && visible {
             return;
         }
+        was_visible = visible;
         if Instant::now() > deadline {
             h.get_by_label(text);
             panic!("missing {text}")
