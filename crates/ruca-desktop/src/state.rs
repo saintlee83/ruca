@@ -162,6 +162,8 @@ pub struct Settings {
     pub source_control_model: String,
     /// Orca's Default compare base: the branch's upstream rather than the default branch.
     pub compare_upstream: bool,
+    /// Format the initial Jira proposal only. Never rewrite an edited name.
+    pub jira_uppercase_key: bool,
     /// Orca's Source control group order: Staged changes first rather than Changes.
     pub staged_first: bool,
     /// Orca's Keep local main up to date, off as in Orca: a workspace made from a remote
@@ -462,6 +464,7 @@ impl Default for Settings {
             activity_bar_side: false,
             activity_threads: Default::default(),
             compare_upstream: false,
+            jira_uppercase_key: false,
             action_recipes: BTreeMap::new(),
             source_control_agent: String::new(),
             source_control_model: String::new(),

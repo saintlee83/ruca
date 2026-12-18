@@ -934,24 +934,38 @@ impl Desktop {
             self.error = Some(e.to_string());
         }
         if let Some(start) = start {
-            self.open_worktree_form();
-            // The form opens only when a worktree can be created now.
-            if let Some(Form::Worktree {
-                branch,
-                agent,
-                prompt,
-                full_access,
-                from_issue,
-                ..
-            }) = &mut self.form
-            {
-                *branch = start.branch;
-                *prompt = start.prompt;
-                // The issue's author wrote the prompt: Full access waits for a choice.
-                (*full_access, *from_issue) = (false, true);
-                let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
-                *agent = prompted.map(|a| a.id);
+            self.start_issue_workspace(start);
+        }
+    }
+
+    fn start_issue_workspace(&mut self, start: crate::issues::Start) {
+        if self.form.is_some() || self.creation.is_some() {
+            return;
+        }
+        self.open_worktree_form();
+        // The form opens only when a worktree can be created now.
+        if let Some(Form::Worktree {
+            name,
+            branch,
+            agent,
+            prompt,
+            full_access,
+            from_issue,
+            ..
+        }) = &mut self.form
+        {
+            *branch = start.branch;
+            if self.tasks.source == crate::issues::Source::Jira {
+                if self.settings.jira_uppercase_key {
+                    branch.make_ascii_uppercase();
+                }
+                name.clone_from(branch);
             }
+            *prompt = start.prompt;
+            // The issue's author wrote the prompt: Full access waits for a choice.
+            (*full_access, *from_issue) = (false, true);
+            let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
+            *agent = prompted.map(|a| a.id);
         }
     }
 
@@ -4034,6 +4048,66 @@ fn web_url(remote: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jira_case_only_affects_new_suggestions_and_never_grants_prompt_permissions()
+    -> std::io::Result<()> {
+        use crate::issues::{Source, Start};
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("project");
+        std::fs::create_dir(&path)?;
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&path)
+                .args(["init", "-q", "-b", "main"])
+                .status()?
+                .success()
+        );
+        let store = crate::Store::new(root.path().join("state"));
+        store.add(&path)?;
+        let mut app = Desktop::new(store)?;
+        let make = || Start {
+            branch: "dev_12-456".into(),
+            prompt: "Review DEV_12-456. 대화".into(),
+        };
+        for (source, upper, expected_name, expected_branch) in [
+            (Source::Jira, false, "dev_12-456", "dev_12-456"),
+            (Source::Jira, true, "DEV_12-456", "DEV_12-456"),
+            (Source::Linear, true, "", "dev_12-456"),
+            (Source::GitHub, true, "", "dev_12-456"),
+            (Source::GitLab, true, "", "dev_12-456"),
+        ] {
+            app.tasks.source = source;
+            app.settings.jira_uppercase_key = upper;
+            app.start_issue_workspace(make());
+            let Some(Form::Worktree {
+                name,
+                branch,
+                prompt,
+                from_issue,
+                full_access,
+                ..
+            }) = app.form.as_mut()
+            else {
+                panic!("missing form")
+            };
+            assert_eq!(name, expected_name);
+            assert_eq!(branch, expected_branch);
+            assert_eq!(*prompt, make().prompt);
+            assert!(*from_issue && !*full_access);
+            *name = "내 업무".into();
+            *branch = "MyChoice/Topic".into();
+            app.settings.jira_uppercase_key = !upper;
+            app.start_issue_workspace(make());
+            let Some(Form::Worktree { name, branch, .. }) = app.form.take() else {
+                panic!("missing form")
+            };
+            assert_eq!(name, "내 업무");
+            assert_eq!(crate::branch_for(&name, &branch, "", 0), "MyChoice/Topic");
+        }
+        assert!(app.creation.is_none());
+        Ok(())
+    }
 
     #[test]
     fn tabs_that_do_not_fit_shrink_evenly_from_the_widest_down_to_88() {
