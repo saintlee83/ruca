@@ -1,7 +1,8 @@
-//! Orca's first-launch onboarding: where agents open, the default agent, the look, GitHub
-//! tasks and notifications. The separate Getting started checklist can revisit setup.
+//! Orca's first-launch onboarding: where agents open, the default agent, the look,
+//! task sources and notifications. Getting started can revisit setup.
 
 mod checklist;
+mod task_sources;
 
 use crate::Desktop;
 use crate::controls;
@@ -27,8 +28,8 @@ const STEPS: [(&str, &str, &str); 5] = [
         "Appearance",
     ),
     (
-        "Set up GitHub tasks",
-        "Install the GitHub CLI to see your issues and pull requests as tasks.",
+        "Set up task sources",
+        "Review GitHub and Linear for Tasks. You can finish setup later.",
         "Integrations",
     ),
     (
@@ -44,14 +45,16 @@ enum GitHub {
     Connected,
     NotInstalled,
     SignIn,
+    Unavailable,
 }
 
-/// The onboarding while it is open: its step, and the GitHub check.
+/// Keep local task source checks scoped to this visit.
 pub struct Onboarding {
     guide: Option<checklist::Guide>,
     step: usize,
     github: Option<GitHub>,
     checking: Option<Job<GitHub>>,
+    linear: task_sources::LinearSetup,
 }
 
 impl Onboarding {
@@ -61,6 +64,7 @@ impl Onboarding {
             guide: None,
             github: None,
             checking: None,
+            linear: Default::default(),
         }
     }
 
@@ -70,14 +74,20 @@ impl Onboarding {
             let run = |args: &[&str]| {
                 std::process::Command::new("gh")
                     .args(args)
+                    .env("GH_PROMPT_DISABLED", "1")
+                    .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status()
             };
             Ok(match run(&["--version"]) {
-                Err(_) => GitHub::NotInstalled,
-                Ok(_) if run(&["auth", "status"]).is_ok_and(|s| s.success()) => GitHub::Connected,
-                Ok(_) => GitHub::SignIn,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => GitHub::NotInstalled,
+                Ok(version) if version.success() => match run(&["auth", "status"]) {
+                    Ok(status) if status.success() => GitHub::Connected,
+                    Ok(_) => GitHub::SignIn,
+                    Err(_) => GitHub::Unavailable,
+                },
+                _ => GitHub::Unavailable,
             })
         }));
     }
@@ -103,7 +113,7 @@ impl Desktop {
         }
         if let Some(found) = onboarding.checking.as_ref().and_then(Job::poll) {
             onboarding.checking = None;
-            onboarding.github = found.ok();
+            onboarding.github = Some(found.unwrap_or(GitHub::Unavailable));
         }
         let step = onboarding.step;
         let p = crate::theme::palette(ctx);
@@ -193,16 +203,23 @@ impl Desktop {
                             if onboarding.github.is_none() && onboarding.checking.is_none() {
                                 recheck = true;
                             }
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("GitHub").strong());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("GitHub CLI").strong());
                                 let said = match onboarding.github {
                                     Some(GitHub::Connected) => "Connected",
                                     Some(GitHub::NotInstalled) => "CLI not installed",
                                     Some(GitHub::SignIn) => "Sign in needed",
+                                    Some(GitHub::Unavailable) => "Could not check the CLI",
                                     None => "Checking…",
                                 };
                                 ui.label(RichText::new(said).color(p.muted_foreground));
-                                if ui.small_button("Re-check").clicked() {
+                                if ui
+                                    .add_enabled(
+                                        onboarding.checking.is_none(),
+                                        egui::Button::new("Re-check GitHub").small(),
+                                    )
+                                    .clicked()
+                                {
                                     recheck = true;
                                 }
                             });
@@ -219,6 +236,12 @@ impl Desktop {
                                 }
                                 _ => {}
                             }
+                            ui.add_space(6.);
+                            onboarding.linear.show(
+                                ui,
+                                &self.store,
+                                self.project.as_ref().map(|p| p.path.as_path()),
+                            );
                         }
                         _ => {
                             controls::switch_row(
