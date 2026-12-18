@@ -377,6 +377,20 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
         anyhow::ensure!(Instant::now() < until, "second provider turn did not start");
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
+    assert_eq!(
+        peer.call(
+            "agentSession.close",
+            json!({"sessionId":chat,"turn":receipt["turn"]})
+        )
+        .await?["error"]["code"],
+        "chat_changed"
+    );
+    let attempt = json!({"sessionId":chat,"command":"clear","version":"unapproved","requestId":Uuid::new_v4()});
+    assert_eq!(
+        peer.call("agentSession.conversationCommand", attempt)
+            .await?["error"]["code"],
+        "permission_denied"
+    );
     let cancel = "agentSession.cancel";
     assert_eq!(
         peer.call(cancel, json!({"sessionId":chat,"turn":receipt["turn"]}))
@@ -406,6 +420,36 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     )
     .await?;
     assert_eq!(fs::read_to_string(root.join("count"))?, "run\nrun\n");
+    let until = Instant::now() + Duration::from_secs(8);
+    while matches!(
+        chats.history(chat, None, 1)?[0].state.as_str(),
+        "queued" | "running"
+    ) {
+        anyhow::ensure!(Instant::now() < until, "canceled provider did not stop");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    fs::remove_file(root.join("waiting"))?;
+    let third = result(&mut peer, "agentSession.send", msg("WAIT_FIXTURE")).await?;
+    while !root.join("waiting").exists() {
+        anyhow::ensure!(Instant::now() < until, "third turn did not start");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let close = || {
+        RuntimeRequest::Chat(Box::new(Request {
+            chat,
+            command: Chat::Close {
+                turn: third["turn"].as_u64().unwrap(),
+            },
+        }))
+    };
+    let closed = inspect(Offer::read_file(&runtime)?, close()).await?;
+    assert_eq!(closed["result"]["stopped"], true, "{closed}");
+    assert_eq!(
+        inspect(Offer::read_file(&runtime)?, close()).await?["result"]["stopped"],
+        false
+    );
+    assert_eq!(chats.queue_list(chat)?.len(), 1);
+    assert_eq!(chats.history(chat, None, 10)?.len(), 3);
     Ok(())
 }
 
@@ -838,6 +882,160 @@ echo '{"type":"turn.completed","usage":{"input_tokens":17,"cached_input_tokens":
     db.add_as(&root, ProjectKind::Folder)?;
     assert_eq!(
         stats.call("usage.call", query).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn clearing_context_needs_a_distinct_review_and_legacy_surfaces_never_start_turns()
+-> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let root = temp.path().join("work");
+    fs::create_dir(&root)?;
+    let catalog = Store::new(profile.clone());
+    catalog.add_as(&root, ProjectKind::Folder)?;
+    let sessions = ruca_sessions::Store::at(&profile)?;
+    let chats = sessions.chats()?;
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    let create = || -> Result<_> {
+        let id = chats.create(&root, Provider::Codex)?;
+        let thread = Uuid::new_v4().to_string();
+        db.execute(
+            "UPDATE chats SET thread=? WHERE id=?",
+            rusqlite::params![thread, id.to_string()],
+        )?;
+        db.execute("INSERT INTO turns(chat,session,state,prompt,answer,created) VALUES(?,?,'completed','old','answer',1)",rusqlite::params![id.to_string(),Uuid::new_v4().to_string()])?;
+        Ok((id, thread))
+    };
+    let (id, thread) = create()?;
+    let (read, _) = create()?;
+    let (other, _) = create()?;
+    let context = chats.chat_context(id)?;
+    let version = context.version.unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    cmd.args([
+        "--share-agent-chat",
+        &id.to_string(),
+        "--share-agent-chat",
+        &read.to_string(),
+        "--allow-chat-clear",
+        &id.to_string(),
+        &version,
+    ]);
+    let link = profile.join("link");
+    let phone = profile.join("mobile");
+    let _host = start_command(cmd, &profile, "127.0.0.1:0", &link, Some(&phone), &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let mut mobile = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(phone)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let command = "agentSession.conversationCommand";
+    let request = Uuid::new_v4();
+    let apply = json!({"sessionId":id,"command":"clear","version":version,"requestId":request});
+    let read_cmd = "agentSession.commands";
+    let status = result(&mut peer, read_cmd, json!({"sessionId":id})).await?;
+    assert_eq!(status["commands"], json!(["clear"]));
+    assert_eq!(status["context"]["version"], version);
+    assert!(!status.to_string().contains(&thread));
+    assert_eq!(
+        result(&mut peer, read_cmd, json!({"sessionId":read})).await?["commands"],
+        json!([])
+    );
+    for method in ["agentSession.hold", "agentSession.release"] {
+        let body = json!({"sessionId":id,"holderId":"desktop-1"});
+        assert_eq!(peer.call(method, body.clone()).await?["ok"], true);
+        assert_eq!(
+            mobile.call(method, body).await?["error"]["code"],
+            "permission_denied"
+        );
+        assert_eq!(
+            peer.call(method, json!({"sessionId":other,"holderId":"desktop-1"}))
+                .await?["error"]["code"],
+            "permission_denied"
+        );
+        assert_eq!(
+            peer.call(method, json!({"sessionId":id,"holderId":""}))
+                .await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    let legacy = "agentSession.restartResume";
+    assert_eq!(
+        result(&mut peer, legacy, json!({"sessionIds":[id]})).await?["results"],
+        json!([])
+    );
+    assert_eq!(
+        peer.call(legacy, json!({"sessionIds":[other]})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(sessions.list()?.is_empty());
+    assert!(chats.queue_holds(id)?.is_empty());
+    assert_eq!(
+        mobile.call(command, apply.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    for (key, value) in [
+        ("sessionId", json!(read)),
+        ("command", json!("compact")),
+        ("version", json!("wrong")),
+        ("force", json!(true)),
+    ] {
+        let mut body = apply.clone();
+        body[key] = value;
+        assert_eq!(peer.call(command, body).await?["ok"], false);
+    }
+    let pending = chats.queue_add(id, "later".into())?;
+    assert_eq!(
+        peer.call(command, apply.clone()).await?["error"]["code"],
+        "chat_changed"
+    );
+    assert_eq!(chats.thread(id)?.as_ref(), Some(&thread));
+    chats.queue_edit(id, pending.id, 1, None)?;
+    let change = RuntimeRequest::Chat(Box::new(Request {
+        chat: id,
+        command: Chat::ClearContext {
+            command: "clear".into(),
+            version,
+            request_id: request,
+        },
+    }));
+    let done = inspect(Offer::read_file(&link)?, change).await?;
+    assert_eq!(
+        done["result"]["afterTurn"],
+        context.last_turn.unwrap(),
+        "{done}"
+    );
+    assert_eq!(done["result"]["replayed"], false);
+    assert!(chats.thread(id)?.is_none());
+    assert_eq!(chats.history(id, None, 10)?[0].answer, "answer");
+    assert_eq!(
+        result(&mut peer, command, apply.clone()).await?["replayed"],
+        true
+    );
+    assert_eq!(
+        result(&mut peer, read_cmd, json!({"sessionId":id})).await?["commands"],
+        json!([])
+    );
+    assert_eq!(
+        peer.call(
+            "agentSession.close",
+            json!({"sessionId":id,"turn":context.last_turn})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    catalog.remove(&root)?;
+    catalog.add_as(&root, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call(legacy, json!({"sessionIds":[id]})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(command, apply).await?["error"]["code"],
         "permission_denied"
     );
     Ok(())

@@ -3708,6 +3708,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 ruca_transport::catalog::REMOVE_IMPORT,
                 "Host did not approve removal of an imported copy",
             )),
+            RuntimeRequest::Chat(q)
+                if matches!(
+                    q.command,
+                    agent_chat::Command::Commands {} | agent_chat::Command::ClearContext { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::CONTEXT,
+                    "Host did not enable versioned chat commands",
+                ))
+            }
+            RuntimeRequest::Chat(q) if matches!(q.command, agent_chat::Command::Close { .. }) => {
+                Some((
+                    agent_chat::CLOSE,
+                    "Host did not enable closing a structured turn",
+                ))
+            }
             RuntimeRequest::ChatRecovery => Some((
                 agent_chat::CONTINUE,
                 "The host has not enabled chat continuation",

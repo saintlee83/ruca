@@ -1,6 +1,8 @@
 //! Session-specific chat access on paired Ruca hosts.
 use serde_json::Value;
 use uuid::Uuid;
+pub const CONTEXT: &str = "ruca.agentChat.commands.v1";
+pub const CLOSE: &str = "ruca.agentChat.closeTurn.v1";
 pub const TITLE: &str = "ruca.agentChat.title.v1";
 pub const QUEUE_DELIVERY: &str = "ruca.agentChat.queueDelivery.v1";
 pub const QUEUE_HOLD: &str = "ruca.agentChat.editHold.v1";
@@ -46,6 +48,16 @@ fn page() -> u16 {
 }
 
 crate::rpc_commands::rpc_commands! {
+    /// Inspect context boundaries and any approved context command.
+    Commands => "agentSession.commands" {}
+    /// Apply the owner's exact context reset. The local journal is retained.
+    ClearContext => "agentSession.conversationCommand" {
+        #[arg(skip=String::from("clear"))] command:String,
+        #[arg(long)] version:String,
+        #[arg(long)] request_id:Uuid,
+    }
+    /// Close this exact structured turn without deleting history or stopping a bot.
+    Close => "agentSession.close" { turn:u64 }
     /// Show provider, title, latest state and access permissions.
     Info => "agentSession.ensure" {}
     /// Rename the conversation or clear the stored label, using the revision from info.

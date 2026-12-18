@@ -1,5 +1,6 @@
 //! A host-selected slot authorizes one new conversation. Recovering an old
 //! slot must never attach to an unrelated chat supplied by a client.
+pub mod context;
 use super::{Chats, OptionalExtension, Provider, Uuid, db_err, invalid, params};
 use rusqlite::{Transaction, TransactionBehavior};
 use std::{io, path::Path};

@@ -236,6 +236,24 @@ enum ChatAction {
         #[arg(long)]
         wait: bool,
     },
+    /// Inspect the last context boundary and the current clear eligibility.
+    Context {
+        id: Uuid,
+    },
+    /// Start fresh on the next turn while preserving this chat's local history.
+    ClearContext {
+        id: Uuid,
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        request_id: Uuid,
+    },
+    /// Close a particular structured provider turn while retaining the conversation.
+    Close {
+        id: Uuid,
+        #[arg(long)]
+        turn: u64,
+    },
     /// Prepare the CLI argument list for an idle native thread without starting a process.
     PrepareResume {
         id: Uuid,
@@ -350,6 +368,22 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
         } => println!(
             "{}",
             chats.create_with_account(&cwd, provider, account.as_deref())?
+        ),
+        ChatAction::Context { id } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.chat_context(id)?)?
+        ),
+        ChatAction::ClearContext {
+            id,
+            version,
+            request_id,
+        } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.clear_chat_context(id, &version, request_id)?)?
+        ),
+        ChatAction::Close { id, turn } => println!(
+            "{}",
+            serde_json::json!({"turn":turn,"stopped":chats.close_chat_turn(id,turn)?,"closed":true})
         ),
         ChatAction::PrepareResume { id } => println!(
             "{}",

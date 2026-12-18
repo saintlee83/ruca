@@ -32,7 +32,10 @@ pub(super) struct ChatOptions {
     /// Read this conversation's prompts, answers, queue and model settings.
     #[arg(long, value_name = "CHAT_UUID")]
     share_agent_chat: Vec<Uuid>,
-    /// Read, send prompts, edit the live queue, cancel turns and set model or goal.
+    /// Permit one context reset on a separately shared chat at its approved version.
+    #[arg(long,num_args=2,value_names=["CHAT_UUID","VERSION"],action=clap::ArgAction::Append)]
+    allow_chat_clear: Vec<String>,
+    /// Read, send prompts, edit the live queue, close or cancel turns and set model or goal.
     #[arg(long, value_name = "CHAT_UUID", requires = "chat_session_worker")]
     control_agent_chat: Vec<Uuid>,
     /// Allow one new controlled conversation per slot on this registered worktree.
@@ -56,6 +59,7 @@ pub(super) struct Grants {
     scopes: Vec<Grant>,
     ids: BTreeSet<Uuid>,
     control: Vec<Uuid>,
+    clears: BTreeMap<Uuid, String>,
     worker: Option<Executable>,
 }
 
@@ -80,6 +84,12 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.createSupport"
             | "agentSession.create"
             | "agentSession.ensure"
+            | "agentSession.hold"
+            | "agentSession.release"
+            | "agentSession.restartResume"
+            | "agentSession.commands"
+            | "agentSession.conversationCommand"
+            | "agentSession.close"
             | "agentSession.rename"
             | "agentSession.regenerateName"
             | "agentSession.continueInterrupted"
@@ -126,6 +136,13 @@ impl Grants {
                 || !o.control_agent_chat.is_empty()
                 || !o.create_agent_chat.is_empty(),
             "Select a chat to control or create with this session worker"
+        );
+        ensure!(
+            o.allow_chat_clear.len() <= 256
+                && o.allow_chat_clear
+                    .chunks_exact(2)
+                    .all(|pair| pair[0].parse::<Uuid>().is_ok_and(|id| ids.contains(&id))),
+            "Share or control the same chat before approving a context reset"
         );
         if ids.is_empty() && o.create_agent_chat.is_empty() && !o.accounts.enabled() {
             return Ok(None);
@@ -185,6 +202,16 @@ impl Grants {
             true,
         )?;
         let accounts = accounts::Accounts::open(&o.accounts, db.initial(), &slots)?;
+        let mut clears = BTreeMap::new();
+        for pair in o.allow_chat_clear.chunks_exact(2) {
+            let id = pair[0].parse()?;
+            let current = db.initial().chat_context(id)?;
+            ensure!(
+                current.version.as_ref() == Some(&pair[1])
+                    && clears.insert(id, pair[1].clone()).is_none(),
+                "Select the current version of one idle native conversation"
+            );
+        }
         let offers = recovery::Offers::capture(db.initial(), &o.control_agent_chat)?;
         Ok(Some(Self {
             accounts,
@@ -194,6 +221,7 @@ impl Grants {
             scopes,
             ids,
             control: o.control_agent_chat,
+            clears,
             worker,
         }))
     }
@@ -300,6 +328,7 @@ impl Grants {
         let mut caps = vec![];
         if self.has_chats() {
             caps.push(json!(CAPABILITY));
+            caps.push(json!(ruca_remote::agent_chat::CONTEXT));
         }
         if self.accounts.enabled() {
             caps.push(json!(ruca_remote::agent_accounts::CAPABILITY));
@@ -310,6 +339,7 @@ impl Grants {
         if self.worker.is_some() {
             caps.push(json!("ruca.agentChat.control.v1"));
             caps.push(json!(ruca_remote::agent_chat::CONTINUE));
+            caps.push(json!(ruca_remote::agent_chat::CLOSE));
             caps.push(json!(ruca_remote::agent_chat::QUEUE_HOLD));
             caps.push(json!(ruca_remote::agent_chat::QUEUE_DELIVERY));
             caps.push(json!(ruca_remote::agent_chat::TITLE));
@@ -506,6 +536,46 @@ impl Grants {
         if method.starts_with("accounts.") {
             return self.account_query(store, method, params);
         }
+        // Legacy reattach-only requests never submit a prompt. Shipped
+        // clients use restartContinue for a reviewed continuation.
+        if method == "agentSession.restartResume" {
+            if !self.has_chats() {
+                return Err(DENIED);
+            }
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields, rename_all = "camelCase")]
+            struct Legacy {
+                #[serde(default)]
+                session_ids: Vec<Uuid>,
+            }
+            if !params.is_object() {
+                return Err(INVALID);
+            }
+            let q: Legacy = serde_json::from_value(params).map_err(|_| INVALID)?;
+            if q.session_ids.len() > 128 {
+                return Err(INVALID);
+            }
+            let shared = self.shared_ids();
+            if !q.session_ids.iter().all(|id| shared.contains(id)) {
+                return Err(DENIED);
+            }
+            let chats = self.db.lock(UNAVAILABLE)?;
+            let mut checked = BTreeSet::new();
+            for id in q.session_ids {
+                self.require_account(&chats, id)?;
+                let info = chats.info(id).map_err(|_| DENIED)?;
+                if checked.insert(info.cwd.clone()) {
+                    let grant = self
+                        .scopes
+                        .iter()
+                        .find(|g| g.share.session_cwd == info.cwd)
+                        .ok_or(DENIED)?;
+                    let _hold = grant.hold_registration(store).map_err(|_| DENIED)?;
+                    grant.active(store)?;
+                }
+            }
+            return Ok(json!({"results":[]}));
+        }
         if method == "agentSession.restartResumable" {
             return self.recovery_list(store, params);
         }
@@ -522,7 +592,20 @@ impl Grants {
         if !self.ids.contains(&id) && !self.opened().any(|other| *other == id) {
             return Err(DENIED);
         }
-        let cmd: Command = serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
+        let surface = matches!(method, "agentSession.hold" | "agentSession.release");
+        let cmd: Command = if surface {
+            let holder = params["holderId"].as_str().ok_or(INVALID)?;
+            if params.as_object().is_none_or(|p| p.len() != 1)
+                || holder.trim().is_empty()
+                || holder.len() > 512
+                || holder.chars().any(char::is_control)
+            {
+                return Err(INVALID);
+            }
+            Info {}
+        } else {
+            serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?
+        };
         let control = self.control.contains(&id) || self.opened().any(|other| *other == id);
         let read = matches!(
             cmd,
@@ -533,8 +616,19 @@ impl Grants {
                 | Options {}
                 | Models {}
                 | Queue { .. }
+                | Commands {}
         );
-        if !read && !control {
+        if let ClearContext {
+            command, version, ..
+        } = &cmd
+        {
+            if command != "clear" {
+                return Err(INVALID);
+            }
+            if self.clears.get(&id) != Some(version) {
+                return Err(DENIED);
+            }
+        } else if !read && !control {
             return Err(DENIED);
         }
         let chats = self.db.lock(UNAVAILABLE)?;
@@ -547,6 +641,15 @@ impl Grants {
             .ok_or(DENIED)?;
         let _guard = grant.hold_registration(store).map_err(|_| DENIED)?;
         grant.active(store)?;
+        if surface {
+            // Match the upstream compatibility handshake. These messages
+            // confer no worker lifetime, edit hold or dispatch permission.
+            return Ok(if method == "agentSession.hold" {
+                json!({"held":true})
+            } else {
+                json!({"released":true})
+            });
+        }
         let worker = if matches!(
             cmd,
             Send { .. } | Submit { .. } | Continue { .. } | Resume { .. }
@@ -555,7 +658,7 @@ impl Grants {
         } else {
             None
         };
-        let response = execute(&chats, store, id, cmd, worker, control, &self.offers).map_err(
+        let mut response = execute(&chats, store, id, cmd, worker, control, &self.offers).map_err(
             |err| match err.kind() {
                 _ if ruca_sessions::chat::queued::is_delivery_paused(&err) => (
                     "chat_queue_paused",
@@ -577,6 +680,13 @@ impl Grants {
                 _ => UNAVAILABLE,
             },
         )?;
+        if method == "agentSession.commands" {
+            let enabled = self
+                .clears
+                .get(&id)
+                .is_some_and(|v| response["context"]["version"] == *v);
+            response["commands"] = if enabled { json!(["clear"]) } else { json!([]) };
+        }
         Ok(response)
     }
 }
@@ -617,6 +727,15 @@ fn execute(
     offers: &recovery::Offers,
 ) -> io::Result<Value> {
     Ok(match cmd {
+        Commands {} => json!({"context":chats.chat_context(id)?}),
+        ClearContext {
+            version,
+            request_id,
+            ..
+        } => json!(chats.clear_chat_context(id, &version, request_id)?),
+        Close { turn } => {
+            json!({"turn":turn,"stopped":chats.close_chat_turn(id,turn)?,"closed":true,"ok":true})
+        }
         Info {} => {
             let info = chats.info(id)?;
             let latest = chats.history(id, None, 1)?.pop().map(|t| summary(t, true));

@@ -49,6 +49,21 @@ Stores session-specific SQLite files and chat databases in the `sessions/` direc
 
 Each session retains approximately 4 MiB of recent original output and the last screen frame. Chat history preserves up to 128 KiB of prompt and 1 MiB of response per turn. Records can be read after an operating system restart or forced termination, though the currently running local processes will be terminated. The provider CLI must preserve sessions to enable continuity with previous chats. Conversation logs include user messages, agent responses, and completion or failure statuses.
 
+**Start fresh and keep local history**
+
+`ruca-session chat context CHAT_ID` shows the latest turn, the most recent
+clear boundary and a version when a reset is available. Use
+`ruca-session chat clear-context CHAT_ID --version VERSION --request-id UUID`
+to detach the provider thread. The next ordinary send starts fresh. This
+keeps local messages, selected account, model, instructions, attachments and
+the provider's own history. A running turn, saved prompt or live Continue in
+CLI link prevents the change. A retry with the same request UUID returns
+the original boundary without clearing a newer thread.
+
+`ruca-session chat close CHAT_ID --turn NUMBER` closes that structured turn.
+The number must identify the latest turn. Closing preserves the queue and
+history, leaves independent terminals running and never closes bot workers.
+
 **Fetch previous conversation**
 
 `chat import` reads a conversation from a specified file and outputs a local conversation ID. `--cwd` is the workspace to display the fetched conversation, defaulting to the current directory.

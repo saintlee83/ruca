@@ -2442,6 +2442,32 @@ place of `renew` to abandon the edit. Other clients cannot send, remove,
 change or reorder the held message. An older desktop may ask for a manual
 retry after a blocked send. Review the queue again after expiry or a lost reply.
 
+### Reset provider context without deleting the conversation
+
+The owner reviews `ruca-session chat context CHAT_ID`. An idle, unmanaged
+chat can return a version. To enable the reset, share or control that chat
+and grant `--allow-chat-clear CHAT_ID VERSION`. A control grant alone cannot
+reset provider context. The next send starts a fresh provider thread.
+History, attachments, model, instructions and account selection remain.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-agent-chat "$CHAT" --allow-chat-clear "$CHAT" "$VERSION"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" commands
+ruca-remote --pairing-file "$LINK" chat "$CHAT" clear-context --version "$VERSION" --request-id "$REQUEST"
+```
+
+The host compares the reviewed thread, account, last turn and workspace.
+Running turns, pending prompts and a linked CLI prevent clearing. Retry with
+the same request UUID after a lost response. A different request must refer
+to a current approved version. The legacy `agentSession.hold`,
+`agentSession.release` and `agentSession.restartResume` calls acknowledge
+older clients only. They do not start providers or claim edit holds.
+
+With a controlled chat, `chat CHAT_ID close TURN` stops only the selected
+structured turn and waits for its worker to exit. It preserves the local
+journal and pending queue. A stale number cannot close a more recent turn.
+Bot and group work stays with its owner.
+
 ### Catalog changes from a runtime client
 
 The operator can grant the following rights independently, repeating each
