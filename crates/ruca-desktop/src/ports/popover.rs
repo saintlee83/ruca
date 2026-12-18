@@ -183,6 +183,13 @@ impl Desktop {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 } else if let Err(err) = self.browser.open(&url, ui.ctx()) {
                     self.error = Some(err.to_string());
+                } else {
+                    // Only the embedded browser needs the selected page to
+                    // return to its tab. Other platforms use a new window.
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.page = crate::Page::Workbench;
+                    }
                 }
             }
             Some(Action::Details(listener)) => {

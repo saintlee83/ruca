@@ -94,6 +94,7 @@ fn clicking_the_count_opens_a_popover_and_only_explicit_panel_navigation_opens_t
 fn details_and_open_target_the_selected_loopback_url_only() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = fixture(root.path())?;
+    h.state_mut().page = crate::Page::Settings;
     h.get_by_label("Ports 1").click();
     h.run_steps(4);
     h.get_by_label(":3300").click();
@@ -103,6 +104,7 @@ fn details_and_open_target_the_selected_loopback_url_only() -> io::Result<()> {
     ));
     h.run_steps(4);
     assert!(!h.state().right_sidebar_open);
+    assert!(h.state().page == crate::Page::Settings);
     h.get_by_label("Ports 1").click();
     h.run_steps(4);
     h.get_by_label("Show details for port 3300").click();
@@ -110,5 +112,33 @@ fn details_and_open_target_the_selected_loopback_url_only() -> io::Result<()> {
     assert!(h.state().right_sidebar_open);
     assert_eq!(h.state().ports.details.as_ref().unwrap().port, 3300);
     assert!(h.state().ports.stopping.is_none() && h.state().ports.job.is_none());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn opening_an_embedded_port_from_an_app_page_returns_to_the_browser_tab() -> io::Result<()> {
+    for (page, preference) in [
+        (crate::Page::Settings, None),
+        (crate::Page::Tasks, Some(true)),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut h = fixture(root.path())?;
+        h.state_mut().page = page;
+        h.state_mut().settings.links_in_ruca = preference;
+        h.get_by_label("Ports 1").click();
+        h.run_steps(4);
+        h.get_by_label(":3300").click();
+        h.run_steps(3);
+        assert!(h.state().page == crate::Page::Workbench);
+        assert!(h.state_mut().browser.wants_front());
+        assert!(
+            h.state()
+                .browser
+                .address()
+                .is_some_and(|url| url.contains("localhost:3300"))
+        );
+        assert!(!h.state().right_sidebar_open);
+    }
     Ok(())
 }
