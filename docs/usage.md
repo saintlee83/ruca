@@ -159,13 +159,19 @@ Command+T, **New Terminal** in the **+** menu, and blank shells from the workspa
 
 ### Panes and tabs
 
+In Explorer, right-click a folder and choose **Open in Terminal**. With Ruca’s built-in terminal, this starts your configured shell in that folder, using the same **Shell arguments** as **New Terminal**. If the shell is unavailable, check **Settings → Terminal**.
+
 After saving a quick command, use its button on the tab strip to open a fresh built-in terminal in that group. Turn off **Append Enter** to review the command before running it. Agent prompts open the launch picker for review. Each group remembers its own recent command.
 
 Use **Move Tab to Split** to place a second group on the left, right, top or bottom. Each group has a tab strip and remembers its selection. With the built-in terminal, press Command+T on macOS or Ctrl+T elsewhere to start a terminal in the active group. Clicking <kbd>+</kbd> targets the group you clicked, even if the keyboard was in the other group.
 
 Double-click a terminal or standalone chat tab to edit its title. Press Enter or click away to save, or Escape to cancel. Clear the title to restore automatic naming. On macOS, Command+R edits the active tab. A terminal pane’s **Set Title…** action only affects that pane. A preview file becomes permanent on the first double-click. Double-click its title again to rename the file.
 
-Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. Ruca remembers the active pane and its expanded state in each split terminal tab. After a restart, only the selected tab receives keyboard focus. **Show Beside** keeps a second tab visible without moving it to a separate group.
+Use **Split terminal right** or **Split terminal down** for multiple shells in one tab. The new pane starts in the directory reported by the shell, when available. Even if that directory is another project's root, the pane stays in its original workspace. Reopening the other project won't add a second copy of the same live session.
+
+Drag a divider to resize panes or tab groups. Ruca restores the proportions, active pane and expanded state after a restart. If the window is too small, Ruca limits the size until more space is available. The pane menu can expand a pane, equalize pane sizes, clear the terminal or rename it. **Show Beside** keeps a second tab visible without moving it to a separate group.
+
+When you switch back to a chat, you can continue typing at the previous cursor position. Finish composing a character in the terminal before switching panes if you want to keep it. Ruca cancels unfinished terminal input when the pane loses focus.
 
 Reopen a closed tab with Command+Shift+T on macOS or Ctrl+Shift+T elsewhere. Reopening a closed terminal starts a fresh shell. Its previous command and output stay out of the new shell. [Settings and tab workflows](orca-ui-plan.md#settings-and-tab-workflows)
 

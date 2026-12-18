@@ -171,7 +171,7 @@ cargo app
 2. Choose **New workspace** for a separate Git worktree. Pick a base branch and an optional agent.
 3. A new, empty workspace starts with one shell. Use <kbd>+</kbd> to open a terminal or chat in that tab group. Open **Changes** to review the diff.
 
-Choose **Back to app** in Settings to resume the page and input you left. [Settings and tab shortcuts](docs/orca-ui-plan.md#settings-and-tab-workflows)
+Choose **Back to app** in Settings to resume the page and input you left. Drag a divider to resize two tab groups or terminal panes. Ruca restores their proportions when you reopen the workspace. [Settings and tab shortcuts](docs/orca-ui-plan.md#settings-and-tab-workflows)
 
 On macOS, choose a [terminal application](docs/usage.md#terminal-application-on-macos) in **Settings → Terminal**. You can open new shells in iTerm2, Ghostty or WezTerm. Split panes and managed agents stay in Ruca. Open a fresh terminal after an update to pick up the [font and color settings](docs/usage.md#terminal-fonts-and-colors).
 
