@@ -445,11 +445,17 @@ pub fn emoji_picker(ui: &mut Ui, text: &mut String) {
 
 /// A menu entry led by Orca's icon for it.
 pub fn menu_item(ui: &mut Ui, icon: Icon, label: &str) -> Response {
+    ui.add(menu_row(ui, icon, label))
+}
+
+/// A menu item before adding a key hint, disabled state or submenu.
+pub(crate) fn menu_row(
+    ui: &Ui,
+    icon: Icon,
+    label: impl Into<egui::WidgetText>,
+) -> egui::Button<'static> {
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
-    ui.add(egui::Button::image_and_text(
-        icons::widget(icon, 14.0, color),
-        label,
-    ))
+    egui::Button::image_and_text(icons::widget(icon, 14.0, color), label)
 }
 
 pub fn small_icon_button(ui: &mut Ui, icon: Icon, label: &str) -> Response {

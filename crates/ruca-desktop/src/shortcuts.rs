@@ -171,7 +171,7 @@ pub enum Command {
     PreviousPane,
     /// `terminal.expandPane`
     ExpandPane,
-    /// `tab.rename`: edit the active terminal or chat tab's label
+    /// `tab.rename`: edit the active tab title or filename
     RenameTab,
     /// `terminal.search`
     Find,
@@ -227,6 +227,9 @@ const UNBOUND: &[Command] = &[
     // Ctrl+Alt+letter can be AltGr text input on Windows and Linux.
     #[cfg(not(target_os = "macos"))]
     Command::NewBrowserSplitRight,
+    // Leave Ctrl+R to the shell. Users can assign another chord in Settings.
+    #[cfg(not(target_os = "macos"))]
+    Command::RenameTab,
 ];
 
 impl Command {

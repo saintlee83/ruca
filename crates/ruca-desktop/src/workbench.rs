@@ -8,6 +8,7 @@ mod editor_view;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
+mod tab_menu;
 mod tab_rename;
 mod tab_switcher;
 #[cfg(target_os = "macos")]
@@ -928,6 +929,7 @@ impl Desktop {
             self.finish_tab_rename(ctx);
             return;
         }
+        self.remember_tab_menu_focus(ctx);
         // Orca's E′: the strip and the work area sit on the shell frame; the tabs are cards on it.
         let split = self
             .workspace
@@ -948,6 +950,7 @@ impl Desktop {
             });
         self.finish_tab_rename(ctx);
         self.advance_tab_closes(ctx);
+        self.restore_tab_menu_focus(ctx);
     }
 
     /// The selected task source for the open workspace.
@@ -1283,9 +1286,8 @@ impl Desktop {
         let count = tabs.list.len();
         let mut select = None;
         let mut close = None;
-        let mut close_scope = None;
+        let mut menu_action = None;
         let strip = tabs.group_indices(second);
-        let mut pin: Option<(usize, bool)> = None;
         let mut rects = Vec::with_capacity(count);
         // Selected or under the pointer: no divider stands beside such a tab.
         let mut lit = Vec::with_capacity(count);
@@ -1296,20 +1298,8 @@ impl Desktop {
         let cap: f32 = ui.data(|d| d.get_temp(cap_id)).unwrap_or(220.0);
         let mut dragged = None;
         let mut dropped = false;
-        // A tab to show beside the front one, or `None` to stop showing one there.
-        let mut beside: Option<Option<usize>> = None;
-        // A tab to move one place, and a terminal tab to name.
-        let (mut moved, mut rename) = (None, None);
-        // A terminal tab to split, down or not; a tab's new color, by who it is.
-        let mut split_tab: Option<(usize, bool)> = None;
-        let mut duplicate_browser = None;
+        let mut rename = None;
         let mut keep_preview = false;
-        let mut renaming_file: Option<(PathBuf, String)> = None;
-        let mut markdown_preview: Option<(usize, PathBuf)> = None;
-        let mut recolor: Option<(String, Option<String>)> = None;
-        // A tab to move into or out of the second group: where, by down and before.
-        let mut to_group: Option<(usize, bool, bool, bool)> = None;
-
         let fronts = tabs.group_fronts();
         // The places of the tabs this strip shows, in its order.
         let visible = &strip;
@@ -1447,208 +1437,17 @@ impl Desktop {
                 dragged = Some(i);
                 dropped = response.drag_stopped();
             }
-            response.context_menu(|ui| {
-                let ctx = ui.ctx().clone();
-                let keys = |command| {
-                    shortcuts::keys(&ctx, &self.settings.shortcuts, command).unwrap_or_default()
-                };
-                // Orca's order: the split, pin, close, the title, then this app's own moves.
-                if matches!(tab, Tab::Terminal(_)) {
-                    ui.label(RichText::new("Split terminal").size(11.0).weak());
-                    for (label, command, down) in [
-                        ("Split terminal right", Command::SplitRight, false),
-                        ("Split terminal down", Command::SplitDown, true),
-                    ] {
-                        let item = egui::Button::new(label).shortcut_text(keys(command));
-                        if ui.add(item).clicked() {
-                            split_tab = Some((i, down));
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                }
-                // Orca's Move Tab to Split: the tab to the other half of a split workbench.
-                ui.menu_button("Move Tab to Split", |ui| {
-                    for (label, down, before) in [
-                        ("Right", false, false),
-                        ("Left", false, true),
-                        ("Down", true, false),
-                        ("Up", true, true),
-                    ] {
-                        if ui.button(label).clicked() {
-                            to_group = Some((i, !second, down, before));
-                            ui.close();
-                        }
-                    }
-                });
-                if tabs.group.is_some() && ui.button("Close split pane").clicked() {
-                    close_scope = Some(tab_closing::Scope::Group);
-                    ui.close();
-                }
-                ui.separator();
-                let pinned = i < tabs.pinned;
-                if ui
-                    .button(if pinned { "Unpin Tab" } else { "Pin Tab" })
-                    .clicked()
-                {
-                    pin = Some((i, !pinned));
-                    ui.close();
-                }
-                if matches!(tab, Tab::Browser | Tab::BrowserPage(_))
-                    && ui.button("Duplicate").clicked()
-                {
-                    duplicate_browser = Some(tab.key());
-                    ui.close();
-                }
-                ui.separator();
-                if ui
-                    .add(egui::Button::new("Close").shortcut_text(keys(Command::CloseTab)))
-                    .clicked()
-                {
-                    close = Some(i);
-                    ui.close();
-                }
-                for (label, scope) in [
-                    ("Close Others", tab_closing::Scope::Others(i)),
-                    ("Close to the Right", tab_closing::Scope::Right(i)),
-                    ("Close to the Left", tab_closing::Scope::Left(i)),
-                ] {
-                    let enabled = strip.iter().any(|at| scope.includes(tabs, *at));
-                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                        close_scope = Some(scope);
-                        ui.close();
-                    }
-                }
-                if let Some(path) = file {
-                    if ui.button("Close All Editor Tabs").clicked() {
-                        close_scope = Some(tab_closing::Scope::Editors);
-                        ui.close();
-                    }
-                    ui.separator();
-                    let image = matches!(tab, Tab::Image(_));
-                    if ui
-                        .add_enabled(editable_file || image, egui::Button::new("Rename"))
-                        .clicked()
-                    {
-                        if image {
-                            let name = path.file_name().unwrap_or_default().to_string_lossy();
-                            renaming_file = Some((path.clone(), name.into_owned()));
-                        } else {
-                            rename = Some(i);
-                        }
-                        ui.close();
-                    }
-                    let markdown = path.extension().is_some_and(|e| {
-                        e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
-                    });
-                    if markdown && ui.button("Open Markdown Preview").clicked() {
-                        markdown_preview = Some((i, path.clone()));
-                        ui.close();
-                    }
-                    crate::sidebar::location_menu(ui, &workspace.join(path));
-                    if ui.button("Copy Relative Path").clicked() {
-                        crate::toast::copy(ui.ctx(), path.display().to_string(), "relative path");
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                if tab.accepts_title()
-                    && ui
-                        .add(
-                            egui::Button::new("Change Title")
-                                .shortcut_text(keys(Command::RenameTab)),
-                        )
-                        .clicked()
-                {
-                    rename = Some(i);
-                    ui.close();
-                }
-                // Orca's Copy Tab ID: a terminal tab's is its first session's.
-                let id = match tab {
-                    Tab::Terminal(split) => split.leaves().first().map(|t| t.id().to_string()),
-                    _ => None,
-                };
-                if ui
-                    .add_enabled(id.is_some(), egui::Button::new("Copy Tab ID"))
-                    .clicked()
-                {
-                    if let Some(id) = id {
-                        ui.ctx().copy_text(id);
-                        crate::toast::info(ui.ctx(), "Tab ID copied");
-                    }
-                    ui.close();
-                }
-                ui.separator();
-                if tabs.beside() == Some(i) {
-                    if ui.button("Stop Showing Beside").clicked() {
-                        beside = Some(None);
-                        ui.close();
-                    }
-                } else if ui
-                    .add_enabled(count > 1, egui::Button::new("Show Beside"))
-                    .clicked()
-                {
-                    beside = Some(Some(i));
-                    ui.close();
-                }
-                // `tab.moveLeft` and `tab.moveRight`: what dragging does, one place at a time.
-                if ui
-                    .add_enabled(
-                        place > 0 && (strip[place - 1] < tabs.pinned) == pinned,
-                        egui::Button::new("Move Left"),
-                    )
-                    .clicked()
-                {
-                    moved = Some((i, strip[place - 1]));
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        place + 1 < strip.len() && (strip[place + 1] < tabs.pinned) == pinned,
-                        egui::Button::new("Move Right"),
-                    )
-                    .clicked()
-                {
-                    moved = Some((i, strip[place + 1]));
-                    ui.close();
-                }
-                // Orca's Tab Color swatches: none, then its nine colors.
-                ui.separator();
-                ui.label(RichText::new("Tab Color").size(11.0).weak());
-                ui.horizontal(|ui| {
-                    let current = tabs.colors.get(&tab.key()).cloned();
-                    for (name, hex) in TAB_COLORS {
-                        let (dot, hit) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-                        let hit = hit.on_hover_text(name);
-                        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
-                        let chosen = current.as_deref() == hex;
-                        match hex.and_then(parse_hex) {
-                            Some(color) => {
-                                ui.painter().circle_filled(dot.center(), 7.0, color);
-                            }
-                            None => {
-                                let ink = ui.visuals().weak_text_color();
-                                ui.painter().circle_stroke(dot.center(), 6.5, (1.0, ink));
-                                ui.painter().line_segment(
-                                    [
-                                        dot.left_bottom() + vec2(4.0, -4.0),
-                                        dot.right_top() + vec2(-4.0, 4.0),
-                                    ],
-                                    (1.0, ink),
-                                );
-                            }
-                        }
-                        if chosen {
-                            let ring = ui.visuals().strong_text_color();
-                            ui.painter().circle_stroke(dot.center(), 8.5, (1.0, ring));
-                        }
-                        if hit.clicked() {
-                            recolor = Some((tab.key(), hex.map(str::to_owned)));
-                            ui.close();
-                        }
-                    }
-                });
-            });
+            if let Some(action) = tab_menu::show(
+                &response,
+                &workspace,
+                tabs,
+                &strip,
+                place,
+                editable_file,
+                &self.settings.shortcuts,
+            ) {
+                menu_action = Some((i, action));
+            }
         }
         let gaps = theme::PILL_GAP * naturals.len() as f32;
         let wanted = tab_cap(naturals, room - gaps);
@@ -1710,17 +1509,16 @@ impl Desktop {
         if let Some(index) = dragged {
             self.tab_dragging = Some((index, dropped));
         }
-        if let Some((index, into_second, down, before)) = to_group
-            && let Some(tabs) = self.benches.get_mut(&workspace)
-        {
-            tabs.move_to_group(index, into_second, down, before);
+        if let Some((index, action)) = menu_action {
+            self.apply_tab_menu(ui.ctx(), &workspace, strip, index, action);
+            return;
         }
         if let Some(index) = select
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
             tabs.focus(index);
         }
-        if let Some((from, to)) = target.filter(|_| dropped).or(moved)
+        if let Some((from, to)) = target.filter(|_| dropped)
             && let Some(tabs) = self.benches.get_mut(&workspace)
         {
             tabs.move_tab(from, to);
@@ -1731,64 +1529,11 @@ impl Desktop {
             tabs.edit_tab_title(index, self.explorer.as_ref());
             ui.ctx().request_repaint();
         }
-        if let Some(side) = beside
-            && let Some(tabs) = self.benches.get_mut(&workspace)
-        {
-            match side {
-                Some(index) => tabs.show_beside(index),
-                None => tabs.side = None,
-            }
-        }
         if keep_preview && let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.preview = None;
         }
-        if let Some((path, name)) = renaming_file {
-            self.prompt = Some(crate::sidebar::Prompt::Rename { path, name });
-        }
-        if let Some((index, path)) = markdown_preview {
-            if let Some(tabs) = self.benches.get_mut(&workspace) {
-                tabs.focus(index);
-            }
-            self.previews.insert(path);
-        }
-        if let Some((key, color)) = recolor
-            && let Some(tabs) = self.benches.get_mut(&workspace)
-        {
-            match color {
-                Some(color) => tabs.colors.insert(key, color),
-                None => tabs.colors.remove(&key),
-            };
-        }
-        if let Some(source) = duplicate_browser
-            && let Some(tabs) = self.benches.get_mut(&workspace)
-        {
-            tabs.duplicate_browser(&source, &self.browser);
-        }
-        if let Some((index, down)) = split_tab
-            && let Some(tabs) = self.benches.get_mut(&workspace)
-        {
-            tabs.focus(index);
-            let command = if down {
-                Command::SplitDown
-            } else {
-                Command::SplitRight
-            };
-            self.run_command(ui.ctx(), command);
-        }
         if let Some(index) = close {
             self.close_or_ask(&workspace, index);
-        }
-        if let Some((index, on)) = pin
-            && let Some(tabs) = self.benches.get_mut(&workspace)
-        {
-            if on {
-                tabs.pin(index);
-            } else {
-                tabs.unpin(index);
-            }
-        }
-        if let Some(scope) = close_scope {
-            self.close_scope(&workspace, scope, strip);
         }
     }
 
@@ -3823,8 +3568,8 @@ impl Desktop {
                     ui_focus_release(ctx);
                 }
             }
-            (Command::RenameTab, _) if tabs.front().is_some_and(Tab::accepts_title) => {
-                tabs.edit_tab_title(front, None);
+            (Command::RenameTab, _) if tabs.front().is_some() => {
+                self.rename_menu_tab(&workspace, front);
                 ctx.request_repaint();
             }
             (Command::ExpandPane, Some(_)) => {
