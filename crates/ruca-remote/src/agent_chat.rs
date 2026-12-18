@@ -1,6 +1,7 @@
 //! Session-specific chat access on paired Ruca hosts.
 use serde_json::Value;
 use uuid::Uuid;
+pub const CREATE: &str = "ruca.agentChat.create.v1";
 pub const CAPABILITY: &str = "ruca.agentChat.v1";
 
 #[derive(clap::Args)]

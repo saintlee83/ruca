@@ -17,6 +17,7 @@ pub mod items;
 pub mod memory;
 mod opencode;
 pub mod options;
+mod paired;
 pub mod queued;
 mod references;
 pub mod reply;

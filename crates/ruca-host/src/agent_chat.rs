@@ -6,19 +6,20 @@ use crate::{
     shares::{DENIED, Fault, INVALID, Shares},
     worktree_ps::Grant,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use ruca_remote::agent_chat::{
     CAPABILITY,
     Command::{self, *},
     Part,
 };
-use ruca_sessions::chat::{Chats, Turn};
+use ruca_sessions::chat::{Chats, Provider, Turn};
 use ruca_workspace::Store;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 use uuid::Uuid;
 
@@ -30,12 +31,21 @@ pub(super) struct ChatOptions {
     /// Read, send prompts, edit the live queue, cancel turns and set model or goal.
     #[arg(long, value_name = "CHAT_UUID", requires = "chat_session_worker")]
     control_agent_chat: Vec<Uuid>,
-    /// Installed ruca-session for controlled chats. Use an absolute path.
-    #[arg(long, value_name = "PATH", requires = "control_agent_chat")]
+    /// Allow one new controlled conversation per slot on this registered worktree.
+    #[arg(long,num_args=3,value_names=["SLOT_UUID","PROVIDER","WORKTREE"],action=clap::ArgAction::Append,requires="chat_session_worker")]
+    create_agent_chat: Vec<String>,
+    /// Installed ruca-session for controlled or newly created chats. Use an absolute path.
+    #[arg(long, value_name = "PATH")]
     chat_session_worker: Option<PathBuf>,
 }
 
+struct Slot {
+    cwd: PathBuf,
+    provider: Provider,
+    opened: OnceLock<Uuid>,
+}
 pub(super) struct Grants {
+    slots: BTreeMap<Uuid, Slot>,
     db: Pinned,
     scopes: Vec<Grant>,
     ids: BTreeSet<Uuid>,
@@ -54,7 +64,9 @@ fn invalid() -> io::Error {
 pub(super) fn handles(method: &str) -> bool {
     matches!(
         method,
-        "agentSession.ensure"
+        "agentSession.createSupport"
+            | "agentSession.create"
+            | "agentSession.ensure"
             | "agentSession.history"
             | "agentSession.conversationOutline"
             | "agentSession.item"
@@ -86,12 +98,50 @@ impl Grants {
             .chain(&o.control_agent_chat)
             .copied()
             .collect::<BTreeSet<_>>();
-        if ids.is_empty() {
+        ensure!(
+            o.chat_session_worker.is_none()
+                || !o.control_agent_chat.is_empty()
+                || !o.create_agent_chat.is_empty(),
+            "Select a chat to control or create with this session worker"
+        );
+        if ids.is_empty() && o.create_agent_chat.is_empty() {
             return Ok(None);
         }
-        ensure!(ids.len() <= 128, "Select at most 128 agent conversations");
-        let mut db = Pinned::open(store.profile_dir())?;
+        ensure!(
+            ids.len() + o.create_agent_chat.len() / 3 <= 128,
+            "Select at most 128 agent conversations and slots"
+        );
+        let mut slots = BTreeMap::new();
         let mut paths = BTreeSet::new();
+        for spec in o.create_agent_chat.chunks_exact(3) {
+            let slot: Uuid = spec[0]
+                .parse()
+                .context("Choose a UUID for each conversation slot")?;
+            let provider: Provider = serde_json::from_value(json!(spec[1]))
+                .context("Choose codex, claude, gemini or opencode")?;
+            let cwd = Path::new(&spec[2]).canonicalize()?;
+            paths.insert(cwd.clone());
+            ensure!(
+                !slot.is_nil()
+                    && slots
+                        .insert(
+                            slot,
+                            Slot {
+                                cwd,
+                                provider,
+                                opened: OnceLock::new()
+                            }
+                        )
+                        .is_none(),
+                "Choose a distinct, nonzero UUID for each conversation slot"
+            );
+        }
+        // A first creation grant may initialize the local store. Read grants
+        // still require an existing database and conversation.
+        if ids.is_empty() {
+            ruca_sessions::Store::at(store.profile_dir())?.chats()?;
+        }
+        let mut db = Pinned::open(store.profile_dir())?;
         for chat in &ids {
             let info = db.initial().info(*chat)?;
             ensure!(
@@ -112,6 +162,7 @@ impl Grants {
             true,
         )?;
         Ok(Some(Self {
+            slots,
             db,
             scopes,
             ids,
@@ -135,15 +186,80 @@ impl Grants {
 
     pub(super) fn capabilities(&self) -> Vec<Value> {
         let mut caps = vec![json!(CAPABILITY)];
+        if !self.slots.is_empty() {
+            caps.push(json!(ruca_remote::agent_chat::CREATE));
+        }
         if self.worker.is_some() {
             caps.push(json!("ruca.agentChat.control.v1"))
         }
         caps
     }
 
+    fn opened(&self) -> impl Iterator<Item = &Uuid> {
+        self.slots.values().filter_map(|slot| slot.opened.get())
+    }
+
+    fn create(&self, store: &Store, method: &str, params: Value) -> Result<Value, Fault> {
+        if self.slots.is_empty() {
+            return Err(DENIED);
+        }
+        if method == "agentSession.createSupport" {
+            if params != json!({}) {
+                return Err(INVALID);
+            }
+            let mut rows = Vec::new();
+            for (key, slot) in &self.slots {
+                if self
+                    .scopes
+                    .iter()
+                    .any(|g| g.share.session_cwd == slot.cwd && g.active(store).is_ok())
+                {
+                    rows.push(
+                        json!({"slot":key,"provider":slot.provider,"sessionId":slot.opened.get()}),
+                    );
+                }
+            }
+            return Ok(json!({"slots":rows}));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Selection {
+            slot: Uuid,
+        }
+        let choice: Selection = serde_json::from_value(params).map_err(|_| INVALID)?;
+        let slot = self.slots.get(&choice.slot).ok_or(DENIED)?;
+        self.worker.as_ref().ok_or(DENIED)?.check()?;
+        let chats = self.db.lock(UNAVAILABLE)?;
+        let grant = self
+            .scopes
+            .iter()
+            .find(|g| g.share.session_cwd == slot.cwd)
+            .ok_or(DENIED)?;
+        let _hold = grant.hold_registration(store).map_err(|_| DENIED)?;
+        grant.active(store)?;
+        let registration = store
+            .repo_settings_registration(&grant.project)
+            .map_err(|_| DENIED)?
+            .ok_or(DENIED)?;
+        let (id, replayed) = chats
+            .create_paired_chat(choice.slot, &slot.cwd, &registration, slot.provider)
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::InvalidInput {
+                    DENIED
+                } else {
+                    UNAVAILABLE
+                }
+            })?;
+        grant.active(store)?;
+        if *slot.opened.get_or_init(|| id) != id {
+            return Err(DENIED);
+        }
+        Ok(json!({"sessionId":id,"provider":slot.provider,"writable":true,"replayed":replayed}))
+    }
+
     pub(super) fn observe(&self, store: &Store, selected: Option<Uuid>) -> Result<Value, Fault> {
         if let Some(id) = selected {
-            if !self.ids.contains(&id) {
+            if !self.ids.contains(&id) && !self.opened().any(|other| *other == id) {
                 return Err(DENIED);
             }
             let chats = self.db.lock(UNAVAILABLE)?;
@@ -174,7 +290,12 @@ impl Grants {
                 active.insert(&grant.share.session_cwd);
             }
         }
-        for id in &self.ids {
+        for id in self
+            .ids
+            .iter()
+            .chain(self.opened())
+            .collect::<BTreeSet<_>>()
+        {
             let info = chats.info(*id).map_err(|_| DENIED)?;
             if active.contains(&info.cwd)
                 && let Some(status) = chats
@@ -193,6 +314,9 @@ impl Grants {
         method: &str,
         mut params: Value,
     ) -> Result<Value, Fault> {
+        if matches!(method, "agentSession.create" | "agentSession.createSupport") {
+            return self.create(store, method, params);
+        }
         let id: Uuid = serde_json::from_value(
             params
                 .as_object_mut()
@@ -200,11 +324,11 @@ impl Grants {
                 .ok_or(INVALID)?,
         )
         .map_err(|_| INVALID)?;
-        if !self.ids.contains(&id) {
+        if !self.ids.contains(&id) && !self.opened().any(|other| *other == id) {
             return Err(DENIED);
         }
         let cmd: Command = serde_json::from_value(json!({(method):params})).map_err(|_| INVALID)?;
-        let control = self.control.contains(&id);
+        let control = self.control.contains(&id) || self.opened().any(|other| *other == id);
         let read = matches!(
             cmd,
             Info {}

@@ -1,0 +1,128 @@
+//! A host-selected slot authorizes one new conversation. Recovering an old
+//! slot must never attach to an unrelated chat supplied by a client.
+use super::{Chats, OptionalExtension, Provider, Uuid, db_err, invalid, params};
+use rusqlite::{Transaction, TransactionBehavior};
+use std::{io, path::Path};
+
+impl Chats {
+    /// Return (conversation, replayed). The owner sets the workspace, its
+    /// registration, the provider and the slot UUID, independent of the client.
+    pub fn create_paired_chat(
+        &self,
+        slot: Uuid,
+        cwd: &Path,
+        registration: &str,
+        provider: Provider,
+    ) -> io::Result<(Uuid, bool)> {
+        let root = cwd.canonicalize()?;
+        if slot.is_nil() || registration.is_empty() || root != cwd || !root.is_dir() {
+            return Err(invalid("Choose an active chat workspace and creation slot"));
+        }
+        let path = serde_json::to_vec(root.as_os_str())?;
+        let metadata = root.metadata()?;
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            serde_json::to_vec(&(registration, metadata.dev(), metadata.ino()))?
+        };
+        #[cfg(not(unix))]
+        let identity = serde_json::to_vec(&(registration, metadata.created()?))?;
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS paired_chat_slots(
+                slot TEXT PRIMARY KEY, chat TEXT NOT NULL UNIQUE, identity BLOB NOT NULL,
+                cwd BLOB NOT NULL, provider TEXT NOT NULL
+            )",
+        )
+        .map_err(db_err)?;
+        let key = slot.to_string();
+        let stored:Option<(String,bool)>=tx.query_row(
+            "SELECT chat,identity=?2 AND cwd=?3 AND provider=?4 FROM paired_chat_slots WHERE slot=?1",
+            params![key,identity,path,provider.name()], |row| Ok((row.get(0)?,row.get(1)?))
+        ).optional().map_err(db_err)?;
+        if let Some((value, matches)) = stored {
+            if !matches {
+                return Err(invalid(
+                    "Creation slot is bound to a different workspace or provider",
+                ));
+            }
+            let chat = value.parse().map_err(io::Error::other)?;
+            let existing = self.info(chat)?;
+            if existing.provider != provider
+                || existing.cwd != root
+                || existing.account.is_some()
+                || existing.imported.is_some()
+            {
+                return Err(invalid("The conversation bound to this slot has changed"));
+            }
+            self.check_manual(chat)?;
+            tx.commit().map_err(db_err)?;
+            return Ok((chat, true));
+        }
+        let id = self.insert_chat(&root, provider)?;
+        tx.execute(
+            "INSERT INTO paired_chat_slots(slot,chat,identity,cwd,provider) VALUES(?,?,?,?,?)",
+            params![key, id.to_string(), identity, path, provider.name()],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok((id, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Store;
+
+    #[test]
+    fn simultaneous_claims_share_one_chat_and_reject_rebinding() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let folder = tempfile::tempdir()?;
+        let root = folder.path().canonicalize()?;
+        let store = Store::at(profile.path())?;
+        let chats = store.chats()?;
+        let private = chats.create(&root, Provider::Codex)?;
+        let slot = Uuid::new_v4();
+        let gate = std::sync::Barrier::new(2);
+        let create = || {
+            let connection = Store::at(profile.path())?.chats()?;
+            gate.wait();
+            connection.create_paired_chat(slot, &root, "registration", Provider::Codex)
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let first = scope.spawn(create);
+            let second = create();
+            (first.join().unwrap(), second)
+        });
+        let (one, two) = (a?, b?);
+        assert_eq!(one.0, two.0);
+        assert_ne!(one.1, two.1);
+        assert_ne!(one.0, private);
+        assert_eq!(chats.list()?.len(), 2);
+        assert!(
+            chats
+                .create_paired_chat(slot, &root, "new", Provider::Codex)
+                .is_err()
+        );
+        assert!(
+            chats
+                .create_paired_chat(slot, &root, "registration", Provider::Claude)
+                .is_err()
+        );
+        let other = tempfile::tempdir()?;
+        assert!(
+            chats
+                .create_paired_chat(
+                    slot,
+                    &other.path().canonicalize()?,
+                    "registration",
+                    Provider::Codex
+                )
+                .is_err()
+        );
+        assert_eq!(chats.list()?.len(), 2);
+        Ok(())
+    }
+}

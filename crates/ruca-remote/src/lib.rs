@@ -530,6 +530,7 @@ pub enum RuntimeRequest {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     ClipboardImage(Vec<u8>),
     ReleaseImage(String),
+    ChatCreate(Option<uuid::Uuid>),
     Chat(Box<agent_chat::Request>),
     Run(Box<orchestration::Request>),
     Schedule(Box<schedules::Command>),
@@ -2232,6 +2233,11 @@ impl RuntimeRequest {
                 "ruca.clipboard.release",
                 Some(serde_json::json!({"path":path})),
             ),
+            Self::ChatCreate(None) => ("agentSession.createSupport", Some(serde_json::json!({}))),
+            Self::ChatCreate(Some(slot)) => (
+                "agentSession.create",
+                Some(serde_json::json!({"slot":slot})),
+            ),
             Self::Chat(request) => request.into_rpc(),
             Self::Run(request) => request.into_rpc(),
             Self::Schedule(command) => command.rpc(),
@@ -3360,6 +3366,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalScrollback { .. } => Some((
                 "ruca.terminal.scrollback.v1",
                 "Host did not enable shared terminal scrollback",
+            )),
+            RuntimeRequest::ChatCreate(_) => Some((
+                agent_chat::CREATE,
+                "The host did not approve conversation creation",
             )),
             RuntimeRequest::Chat(_) => Some((
                 agent_chat::CAPABILITY,

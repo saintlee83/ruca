@@ -2096,7 +2096,20 @@ control to trusted clients. The agent runs on the host under its configured
 permissions. These commands cannot change its permission mode. The same
 restrictions on the installed worker apply as for paired runs.
 
+To let a trusted client create one conversation, generate a distinct slot
+UUID and start the host with `--create-agent-chat SLOT_UUID PROVIDER WORKTREE`
+and the same `--chat-session-worker` flag. Choose `codex`, `claude`, `gemini`
+or `opencode`. Creating a conversation grants control over it and does not
+launch a provider. The configured provider must be available to send turns.
+Run `chat-create` without an argument to see the available slots, then pass
+one slot to get a new `sessionId`. Repeat that call after a host restart with
+the same grant to recover the same conversation and its queue. Removing and
+registering the project again invalidates the binding. A slot cannot select
+a different workspace, account, provider or pre-existing chat.
+
 ```sh
+ruca-remote --pairing-file "$LINK" chat-create
+ruca-remote --pairing-file "$LINK" chat-create "$SLOT_UUID"
 ruca-remote --pairing-file "$LINK" chat "$CHAT" info
 ruca-remote --pairing-file "$LINK" chat "$CHAT" history --limit 10
 ruca-remote --pairing-file "$LINK" chat "$CHAT" item 5 answer --offset 0

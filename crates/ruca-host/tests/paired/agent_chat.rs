@@ -256,3 +256,143 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     assert_eq!(fs::read_to_string(root.join("count"))?, "run\nrun\n");
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn one_approved_chat_slot_survives_a_host_restart_without_authorizing_siblings() -> Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let project = tmp.path().join("project");
+    let bin = tmp.path().join("helpers");
+    fs::create_dir(&project)?;
+    fs::create_dir(&bin)?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+    let worker = bin.join("ruca-session");
+    fs::write(&worker, "#!/bin/sh\nexit 23\n")?;
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700))?;
+    let catalog = Store::new(profile.clone());
+    catalog.add_as(&project, ProjectKind::Folder)?;
+    let slot = Uuid::new_v4();
+    let runtime = profile.join("runtime");
+    let mobile = profile.join("mobile");
+    let open = |link: &Path, mobile: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        command
+            .arg("--create-agent-chat")
+            .arg(slot.to_string())
+            .arg("claude")
+            .arg(&project)
+            .arg("--chat-session-worker")
+            .arg(&worker);
+        start_command(command, &profile, "127.0.0.1:0", link, mobile, &[])
+    };
+    let host = open(&runtime, Some(&mobile))?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    assert!(chats.list()?.is_empty());
+    let other = chats.create(&project, Provider::Claude)?;
+    let mut peer = Peer::open(&runtime).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let support = "agentSession.createSupport";
+    let create = "agentSession.create";
+    let args = json!({"slot":slot});
+    let offered = inspect(
+        Offer::read_file(&runtime)?,
+        RuntimeRequest::ChatCreate(None),
+    )
+    .await?;
+    assert_eq!(
+        offered["result"],
+        json!({"slots":[{"slot":slot,"provider":"claude","sessionId":null}]})
+    );
+    assert_eq!(
+        phone.call(support, json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        phone.call(create, args.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    for extra in [
+        json!({"slot":slot,"sessionId":other}),
+        json!({"slot":slot,"cwd":"/"}),
+        json!({"slot":slot,"provider":"codex"}),
+    ] {
+        assert_eq!(
+            peer.call(create, extra).await?["error"]["code"],
+            "invalid_params"
+        );
+    }
+    assert_eq!(
+        peer.call(create, json!({"slot":other})).await?["error"]["code"],
+        "permission_denied"
+    );
+    let created = inspect(
+        Offer::read_file(&runtime)?,
+        RuntimeRequest::ChatCreate(Some(slot)),
+    )
+    .await?;
+    let id: Uuid = serde_json::from_value(created["result"]["sessionId"].clone())?;
+    assert_ne!(id, slot);
+    assert_ne!(id, other);
+    assert_eq!(created["result"]["replayed"], false);
+    assert_eq!(
+        result(&mut peer, create, args.clone()).await?["replayed"],
+        true
+    );
+    assert_eq!(chats.list()?.len(), 2);
+    assert_eq!(chats.info(id)?.cwd, project.canonicalize()?);
+    let show = "agentSession.ensure";
+    let selected = json!({"sessionId":id});
+    assert_eq!(
+        result(&mut peer, show, selected.clone()).await?["writable"],
+        true
+    );
+    assert_eq!(
+        peer.call(show, json!({"sessionId":other})).await?["error"]["code"],
+        "permission_denied"
+    );
+    result(
+        &mut peer,
+        "ruca.agentSession.enqueue",
+        json!({"sessionId":id,"requestId":Uuid::new_v4(),"prompt":"do not launch"}),
+    )
+    .await?;
+    drop((peer, phone, host));
+    let resumed = profile.join("resumed");
+    let _host = open(&resumed, None)?;
+    let mut peer = Peer::open(&resumed).await?;
+    assert_eq!(
+        peer.call(show, selected.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let recovered = result(&mut peer, create, args.clone()).await?;
+    assert_eq!(recovered["sessionId"], json!(id));
+    assert_eq!(recovered["replayed"], true);
+    assert_eq!(chats.queue_list(id)?.len(), 1);
+    assert!(chats.history(id, None, 1)?.is_empty());
+    catalog.remove(&project)?;
+    catalog.add_as(&project, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call(create, args.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(show, selected).await?["error"]["code"],
+        "permission_denied"
+    );
+    let fresh = profile.join("fresh");
+    let _other_host = open(&fresh, None)?;
+    let mut fresh = Peer::open(&fresh).await?;
+    assert_eq!(
+        fresh.call(create, args).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(chats.list()?.len(), 2);
+    Ok(())
+}
