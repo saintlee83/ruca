@@ -694,6 +694,8 @@ struct Launch {
     source: Option<ruca_sessions::TerminalChat>,
     /// The name the pane goes by instead of its program's.
     title: Option<String>,
+    /// Only a claimed, fresh tab may receive the saved command.
+    quick: Option<state::QuickCommand>,
     result: job::Job<Terminal>,
 }
 
@@ -7121,7 +7123,7 @@ mod tests {
         let mut harness = window(root.path())?;
         let command = |harness: &egui_kittest::Harness<'_, Desktop>| {
             harness
-                .query_by_role_and_label(egui::accesskit::Role::Button, "Command")
+                .query_by_role_and_label(egui::accesskit::Role::Button, "More quick commands")
                 .is_some()
         };
         // None saved: Orca's Pane Actions holds the slot and offers to add one.
@@ -9021,7 +9023,7 @@ mod tests {
         harness.run_steps(2);
         assert!(harness.state().quick_edit.is_none());
         assert_eq!(harness.state().settings.quick_commands[0].name(), "Say hi");
-        harness.get_by_label("Command").click();
+        harness.get_by_label("More quick commands").click();
         harness.run_steps(2);
         harness.get_by_label("Say hi");
         Ok(())

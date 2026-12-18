@@ -11,6 +11,7 @@ mod editor_tests;
 mod editor_view;
 mod file_diff;
 mod preview_find;
+mod quick;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
@@ -772,67 +773,6 @@ impl Desktop {
             .collect()
     }
 
-    /// Orca's Command button beside the + menu, shown once there is a quick command: each to
-    /// run, copy, edit or delete, and a way to add another.
-    fn quick_commands_menu(&mut self, ui: &mut Ui, workspace: &Path) {
-        ui.set_min_width(260.0);
-        let commands = self.quick_commands_here();
-        let terminal = self.benches.get(workspace).is_some_and(|tabs| {
-            matches!(tabs.front(), Some(Tab::Terminal(split)) if !split.focused().ended && !split.focused().chat_visible())
-        });
-        let (mut run, mut edit, mut remove) = (None, None, None);
-        for command in &commands {
-            ui.horizontal(|ui| {
-                let at = self
-                    .settings
-                    .quick_commands
-                    .iter()
-                    .position(|c| c == command);
-                ui.add_enabled_ui(terminal, |ui| {
-                    if controls::small_icon_button(ui, Icon::Play, "Run").clicked() {
-                        run = Some(command.clone());
-                    }
-                });
-                ui.label(command.name()).on_hover_text(&command.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if controls::small_icon_button(ui, Icon::Trash2, "Delete").clicked() {
-                        remove = at;
-                    }
-                    if controls::small_icon_button(ui, Icon::Pencil, "Edit").clicked() {
-                        edit = at;
-                    }
-                    let copy = format!("Copy {}", command.name());
-                    if controls::small_icon_button(ui, Icon::Copy, &copy).clicked() {
-                        crate::toast::copy(ui.ctx(), command.text.clone(), "command");
-                    }
-                });
-            });
-        }
-        ui.separator();
-        if controls::menu_item(ui, Icon::Plus, "Add command…").clicked() {
-            self.quick_edit = Some((None, crate::state::QuickCommand::default()));
-            ui.close();
-        }
-        if let Some(command) = run
-            && let Some(Tab::Terminal(split)) = self.benches.get_mut(workspace).and_then(|tabs| {
-                let front = tabs.front;
-                tabs.list.get_mut(front)
-            })
-        {
-            split
-                .focused_mut()
-                .quick(&command.text, command.append_enter);
-            ui.close();
-        }
-        if let Some(at) = edit {
-            self.quick_edit = Some((Some(at), self.settings.quick_commands[at].clone()));
-            ui.close();
-        }
-        if let Some(at) = remove {
-            self.settings.quick_commands.remove(at);
-        }
-    }
-
     /// Orca's Customize for the + menu: what the row shows, in what order, and what it hides.
     fn plus_customize(&mut self, ui: &mut Ui) {
         let items = self.plus_items(true);
@@ -1210,7 +1150,8 @@ impl Desktop {
                 };
                 // Leave the trigger outside the scrolling area, beside short
                 // strips and always reachable on a completely full strip.
-                let slot = if second { 36.0 } else { 68.0 };
+                let commands = quick::Button::for_strip(self, ui, &workspace, second);
+                let slot = 36.0 + commands.width();
                 let room = (ui.available_width() - slot).max(0.0);
                 let strip = egui::ScrollArea::horizontal()
                     .id_salt(("tabs", &workspace, second))
@@ -1237,12 +1178,18 @@ impl Desktop {
                     self.detach_pane(&workspace, *pane);
                 }
                 strip_overflow(ui, strip);
-                self.strip_actions(ui, &workspace, second);
+                self.strip_actions(ui, &workspace, second, commands);
             });
         });
     }
 
-    fn strip_actions(&mut self, ui: &mut Ui, workspace: &Path, second: bool) {
+    fn strip_actions(
+        &mut self,
+        ui: &mut Ui,
+        workspace: &Path,
+        second: bool,
+        commands: quick::Button,
+    ) {
         let (rect, _) = ui.allocate_exact_size(vec2(36.0, HEADER_HEIGHT), Sense::hover());
         let mut button = ui.new_child(
             egui::UiBuilder::new()
@@ -1252,34 +1199,7 @@ impl Desktop {
         );
         let trigger = controls::icon_button(&mut button, Icon::Plus, "New tab");
         self.create_menu(&trigger, workspace, second);
-        if !second {
-            // Orca's Command button: the quick commands, run in the front terminal. With none
-            // saved it is hidden, and the slot holds Orca's Pane Actions to add one.
-            let empty = self.quick_commands_here().is_empty();
-            let (rect, _) = ui.allocate_exact_size(vec2(32.0, HEADER_HEIGHT), Sense::hover());
-            let mut button = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("command-slot", empty))
-                    .max_rect(rect)
-                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-            );
-            if empty {
-                let actions = controls::icon_button(&mut button, Icon::Ellipsis, "Pane Actions");
-                egui::Popup::menu(&actions)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        if controls::menu_item(ui, Icon::Plus, "Add command…").clicked() {
-                            self.quick_edit = Some((None, crate::state::QuickCommand::default()));
-                            ui.close();
-                        }
-                    });
-            } else {
-                let commands = controls::icon_button(&mut button, Icon::Play, "Command");
-                egui::Popup::menu(&commands)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| self.quick_commands_menu(ui, workspace));
-            }
-        }
+        commands.show(self, ui, workspace, second);
     }
 
     fn tab_buttons(&mut self, ui: &mut Ui, second: bool, room: f32) {
