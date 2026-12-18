@@ -159,6 +159,8 @@ pub struct Tabs {
     pub(crate) browser_pages: crate::browser::Pages,
     /// Orca's second tab group, when the workbench is split in two.
     pub group: Option<Group>,
+    /// A tab strip remembers its last saved command for this window only.
+    pub(crate) recent_quick: [Option<Box<crate::state::QuickCommand>>; 2],
 }
 
 /// Reopening restores the group's visual position, clamped to the current pin run.
@@ -449,6 +451,10 @@ impl Tabs {
             .collect();
         if second.is_empty() || second.len() == keys.len() {
             self.closed.collapse(second.is_empty());
+            let other = self.recent_quick[1].take();
+            if !second.is_empty() {
+                self.recent_quick[0] = other;
+            }
             self.group = None;
             return;
         }
