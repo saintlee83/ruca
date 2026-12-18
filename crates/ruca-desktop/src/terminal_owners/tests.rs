@@ -218,3 +218,70 @@ fn an_open_legacy_pane_wins_before_another_workspace_restores() -> io::Result<()
     assert!(!original.stopped());
     Ok(())
 }
+
+#[test]
+fn a_missing_launch_directory_does_not_claim_a_detached_legacy_pane() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = ruca_workspace::canonical_path(temp.path())?;
+    let a = root.join("a-source");
+    let b = root.join("z-launch");
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    let mut app = Desktop::new(Store::new(root.join("desktop")))?;
+    let original = Running::start(&app, &b)?;
+    for path in [&a, &b] {
+        app.saved.workspaces.insert(
+            path.to_str().unwrap().into(),
+            SavedTabs {
+                tabs: vec![SavedTab::Terminal(Split::Leaf(original.id))],
+                ..Default::default()
+            },
+        );
+    }
+    fs::remove_dir(&b)?;
+    app.restore_sessions(&a)?;
+    assert_eq!(ids(&app, &a), [original.id]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_redirected_workspace_cannot_publish_a_pane_under_its_replacement() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let a = root.join("a");
+    let b = root.join("b");
+    let cwd = root.join("current");
+    for path in [&a, &b, &cwd] {
+        fs::create_dir(path)?;
+    }
+    let mut app = Desktop::new(Store::new(root.join("desktop")))?;
+    fs::rename(&a, root.join("moved"))?;
+    std::os::unix::fs::symlink(&b, &a)?;
+    assert!(app.sessions.start_for_desktop(&a, &cwd, &[], &cwd).is_err());
+    assert!(app.sessions.list()?.is_empty());
+    let original = Running::start(&app, &b)?;
+    assert!(app.restore_sessions(&a).is_err());
+    app.restore_sessions(&b)?;
+    assert_eq!(ids(&app, &b), [original.id]);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn an_unregistered_folder_recognizes_its_verbatim_path_without_duplicate_tabs() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let folder = root.join("from-chat");
+    fs::create_dir(&folder)?;
+    let key = ruca_workspace::canonical_path(&folder)?;
+    let mut app = Desktop::new(Store::new(root.join("desktop")))?;
+    let original = Running::record(&app, &folder, Some(&folder))?;
+    app.restore_sessions(&folder)?;
+    assert_eq!(ids(&app, &folder), [original.id]);
+    if key != folder {
+        app.restore_sessions(&key)?;
+        assert!(ids(&app, &key).is_empty());
+    }
+    Ok(())
+}

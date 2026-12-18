@@ -3968,10 +3968,9 @@ impl Desktop {
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| {
-                        match self
-                            .history
-                            .show(ui, &self.sessions, &path, &self.terminal_owners())
-                        {
+                        match self.history.show(ui, &self.sessions, &path, || {
+                            crate::terminal_owners::Owners::from_layout(&self.benches, &self.saved)
+                        }) {
                             Ok(Some(id)) => {
                                 self.attach_session(path.clone(), id, second);
                                 self.history_open = None;

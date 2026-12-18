@@ -341,8 +341,8 @@ impl Store {
         worker_exe: &Path,
     ) -> io::Result<Session> {
         let root = ruca_workspace::canonical_path(workspace)?;
-        if !root.is_dir() {
-            return Err(invalid("workspace must be a directory"));
+        if root != ruca_workspace::simplified_path(workspace) || !root.is_dir() {
+            return Err(invalid("The original workspace is no longer available."));
         }
         self.start_as(
             Uuid::new_v4(),

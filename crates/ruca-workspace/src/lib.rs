@@ -250,6 +250,15 @@ pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path)
 }
 
+/// Match a previously canonicalized path to the workspace catalog's spelling
+/// without resolving it again. Its original directory may have moved.
+pub fn simplified_path(path: &Path) -> &Path {
+    #[cfg(windows)]
+    return dunce::simplified(path);
+    #[cfg(not(windows))]
+    path
+}
+
 fn directory(path: &Path) -> io::Result<PathBuf> {
     if !fs::metadata(path)?.is_dir() {
         return Err(invalid(format!("Expected a directory: {}", path.display())));

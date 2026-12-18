@@ -16,6 +16,7 @@ fn desktop_placement_and_the_actual_start_directory_survive_independently() -> i
     let folder = temp.path().join("two words");
     fs::create_dir(&workspace)?;
     fs::create_dir(&folder)?;
+    let workspace = workspace.canonicalize()?;
     fs::write(workspace.join("where.txt"), "owner-only\n")?;
     fs::write(folder.join("where.txt"), "actual-folder\n")?;
     let store = Store::at(&home)?;

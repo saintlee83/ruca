@@ -68,7 +68,7 @@ impl Desktop {
                     let path = if let Some(owner) = owners.owner(&info, recorded.as_deref()) {
                         // A stale duplicate in a second saved strip must not
                         // mark that workspace awake as well.
-                        owner.to_owned()
+                        ruca_workspace::simplified_path(owner).to_owned()
                     } else {
                         live.ids.insert(info.id);
                         ruca_workspace::canonical_path(&info.cwd).unwrap_or(info.cwd)

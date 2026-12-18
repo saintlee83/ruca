@@ -354,7 +354,7 @@ impl History {
         ui: &mut egui::Ui,
         sessions: &Store,
         path: &Path,
-        owners: &crate::terminal_owners::Owners,
+        owners: impl FnOnce() -> crate::terminal_owners::Owners,
     ) -> io::Result<Option<Uuid>> {
         if self.path.as_deref() != Some(path) {
             self.path = Some(path.into());
@@ -365,7 +365,7 @@ impl History {
             .last
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
-            self.entries = owners.in_workspace(sessions, path)?;
+            self.entries = owners().in_workspace(sessions, path)?;
             self.last = Some(Instant::now());
         }
         if self.entries.is_empty() {
@@ -445,6 +445,36 @@ fn all_lines(s: &Screen) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_history_only_collects_owners_when_refreshing() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = temp.path().canonicalize()?;
+        let sessions = Store::at(&cwd.join("profile"))?;
+        let ctx = egui::Context::default();
+        let mut history = History::default();
+        let mut reads = 0;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                history.refresh();
+                let initial = reads;
+                for offset in [1, 1, 2] {
+                    if offset == 2 {
+                        history.refresh();
+                    }
+                    history
+                        .show(ui, &sessions, &cwd, || {
+                            reads += 1;
+                            crate::terminal_owners::Owners::default()
+                        })
+                        .unwrap();
+                    assert_eq!(reads, initial + offset);
+                }
+            });
+        });
+        assert!(reads >= 2);
+        Ok(())
+    }
 
     #[test]
     fn split_titles_keep_the_next_bell_and_the_first_colored_character() {
