@@ -6,9 +6,36 @@ mod view;
 use crate::job::Job;
 use ruca_sessions::Uuid;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 pub(crate) use view::View;
+
+/// Native and imported chats both store the canonical working directory.
+/// Resolve the desktop's selected folder in the worker before building
+/// either vault request. A Windows short name can differ even after the
+/// verbatim prefix is removed. Never turn an invalid folder into All.
+fn folder_scope(folder: &Path) -> io::Result<String> {
+    if !folder.is_absolute() || folder.components().any(|part| part == Component::ParentDir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Select a workspace folder.",
+        ));
+    }
+    let canonical = folder.canonicalize()?;
+    if !canonical.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "The workspace folder is unavailable.",
+        ));
+    }
+    canonical.into_os_string().into_string().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "This workspace path cannot be used for session search.",
+        )
+    })
+}
 
 /// One session of the list.
 #[derive(Clone)]
@@ -106,10 +133,11 @@ impl AgentList {
         if stale && self.job.is_none() {
             self.read = Some((Instant::now(), workspace.to_owned(), self.everywhere));
             let sessions = sessions.clone();
-            let scope = (!self.everywhere).then(|| workspace.to_string_lossy().into_owned());
+            let scope = (!self.everywhere).then(|| workspace.to_owned());
             self.job = Some(Job::start(ctx, move || {
                 let args = match scope {
                     Some(folder) => {
+                        let folder = folder_scope(&folder)?;
                         json!({"scopePaths": [folder], "scopeOnly": true, "limit": 2000})
                     }
                     None => json!({"limit": 2000}),
