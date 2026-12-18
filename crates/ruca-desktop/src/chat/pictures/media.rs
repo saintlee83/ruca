@@ -430,7 +430,7 @@ impl Pictures {
                 self.viewer = Some(Viewer::new(
                     Gallery::Saved {
                         chat: scope.owner,
-                        turn: None,
+                        origin: super::Origin::Inventory,
                         ids: vec![id],
                         existing: 0,
                     },

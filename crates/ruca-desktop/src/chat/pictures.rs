@@ -13,7 +13,7 @@ pub(super) use data::File;
 use eframe::egui::{self, Color32, Context, TextureHandle, Ui, Vec2, vec2};
 use mark::Note;
 use std::{collections::HashMap, io, path::PathBuf};
-use viewer::{Gallery, Viewer};
+use viewer::{Gallery, Origin, Viewer};
 
 pub(super) use data::deliver;
 pub(super) const MAX: usize = 4;
@@ -181,7 +181,7 @@ impl Pictures {
             return false;
         };
         if let Gallery::Saved {
-            turn: Some(session),
+            origin: Origin::Message(session),
             ids,
             ..
         } = &viewer.gallery
@@ -264,7 +264,17 @@ impl Pictures {
                     media::Asset::Stored { id, existing } => {
                         // A thumbnail can outlive a concurrent removal. Read the
                         // verified stored bytes again when selection changes.
-                        if self.media.review(id) {
+                        // Queue references pin the attachment until it leaves
+                        // the queue, so reuse its already verified snapshot.
+                        if self.media.review(id)
+                            && !matches!(
+                                viewer.gallery,
+                                Gallery::Saved {
+                                    origin: Origin::Queue,
+                                    ..
+                                }
+                            )
+                        {
                             self.saved.remove(&(scope.owner, id));
                         }
                         (
@@ -415,7 +425,7 @@ impl Pictures {
                     self.viewer = Some(Viewer::new(
                         Gallery::Saved {
                             chat,
-                            turn,
+                            origin: turn.map_or(Origin::Queue, Origin::Message),
                             ids: ids.to_owned(),
                             existing: data::last_note(prompt),
                         },

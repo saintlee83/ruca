@@ -6,6 +6,12 @@ use super::{
 use crate::icons::Icon;
 use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, TextureHandle, Ui, Vec2, vec2};
 
+pub(super) enum Origin {
+    Queue,
+    Message(Uuid),
+    Inventory,
+}
+
 pub(super) enum Gallery {
     Draft,
     Transcript {
@@ -14,7 +20,7 @@ pub(super) enum Gallery {
     },
     Saved {
         chat: Uuid,
-        turn: Option<Uuid>,
+        origin: Origin,
         ids: Vec<Uuid>,
         existing: usize,
     },
@@ -86,7 +92,7 @@ impl Viewer {
         if target == self.index {
             return false;
         }
-        if loading && !matches!(self.gallery, Gallery::Draft) {
+        if loading && matches!(self.gallery, Gallery::Transcript { .. }) {
             self.pending_index = Some(target);
             return false;
         }
@@ -199,8 +205,9 @@ impl Viewer {
                     });
                     if notes.is_none() && can_copy {
                         ui.separator();
+                        let settled = ready && self.pending_index.is_none() && navigate.is_none();
                         self.copy =
-                            controls::ghost_button(ui, ready, "Add copy to draft").clicked();
+                            controls::ghost_button(ui, settled, "Add copy to draft").clicked();
                     }
                     if notes.is_some() {
                         ui.separator();
@@ -471,6 +478,20 @@ fn repeated_steps_wait_for_the_current_decode_and_keep_only_the_requested_destin
     assert_eq!(viewer.index, 2);
     assert_eq!(viewer.pending_index, None);
     assert!(!viewer.select(4, None, false));
+    // A queued image already has a verified thumbnail. Its existing
+    // message-local controls switch immediately, even during full decode.
+    let mut queued = Viewer::new(
+        Gallery::Saved {
+            chat: Uuid::new_v4(),
+            origin: Origin::Queue,
+            ids: vec![Uuid::new_v4(), Uuid::new_v4()],
+            existing: 0,
+        },
+        1,
+    );
+    assert!(queued.select(2, Some(false), true));
+    assert_eq!(queued.index, 0);
+    assert_eq!(queued.pending_index, None);
     let mut draft = Viewer::new(Gallery::Draft, 1);
     assert!(draft.select(2, Some(true), true));
     assert_eq!(draft.index, 0);
