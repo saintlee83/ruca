@@ -1,0 +1,405 @@
+use super::*;
+use crate::review::Review;
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_workspace::Store;
+use std::{
+    fs, io,
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+type Window = Harness<'static, Desktop>;
+
+fn git(path: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(path)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "Git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+fn wait(h: &mut Window, label: &str, ready: impl Fn(&Window) -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        h.run_steps(3);
+        if ready(h) {
+            return;
+        }
+        assert!(Instant::now() < end, "waiting for {label}");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn settle(h: &mut Window) {
+    wait(h, "worktree reads", |h| {
+        let r = &h.state().review;
+        r.parsed.is_some()
+            && !r.actions.busy()
+            && !r.status.busy()
+            && r.counts_job.is_none()
+            && r.commits_job.is_none()
+            && r.sequence.is_none()
+    });
+}
+
+fn setup(root: &Path) -> io::Result<(Window, PathBuf, PathBuf)> {
+    let path = root.join("repo");
+    let other = root.join("other");
+    fs::create_dir(&path)?;
+    git(&path, &["init", "-q", "-b", "main"]);
+    for (key, val) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.invalid"),
+        ("commit.gpgSign", "false"),
+        ("core.hooksPath", ".git/hooks"),
+    ] {
+        git(&path, &["config", key, val]);
+    }
+    fs::write(path.join("file"), "initial\n")?;
+    git(&path, &["add", "file"]);
+    git(&path, &["commit", "-qm", "base"]);
+    git(
+        &path,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "second",
+            other.to_str().unwrap(),
+        ],
+    );
+    fs::write(path.join("file"), "staged\n")?;
+    git(&path, &["add", "file"]);
+    fs::write(path.join("file"), "unstaged\n")?;
+    let store = Store::new(root.join("state"));
+    store.add(&path)?;
+    let mut app = Desktop::new(store)?;
+    app.right_sidebar_open = true;
+    app.activity = Activity::SourceControl;
+    app.settings.autosave = false;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1360.0, 900.0))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    crate::configure_style(&h.ctx);
+    settle(&mut h);
+    h.get_by_label("Staged changes, 1 files");
+    Ok((
+        h,
+        ruca_workspace::canonical_path(&path)?,
+        ruca_workspace::canonical_path(&other)?,
+    ))
+}
+
+fn click(h: &mut Window, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(4);
+}
+
+fn copy(h: &mut Window, label: &str, expected: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(1);
+    assert!(
+        h.output()
+            .platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText(expected.to_owned()))
+    );
+    h.run_steps(2);
+}
+
+fn failed(message: &str, output: &str) -> Failure {
+    Failure::new(
+        Attempt::Commit(message.to_owned(), vec![("file".into(), "M".into())]),
+        output,
+        false,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_hook_preserves_the_index_and_editor_draft_and_opens_only_a_prompt() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    let script = path.join(".git/hooks/pre-commit");
+    fs::create_dir_all(script.parent().unwrap())?;
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+printf 'attempt\n' >>.git/hook-runs
+printf '\033[31mESLint failed\033[0m\nfile:1 unused value\n' >&2
+printf 'review the staged content\n'
+exit 1
+"#,
+    )?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    let state = || {
+        (
+            git(&path, &["rev-parse", "HEAD"]),
+            git(&path, &["ls-files", "--stage"]),
+            git(&path, &["diff", "--cached"]),
+            git(&path, &["diff"]),
+        )
+    };
+    let before = state();
+    h.state_mut()
+        .open_document_in_group("file".into(), false, false, false);
+    h.state_mut().explorer.as_mut().unwrap().documents[0]
+        .text
+        .push_str("editor-only");
+    h.state_mut().review.actions.message = "keep my message".into();
+    h.run_steps(2);
+    click(&mut h, "Commit");
+    wait(&mut h, "commit error", |h| {
+        h.query_by_label("Commit blocked").is_some()
+    });
+    h.get_by_label("Lint");
+    h.get_by_label("Lint failed during commit.");
+    assert!(h.query_by_label("Commit Failed").is_none());
+    assert!(h.state().agent_launch_prompt().is_none());
+    assert_eq!(h.state().review.actions.message, "keep my message");
+    let error = "ESLint failed\nfile:1 unused value\nreview the staged content";
+    click(&mut h, "Details");
+    h.get_by_label("Commit Failed");
+    h.get_by_label(error);
+    copy(&mut h, "Copy error", error);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("Commit Failed");
+    click(&mut h, "Close");
+    h.get_by_label("Commit blocked");
+    assert!(h.query_by_label("Commit Failed").is_none());
+
+    h.state_mut().review.actions.message = "new unsent draft".into();
+    click(&mut h, "Details");
+    copy(&mut h, "Copy attempted message", "keep my message");
+    click(&mut h, "Fix with AI");
+    let prompt = h.state().agent_launch_prompt().expect("editable handoff");
+    assert!(prompt.contains("keep my message") && !prompt.contains("new unsent draft"));
+    assert!(prompt.contains("Lint failed during commit") && prompt.contains("unused value"));
+    assert!(prompt.contains("file") && prompt.contains("Do not commit"));
+    assert!(h.query_by_label("Commit Failed").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!(h.state().review.actions.message, "new unsent draft");
+    assert_eq!(
+        h.state().explorer.as_ref().unwrap().documents[0].text,
+        "unstaged\neditor-only"
+    );
+    assert_eq!(
+        fs::read_to_string(path.join(".git/hook-runs"))?,
+        "attempt\n"
+    );
+    assert_eq!(state(), before);
+    settle(&mut h);
+    Ok(())
+}
+
+#[test]
+fn details_restore_a_cleared_draft_and_do_not_follow_a_workspace_switch() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, other) = setup(root.path())?;
+    h.state_mut().review.actions.failure =
+        Some(failed("first draft", "pre-commit blocked\nfix file"));
+    h.run_steps(3);
+    click(&mut h, "Details");
+    click(&mut h, "Restore message");
+    assert_eq!(h.state().review.actions.message, "first draft");
+    click(&mut h, "Details");
+    h.state_mut().select_workspace(other.clone());
+    settle(&mut h);
+    assert!(h.state().review.actions.message.is_empty());
+    assert!(h.query_by_label("Commit Failed").is_none());
+    assert!(h.query_by_label("Commit blocked").is_none());
+    h.state_mut().review.actions.message = "other draft".into();
+    h.state_mut().select_workspace(path);
+    settle(&mut h);
+    assert_eq!(h.state().review.actions.message, "first draft");
+    assert!(h.query_by_label("Commit Failed").is_none());
+    click(&mut h, "AI Fix");
+    assert!(
+        h.state()
+            .agent_launch_prompt()
+            .unwrap()
+            .contains("fix file")
+    );
+    h.state_mut().select_workspace(other);
+    settle(&mut h);
+    assert!(h.state().agent_launch_prompt().is_none());
+    assert_eq!(h.state().review.actions.message, "other draft");
+    Ok(())
+}
+
+#[test]
+fn a_late_failure_is_only_delivered_to_its_owner_and_does_not_overwrite_new_text() -> io::Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let (mut h, path, other) = setup(root.path())?;
+    let (send, receive) = std::sync::mpsc::channel();
+    let task = Job::start(&h.ctx, move || {
+        receive.recv_timeout(Duration::from_secs(10)).unwrap();
+        Err(io::Error::other("husky - pre-commit failed\nproject A"))
+    });
+    let work = &mut h.state_mut().review.actions;
+    work.message = "first draft".into();
+    work.start(Context::capture(&Op::Commit, &work.message, None), task);
+    work.message = "edited during commit".into();
+    h.state_mut().select_workspace(other);
+    settle(&mut h);
+    send.send(()).unwrap();
+    h.run_steps(3);
+    assert!(h.state().review.actions.failure.is_none());
+    assert!(h.state().review.actions.message.is_empty());
+    h.state_mut().select_workspace(path);
+    settle(&mut h);
+    h.get_by_label("Pre-commit hook failed.");
+    click(&mut h, "Details");
+    h.get_by_label("husky - pre-commit failed\nproject A");
+    assert_eq!(h.state().review.actions.message, "edited during commit");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(!h.state().review.actions.details);
+    click(&mut h, "Dismiss failure");
+    assert!(h.state().review.actions.failure.is_none());
+    assert_eq!(h.state().review.actions.message, "edited during commit");
+    Ok(())
+}
+
+#[test]
+fn successful_commit_clears_only_its_own_message_and_a_failed_push_is_distinct() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path, _) = setup(root.path())?;
+    // No configured origin. The transfer fails locally during validation.
+    let store = h.state().store.clone();
+    let ctx = h.ctx.clone();
+    let review = &mut h.state_mut().review;
+    review.actions.message = "local success".into();
+    review.start(
+        &ctx,
+        &path,
+        &store,
+        Op::CommitThen(vec![Operation::Push {
+            force_with_lease: false,
+        }]),
+    );
+    settle(&mut h);
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "local success");
+    assert!(h.state().review.actions.message.is_empty());
+    h.get_by_label("Push blocked");
+    h.get_by_label("The commit succeeded locally.");
+    assert!(h.query_by_label("Commit blocked").is_none());
+    click(&mut h, "AI Fix");
+    assert!(
+        h.state()
+            .agent_launch_prompt()
+            .unwrap()
+            .contains("failed git push")
+    );
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "2");
+    Ok(())
+}
+
+#[test]
+fn a_changed_draft_survives_success_and_late_generation() {
+    let ctx = egui::Context::default();
+    let mut review = Review::default();
+    let work = &mut review.actions;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    work.message = "submitted".into();
+    work.start(
+        Context::capture(&Op::Commit, &work.message, None),
+        Job::start(&ctx, || Ok(Outcome::Done("created".into()))),
+    );
+    work.message = "keep this".into();
+    while work.poll().is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(work.message, "keep this");
+    work.drafting = Some((
+        work.message.clone(),
+        Job::start(&ctx, || Ok("generated".into())),
+    ));
+    work.message = "new edit".into();
+    while work.drafting.is_some() {
+        work.poll_draft();
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(work.message, "new edit");
+}
+
+#[test]
+fn single_line_copy_and_classification_do_not_expose_terminal_escape_sequences() {
+    let plain = failed(
+        "first",
+        "\x1b]52;c;ignored\x07\x1b[31mIncorrect identity\x1b[0m\r\n",
+    );
+    assert_eq!(plain.output, "Incorrect identity");
+    assert_eq!(plain.summary, plain.output);
+    assert!(!plain.expanded);
+    assert_eq!(
+        failed("test", "lint-staged failed\nfile").kind,
+        Some("Lint")
+    );
+    assert_eq!(failed("test", "pre-commit failed").kind, Some("Hook"));
+    assert_eq!(failed("test", "  \n ").summary, "Commit failed.");
+}
+
+#[test]
+fn one_line_errors_can_be_copied_without_reopening_the_same_text() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, _, _) = setup(root.path())?;
+    let work = &mut h.state_mut().review.actions;
+    work.message = "draft".into();
+    work.failure = Some(failed("draft", "Missing author email."));
+    h.run_steps(3);
+    h.get_by_label("Commit blocked");
+    assert!(h.query_by_label("Details").is_none());
+    copy(&mut h, "Copy error", "Missing author email.");
+    h.state_mut().review.actions.message.clear();
+    h.run_steps(3);
+    click(&mut h, "Details");
+    click(&mut h, "Restore message");
+    assert_eq!(h.state().review.actions.message, "draft");
+    Ok(())
+}
+
+#[test]
+fn a_stopped_sync_never_offers_a_commit_or_push_fix_for_a_failed_pull() {
+    let ctx = egui::Context::default();
+    let mut work = Actions {
+        message: "submitted".into(),
+        ..Default::default()
+    };
+    let pull = Operation::Pull { ff_only: true };
+    let push = Operation::Push {
+        force_with_lease: false,
+    };
+    let context = Context::capture(&Op::CommitThen(vec![pull, push]), &work.message, None);
+    work.start(
+        context,
+        Job::start(&ctx, move || {
+            Ok(Outcome::RemoteError(pull, "pull failed".into()))
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while work.poll().is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(work.message.is_empty() && work.failure.is_none() && work.committed_before_error);
+    assert_eq!(work.latest, Some(Err("pull failed".into())));
+}
