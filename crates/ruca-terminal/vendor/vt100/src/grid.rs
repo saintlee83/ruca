@@ -914,7 +914,9 @@ impl Grid {
             .unwrap();
         let adjacent = prev_pos.row + 1 == new_pos.row;
         previous.wrap(wrap && adjacent);
-        previous.padded_wrap = padded && adjacent && !wrap;
+        if padded && adjacent && !wrap {
+            previous.capture_wrap = Some((prev_pos.col, true));
+        }
     }
 
     fn row_clamp_top(&mut self, limit_to_scroll_region: bool) -> u16 {

@@ -225,13 +225,19 @@ impl Screen {
             let row = rows.next()?;
             let mut text = String::new();
             row.write_contents(&mut text, 0, cols, false);
-            let padded = row.padded_wrap
-                && rows
-                    .peek()
-                    .and_then(|next| next.get(0))
-                    .is_some_and(crate::Cell::is_wide);
-            let gap = (row.wrapped() || padded).then(|| {
-                let mut end = cols;
+            let gap = row.capture_wrap.and_then(|(edge, padded)| {
+                if padded
+                    && !rows
+                        .peek()
+                        .and_then(|next| next.get(0))
+                        .is_some_and(crate::Cell::is_wide)
+                {
+                    return None;
+                }
+                // Narrow viewports clip text. Wider ones must not turn
+                // the new columns into spaces within an old command.
+                let limit = cols.min(edge);
+                let mut end = limit;
                 while end > 0
                     && !row.get(end - 1).is_some_and(|cell| {
                         cell.has_contents() || cell.is_wide_continuation()
@@ -239,7 +245,7 @@ impl Screen {
                 {
                     end -= 1;
                 }
-                cols - end - u16::from(padded && end < cols)
+                Some(limit - end)
             });
             Some((text, gap))
         })

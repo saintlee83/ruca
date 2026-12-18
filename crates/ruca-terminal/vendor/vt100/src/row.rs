@@ -5,9 +5,9 @@ use alloc::{string::String, vec::Vec};
 pub struct Row {
     cells: Vec<crate::Cell>,
     wrapped: bool,
-    // For plain-text capture only. Keep the wire formatter's existing
-    // wrapping behavior when a wide character could not fit.
-    pub(crate) padded_wrap: bool,
+    // Exclusive end column at wrap time, excluding any padding before
+    // a wide character. The flag identifies that special case.
+    pub(crate) capture_wrap: Option<(u16, bool)>,
 }
 
 impl Row {
@@ -15,7 +15,7 @@ impl Row {
         Self {
             cells: vec![crate::Cell::new(); usize::from(cols)],
             wrapped: false,
-            padded_wrap: false,
+            capture_wrap: None,
         }
     }
 
@@ -48,6 +48,10 @@ impl Row {
     }
 
     pub fn get_mut(&mut self, col: u16) -> Option<&mut crate::Cell> {
+        // A later write in newly visible columns supersedes the old edge.
+        if self.capture_wrap.is_some_and(|(end, _)| col >= end) {
+            self.capture_wrap = None;
+        }
         self.cells.get_mut(usize::from(col))
     }
 
@@ -133,7 +137,9 @@ impl Row {
     fn grow_unchecked(&mut self, len: u16, cell: crate::Cell) {
         debug_assert!(self.cells.len() < usize::from(len));
         self.cells.resize(len.into(), cell);
-        self.wrap(false);
+        // The wire formatter uses the new width. Reading scrollback can
+        // grow the cells too, so keep the original text join independent.
+        self.wrapped = false;
     }
 
     /// Like [`Self::resize`], but never decreases the size of the row.
@@ -169,7 +175,7 @@ impl Row {
 
     pub fn wrap(&mut self, wrap: bool) {
         self.wrapped = wrap;
-        self.padded_wrap = false;
+        self.capture_wrap = wrap.then(|| (self.cols(), false));
     }
 
     pub fn wrapped(&self) -> bool {

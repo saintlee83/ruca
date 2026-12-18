@@ -183,6 +183,87 @@ mod tests {
         );
     }
 
+    fn retained(text: &str, cols: u16) -> Parser {
+        let mut p = parser(cols);
+        p.process(text.as_bytes());
+        p.process(b"\r\none\r\ntwo\r\nthree\r\nfour");
+        assert!(p.screen().scrollback_len() >= 2);
+        p
+    }
+
+    fn resize(p: &mut Parser, cols: u16) {
+        p.set_size(NonZeroU16::new(4).unwrap(), NonZeroU16::new(cols).unwrap());
+    }
+
+    #[test]
+    fn copy_context_retains_the_original_width_of_each_history_wrap() {
+        let command = format!("{}{}tail", "a".repeat(80), "b".repeat(80));
+        let mut p = retained(&command, 80);
+        let expected = format!("{command}\none\ntwo\nthree\nfour");
+        assert_eq!(transcript(p.screen()).as_deref(), Some(expected.as_str()));
+        resize(&mut p, 120);
+        assert_eq!(transcript(p.screen()).as_deref(), Some(expected.as_str()));
+        // New output wraps at the new width; both widths coexist in history.
+        let wider = format!("{}end", "c".repeat(120));
+        p.process(format!("\r\n{wider}\r\n1\r\n2\r\n3\r\n4").as_bytes());
+        resize(&mut p, 144);
+        assert_eq!(
+            transcript(p.screen()).unwrap(),
+            format!("{expected}\n{wider}\n1\n2\n3\n4")
+        );
+    }
+
+    #[test]
+    fn copy_context_scrolling_resized_history_cannot_rewrite_its_wrap_boundaries() {
+        let mut p = retained("abcdefghij", 6);
+        resize(&mut p, 12);
+        // Visiting a retained row grows its backing cells to the viewport width.
+        p.screen_mut().set_scrollback(usize::MAX);
+        let before = (p.screen().scrollback(), p.screen().contents());
+        assert_eq!(
+            transcript(p.screen()).unwrap(),
+            "abcdefghij\none\ntwo\nthree\nfour"
+        );
+        assert_eq!((p.screen().scrollback(), p.screen().contents()), before);
+        resize(&mut p, 4);
+        assert_eq!(
+            transcript(p.screen()).unwrap(),
+            "abcdghij\none\ntwo\nthre\nfour"
+        );
+        resize(&mut p, 16);
+        assert!(transcript(p.screen()).unwrap().starts_with("abcdefghij\n"));
+    }
+
+    #[test]
+    fn copy_context_preserves_visible_rows_and_respects_writes_past_an_old_wrap() {
+        let mut p = parser(5);
+        p.process(b"abcdef");
+        resize(&mut p, 10);
+        let visible = p.screen().contents_formatted();
+        assert_eq!(transcript(p.screen()).as_deref(), Some("abcdef"));
+        assert_eq!(p.screen().contents_formatted(), visible);
+        p.process(b"\x1b[1;8HZ");
+        assert_eq!(transcript(p.screen()).as_deref(), Some("abcde  Z\nf"));
+    }
+
+    #[test]
+    fn copy_context_distinguishes_wide_padding_from_spaces_after_history_resize() {
+        for (raw, first) in [
+            ("abcd한", "abcd한"),
+            ("abc\x1b[1C한", "abc 한"),
+            ("abc  한", "abc  한"),
+            ("abcd\r\n한", "abcd\n한"),
+        ] {
+            let mut p = retained(raw, 5);
+            resize(&mut p, 11);
+            p.screen_mut().set_scrollback(usize::MAX);
+            assert_eq!(
+                transcript(p.screen()).unwrap(),
+                format!("{first}\none\ntwo\nthree\nfour")
+            );
+        }
+    }
+
     #[test]
     fn copy_context_uses_utf16_bounds_without_cutting_astral_characters() {
         assert_eq!(tail("a😀bc", 3), "bc");
