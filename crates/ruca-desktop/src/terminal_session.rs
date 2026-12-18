@@ -1,3 +1,4 @@
+mod directory;
 use eframe::egui;
 use ruca_sessions::{Info, Session, State, Store, Uuid};
 use ruca_terminal::{Callbacks, Parser, Screen};
@@ -34,7 +35,7 @@ pub(super) struct Attachment {
 struct Titles(
     String,
     u32,
-    Option<std::path::PathBuf>,
+    directory::Directory,
     Option<String>,
     /// The kitty keyboard flags the program pushed, the latest last, and whether it asked
     /// for them and waits for the answer.
@@ -58,9 +59,7 @@ impl Callbacks for Titles {
     fn unhandled_osc(&mut self, _: &mut Screen, params: &[&[u8]]) {
         match params {
             [b"7", rest @ ..] => {
-                if let Some(dir) = reported_dir(&rest.join(&b';')) {
-                    self.2 = Some(dir);
-                }
+                self.2.report(&rest.join(&b';'));
             }
             [b"9", b"4", state, rest @ ..] => {
                 let number = |bytes: &[u8]| std::str::from_utf8(bytes).ok()?.parse::<u8>().ok();
@@ -117,33 +116,6 @@ impl Callbacks for Titles {
     }
 }
 
-/// The directory an OSC 7 report names: a `file://` address, its host left out and its
-/// escapes read.
-fn reported_dir(url: &[u8]) -> Option<std::path::PathBuf> {
-    let url = std::str::from_utf8(url).ok()?;
-    let rest = url.strip_prefix("file://")?;
-    let path = &rest[rest.find('/')?..];
-    let bytes = path.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let hex = bytes
-            .get(at + 1..at + 3)
-            .and_then(|h| std::str::from_utf8(h).ok());
-        match (bytes[at], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                at += 3;
-            }
-            (byte, _) => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    Some(std::path::PathBuf::from(String::from_utf8(out).ok()?))
-}
-
 impl Attachment {
     /// The title the program gave its window, empty when it gave none.
     pub fn window_title(&self) -> &str {
@@ -176,7 +148,7 @@ impl Attachment {
 
     /// The directory the shell last said it is in, by OSC 7.
     pub fn reported_dir(&self) -> Option<&std::path::Path> {
-        self.parser.callbacks().2.as_deref()
+        self.parser.callbacks().2.current.as_deref()
     }
 
     /// Whether the program rang the bell since the last ask.
@@ -184,14 +156,18 @@ impl Attachment {
         std::mem::take(&mut self.parser.callbacks_mut().1) > 0
     }
 
-    pub(super) fn new(session: Session, rows: usize) -> io::Result<Self> {
+    pub(super) fn new(session: Session, rows: usize, cwd: &Path) -> io::Result<Self> {
+        let titles = Titles {
+            2: directory::Directory::new(cwd),
+            ..Default::default()
+        };
         let mut view = Self {
             session,
             parser: Parser::new_with_callbacks(
                 NonZeroU16::new(24).unwrap(),
                 NonZeroU16::new(80).unwrap(),
                 scrollback_rows(rows),
-                Titles::default(),
+                titles,
             ),
             position: 0,
             revision: u64::MAX,
@@ -428,7 +404,11 @@ mod tests {
 
     #[test]
     fn an_osc_7_report_names_its_directory() {
-        let dir = |url: &str| reported_dir(url.as_bytes());
+        let dir = |url: &str| {
+            let mut reported = directory::Directory::default();
+            reported.report(url.as_bytes());
+            reported.current
+        };
         assert_eq!(
             dir("file://mac.local/Users/me/my%20repo"),
             Some("/Users/me/my repo".into())
@@ -440,7 +420,7 @@ mod tests {
         let mut parser = Parser::new_with_callbacks(size(3), size(10), 10, Titles::default());
         parser.process(b"\x1b]7;file://h/a;b\x07");
         assert_eq!(
-            parser.callbacks().2.as_deref(),
+            parser.callbacks().2.current.as_deref(),
             Some(std::path::Path::new("/a;b"))
         );
         // The kitty keyboard flags are pushed, set, popped, and told when asked.
