@@ -1,0 +1,385 @@
+//! A real workbench with a synthetic session owner. Read exactly what
+//! would reach each PTY without launching a shell or changing the IME.
+use super::*;
+use crate::{
+    Desktop, Page, Store, configure_style,
+    split::Split,
+    tabs::{Tab, Tabs},
+    terminal::Terminal,
+};
+use eframe::egui::{
+    self, Id,
+    ImeEvent::{Commit, Disabled, Enabled, Preedit},
+};
+use egui_kittest::{Harness, kittest::Queryable};
+use rusqlite::Connection;
+use std::{fs, io, path::Path};
+
+type Window = Harness<'static, Desktop>;
+
+struct Grid {
+    input: Id,
+    db: Connection,
+    _owner: fs::File,
+}
+
+impl Grid {
+    fn new(app: &Desktop, project: &Path, name: &str) -> io::Result<(Self, Terminal)> {
+        let old = app.sessions.list()?;
+        // A directory cannot be executed as a worker.
+        assert!(app.sessions.start(project, &[], project).is_err());
+        let id = app
+            .sessions
+            .list()?
+            .into_iter()
+            .find(|s| !old.iter().any(|prior| prior.id == s.id))
+            .unwrap()
+            .id;
+        let dir = app
+            .store
+            .profile_dir()
+            .join("sessions")
+            .join(id.to_string());
+        let owner = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(dir.join("owner.lock"))?;
+        owner.lock()?;
+        let db = Connection::open(dir.join("session.sqlite3")).unwrap();
+        db.execute("UPDATE session SET state='running',error=NULL,stop=0", [])
+            .unwrap();
+        let mut terminal = Terminal::attach(app.sessions.open(id)?)?;
+        terminal.name = Some(name.into());
+        Ok((
+            Self {
+                input: terminal.input_id(),
+                db,
+                _owner: owner,
+            },
+            terminal,
+        ))
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        self.db
+            .prepare("SELECT data FROM input ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .unwrap()
+            .flat_map(Result::unwrap)
+            .collect()
+    }
+    fn focused(&self, h: &Window) {
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(self.input));
+    }
+    fn click(&self, h: &mut Window) {
+        let pos = h.ctx.read_response(self.input).unwrap().rect.center();
+        for pressed in [true, false] {
+            h.input_mut().events.extend([
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: NONE,
+                },
+            ]);
+            h.step();
+        }
+        h.run_steps(2);
+        self.focused(h);
+    }
+    fn composing(&self, h: &mut Window) {
+        self.focused(h);
+        h.input_mut()
+            .events
+            .extend([Event::Ime(Enabled), Event::Ime(Preedit("하".into()))]);
+        h.run_steps(2);
+        assert!(candidate(h));
+        assert!(self.bytes().is_empty());
+    }
+}
+
+fn window(root: &Path, split: bool) -> io::Result<(Window, Grid, Grid)> {
+    let project = root.join("project");
+    fs::create_dir(&project)?;
+    let store = Store::new(root.join("profile"));
+    store.add(&project)?;
+    let mut app = Desktop::new(store)?;
+    app.sidebar_open = false;
+    app.right_sidebar_open = false;
+    let path = app.workspace.clone().unwrap();
+    let (left, first) = Grid::new(&app, &path, "Left shell")?;
+    let (right, mut second) = Grid::new(&app, &path, "Right shell")?;
+    let tabs = if split {
+        second.defer_focus();
+        vec![Tab::Terminal(Split::Branch {
+            down: false,
+            first: Box::new(Split::Leaf(first)),
+            second: Box::new(Split::Leaf(second)),
+        })]
+    } else {
+        vec![
+            Tab::Terminal(Split::Leaf(first)),
+            Tab::Terminal(Split::Leaf(second)),
+        ]
+    };
+    app.benches.insert(path, Tabs::new(tabs, 0));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1340., 812.))
+        .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+    configure_style(&h.ctx);
+    h.run_steps(4);
+    left.focused(&h);
+    Ok((h, left, right))
+}
+
+fn candidate(h: &Window) -> bool {
+    h.output()
+        .shapes
+        .iter()
+        .any(|shape| matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()=="하"))
+}
+
+fn type_line(h: &mut Window, s: &str) {
+    h.input_mut().events.extend([
+        Event::Text(s.into()),
+        stroke(Key::Enter, NONE, 1),
+        stroke(Key::Enter, NONE, 3),
+    ]);
+    h.run_steps(2);
+}
+
+#[test]
+fn split_focus_cancels_the_old_candidate_and_restores_english_and_enter() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    right.click(&mut h);
+    h.input_mut().events.push(Event::Ime(Disabled));
+    h.run_steps(2);
+    type_line(&mut h, "B");
+    assert_eq!(right.bytes(), b"B\r");
+    left.click(&mut h);
+    type_line(&mut h, "a");
+    assert_eq!(left.bytes(), b"a\r");
+    assert!(!candidate(&h));
+    Ok(())
+}
+
+#[test]
+fn a_hidden_terminal_does_not_retain_candidates_or_submit_a_late_commit_to_the_next_tab()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), false)?;
+    left.composing(&mut h);
+    h.key_press_modifiers(CTRL, Key::PageDown);
+    h.run_steps(3);
+    right.focused(&h);
+    h.input_mut().events.extend([
+        Event::Ime(Preedit("".into())),
+        Event::Ime(Commit("한".into())),
+        Event::Ime(Disabled),
+    ]);
+    h.run_steps(2);
+    assert!(right.bytes().is_empty());
+    assert!(left.bytes().is_empty());
+    h.key_press_modifiers(CTRL, Key::PageUp);
+    h.run_steps(3);
+    left.focused(&h);
+    type_line(&mut h, "return");
+    assert_eq!(left.bytes(), b"return\r");
+    assert!(!candidate(&h));
+    Ok(())
+}
+
+#[test]
+fn settings_round_trip_cancels_an_uncommitted_terminal_preedit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, _) = window(root.path(), false)?;
+    left.composing(&mut h);
+    if cfg!(target_os = "macos") {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    } else {
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .run_command(&ctx, crate::shortcuts::Command::Settings);
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().page, Page::Settings);
+    h.input_mut().events.push(Event::Ime(Disabled));
+    h.run_steps(2);
+    h.get_by_label("Back to app").click();
+    h.run_steps(4);
+    left.focused(&h);
+    type_line(&mut h, "settings");
+    assert_eq!(left.bytes(), b"settings\r");
+    assert!(!candidate(&h));
+    Ok(())
+}
+
+#[test]
+fn window_blur_cancels_a_preedit_without_waiting_for_disabled() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, _) = window(root.path(), false)?;
+    left.composing(&mut h);
+    h.input_mut().focused = false;
+    h.input_mut().events.push(Event::WindowFocused(false));
+    h.run_steps(2);
+    h.input_mut().focused = true;
+    h.input_mut().events.push(Event::WindowFocused(true));
+    h.run_steps(2);
+    left.focused(&h);
+    type_line(&mut h, "awake");
+    assert_eq!(left.bytes(), b"awake\r");
+    assert!(!candidate(&h));
+    Ok(())
+}
+
+#[test]
+fn the_same_pane_keeps_consecutive_compositions_through_a_blank_candidate() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(left.bytes().is_empty());
+    // The old candidate is removed just before the IME confirms it.
+    h.input_mut()
+        .events
+        .push(Event::Ime(Preedit(String::new())));
+    h.run_steps(2);
+    h.input_mut().events.extend([
+        Event::Ime(Commit("한".into())),
+        Event::Ime(Disabled),
+        Event::Ime(Enabled),
+        Event::Ime(Preedit("그".into())),
+        stroke(Key::Enter, NONE, 1),
+        stroke(Key::Enter, NONE, 3),
+        Event::Ime(Preedit("글".into())),
+        Event::Ime(Commit("글".into())),
+        Event::Ime(Disabled),
+    ]);
+    h.run_steps(3);
+    type_line(&mut h, "!");
+    assert_eq!(left.bytes(), "한글!\r".as_bytes());
+    assert!(right.bytes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_candidate_and_its_confirm_key_do_not_leak_into_the_new_shell() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    right.click(&mut h);
+    h.input_mut().events.extend([
+        Event::Text("draft ".into()),
+        Event::Ime(Preedit("한".into())),
+        stroke(Key::Enter, NONE, 1),
+        stroke(Key::Enter, NONE, 3),
+        Event::Ime(Commit("한".into())),
+        Event::Ime(Disabled),
+        Event::Ime(Enabled),
+        Event::Ime(Preedit("새".into())),
+        Event::Ime(Commit("새".into())),
+        Event::Ime(Disabled),
+    ]);
+    h.run_steps(2);
+    type_line(&mut h, "test");
+    assert_eq!(right.bytes(), "draft 새test\r".as_bytes());
+    assert!(left.bytes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn delayed_terminal_candidates_cannot_fill_the_settings_search_box() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, _) = window(root.path(), false)?;
+    left.composing(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run_command(&ctx, crate::shortcuts::Command::Settings);
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(2);
+    h.input_mut().events.extend([
+        Event::Ime(Preedit("하".into())),
+        Event::Ime(Commit("한".into())),
+        Event::Ime(Disabled),
+    ]);
+    h.run_steps(2);
+    assert!(h.state().settings_search.is_empty());
+    h.input_mut().events.extend([
+        Event::Ime(Enabled),
+        Event::Ime(Preedit("새".into())),
+        Event::Ime(Commit("새".into())),
+        Event::Ime(Disabled),
+    ]);
+    h.run_steps(2);
+    assert_eq!(h.state().settings_search, "새");
+    assert!(left.bytes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_delayed_first_candidate_belongs_to_the_newly_focused_pane() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, right) = window(root.path(), true)?;
+    left.composing(&mut h);
+    h.ctx.memory_mut(|m| m.request_focus(right.input));
+    h.input_mut().events.push(Event::Ime(Enabled));
+    h.run_steps(3);
+    right.focused(&h);
+    h.input_mut().events.extend([
+        Event::Ime(Preedit("가".into())),
+        Event::Ime(Commit("각".into())),
+        Event::Ime(Disabled),
+    ]);
+    h.run_steps(2);
+    type_line(&mut h, "!");
+    assert_eq!(right.bytes(), "각!\r".as_bytes());
+    assert!(left.bytes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn blur_and_refocus_in_one_frame_do_not_replay_a_candidate_or_its_enter() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, _) = window(root.path(), false)?;
+    left.composing(&mut h);
+    h.input_mut().events.extend([
+        Event::WindowFocused(false),
+        Event::WindowFocused(true),
+        Event::Ime(Commit("한".into())),
+        stroke(Key::Enter, NONE, 1),
+        stroke(Key::Enter, NONE, 3),
+        Event::Ime(Disabled),
+        Event::Text("new".into()),
+        stroke(Key::Enter, NONE, 1),
+        stroke(Key::Enter, NONE, 3),
+    ]);
+    h.run_steps(2);
+    assert_eq!(left.bytes(), b"new\r");
+    assert!(!candidate(&h));
+    Ok(())
+}
+
+#[test]
+fn an_empty_candidate_then_plain_text_does_not_cancel_a_later_direct_commit() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, left, _) = window(root.path(), false)?;
+    left.composing(&mut h);
+    h.input_mut()
+        .events
+        .push(Event::Ime(Preedit(String::new())));
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("plain".into()));
+    h.run_steps(2);
+    h.input_mut()
+        .events
+        .extend([Event::Ime(Commit("문".into())), Event::Ime(Disabled)]);
+    h.run_steps(2);
+    assert_eq!(left.bytes(), "plain문".as_bytes());
+    Ok(())
+}
