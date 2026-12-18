@@ -3376,7 +3376,9 @@ impl Desktop {
         if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
             self.right_sidebar(ctx);
         }
+        terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
         self.workbench(ctx);
+        self.settings.claude_diff_panel_notice_seen |= terminal::claude_panel::seen(ctx);
         self.disk_change_dialog(ctx);
         self.history_dialog(ctx);
         self.review.base_dialog(
