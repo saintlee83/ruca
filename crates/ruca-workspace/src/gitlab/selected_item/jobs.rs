@@ -90,7 +90,15 @@ impl GitLab {
             if !matches!(kind, "Issue" | "MergeRequest") {
                 continue;
             }
-            if id(&target["project_id"])? != project || id(&row["target_id"])? != id(&target["id"])?
+            // GET /todos carries the identity inside target. A redundant
+            // ID, when provided, must agree with the selected target.
+            let target_id = id(&target["id"])?;
+            if id(&target["project_id"])? != project
+                || row
+                    .get("target_id")
+                    .map(id)
+                    .transpose()?
+                    .is_some_and(|v| v != target_id)
             {
                 return Err(invalid("GitLab returned a different to-do target"));
             }
@@ -202,32 +210,38 @@ mod tests {
         json!({"id":n,"name":"unit-tests","status":"failed","pipeline":{"id":88,"project_id":project,"sha":sha},"commit":{"id":sha},"runner":{"token":"PRIVATE"}})
     }
     #[test]
-    fn project_scoped_todos_exclude_unrelated_fields_and_refuse_other_projects() {
-        let mut row = json!({"id":3,"project":project(),"state":"pending","target_type":"Issue","target_id":88,"action_name":"assigned",
+    fn project_scoped_todos_validate_nested_targets_and_exclude_unrelated_fields() {
+        let issue = json!({"id":3,"project":project(),"state":"pending","target_type":"Issue","action_name":"assigned",
             "target":{"id":88,"iid":9,"title":"Example","project_id":13,"description":"PRIVATE"},"author":{"email":"PRIVATE"}});
-        for good in [true, false] {
-            if !good {
-                row["target"]["project_id"] = json!(99)
-            }
-            let (r, requests) = serve(
-                vec![
-                    (200, project().to_string()),
-                    (200, json!([row]).to_string()),
-                ],
+        let mr = json!({"id":4,"project":project(),"state":"pending","target_type":"MergeRequest","action_name":"marked",
+            "target":{"id":31,"iid":7,"title":"Review","project_id":13}});
+        let list = |rows: Value| {
+            let (result, requests) = serve(
+                vec![(200, project().to_string()), (200, rows.to_string())],
                 |base| local(base).project_todos(13, false, Page { page: 1, limit: 10 }),
             );
             assert_eq!(
                 requests[1].target,
                 "/api/v4/todos?project_id=13&state=pending&page=1&per_page=10"
             );
-            if good {
-                let results = r.unwrap();
-                assert_eq!(results["todos"][0]["iid"], 9);
-                assert!(!results.to_string().contains("PRIVATE"));
-            } else {
-                assert!(r.is_err())
-            }
+            result
+        };
+        let results = list(json!([issue, mr])).unwrap();
+        assert_eq!(results["todos"].as_array().unwrap().len(), 2);
+        assert_eq!(results["todos"][0]["iid"], 9);
+        assert_eq!(results["todos"][1]["targetType"], "MergeRequest");
+        assert_eq!(results["todos"][1]["iid"], 7);
+        assert!(!results.to_string().contains("PRIVATE"));
+        for (field, value) in [("project_id", 99), ("id", 0), ("iid", 0)] {
+            let mut invalid = issue.clone();
+            invalid["target"][field] = json!(value);
+            assert!(list(json!([mr, invalid])).is_err());
         }
+        let mut extra = issue;
+        extra["target_id"] = json!(88);
+        assert!(list(json!([extra])).is_ok());
+        extra["target_id"] = json!(89);
+        assert!(list(json!([extra])).is_err());
     }
     #[test]
     fn trace_is_bounded_and_foreign_jobs_do_not_reach_the_trace_endpoint() {
