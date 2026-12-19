@@ -34,6 +34,9 @@ enum Action {
         port: u16,
         #[arg(long)]
         review_base: Option<String>,
+        /// Print model response deltas as JSON lines on stderr.
+        #[arg(long)]
+        stream: bool,
     },
     /// Inspect tracked gitlink changes and working files inside an initialized submodule.
     SubmoduleStatus {
@@ -243,14 +246,26 @@ impl Git {
                 model,
                 port,
                 review_base,
+                stream,
             } => {
-                let draft = ws::git_draft::generate(
-                    &project,
-                    &workspace.path,
-                    &model,
-                    port,
-                    review_base.as_deref(),
-                )?;
+                let draft = if stream {
+                    ws::git_draft::generate_streaming(
+                        &project,
+                        &workspace.path,
+                        &model,
+                        port,
+                        review_base.as_deref(),
+                        |chunk| eprintln!("{}", json!({"delta":chunk})),
+                    )?
+                } else {
+                    ws::git_draft::generate(
+                        &project,
+                        &workspace.path,
+                        &model,
+                        port,
+                        review_base.as_deref(),
+                    )?
+                };
                 super::print(
                     json_output,
                     "draft",

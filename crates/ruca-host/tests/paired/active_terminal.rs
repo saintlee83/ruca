@@ -92,8 +92,23 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
             .await?["error"]["code"],
         "invalid_params"
     );
+    let wait = |pty: &Running, ms: u64| json!({"terminal":pty.0.id(),"for":"exit","timeoutMs":ms});
+    assert_eq!(
+        peer.call("terminal.wait", wait(&private, 0)).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call("terminal.wait", wait(&first, 0)).await?["result"]["wait"]["satisfied"],
+        false
+    );
     let finished = start_pty(&root)?;
-    finished.0.stop()?;
+    let (response, stopped) =
+        tokio::join!(peer.call("terminal.wait", wait(&finished, 3000)), async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            finished.0.stop()
+        });
+    stopped?;
+    assert_eq!(response?["result"]["wait"]["satisfied"], true);
     finished
         .0
         .wait_stopped(Instant::now() + Duration::from_secs(5))?;
@@ -162,10 +177,111 @@ async fn active_terminal_selects_only_live_registered_interactive_sessions() -> 
         peer.call(identity, handle(&first)).await?["error"]["code"],
         "permission_denied"
     );
+    assert_eq!(
+        peer.call("terminal.wait", wait(&first, 0)).await?["error"]["code"],
+        "permission_denied"
+    );
     let fresh = start_pty(&root)?;
     assert_eq!(
         peer.call(method, strict).await?["result"],
         json!({"handle":fresh.0.id()})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn process_inspection_uses_launch_identity_and_rechecks_native_process_birth() -> Result<()> {
+    use ruca_remote::RuntimeRequest;
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir()?;
+    let work = tmp.path().join("project");
+    let profile = tmp.path().join("profile");
+    fs::create_dir(&work)?;
+    let store = Store::new(profile.clone());
+    store.add_as(&work, ProjectKind::Folder)?;
+    let link = profile.join("link");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--share-terminals", &work)],
+    )?;
+    let program = tmp.path().join("claude");
+    fs::write(
+        &program,
+        "#!/bin/sh\necho PRIVATE_OUTPUT\nsleep 90 &\nwait\n",
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    let sessions = Sessions::at(&profile)?;
+    let pty = Running(sessions.start(
+        &work,
+        &[
+            "/usr/bin/env".into(),
+            "EXAMPLE=PRIVATE_VALUE".into(),
+            program.into_os_string(),
+            "PRIVATE_ARG".into(),
+        ],
+        &std::env::current_exe()?,
+    )?);
+    let id = pty.0.id();
+    let db = rusqlite::Connection::open(
+        profile
+            .join("sessions")
+            .join(id.to_string())
+            .join("session.sqlite3"),
+    )?;
+    db.execute("UPDATE session SET title='codex'", [])?;
+    let mut peer = Peer::open(&link).await?;
+    let request = |q| inspect(Offer::read_file(&link).unwrap(), q);
+    let report = request(RuntimeRequest::TerminalAgentStatus(id)).await?;
+    assert_eq!(
+        report["result"]["agentStatus"]["launchAgent"], "claude",
+        "{report}"
+    );
+    assert_eq!(report["result"]["agentStatus"]["isRunningAgent"], true);
+    let until = Instant::now() + Duration::from_secs(6);
+    loop {
+        let inspection = request(RuntimeRequest::TerminalInspectProcess {
+            terminal: id,
+            scan_children: true,
+        })
+        .await?;
+        assert!(!inspection.to_string().contains("PRIVATE"));
+        if inspection["result"]["process"]["childProcessEvidence"] == "children" {
+            break;
+        }
+        anyhow::ensure!(
+            Instant::now() < until,
+            "no live child observed: {inspection}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let params = json!({"terminal":id});
+    assert_eq!(
+        peer.call("terminal.isRunningAgent", params.clone()).await?["result"]["isRunningAgent"],
+        true
+    );
+    assert_eq!(
+        peer.call(
+            "terminal.inspectProcess",
+            json!({"terminal":id,"expectedIncarnationId":"stale"})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    db.execute("UPDATE resource_root SET born=born+1", [])?;
+    let stale = pty.0.inspect_process(true)?;
+    assert!(!stale.verified);
+    assert!(!stale.is_running_agent);
+    assert_eq!(stale.child_process_evidence, "unverifiable");
+    db.execute("UPDATE resource_root SET born=born-1", [])?;
+    store.remove(&work)?;
+    store.add_as(&work, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call("terminal.agentStatus", params).await?["error"]["code"],
+        "permission_denied"
     );
     Ok(())
 }

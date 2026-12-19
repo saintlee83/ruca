@@ -838,6 +838,34 @@ async fn paired_control_is_bound_to_the_original_live_pty_and_replays_once() -> 
         .await?["error"]["code"],
         "permission_denied"
     );
+    let mut read_peer = peer::Peer::open(&ro).await?;
+    let reset = "terminal.resetInputModes";
+    assert_eq!(
+        read_peer
+            .call(reset, serde_json::json!({"terminal":live.id()}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    let ref_for = |id: Uuid| format!("v1-{}", id.simple());
+    let scrollback = |reference: String| RuntimeRequest::TerminalScrollback {
+        worktree: work.to_str().unwrap().into(),
+        reference,
+    };
+    let scroll = inspect(Offer::read_file(&ro)?, scrollback(ref_for(live.id()))).await?;
+    assert!(
+        scroll["result"]["buffer"]
+            .as_str()
+            .unwrap()
+            .contains("READY")
+    );
+    assert_eq!(
+        inspect(Offer::read_file(&ro)?, scrollback(ref_for(private.id()))).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        inspect(Offer::read_file(&ro)?, scrollback("../unknown".into())).await?["error"]["code"],
+        "invalid_params"
+    );
     drop(host);
     let link = home.join("control");
     let mobile = home.join("mobile");
@@ -851,6 +879,27 @@ async fn paired_control_is_bound_to_the_original_live_pty_and_replays_once() -> 
     )?;
     let query = |op| inspect(Offer::read_file(&link).unwrap(), op);
     assert_eq!(query(show()).await?["result"]["terminal"]["writable"], true);
+    assert_eq!(
+        query(show()).await?["result"]["terminal"]["scrollbackRef"],
+        ref_for(live.id())
+    );
+    let reset_id = Uuid::new_v4();
+    let reset = || RuntimeRequest::TerminalControl {
+        terminal: live.id().to_string(),
+        request_id: Some(reset_id),
+        action: TerminalControl::ResetInputModes,
+    };
+    assert_eq!(query(reset()).await?["result"]["reset"]["requested"], true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while live.screen()?.reset_at.is_none() {
+        anyhow::ensure!(Instant::now() < deadline, "reset not observed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(query(reset()).await?["result"]["reset"]["requested"], true);
+    assert_eq!(
+        query(send(live.id(), "must not be typed", reset_id)).await?["error"]["code"],
+        "request_conflict"
+    );
     let mut wire: Value = serde_json::from_slice(
         &URL_SAFE_NO_PAD.decode(
             fs::read_to_string(&mobile)?
@@ -1445,6 +1494,40 @@ mod ports;
 #[path = "paired/published_artifacts.rs"]
 mod published_artifacts;
 
+#[path = "paired/clipboard.rs"]
+mod clipboard;
+#[path = "paired/drafts.rs"]
+mod drafts;
+#[path = "paired/fetch.rs"]
+mod fetch;
+#[path = "paired/observations.rs"]
+mod observations;
+#[path = "paired/preflight.rs"]
+mod preflight;
+#[path = "paired/schedules.rs"]
+mod schedules;
+#[path = "paired/skills.rs"]
+mod skills;
+
+#[path = "paired/agent_chat.rs"]
+mod agent_chat;
+#[path = "paired/catalog_edits.rs"]
+mod catalog_edits;
+#[path = "paired/orchestration.rs"]
+mod orchestration;
+#[cfg(unix)]
+#[path = "paired/terminal_mux.rs"]
+mod terminal_mux;
+
+#[cfg(unix)]
+#[path = "paired/terminal_stop_set.rs"]
+mod terminal_stop_set;
+
+#[path = "paired/terminal_policy.rs"]
+mod terminal_policy;
+
+#[path = "paired/bots.rs"]
+mod bots;
 #[path = "paired/user_webhooks.rs"]
 mod user_webhooks;
 #[path = "paired/worktree_metadata.rs"]
@@ -2195,3 +2278,28 @@ mod file_delete;
 
 #[path = "paired/folder_upload.rs"]
 mod folder_upload;
+
+#[path = "paired/settings.rs"]
+mod settings;
+
+#[cfg(unix)]
+#[path = "paired/agent_accounts.rs"]
+mod agent_accounts;
+
+#[path = "paired/plugins.rs"]
+mod plugins;
+
+#[path = "paired/google.rs"]
+mod google;
+
+#[path = "paired/managed.rs"]
+mod managed;
+
+#[path = "paired/bot_tools.rs"]
+mod bot_tools;
+
+#[path = "paired/discard.rs"]
+mod discard;
+
+#[path = "paired/commit_actions.rs"]
+mod commit_actions;

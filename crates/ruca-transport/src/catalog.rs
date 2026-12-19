@@ -201,6 +201,7 @@ pub const COPY_DIRECTORY: &str = "ruca.files.copyDirectory.v1";
 pub const FOLDER_UPLOAD: &str = "ruca.files.folderUpload.v1";
 pub const RESUMABLE_UPLOAD: &str = "ruca.files.resumableUpload.v1";
 pub const UPLOAD_NEW: &str = "files.upload.new.v1";
+pub const UPLOAD_INLINE: &str = "files.writeBase64.createOnly.v1";
 pub const UPLOAD_CHUNK_BYTES: usize = 384 * 1024;
 pub const UPLOAD_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
@@ -210,6 +211,10 @@ pub const APPROVED_SSH_CONNECT: &str = "ssh.connect.approved.v1";
 pub const APPROVED_SSH_BROWSE: &str = "ssh.browseDirectory.approved.v1";
 /// Forget only an owner-approved SSH registration generation.
 pub const APPROVED_SSH_REMOVE: &str = "ssh.remove.approved.v1";
+pub const CLIPBOARD_IMAGE_UPLOAD: &str = "ruca.clipboard.images.v1";
+pub const CLIPBOARD_CHUNK: usize = 512 * 1024;
+pub const CLIPBOARD_MAX: usize = 24 * 1024 * 1024;
+pub const APPROVED_REPO_CLONE: &str = "repo.clone.approved.v1";
 pub const APPROVED_CLONE_CHECK: &str = "repo.checkCloneTarget.approved.v1";
 pub const APPROVED_REPO_CREATE: &str = "repo.create.approved.v1";
 pub const APPROVED_REPO_ADD: &str = "repo.add.approved.v1";
@@ -218,7 +223,12 @@ pub const APPROVED_SSH_ADD: &str = "ssh.addTarget.approved.v1";
 pub const APPROVED_SSH_LABEL: &str = "ssh.update.label.v1";
 /// Start only a fixed operator-approved PTY command in its registered workspace.
 pub const APPROVED_LEGACY_RESTORE: &str = "terminal.create.legacyRestore.approved.v1";
+pub const TERMINAL_TEXT_EDIT: &str = "files.writeTerminalArtifact.sha256.v1";
 pub const APPROVED_TERMINAL_LINKS: &str = "files.resolveTerminalPath.approved.v1";
+pub const SESSION_RESUME: &str = "ruca.session.resumeArgs.v1";
+pub const REMOVE_IMPORT: &str = "ruca.session.removeImport.v1";
+pub const APPROVED_COMMIT_ACTION: &str = "ruca.git.commitAction.v1";
+pub const APPROVED_TERMINAL_SET_STOP: &str = "ruca.terminal.stopSet.v1";
 pub const APPROVED_TERMINAL_CREATE: &str = "terminal.create.approved.v1";
 
 #[cfg(test)]

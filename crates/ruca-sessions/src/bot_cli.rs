@@ -1,4 +1,5 @@
 use super::{check_turn, read_prompt, wait_turn};
+mod inbox;
 use clap::Subcommand;
 use ruca_sessions::{
     Store, Uuid,
@@ -46,6 +47,13 @@ pub enum BotAction {
         #[command(subcommand)]
         command: super::memory_cli::MemoryCommand,
     },
+    /// List bot activity, acknowledge updates and review unsent suggestions.
+    Inbox {
+        #[arg(long)]
+        bot: Uuid,
+        #[command(subcommand)]
+        command: inbox::Command,
+    },
     /// Open a bot's home or named conversation, or list its conversations.
     Thread {
         #[arg(long)]
@@ -76,6 +84,12 @@ pub enum BotAction {
         cwd: PathBuf,
         #[arg(long, value_enum)]
         provider: Provider,
+    },
+    /// Review an unused registration. Supply its reviewed role revision to remove it, keeping the folder.
+    RemoveEmpty {
+        id: Uuid,
+        #[arg(long)]
+        revision: Option<String>,
     },
     /// List registered bots including their roles and workspaces.
     List,
@@ -210,6 +224,25 @@ pub enum BotAction {
         #[arg(long)]
         occurred_at_ms: Option<u64>,
     },
+    /// Preview upcoming times for an RRULE or cron expression without saving it.
+    SchedulePreview {
+        #[arg(long)]
+        schedule: String,
+        #[arg(long)]
+        timezone: Option<String>,
+        #[arg(long)]
+        after_ms: Option<u64>,
+        #[arg(long,default_value_t=5,value_parser=clap::value_parser!(u8).range(1..=64))]
+        count: u8,
+    },
+    /// Read a time schedule's run history without dispatching any work.
+    ScheduleRuns {
+        schedule: Uuid,
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long, default_value_t = 25)]
+        limit: u16,
+    },
     /// Show schedules, next due times, exact prompts and most recent chat IDs.
     Schedules {
         #[arg(long)]
@@ -295,6 +328,7 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
             println!("{}", serde_json::to_string_pretty(&tools)?);
         }
         BotAction::Memory { bot, command } => super::memory_cli::run(&chats, bot, command)?,
+        BotAction::Inbox { bot, command } => command.run(&chats, bot)?,
         BotAction::Thread { bot, command } => super::item_cli::thread(&chats, bot, command)?,
         BotAction::Item { bot, command } => super::item_cli::item(&chats, bot, command)?,
         BotAction::AllowHandoff { from, to } => chats.allow_handoff(from, to)?,
@@ -401,6 +435,31 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
                 occurred_at_ms
             )?)?
         ),
+        BotAction::SchedulePreview {
+            schedule,
+            timezone,
+            after_ms,
+            count,
+        } => {
+            let expr = calendar_expression(schedule, None, None)?;
+            let preview = ruca_sessions::chat::schedule::preview_calendar(
+                &expr,
+                timezone.as_deref(),
+                after_ms,
+                count,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&preview)?);
+        }
+        BotAction::ScheduleRuns {
+            schedule,
+            before,
+            limit,
+        } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&chats.schedule_runs(schedule, before, limit)?)?
+            );
+        }
         BotAction::Schedules { bot } => {
             println!("{}", serde_json::to_string_pretty(&chats.schedules(bot)?)?)
         }
@@ -429,6 +488,15 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
                     }
                 )?
             );
+        }
+        BotAction::RemoveEmpty { id, revision } => {
+            let result = match revision {
+                None => serde_json::to_value(chats.review_bot_removal(id)?)?,
+                Some(version) => {
+                    serde_json::json!({"botId":id,"deleted":true,"folderDeleted":false,"replayed":!chats.remove_empty_bot(id,&version)?})
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&result)?);
         }
         BotAction::List => println!("{}", serde_json::to_string_pretty(&chats.bots()?)?),
         BotAction::SavePrompt { id, name, prompt } => {

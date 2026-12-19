@@ -438,3 +438,199 @@ fn rejected_mutations_remain_distinct_from_ambiguous_or_conflicting_receipts() {
         ["POST", "GET", "POST", "POST", "GET", "POST"]
     );
 }
+
+#[test]
+fn paired_mail_body_filters_attachments_markup_and_other_headers() {
+    let other = URL_SAFE_NO_PAD.encode(b"not for the runtime");
+    let mail = json!({"id":"m","threadId":"t","snippet":"private","labelIds":["secret-label"],
+    "payload":{"mimeType":"multipart/mixed","headers":[{"name":"subject","value":"Public"},{"name":"X-Sensitive","value":"secret"}],
+    "parts":[
+        {"mimeType":"multipart/alternative","parts":[
+            {"mimeType":"text/plain","body":{"data":URL_SAFE_NO_PAD.encode("Hello 세계")}},
+            {"mimeType":"text/html","body":{"data":other}}]},
+        {"mimeType":"message/rfc822","parts":[{"mimeType":"text/plain","body":{"data":other}}]},
+        {"mimeType":"text/plain","filename":"file","body":{"data":other}},
+        {"mimeType":"text/plain","headers":[{"name":"content-Disposition","value":"Attachment; filename=hidden"}],"body":{"data":other}},
+        {"mimeType":"text/plain","body":{"attachmentId":"abc","data":other}}
+    ]}});
+    let (_, requests) = serve(vec![reply(mail.clone()), reply(mail)], |url| {
+        let g = client(url);
+        let mut want =
+            json!({"id":"m","threadId":"t","headers":[{"name":"subject","value":"Public"}]});
+        assert_eq!(g.paired_message("m", false).unwrap(), want);
+        want["text"] = "Hello 세계".into();
+        assert_eq!(g.paired_message("m", true).unwrap(), want);
+    });
+    assert_eq!(param(&requests[0], "format").unwrap(), "metadata");
+    assert_eq!(param(&requests[1], "format").unwrap(), "full");
+}
+
+#[test]
+fn paired_views_scope_membership_and_strip_unapproved_fields() {
+    let folder = |parent: &str| json!({"files":[{"id":"f","name":"file","parents":[parent],"webViewLink":"private"}],"nextPageToken":"opaque"});
+    let items = vec![
+        folder("other"),
+        folder("yes"),
+        json!({"messages":[{"id":"m"},{"id":"m"}]}),
+        json!({"items":[{"id":"c","summary":"Shared","description":"private"}]}),
+        json!({"id":"e","etag":"tag","summary":"Demo","attendees":[{"email":"private"}],"start":{"date":"2026-08-01","other":"private"}}),
+        json!({"documentId":"d","title":"Report","revisionId":"rev","body":{"content":[
+            {"paragraph":{"elements":[{"textRun":{"content":"Title\n","textStyle":{"link":{"url":"private"}}}}]}},
+            {"table":{"tableRows":[{"tableCells":[{"content":[{"paragraph":{"elements":[{"textRun":{"content":"table"}}]}}]}]}]}}
+        ]}}),
+        json!({}),
+        json!({"results":[{"person":{"resourceName":"private","names":[{"displayName":"Team","metadata":"private"}]}}]}),
+    ];
+    serve(items.into_iter().map(reply).collect(), |url| {
+        let g = client(url);
+        assert!(g.paired_drive("root", None, page()).is_err());
+        assert!(g.paired_drive("yes", None, page()).is_err());
+        assert_eq!(
+            g.paired_drive("yes", None, page()).unwrap(),
+            json!({"items":[{"id":"f","name":"file"}],"next":"opaque","incomplete":false})
+        );
+        assert!(g.paired_mail_search("fixed", page()).is_err());
+        assert_eq!(
+            g.paired_calendars(page()).unwrap()["items"],
+            json!([{"id":"c","summary":"Shared"}])
+        );
+        let e = g.paired_event("c", "e").unwrap();
+        assert_eq!(e["start"]["date"], "2026-08-01");
+        assert!(!e.to_string().contains("private"));
+        assert_eq!(
+            g.paired_document("d").unwrap(),
+            json!({"documentId":"d","title":"Report","revisionId":"rev","text":"Title\ntable"})
+        );
+        assert_eq!(
+            g.paired_contacts("team").unwrap(),
+            json!({"items":[{"names":["Team"]}]})
+        );
+    });
+}
+
+#[test]
+fn paired_cells_reject_expanding_ranges_and_stale_snapshots_before_a_raw_write() {
+    for x in [
+        "A1:B10",
+        "Data!A:A",
+        "Data!A1:Z",
+        "Tab!A1:Z2000",
+        "Data!B1:A2",
+        "Data!C0",
+        "Tab!A1:Z999999999999999999999",
+        "'broken!A1",
+        "Name",
+        "Tab!A1,A3",
+    ] {
+        assert!(paired::check_range(x).is_err(), "{x}");
+    }
+    for x in [
+        "'O''Brien, QA'!A1:C3",
+        "Data!A1",
+        "Tab!$AA$1:$AB$2",
+        "데이터!A1:B10000",
+    ] {
+        paired::check_range(x).unwrap();
+    }
+    let range = "Data!A1:B2";
+    let good = json!({"range":"'Data'!A1:B2","values":[["initial"]]});
+    let inputs = vec![
+        json!({"range":"Data!A1:C2","values":[[1]]}),
+        json!({"range":range,"values":[[1,2,3]]}),
+        good.clone(),
+        json!({"range":range,"values":[["changed"]]}),
+        good,
+        json!({"spreadsheetId":"s","updatedRange":"Data!A1","updatedCells":1,
+            "updatedData":{"range":"Data!A1","values":[["=raw"]]}}),
+    ];
+    let (_, requests) = serve(inputs.into_iter().map(reply).collect(), |url| {
+        let g = client(url);
+        assert!(g.paired_cells("s", range).is_err());
+        assert!(g.paired_cells("s", range).is_err());
+        let data = g.paired_cells("s", range).unwrap();
+        let rev = data["revision"].as_str().unwrap();
+        assert!(
+            g.update_paired_cells("s", range, rev, &json!([[1, 2, 3]]))
+                .is_err()
+        );
+        assert_eq!(
+            g.update_paired_cells("s", range, rev, &json!([[2]]))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            g.update_paired_cells("s", range, rev, &json!([["=raw"]]))
+                .unwrap(),
+            json!({"spreadsheetId":"s","updatedRange":"Data!A1","updatedCells":1})
+        );
+    });
+    assert!(requests[..5].iter().all(|r| r.method == "GET"));
+    assert_eq!(requests[5].method, "PUT");
+    assert_eq!(param(&requests[5], "valueInputOption").unwrap(), "RAW");
+}
+
+#[test]
+fn paired_changes_use_revision_etag_and_stable_event_identity() {
+    let key = uuid::Uuid::new_v4();
+    let id = key.simple().to_string();
+    let event = json!({"id":id,"summary":"sample","start":{"date":"2026-12-20"},"end":{"date":"2026-12-21"},"etag":"new"});
+    let docs = json!({"documentId":"doc","writeControl":{"requiredRevisionId":"after"},"replies":[{"replaceAllText":{"occurrencesChanged":2}}]});
+    let (_, req) = serve(
+        vec![reply(event.clone()), reply(event), reply(docs)],
+        |url| {
+            let g = client(url);
+            assert!(
+                g.paired_calendar_add(
+                    "cal",
+                    uuid::Uuid::nil(),
+                    "sample",
+                    "2026-12-20",
+                    "2026-12-21"
+                )
+                .is_err()
+            );
+            assert_eq!(
+                g.paired_calendar_add("cal", key, "sample", "2026-12-20", "2026-12-21")
+                    .unwrap()["id"],
+                id
+            );
+            assert_eq!(
+                g.paired_calendar_edit("cal", &id, "\"before\"", "sample")
+                    .unwrap()["etag"],
+                "new"
+            );
+            assert_eq!(
+                g.paired_doc_edit("doc", "before", "new", Some("prior"))
+                    .unwrap(),
+                json!({"documentId":"doc","revisionId":"after","replacements":2})
+            );
+        },
+    );
+    assert_eq!(req[0].payload["id"], id);
+    assert!(req[1].headers.contains("if-match: \"before\""));
+    assert_eq!(
+        req[2].payload["writeControl"]["requiredRevisionId"],
+        "before"
+    );
+}
+
+#[test]
+fn paired_google_does_not_return_echoed_tokens_or_oversized_results() {
+    let b = paired::Binding::capture("private-access-token").unwrap();
+    for value in [
+        json!({"private-access-token":"abc"}),
+        json!([{"nested":"Bearer private-access-token"}]),
+    ] {
+        assert_eq!(
+            b.request(|_| Ok(value)).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+    assert_eq!(
+        b.request(|_| Ok(json!("a".repeat(3 * 1024 * 1024))))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::FileTooLarge
+    );
+}

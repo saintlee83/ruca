@@ -3,6 +3,8 @@
 pub(crate) mod archive_worktree;
 mod branch_create;
 mod branch_switch;
+pub(crate) use branch_switch::action::Grant as CommitAction;
+pub(crate) use branch_switch::advance::Approvals as BranchAdvances;
 pub(crate) mod new_worktree;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod retire_worktree;
@@ -11,6 +13,9 @@ pub(crate) mod cleanup;
 pub(crate) mod commit;
 mod compare;
 pub(crate) mod conflict;
+pub(crate) mod discard;
+pub(crate) mod drafts;
+pub(crate) mod fetch;
 mod history;
 mod index_edit;
 mod local;

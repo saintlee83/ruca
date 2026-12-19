@@ -10,6 +10,11 @@ use std::io;
 
 #[derive(Subcommand)]
 pub enum ThreadCommand {
+    /// Open a fresh blank conversation, reusing an unused blank one when possible.
+    New {
+        #[arg(long)]
+        request_id: Option<Uuid>,
+    },
     /// Open a named thread, creating it on the first call.
     Open {
         #[arg(default_value = "home")]
@@ -25,6 +30,12 @@ pub enum ThreadCommand {
 }
 pub fn thread(chats: &Chats, bot: Uuid, cmd: ThreadCommand) -> io::Result<()> {
     match cmd {
+        ThreadCommand::New { request_id } => println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &chats.start_bot_session(bot, request_id.unwrap_or_else(Uuid::new_v4))?
+            )?
+        ),
         ThreadCommand::Open { name } => println!("{}", chats.open_bot_thread(bot, &name)?),
         ThreadCommand::List { after, limit } => println!(
             "{}",
@@ -46,6 +57,43 @@ pub struct Retry {
 
 #[derive(Subcommand)]
 pub enum ItemCommand {
+    /// Read owner summaries, counts and a revision for the full board.
+    Board {
+        #[arg(long = "chat")]
+        chats: Vec<Uuid>,
+        #[arg(long)]
+        closed: bool,
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+    },
+    /// Read one item with the most recent events first.
+    Recent {
+        number: u64,
+        #[arg(long)]
+        before: Option<u64>,
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+    },
+    /// Acknowledge the current board revision.
+    Opened {
+        #[arg(long)]
+        board_revision: u64,
+    },
+    /// Change one or more reviewed item statuses in a single transaction.
+    BatchStatus {
+        #[arg(long = "item", required = true, value_name = "NUMBER:REVISION")]
+        items: Vec<String>,
+        #[arg(long, value_enum)]
+        status: Status,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        request_id: Uuid,
+    },
     /// Hide an open item from the default board until a future Unix time, or clear a snooze.
     Snooze {
         number: u64,
@@ -148,7 +196,36 @@ pub enum ItemCommand {
 }
 
 pub fn item(chats: &Chats, bot: Uuid, cmd: ItemCommand) -> io::Result<()> {
+    let show = |value: serde_json::Value| -> io::Result<()> {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        Ok(())
+    };
     let (retry, change) = match cmd {
+        ItemCommand::Board {
+            chats: scope,
+            closed,
+            before,
+            limit,
+        } => return show(chats.owner_board(bot, &scope, closed, before, limit)?),
+        ItemCommand::Recent {
+            number,
+            before,
+            limit,
+        } => return show(chats.owner_item(bot, number, before, limit)?),
+        ItemCommand::Opened { board_revision } => {
+            return show(chats.board_opened(bot, board_revision)?);
+        }
+        ItemCommand::BatchStatus {
+            items,
+            status,
+            note,
+            reason,
+            request_id,
+        } => {
+            return show(
+                chats.change_item_statuses(bot, request_id, &items, status, note, reason)?,
+            );
+        }
         ItemCommand::Link {
             number,
             kind,

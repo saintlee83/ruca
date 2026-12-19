@@ -10,6 +10,7 @@ mod item_cli;
 mod linear_webhook;
 mod memory_cli;
 mod queue_cli;
+mod quick_cli;
 mod run_cli;
 mod slack_cli;
 mod slack_webhook;
@@ -84,6 +85,23 @@ enum Action {
         #[command(subcommand)]
         command: bot_cli::BotAction,
     },
+    /// Save or inspect terminal commands and agent prompt templates.
+    Quick(quick_cli::Options),
+    /// Import one desktop-format template from a file chosen by the owner.
+    QuickImport(quick_cli::Import),
+    /// Export one selected template to a new desktop-format JSON array.
+    QuickExport(quick_cli::Export),
+    /// Aggregate reported token counts for completed native turns by provider.
+    Usage {
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u16).range(1..=366))]
+        days: u16,
+        #[arg(long)]
+        through_ms: Option<u64>,
+        #[arg(long)]
+        daily: bool,
+    },
     /// Create, import, and read local chats and submit provider turns.
     Chat {
         #[command(subcommand)]
@@ -100,6 +118,12 @@ enum Action {
     List,
     /// Show session state, owner loss and exit code.
     Status { id: Uuid },
+    /// Inspect launch identity and optionally check the live PTY's direct children.
+    InspectProcess {
+        id: Uuid,
+        #[arg(long)]
+        scan_children: bool,
+    },
     /// Attach the current terminal. Control-] detaches and leaves the process running.
     Attach { id: Uuid },
     /// Print retained output. Raw mode includes original terminal control codes.
@@ -129,6 +153,19 @@ enum Action {
 
 #[derive(Subcommand)]
 enum ChatAction {
+    /// Inspect or change a personal chat title at a reviewed revision.
+    Title {
+        id: Uuid,
+        #[arg(long,requires="revision",conflicts_with_all=["regenerate","clear"])]
+        name: Option<String>,
+        /// Use the first visible user prompt, omitting internal provider context.
+        #[arg(long, requires = "revision", conflicts_with = "clear")]
+        regenerate: bool,
+        #[arg(long, requires = "revision")]
+        clear: bool,
+        #[arg(long)]
+        revision: Option<u64>,
+    },
     /// Extract issue and review URLs from one completed agent answer.
     References {
         id: Uuid,
@@ -198,6 +235,34 @@ enum ChatAction {
         prompt: Option<String>,
         #[arg(long)]
         wait: bool,
+    },
+    /// Inspect the last context boundary and the current clear eligibility.
+    Context {
+        id: Uuid,
+    },
+    /// Start fresh on the next turn while preserving this chat's local history.
+    ClearContext {
+        id: Uuid,
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        request_id: Uuid,
+    },
+    /// Close a particular structured provider turn while retaining the conversation.
+    Close {
+        id: Uuid,
+        #[arg(long)]
+        turn: u64,
+    },
+    /// Prepare the CLI argument list for an idle native thread without starting a process.
+    PrepareResume {
+        id: Uuid,
+    },
+    /// Review an imported transcript. Supply the version to remove only the stored read-only copy.
+    RemoveImport {
+        id: Uuid,
+        #[arg(long)]
+        version: Option<String>,
     },
     /// Prepare the latest host-local handoff file or continuation prompts from one saved chat.
     PrepareHandoff {
@@ -304,6 +369,35 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             "{}",
             chats.create_with_account(&cwd, provider, account.as_deref())?
         ),
+        ChatAction::Context { id } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.chat_context(id)?)?
+        ),
+        ChatAction::ClearContext {
+            id,
+            version,
+            request_id,
+        } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.clear_chat_context(id, &version, request_id)?)?
+        ),
+        ChatAction::Close { id, turn } => println!(
+            "{}",
+            serde_json::json!({"turn":turn,"stopped":chats.close_chat_turn(id,turn)?,"closed":true})
+        ),
+        ChatAction::PrepareResume { id } => println!(
+            "{}",
+            serde_json::to_string_pretty(&chats.prepare_session_resume(id)?)?
+        ),
+        ChatAction::RemoveImport { id, version } => {
+            let reply = match version {
+                None => serde_json::to_value(chats.review_import_removal(id)?)?,
+                Some(key) => {
+                    serde_json::json!({"chat":id,"deleted":true,"originalDeleted":false,"replayed":!chats.remove_import(id,&key)?})
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&reply)?);
+        }
         ChatAction::PrepareHandoff { id, prompts } => println!(
             "{}",
             serde_json::to_string_pretty(&chats.history_handoff(id, None, None, prompts)?)?
@@ -337,6 +431,32 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
                 "{}",
                 serde_json::json!({"titles":chats.session_titles(&requests,None)?})
             );
+        }
+        ChatAction::Title {
+            id,
+            name,
+            regenerate,
+            clear,
+            revision,
+        } => {
+            use ruca_sessions::chat::titles::Change;
+            let change = match (name, regenerate, clear) {
+                (Some(name), false, false) => Some(Change::Rename(name)),
+                (None, true, false) => Some(Change::Regenerate),
+                (None, false, true) => Some(Change::Clear),
+                _ => None,
+            };
+            let result = match (revision, change) {
+                (Some(revision), Some(change)) => chats.change_title(id, revision, change)?,
+                (None, None) => chats.chat_title(id)?,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Select one title change and provide the current --revision",
+                    ));
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&result)?);
         }
         ChatAction::List => println!("{}", serde_json::to_string_pretty(&chats.list()?)?),
         ChatAction::References { id, turn, attach } => println!(
@@ -552,6 +672,20 @@ fn run(cli: Cli) -> io::Result<()> {
         }
         Action::Bot { command } => bot_cli::run(&store, command)?,
         Action::Account { command } => account_cli::run(&store.chats()?, command)?,
+        Action::Quick(opt) => quick_cli::run(&store, opt.repo.as_deref(), opt.command.mutation())?,
+        Action::QuickImport(opt) => quick_cli::import(&store, opt)?,
+        Action::QuickExport(opt) => quick_cli::export(&store, opt)?,
+        Action::Usage {
+            cwd,
+            days,
+            through_ms,
+            daily,
+        } => {
+            let report = store
+                .chats()?
+                .workspace_usage(&cwd, days, through_ms, daily)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Action::Chat { command } => chat(&store, command)?,
         Action::Start { cwd, command } => println!(
             "{}",
@@ -568,6 +702,10 @@ fn run(cli: Cli) -> io::Result<()> {
         Action::Status { id } => println!(
             "{}",
             serde_json::to_string_pretty(&store.open(id)?.info()?)?
+        ),
+        Action::InspectProcess { id, scan_children } => println!(
+            "{}",
+            serde_json::to_string_pretty(&store.open(id)?.inspect_process(scan_children)?)?
         ),
         Action::Read { id, raw } => {
             let data = store.open(id)?.transcript()?;

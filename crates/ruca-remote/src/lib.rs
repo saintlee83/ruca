@@ -14,12 +14,34 @@ pub mod history_usage;
 mod hook_source;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod jira_stream;
+pub mod linear_change;
 mod linear_task;
 pub mod linear_views;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
+pub mod agent_accounts;
+pub mod agent_chat;
+pub mod agents;
+pub mod bot_admin;
+pub mod bot_tools;
+pub mod bots;
 mod caller_parent;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod clipboard;
+pub mod github_change;
+pub mod github_items;
+pub mod google;
+pub mod jira_tasks;
+pub mod managed;
+pub mod orchestration;
+pub mod plugins;
+mod rpc_commands;
+pub mod schedules;
+pub mod settings;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod skills;
+pub mod usage;
 mod worktree_set;
 pub use worktree_set::WorktreeSet;
 pub mod cleanup;
@@ -37,7 +59,11 @@ mod stdio_tunnel;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod terminal_follow;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod terminal_mux;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod upload;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod watch;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod wsl;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -451,6 +477,7 @@ pub enum RuntimeRequest {
     JiraConnection(JiraConnection),
     JiraSite(JiraSiteRead, String),
     JiraProject(JiraProjectRead, String, String),
+    JiraTasks(Box<jira_tasks::Request>),
     JiraIssue(JiraIssueRead, String, String),
     JiraCreate(Value),
     JiraFields {
@@ -469,6 +496,7 @@ pub enum RuntimeRequest {
     LinearViews(linear_views::Views),
     LinearTeams(linear_views::Teams, Option<String>, bool),
     LinearProjects(linear_views::Projects),
+    LinearChange(Box<linear_change::Request>),
     LinearIssues(linear_views::Issues),
     ProjectGroups,
     ProjectGroupMove {
@@ -506,13 +534,43 @@ pub enum RuntimeRequest {
         mutations: Value,
     },
     CleanupScan(Value),
+    CleanupRun {
+        request_id: uuid::Uuid,
+        unsaved: Vec<String>,
+    },
+    CleanupReport,
     CleanupPreview {
         params: Value,
         unsaved: Vec<String>,
     },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Skills(Box<skills::Request>),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    ClipboardImage(Vec<u8>),
+    ReleaseImage(String),
+    Agent(Box<agents::Command>),
+    AgentAccounts(Box<agent_accounts::Command>),
+    ChatRecovery,
+    ChatCreate(Option<uuid::Uuid>),
+    Chat(Box<agent_chat::Request>),
+    Run(Box<orchestration::Request>),
+    Schedule(Box<schedules::Command>),
+    BotAdmin(Box<bot_admin::Command>),
+    BotTools(Box<bot_tools::Request>),
+    Bot(Box<bots::Command>),
+    Google(Box<google::Command>),
+    Managed(Box<managed::Command>),
+    Plugin(Box<plugins::Command>),
     Webhook(WebhookCommand),
     WorktreeLineageList,
     WorktreeOrder(Vec<String>),
+    RepoHidden {
+        repo: String,
+        hidden: bool,
+    },
+    RepoReorder(Vec<String>),
+    RepoUnregister(String),
+    WorktreeActivate(String),
     WorktreeSet(WorktreeSet),
     WorktreeResolveCallerParent(CallerContext),
     PhysicalArchive {
@@ -591,6 +649,13 @@ pub enum RuntimeRequest {
         length: u32,
         snapshot: Option<String>,
     },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Quick {
+        repo: Option<String>,
+        mutation: Option<ruca_sessions::chat::quick::Mutation>,
+    },
+    AgentSettings(Option<settings::Change>),
+    Usage(usage::Query),
     WorktreePs {
         limit: Option<u64>,
         snapshot: bool,
@@ -602,6 +667,17 @@ pub enum RuntimeRequest {
     AutomaticWorkResume,
     HostPlatform,
     ListSessions(Value),
+    SessionResume {
+        file_path: String,
+        agent: String,
+        session_id: Option<String>,
+    },
+    RemoveImport {
+        file_path: String,
+        agent: String,
+        session_id: Option<String>,
+        version: String,
+    },
     SessionHandoff {
         params: Value,
         prompts: bool,
@@ -661,6 +737,10 @@ pub enum RuntimeRequest {
     ProjectLaunchContext {
         repo: String,
     },
+    Preflight {
+        force: bool,
+    },
+    GitlabDiagnoseAuth,
     InstalledAgents {
         worktree_id: Option<String>,
         repo_id: Option<String>,
@@ -728,9 +808,54 @@ pub enum RuntimeRequest {
         archived: bool,
         limit: u16,
     },
+    GitCommitAction {
+        worktree: String,
+        commit_id: String,
+        revert: bool,
+        approval: Option<uuid::Uuid>,
+    },
+    GitAdvance {
+        worktree: String,
+        branch: String,
+        expected_head: String,
+        target_head: String,
+        fetch: bool,
+    },
+    GitFetch {
+        worktree: String,
+        branch: String,
+    },
+    WorktreePrefetch {
+        repo: String,
+        branch: String,
+    },
+    ReviewBase {
+        repo: String,
+        number: u32,
+        gitlab: bool,
+    },
+    GitDraftModels {
+        worktree: String,
+    },
+    GitDraft {
+        worktree: String,
+        base: Option<String>,
+        generation_id: uuid::Uuid,
+        stream: bool,
+    },
+    GitCancelDraft {
+        worktree: String,
+        review: bool,
+        generation_id: uuid::Uuid,
+    },
     Git {
         worktree: String,
         operation: GitOperation,
+    },
+    RepoClone {
+        url: String,
+        destination: String,
+        folder_name: Option<String>,
     },
     RepoCheckCloneTarget {
         url: String,
@@ -790,6 +915,8 @@ pub enum RuntimeRequest {
         host: String,
         user: String,
     },
+    GithubChange(Box<github_change::Request>),
+    Github(Box<github_items::Request>),
     GithubProjectViews(GithubProjectViews),
     GithubProjectTable(GithubProjectTable),
     GithubProjectCell {
@@ -863,6 +990,23 @@ pub enum RuntimeRequest {
         target: GitlabCommentTarget,
         reference: Option<Value>,
         body: String,
+    },
+    GitlabTodos {
+        repo: String,
+        done: bool,
+        page: u32,
+        limit: u32,
+    },
+    GitlabJobTrace {
+        repo: String,
+        job_id: u64,
+        offset: usize,
+        log_excerpt: bool,
+    },
+    GitlabRetryJob {
+        repo: String,
+        job_id: u64,
+        pipeline_id: u64,
     },
     GitlabRateLimit {
         host: Option<String>,
@@ -985,6 +1129,14 @@ pub enum RuntimeRequest {
         limit: Option<u16>,
         preview: bool,
     },
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    TerminalFileWrite {
+        worktree: String,
+        terminal: uuid::Uuid,
+        path: String,
+        expected_sha256: String,
+        content: String,
+    },
     TerminalFile {
         worktree: String,
         terminal: uuid::Uuid,
@@ -1005,6 +1157,10 @@ pub enum RuntimeRequest {
         worktree: String,
         mutation_id: uuid::Uuid,
     },
+    TerminalStop {
+        worktree: String,
+        approval: Option<uuid::Uuid>,
+    },
     TerminalStopExact {
         worktree: String,
         terminal: uuid::Uuid,
@@ -1012,6 +1168,24 @@ pub enum RuntimeRequest {
     },
     TerminalResolveIdentity {
         terminal: String,
+    },
+    TerminalInspectProcess {
+        terminal: uuid::Uuid,
+        scan_children: bool,
+    },
+    TerminalAgentStatus(uuid::Uuid),
+    TerminalWait {
+        terminal: uuid::Uuid,
+        timeout_ms: u64,
+    },
+    TerminalLimit,
+    TerminalSetLimit {
+        max_terminals: u16,
+        daemon_nonce: String,
+    },
+    TerminalScrollback {
+        worktree: String,
+        reference: String,
     },
     TerminalShow {
         terminal: String,
@@ -1050,6 +1224,9 @@ pub enum GitOperation {
     RemoteCommitUrl {
         sha: String,
     },
+    Checkout {
+        branch: String,
+    },
     SwitchBranch {
         name: String,
     },
@@ -1066,6 +1243,9 @@ pub enum GitOperation {
         scope: String,
     },
     Stage {
+        paths: Vec<String>,
+    },
+    Discard {
         paths: Vec<String>,
     },
     Unstage {
@@ -1173,6 +1353,10 @@ impl GitOperation {
                 p["sha"] = sha.into();
                 "git.remoteCommitUrl"
             }
+            Self::Checkout { branch } => {
+                p["branch"] = branch.into();
+                "git.checkout"
+            }
             Self::SwitchBranch { name } => {
                 p["target"] = serde_json::json!({"kind":"local","name":name});
                 "git.switchBranch"
@@ -1197,6 +1381,9 @@ impl GitOperation {
                 "git.bulkStage"
             }
             Self::Stage { paths } => git_index_method(&mut p, paths, "git.stage", "git.bulkStage"),
+            Self::Discard { paths } => {
+                git_index_method(&mut p, paths, "git.discard", "git.bulkDiscard")
+            }
             Self::Unstage { paths } => {
                 git_index_method(&mut p, paths, "git.unstage", "git.bulkUnstage")
             }
@@ -1375,6 +1562,7 @@ impl GitOperation {
 }
 
 pub enum TerminalControl {
+    ResetInputModes,
     Send {
         text: Option<String>,
         enter: bool,
@@ -1494,6 +1682,44 @@ impl From<Query> for RuntimeRequest {
 
 impl RuntimeRequest {
     fn query_timeout(&self, default_seconds: u64) -> Duration {
+        if matches!(self,Self::GithubChange(req) if matches!(req.command,github_change::Command::Upload{..}))
+        {
+            return Duration::from_secs(185);
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if matches!(self, Self::Skills(_) | Self::ClipboardImage(_)) {
+            return Duration::from_secs(180);
+        }
+        if matches!(self, Self::Managed(_)) {
+            return Duration::from_secs(300);
+        }
+        if matches!(self, Self::CleanupRun { .. } | Self::CleanupReport) {
+            return Duration::from_secs(90);
+        }
+        if matches!(
+            self,
+            Self::GitCommitAction { .. }
+                | Self::GitAdvance { .. }
+                | Self::Git {
+                    operation: GitOperation::Checkout { .. }
+                        | GitOperation::SwitchBranch { .. }
+                        | GitOperation::Discard { .. },
+                    ..
+                }
+        ) {
+            return Duration::from_secs(375);
+        }
+        if matches!(
+            self,
+            Self::GitFetch { .. }
+                | Self::WorktreePrefetch { .. }
+                | Self::ReviewBase { .. }
+                | Self::RepoClone { .. }
+                | Self::GitDraft { .. }
+                | Self::GitDraftModels { .. }
+        ) {
+            return Duration::from_secs(135);
+        }
         if matches!(
             self,
             Self::HostedReviewCreateStacked { .. }
@@ -1502,12 +1728,17 @@ impl RuntimeRequest {
                 | Self::GitlabListMrs { .. }
                 | Self::GitlabListWorkItems { .. }
                 | Self::GitlabAddComment { .. }
+                | Self::GitlabTodos { .. }
+                | Self::GitlabJobTrace { .. }
+                | Self::GitlabRetryJob { .. }
                 | Self::GitlabRateLimit { .. }
                 | Self::GitlabListLabels(..)
                 | Self::GitlabListAssignableUsers(..)
                 | Self::RepoGithubLogin { .. }
                 | Self::GitlabUpdateMr { .. }
                 | Self::GitlabCreateIssue { .. }
+                | Self::GithubChange(_)
+                | Self::Github(_)
                 | Self::GithubProjectViews(_)
                 | Self::GithubProjectTable(_)
                 | Self::GithubProjectCell { .. }
@@ -1536,13 +1767,17 @@ impl RuntimeRequest {
             } | Self::LinearViews(_)
                 | Self::LinearTeams(..)
                 | Self::LinearProjects(_)
+                | Self::Google(_)
+                | Self::BotTools(_)
                 | Self::JiraConnection(..)
                 | Self::JiraProject(..)
                 | Self::JiraSite(..)
+                | Self::JiraTasks(_)
                 | Self::JiraIssue(..)
                 | Self::JiraComment { .. }
                 | Self::JiraCreate(_)
                 | Self::JiraFields { .. }
+                | Self::LinearChange(_)
                 | Self::LinearIssues(_)
                 | Self::LinearTestConnection(_)
         ) {
@@ -1592,6 +1827,7 @@ impl RuntimeRequest {
                 "jira.addIssueComment",
                 Some(serde_json::json!({"key":key,"body":body,"siteId":site})),
             ),
+            Self::JiraTasks(request) => request.into_rpc(),
             Self::JiraIssue(resource, site, key) => (
                 match resource {
                     JiraIssueRead::Summary => "jira.lookupIssueSummary",
@@ -1599,6 +1835,7 @@ impl RuntimeRequest {
                 },
                 Some(serde_json::json!({"key":key,"siteId":site,"strict":true})),
             ),
+            Self::LinearChange(q) => q.into_rpc(),
             Self::LinearIssues(q) => q.rpc(),
             Self::LinearSelectWorkspace(id) => (
                 "linear.selectWorkspace",
@@ -1672,6 +1909,106 @@ impl RuntimeRequest {
             ),
             Self::Projects => ("project.list", None),
             Self::ProjectSetups => ("projectHostSetup.list", None),
+            Self::GitCommitAction {
+                worktree,
+                commit_id,
+                revert,
+                approval,
+            } => match approval {
+                None => (
+                    "ruca.git.commitActionPreview",
+                    Some(
+                        serde_json::json!({"worktree":worktree,"commitId":commit_id,"operation":if revert {"revert"}else{"cherry-pick"}}),
+                    ),
+                ),
+                Some(approval) => (
+                    if revert {
+                        "git.revert"
+                    } else {
+                        "git.cherryPick"
+                    },
+                    Some(
+                        serde_json::json!({"worktree":worktree,"commitId":commit_id,"approval":approval}),
+                    ),
+                ),
+            },
+            Self::GitAdvance {
+                worktree,
+                branch,
+                expected_head,
+                target_head,
+                fetch,
+            } => (
+                if fetch { "git.pull" } else { "git.fastForward" },
+                Some(
+                    serde_json::json!({"worktree":worktree,"pushTarget":{"remoteName":"origin","branchName":branch},"expectedHead":expected_head,"targetHead":target_head}),
+                ),
+            ),
+            Self::GitFetch { worktree, branch } => (
+                "git.fetch",
+                Some(
+                    serde_json::json!({"worktree":worktree,"pushTarget":{"remoteName":"origin","branchName":branch}}),
+                ),
+            ),
+            Self::WorktreePrefetch { repo, branch } => (
+                "worktree.prefetchCreateBase",
+                Some(
+                    serde_json::json!({"repo":repo,"baseBranch":format!("refs/remotes/origin/{branch}")}),
+                ),
+            ),
+            Self::ReviewBase {
+                repo,
+                number,
+                gitlab: true,
+            } => (
+                "worktree.resolveMrBase",
+                Some(serde_json::json!({"repo":repo,"mrIid":number})),
+            ),
+            Self::ReviewBase {
+                repo,
+                number,
+                gitlab: false,
+            } => (
+                "worktree.resolvePrBase",
+                Some(serde_json::json!({"repo":repo,"prNumber":number})),
+            ),
+            Self::GitDraftModels { worktree } => (
+                "git.discoverCommitMessageModels",
+                Some(serde_json::json!({"worktree":worktree,"agentId":"ollama"})),
+            ),
+            Self::GitDraft {
+                worktree,
+                base,
+                generation_id,
+                stream,
+            } => {
+                let method = if base.is_some() {
+                    "git.generatePullRequestFields"
+                } else {
+                    "git.generateCommitMessage"
+                };
+                (
+                    method,
+                    Some(
+                        serde_json::json!({"worktree":worktree,"generationId":generation_id,"base":base,"stream":stream}),
+                    ),
+                )
+            }
+            Self::GitCancelDraft {
+                worktree,
+                review,
+                generation_id,
+            } => {
+                let method = if review {
+                    "git.cancelGeneratePullRequestFields"
+                } else {
+                    "git.cancelGenerateCommitMessage"
+                };
+                (
+                    method,
+                    Some(serde_json::json!({"worktree":worktree,"generationId":generation_id})),
+                )
+            }
             Self::Git {
                 worktree,
                 operation,
@@ -1757,6 +2094,31 @@ impl RuntimeRequest {
             ),
             Self::ActivityStats => ("stats.summary", None),
             Self::HostMemory => ("diagnostics.memory", None),
+            Self::SessionResume {
+                file_path,
+                agent,
+                session_id,
+            } => {
+                let mut params =
+                    serde_json::json!({"agent":agent,"filePath":file_path,"codexHome":null});
+                if let Some(id) = session_id {
+                    params["sessionId"] = id.into();
+                }
+                ("aiVault.prepareSessionResume", Some(params))
+            }
+            Self::RemoveImport {
+                file_path,
+                agent,
+                session_id,
+                version,
+            } => {
+                let mut params =
+                    serde_json::json!({"agent":agent,"filePath":file_path,"version":version});
+                if let Some(id) = session_id {
+                    params["sessionId"] = id.into();
+                }
+                ("aiVault.deleteSession", Some(params))
+            }
             Self::SessionHandoff { params, prompts } => (
                 if prompts {
                     "aiVault.prepareSessionHandoffPrompt"
@@ -1800,6 +2162,10 @@ impl RuntimeRequest {
                 }),
             ),
             Self::HostPlatform => ("host.platform", None),
+            Self::Preflight { force } => {
+                ("preflight.check", Some(serde_json::json!({"force":force})))
+            }
+            Self::GitlabDiagnoseAuth => ("gitlab.diagnoseAuth", Some(serde_json::json!({}))),
             Self::InstalledAgents {
                 worktree_id,
                 repo_id,
@@ -1887,6 +2253,17 @@ impl RuntimeRequest {
             Self::SshTargetSummaries => ("ssh.listTargetSummaries", None),
             Self::DefaultCreateParent => ("repo.defaultCreateParent", None),
             Self::GitAvailable => ("repo.gitAvailable", None),
+            Self::RepoClone {
+                url,
+                destination,
+                folder_name,
+            } => {
+                let mut p = serde_json::json!({"url":url,"destination":destination});
+                if let Some(name) = folder_name {
+                    p["folderName"] = name.into()
+                }
+                ("repo.clone", Some(p))
+            }
             Self::RepoCheckCloneTarget {
                 url,
                 destination,
@@ -2000,11 +2377,50 @@ impl RuntimeRequest {
                 "worktree.resolveCallerParent",
                 Some(serde_json::json!(context)),
             ),
+            Self::RepoHidden { repo, hidden } => (
+                "repo.setHidden",
+                Some(serde_json::json!({"repo":repo,"hidden":hidden,"repoHostId":"local"})),
+            ),
+            Self::RepoReorder(ids) => ("repo.reorder", Some(serde_json::json!({"orderedIds":ids}))),
+            Self::RepoUnregister(repo) => ("repo.rm", Some(serde_json::json!({"repo":repo}))),
+            Self::WorktreeActivate(worktree) => (
+                "worktree.activate",
+                Some(serde_json::json!({"worktree":worktree,"notifyClients":false})),
+            ),
             Self::WorktreeSet(fields) => ("worktree.set", Some(serde_json::json!(fields))),
             Self::WorktreeOrder(ids) => (
                 "worktree.persistSortOrder",
                 Some(serde_json::json!({"orderedIds":ids,"hostIds":vec!["local";ids.len()]})),
             ),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::Skills(_) => {
+                unreachable!("skill requests use the connection-bound transfer protocol")
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::ClipboardImage(_) => {
+                unreachable!("clipboard images use connection-bound uploads")
+            }
+            Self::ReleaseImage(path) => (
+                "ruca.clipboard.release",
+                Some(serde_json::json!({"path":path})),
+            ),
+            Self::Agent(command) => command.rpc(),
+            Self::AgentAccounts(command) => command.rpc(),
+            Self::ChatRecovery => ("agentSession.restartResumable", Some(serde_json::json!({}))),
+            Self::ChatCreate(None) => ("agentSession.createSupport", Some(serde_json::json!({}))),
+            Self::ChatCreate(Some(slot)) => (
+                "agentSession.create",
+                Some(serde_json::json!({"slot":slot})),
+            ),
+            Self::Chat(request) => request.into_rpc(),
+            Self::Run(request) => request.into_rpc(),
+            Self::Schedule(command) => command.rpc(),
+            Self::Google(command) => command.rpc(),
+            Self::Managed(command) => command.rpc(),
+            Self::Plugin(command) => command.rpc(),
+            Self::BotAdmin(command) => command.rpc(),
+            Self::BotTools(request) => request.into_rpc(),
+            Self::Bot(command) => command.rpc(),
             Self::Webhook(command) => match command {
                 WebhookCommand::Delete { hook } => {
                     ("webhooks.delete", Some(serde_json::json!({"hookId":hook})))
@@ -2188,6 +2604,8 @@ impl RuntimeRequest {
                     Some(serde_json::to_value(p).expect("serializable project table")),
                 )
             }
+            Self::GithubChange(request) => request.into_rpc(),
+            Self::Github(request) => request.into_rpc(),
             Self::GithubProjectViews(p) => (
                 "github.project.listViews",
                 Some(serde_json::to_value(p).expect("serializable view list request")),
@@ -2345,6 +2763,34 @@ impl RuntimeRequest {
                 p[field] = iid.into();
                 (method, Some(p))
             }
+            Self::GitlabTodos {
+                repo,
+                done,
+                page,
+                limit,
+            } => (
+                "gitlab.todos",
+                Some(serde_json::json!({"repo":repo,"done":done,"page":page,"limit":limit})),
+            ),
+            Self::GitlabJobTrace {
+                repo,
+                job_id,
+                offset,
+                log_excerpt,
+            } => (
+                "gitlab.jobTrace",
+                Some(
+                    serde_json::json!({"repo":repo,"jobId":job_id,"offset":offset,"logExcerpt":log_excerpt}),
+                ),
+            ),
+            Self::GitlabRetryJob {
+                repo,
+                job_id,
+                pipeline_id,
+            } => (
+                "gitlab.retryJob",
+                Some(serde_json::json!({"repo":repo,"jobId":job_id,"pipelineId":pipeline_id})),
+            ),
             Self::GitlabRateLimit { host, force } => (
                 "gitlab.rateLimit",
                 Some(serde_json::json!({"host":host,"force":force})),
@@ -2510,8 +2956,35 @@ impl RuntimeRequest {
                 }
                 ("github.prCheckDetails", Some(p))
             }
+            Self::CleanupRun { request_id, .. } => (
+                "workspaceCleanup.runNow",
+                Some(serde_json::json!({"requestId":request_id,"trigger":"cli"})),
+            ),
+            Self::CleanupReport => ("workspaceCleanup.report", None),
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::CleanupPreview { params, .. } => ("workspaceCleanup.preview", Some(params)),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::Quick { repo, mutation } => {
+                let mut p = serde_json::json!({});
+                if let Some(repo) = repo {
+                    p["repo"] = repo.into();
+                }
+                if let Some(change) = mutation {
+                    p["mutation"] = serde_json::json!(change);
+                    ("settings.updateTerminalQuickCommands", Some(p))
+                } else {
+                    ("settings.getTerminalQuickCommands", Some(p))
+                }
+            }
+            Self::AgentSettings(None) => ("settings.getAgentLaunch", Some(serde_json::json!({}))),
+            Self::AgentSettings(Some(change)) => (
+                "settings.mutateAgentLaunch",
+                Some(serde_json::json!(change)),
+            ),
+            Self::Usage(query) => (
+                "usage.call",
+                Some(serde_json::json!({"method":usage::METHOD,"params":query})),
+            ),
             Self::WorktreePs {
                 limit,
                 snapshot,
@@ -2595,6 +3068,10 @@ impl RuntimeRequest {
                 }
                 ("terminal.list", Some(p))
             }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::TerminalFileWrite { .. } => {
+                unreachable!("terminal file grants must be resolved on this connection")
+            }
             Self::TerminalFile {
                 worktree,
                 terminal,
@@ -2628,6 +3105,16 @@ impl RuntimeRequest {
                 "terminal.create",
                 Some(serde_json::json!({"worktree":worktree,"clientMutationId":mutation_id})),
             ),
+            Self::TerminalStop { worktree, approval } => match approval {
+                None => (
+                    "ruca.terminal.stopPreview",
+                    Some(serde_json::json!({"worktree":worktree})),
+                ),
+                Some(approval) => (
+                    "terminal.stop",
+                    Some(serde_json::json!({"worktree":worktree,"approval":approval})),
+                ),
+            },
             Self::TerminalStopExact {
                 worktree,
                 terminal,
@@ -2641,6 +3128,41 @@ impl RuntimeRequest {
             Self::TerminalResolveIdentity { terminal } => (
                 "terminal.resolveIdentity",
                 Some(serde_json::json!({"terminal":terminal})),
+            ),
+            Self::TerminalInspectProcess {
+                terminal,
+                scan_children,
+            } => (
+                "terminal.inspectProcess",
+                Some(
+                    serde_json::json!({"terminal":terminal,"expectedIncarnationId":terminal,"scanChildProcesses":scan_children}),
+                ),
+            ),
+            Self::TerminalAgentStatus(terminal) => (
+                "terminal.agentStatus",
+                Some(serde_json::json!({"terminal":terminal})),
+            ),
+            Self::TerminalWait {
+                terminal,
+                timeout_ms,
+            } => (
+                "terminal.wait",
+                Some(serde_json::json!({"terminal":terminal,"for":"exit","timeoutMs":timeout_ms})),
+            ),
+            Self::TerminalLimit => ("terminalDaemon.limit", None),
+            Self::TerminalSetLimit {
+                max_terminals,
+                daemon_nonce,
+            } => (
+                "terminalDaemon.setLimit",
+                Some(serde_json::json!({"maxTerminals":max_terminals,"daemonNonce":daemon_nonce})),
+            ),
+            Self::TerminalScrollback {
+                worktree,
+                reference,
+            } => (
+                "session.readTerminalScrollback",
+                Some(serde_json::json!({"worktree":worktree,"ref":reference})),
             ),
             Self::TerminalShow { terminal } => (
                 "terminal.show",
@@ -2670,6 +3192,7 @@ impl RuntimeRequest {
                 let mut p =
                     serde_json::json!({"terminal":terminal, "expectedIncarnationId":terminal});
                 match action {
+                    TerminalControl::ResetInputModes => ("terminal.resetInputModes", Some(p)),
                     TerminalControl::Send {
                         text,
                         enter,
@@ -2979,7 +3502,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             } => *id,
             _ => uuid::Uuid::new_v4(),
         };
-        if let RuntimeRequest::CleanupPreview { unsaved, .. } = &request
+        if let RuntimeRequest::CleanupPreview { unsaved, .. }
+        | RuntimeRequest::CleanupRun { unsaved, .. } = &request
             && !unsaved.is_empty()
         {
             let report = self
@@ -2992,7 +3516,310 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 return Ok(report);
             }
         }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if let RuntimeRequest::Skills(request) = request {
+            return self.skills(*request).await;
+        }
         let approval = match &request {
+            RuntimeRequest::CleanupRun { .. } | RuntimeRequest::CleanupReport => Some((
+                cleanup::ARCHIVE,
+                "The host has not approved logical cleanup archives",
+            )),
+            RuntimeRequest::LinearChange(q) => Some((
+                if matches!(q.command, linear_change::Command::Context { .. }) {
+                    linear_change::READ
+                } else {
+                    linear_change::WRITE
+                },
+                "This Linear request was not enabled",
+            )),
+            RuntimeRequest::JiraTasks(request) => Some((
+                match request.command {
+                    jira_tasks::Command::Image { .. } => jira_tasks::IMAGE,
+                    jira_tasks::Command::Summarize { .. } | jira_tasks::Command::Cancel { .. } => {
+                        jira_tasks::SUMMARY
+                    }
+                    _ => jira_tasks::CAPABILITY,
+                },
+                "The host did not enable this Jira operation",
+            )),
+            RuntimeRequest::GithubChange(request) => Some((
+                if matches!(request.command, github_change::Command::Upload { .. }) {
+                    github_change::IMAGE
+                } else {
+                    github_change::CAPABILITY
+                },
+                "Host did not approve GitHub changes",
+            )),
+            RuntimeRequest::Github(request) => Some((
+                request.capability(),
+                "Host did not share this GitHub operation",
+            )),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            RuntimeRequest::ClipboardImage(_) => Some((
+                ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD,
+                "Host did not enable temporary image uploads",
+            )),
+            RuntimeRequest::ReleaseImage(_) => Some((
+                ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD,
+                "Host did not enable temporary image uploads",
+            )),
+            RuntimeRequest::Git {
+                operation: GitOperation::Discard { .. },
+                ..
+            } => Some((
+                "ruca.git.discard.v1",
+                "This host has not approved any working file resets",
+            )),
+            RuntimeRequest::GitCommitAction { .. } => Some((
+                ruca_transport::catalog::APPROVED_COMMIT_ACTION,
+                "Host did not approve a reviewed cherry-pick or revert",
+            )),
+            RuntimeRequest::GitAdvance { .. } => Some((
+                "ruca.git.advance.v1",
+                "Host did not approve advancing this checkout",
+            )),
+            RuntimeRequest::GitFetch { .. }
+            | RuntimeRequest::WorktreePrefetch { .. }
+            | RuntimeRequest::ReviewBase { .. } => Some((
+                "ruca.git.fetchHead.v1",
+                "Host did not approve remote head retrieval",
+            )),
+            RuntimeRequest::GitDraftModels { .. }
+            | RuntimeRequest::GitDraft { .. }
+            | RuntimeRequest::GitCancelDraft { .. } => Some((
+                "ruca.git.drafts.v1",
+                "Host did not approve local model drafts",
+            )),
+            RuntimeRequest::GitlabTodos { .. } => {
+                Some(("ruca.gitlab.todos.v1", "Host does not share project to-dos"))
+            }
+            RuntimeRequest::GitlabJobTrace { .. } => Some((
+                "ruca.gitlab.jobTrace.v1",
+                "Host does not share GitLab job logs",
+            )),
+            RuntimeRequest::GitlabRetryJob { .. } => Some((
+                "ruca.gitlab.retryJob.v1",
+                "Host did not authorize GitLab job retries",
+            )),
+            RuntimeRequest::RepoHidden { .. } | RuntimeRequest::RepoReorder(_) => Some((
+                "ruca.repo.presentation.v1",
+                "Host did not enable project visibility and ordering changes",
+            )),
+            RuntimeRequest::RepoUnregister(_) => Some((
+                "ruca.repo.unregister.v1",
+                "Host did not enable project removal",
+            )),
+            RuntimeRequest::WorktreeActivate(_) => Some((
+                "ruca.worktree.select.v1",
+                "Host did not enable workspace selection",
+            )),
+            RuntimeRequest::TerminalSetLimit { .. } => Some((
+                "ruca.terminal.setLimit.v1",
+                "Host did not enable changes to terminal limits",
+            )),
+            RuntimeRequest::TerminalControl {
+                action: TerminalControl::ResetInputModes,
+                ..
+            } => Some((
+                "terminal.resetInputModes.v1",
+                "Host did not enable terminal input mode resets",
+            )),
+            RuntimeRequest::TerminalScrollback { .. } => Some((
+                "ruca.terminal.scrollback.v1",
+                "Host did not enable shared terminal scrollback",
+            )),
+            RuntimeRequest::Agent(command) => Some((
+                command.capability(),
+                "The runtime has not enabled the selected agent operation",
+            )),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            RuntimeRequest::Quick { mutation, .. } => Some((
+                if mutation.is_some() {
+                    settings::QUICK_EDIT
+                } else {
+                    settings::QUICK_READ
+                },
+                "The runtime has not approved this quick command operation",
+            )),
+            RuntimeRequest::AgentSettings(change) => Some((
+                if change.is_some() {
+                    settings::EDIT
+                } else {
+                    settings::READ
+                },
+                "The runtime does not grant this agent preference operation",
+            )),
+            RuntimeRequest::Usage(_) => Some((
+                usage::CAPABILITY,
+                "The runtime has not shared workspace usage",
+            )),
+            RuntimeRequest::AgentAccounts(_) => Some((
+                agent_accounts::CAPABILITY,
+                "Host has not shared named provider accounts",
+            )),
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::PauseQueue { .. }
+                        | agent_chat::Command::ResumeQueue { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::QUEUE_DELIVERY,
+                    "This runtime does not offer versioned queue delivery changes",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::Hold { .. }
+                        | agent_chat::Command::Edit {
+                            edit_id: Some(_),
+                            ..
+                        }
+                        | agent_chat::Command::Remove {
+                            edit_id: Some(_),
+                            ..
+                        }
+                ) =>
+            {
+                Some((
+                    agent_chat::QUEUE_HOLD,
+                    "This host does not support queue edit holds",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::Rename { .. } | agent_chat::Command::RegenerateName { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::TITLE,
+                    "This host does not offer conversation title changes",
+                ))
+            }
+            RuntimeRequest::SessionResume { .. } => Some((
+                ruca_transport::catalog::SESSION_RESUME,
+                "Host did not share prepared resume arguments",
+            )),
+            RuntimeRequest::RemoveImport { .. } => Some((
+                ruca_transport::catalog::REMOVE_IMPORT,
+                "Host did not approve removal of an imported copy",
+            )),
+            RuntimeRequest::Chat(q)
+                if matches!(
+                    q.command,
+                    agent_chat::Command::Commands {} | agent_chat::Command::ClearContext { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::CONTEXT,
+                    "Host did not enable versioned chat commands",
+                ))
+            }
+            RuntimeRequest::Chat(q) if matches!(q.command, agent_chat::Command::Close { .. }) => {
+                Some((
+                    agent_chat::CLOSE,
+                    "Host did not enable closing a structured turn",
+                ))
+            }
+            RuntimeRequest::ChatRecovery => Some((
+                agent_chat::CONTINUE,
+                "The host has not enabled chat continuation",
+            )),
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
+                    agent_chat::Command::Continue { .. }
+                        | agent_chat::Command::Resume { .. }
+                        | agent_chat::Command::Dismiss { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::CONTINUE,
+                    "The host has not enabled chat continuation",
+                ))
+            }
+            RuntimeRequest::ChatCreate(_) => Some((
+                agent_chat::CREATE,
+                "The host did not approve conversation creation",
+            )),
+            RuntimeRequest::Chat(_) => Some((
+                agent_chat::CAPABILITY,
+                "Host did not advertise Ruca chat access",
+            )),
+            RuntimeRequest::Run(request) => {
+                use orchestration::Command::*;
+                Some((
+                    match request.command {
+                        Dispatch { .. }
+                        | DispatchShow { .. }
+                        | RequestShow { .. }
+                        | SessionWorkers { .. }
+                        | Outcome { .. } => orchestration::HANDOFF,
+                        Transcript { .. } => orchestration::TRANSCRIPT,
+                        _ => orchestration::CAPABILITY,
+                    },
+                    "The runtime does not share this run operation",
+                ))
+            }
+            RuntimeRequest::Schedule(_) => Some((
+                schedules::CAPABILITY,
+                "The host does not share bot schedules",
+            )),
+            RuntimeRequest::Managed(command) => Some((
+                command.capability(),
+                "This host has not shared the selected backend operation",
+            )),
+            RuntimeRequest::Google(_) => Some((
+                google::CAPABILITY,
+                "The host has not enabled Google Workspace access",
+            )),
+            RuntimeRequest::Plugin(cmd)
+                if matches!(
+                    cmd.as_ref(),
+                    plugins::Command::CatalogList { .. }
+                        | plugins::Command::CatalogAdd { .. }
+                        | plugins::Command::CatalogRemove { .. }
+                ) =>
+            {
+                Some((plugins::CATALOG, "The host does not share plugin catalogs"))
+            }
+            RuntimeRequest::Plugin(_) => Some((
+                plugins::CAPABILITY,
+                "The runtime has not shared plugin access",
+            )),
+            RuntimeRequest::BotTools(_) => Some((
+                bot_tools::CAPABILITY,
+                "The host has not shared selected Composio tools",
+            )),
+            RuntimeRequest::BotAdmin(action)
+                if matches!(**action, bot_admin::Command::DeleteEmptyBot { .. }) =>
+            {
+                Some((
+                    bot_admin::REMOVE_EMPTY,
+                    "Host did not approve unused bot removal",
+                ))
+            }
+            RuntimeRequest::Bot(action) if matches!(**action, bots::Command::NewSession { .. }) => {
+                Some((
+                    bots::START_SESSION,
+                    "Host did not enable blank bot sessions",
+                ))
+            }
+            RuntimeRequest::BotAdmin(_) => Some((
+                bot_admin::CAPABILITY,
+                "The host has not shared bot profiles or group administration",
+            )),
+            RuntimeRequest::Bot(_) => {
+                Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))
+            }
+            RuntimeRequest::RepoClone { .. } => Some((
+                ruca_transport::catalog::APPROVED_REPO_CLONE,
+                "Host did not approve repository cloning",
+            )),
             RuntimeRequest::RepoCheckCloneTarget { .. } => Some((
                 ruca_transport::catalog::APPROVED_CLONE_CHECK,
                 "Destination did not advertise operator-approved clone target checks",
@@ -3000,6 +3827,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::RepoCreate { .. } => Some((
                 ruca_transport::catalog::APPROVED_REPO_CREATE,
                 "Destination did not advertise operator-approved project creation",
+            )),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            RuntimeRequest::TerminalFileWrite { .. } => Some((
+                ruca_transport::catalog::TERMINAL_TEXT_EDIT,
+                "The owner did not approve terminal file edits",
             )),
             RuntimeRequest::TerminalFile { .. } => Some((
                 ruca_transport::catalog::APPROVED_TERMINAL_LINKS,
@@ -3020,6 +3852,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalRestore { .. } => Some((
                 ruca_transport::catalog::APPROVED_LEGACY_RESTORE,
                 "Host did not advertise the selected operator-approved provider restore",
+            )),
+            RuntimeRequest::TerminalStop { .. } => Some((
+                ruca_transport::catalog::APPROVED_TERMINAL_SET_STOP,
+                "Host did not approve a terminal group stop",
             )),
             RuntimeRequest::TerminalCreate { .. } => Some((
                 ruca_transport::catalog::APPROVED_TERMINAL_CREATE,
@@ -3061,6 +3897,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "{message}"
             );
         }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if let RuntimeRequest::ClipboardImage(bytes) = request {
+            return self.clipboard_image(&bytes).await;
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if let RuntimeRequest::TerminalFileWrite {
+            worktree,
+            terminal,
+            path,
+            expected_sha256,
+            content,
+        } = request
+        {
+            return self
+                .write_terminal_text(worktree, terminal, path, &expected_sha256, &content)
+                .await;
+        }
         if let RuntimeRequest::TerminalFile {
             worktree,
             terminal,
@@ -3095,6 +3948,73 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         if method == "ssh.listEditableTargets" && reply["error"]["code"] == "method_not_found" {
             // Earlier ruca hosts returned saved endpoints through the legacy target list.
             return self.call("ssh.listTargets", None).await;
+        }
+        Ok(reply)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    async fn write_terminal_text(
+        &mut self,
+        worktree: String,
+        terminal: uuid::Uuid,
+        path: String,
+        expected: &str,
+        content: &str,
+    ) -> Result<Value> {
+        use ring::digest::{SHA256, digest};
+        ensure!(
+            expected.len() == 64
+                && expected
+                    .bytes()
+                    .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v)),
+            "Choose the SHA-256 from the original terminal file"
+        );
+        ensure!(
+            content.len() <= 128 * 1024 && !content.contains('\0'),
+            "Choose UTF-8 text up to 128 KiB without NUL bytes"
+        );
+        let resolved = self
+            .terminal_file(
+                worktree.clone(),
+                terminal,
+                path,
+                TerminalFileView::Resolve,
+                None,
+                None,
+            )
+            .await?;
+        if resolved["ok"] != true {
+            return Ok(resolved);
+        }
+        let target = &resolved["result"]["openTarget"];
+        ensure!(
+            target["kind"] == "absolute-file"
+                && target["readOnly"] == false
+                && target["sha256"] == expected
+                && target["absolutePath"].is_string()
+                && target["absolutePath"] == resolved["result"]["absolutePath"],
+            "Check the selected terminal file, edit permission and expected SHA-256"
+        );
+        let grant: uuid::Uuid = serde_json::from_value(target["grantId"].clone())?;
+        let new_sha: String = digest(&SHA256, content.as_bytes())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let reply = self
+            .call(
+                "files.writeTerminalArtifact",
+                Some(serde_json::json!({"worktree":worktree,"grantId":grant,
+            "absolutePath":target["absolutePath"],"expectedSha256":expected,"content":content})),
+            )
+            .await
+            .context("Terminal edit response unavailable. Check the file before another edit")?;
+        if reply["ok"] == true && reply["result"]["ok"] != false {
+            ensure!(
+                reply["result"]["ok"] == true
+                    && reply["result"]["bytesWritten"] == content.len()
+                    && reply["result"]["sha256"] == new_sha,
+                "Check the terminal file before retrying. The receipt was incomplete"
+            );
         }
         Ok(reply)
     }
@@ -3188,6 +4108,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let socket = &mut self.socket;
         let channel = &mut self.channel;
         let id = id.to_string();
+        let streaming = matches!(
+            method,
+            "git.generateCommitMessage" | "git.generatePullRequestFields"
+        ) && params.as_ref().is_some_and(|p| p["stream"] == true);
+        let generation = params.as_ref().map(|p| p["generationId"].clone());
         let rpc = rpc_request(&id, method, &self.token, params);
         socket
             .send(Message::text(channel.seal_text(&rpc.to_string())?))
@@ -3198,6 +4123,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 continue;
             }
             check_reply(&reply, &id).map_err(anyhow::Error::msg)?;
+            if streaming && reply["streaming"] == true {
+                let event = &reply["result"];
+                ensure!(
+                    event["delta"].is_string()
+                        && Some(&event["generationId"]) == generation.as_ref(),
+                    "Invalid draft delta"
+                );
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"generationId":event["generationId"],"delta":event["delta"]})
+                );
+                continue;
+            }
             return Ok(reply);
         }
     }

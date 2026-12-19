@@ -1,4 +1,5 @@
 //! Tool discovery and private connected-account management using the local operator's Composio project key.
+pub mod paired;
 use crate::{api, invalid};
 use reqwest::{
     Url,

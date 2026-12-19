@@ -289,3 +289,213 @@ async fn workspace_cleanup_scopes_git_activity_policy_and_editor_reports() -> Re
     assert!(clean.join("tracked").is_file());
     Ok(())
 }
+
+#[tokio::test]
+async fn cleanup_runs_only_the_saved_archive_policy_and_never_rehides_a_restored_checkout()
+-> Result<()> {
+    use ruca_remote::RuntimeRequest;
+    use uuid::Uuid;
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    fs::create_dir(&home)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    let root = tmp.path().join("main");
+    fs::create_dir(&root)?;
+    let cmd = |args: &[&str]| git(&root, args, &home);
+    cmd(&["init", "-qb", "main"])?;
+    cmd(&["config", "user.name", "Test"])?;
+    cmd(&["config", "user.email", "test@example.invalid"])?;
+    fs::write(root.join("note"), "keep contents\n")?;
+    cmd(&["add", "note"])?;
+    cmd(&["commit", "-qm", "initial"])?;
+    let store = Store::new(home.clone());
+    let project = store.add_as(&root, ProjectKind::Git)?;
+    let checkout = |name: &str| -> Result<ruca_workspace::Workspace> {
+        let path = tmp.path().join(name);
+        cmd(&["worktree", "add", "-q", "-b", name, path.to_str().unwrap()])?;
+        fs::File::open(&path)?.set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))?;
+        Ok(store
+            .workspaces(&project, false)?
+            .into_iter()
+            .find(|w| w.branch.as_deref() == Some(name))
+            .unwrap())
+    };
+    let first = checkout("first")?;
+    let second = checkout("second")?;
+    let other = checkout("other")?;
+    let id =
+        |w: &ruca_workspace::Workspace| format!("{}::{}", project.runtime_id(), w.path.display());
+    let mut rules = Rules::default();
+    rules.inactive.enabled = true;
+    store.set_cleanup_policy(
+        None,
+        Some(Override::Custom {
+            rules: rules.clone(),
+        }),
+    )?;
+    let key = home.join("link");
+    let mobile = home.join("phone");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    for w in [&first, &second, &other] {
+        command.arg("--share-cleanup-worktree").arg(&w.path);
+    }
+    for w in [&first, &second] {
+        command
+            .arg("--allow-cleanup-archive")
+            .arg(&w.path)
+            .arg(w.head.as_ref().unwrap());
+    }
+    let _host = start_command(command, &home, "127.0.0.1:0", &key, Some(&mobile), &[])?;
+    let read = home.join("scan");
+    let _read = start(
+        &home,
+        "127.0.0.1:0",
+        &read,
+        None,
+        false,
+        &[("--share-cleanup-worktree", &first.path)],
+    )?;
+    let mut peer = Peer::open(&key).await?;
+    let mut readonly = Peer::open(&read).await?;
+    let mut phone = Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let run = "workspaceCleanup.runNow";
+    let report = "workspaceCleanup.report";
+    let request = || json!({"requestId":Uuid::new_v4(),"trigger":"cli"});
+    for p in [&mut phone, &mut readonly] {
+        assert_eq!(
+            p.call(run, request()).await?["error"]["code"],
+            "permission_denied"
+        );
+        assert_eq!(
+            p.call(report, json!({})).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        peer.call(report, json!({})).await?["result"]["report"],
+        Value::Null
+    );
+    let mut invalid = request();
+    invalid["rules"] = json!(rules);
+    assert_eq!(
+        peer.call(run, invalid).await?["error"]["code"],
+        "invalid_params"
+    );
+    let view = peer.call("workspaceCleanup.preview", json!({})).await?;
+    assert_eq!(
+        row(&view, "rows", &id(&first))["evaluation"]["action"],
+        "archive",
+        "{view}"
+    );
+    assert_eq!(
+        row(&view, "rows", &id(&other))["evaluation"]["action"],
+        "keep"
+    );
+    let archived = || store.workspaces(&project, true);
+    assert!(archived()?.is_empty());
+    store.set_cleanup_policy(Some(&project.path), Some(Override::Off))?;
+    let off = peer.call(run, request()).await?;
+    assert_eq!(off["result"]["archived"], 0, "{off}");
+    assert_eq!(row(&off, "rows", &id(&first))["cause"], "project-off");
+    let mut delete = rules.clone();
+    delete.inactive.action = ruca_workspace::cleanup_policy::Action::Delete;
+    store.set_cleanup_policy(
+        Some(&project.path),
+        Some(Override::Custom { rules: delete }),
+    )?;
+    let no_delete = peer.call(run, request()).await?;
+    assert_eq!(
+        row(&no_delete, "rows", &id(&first))["cause"],
+        "deletion-not-authorized"
+    );
+    assert!(archived()?.is_empty());
+    store.set_cleanup_policy(Some(&project.path), None)?;
+    let patch = |state| {
+        store.workspace_metadata(
+            &project,
+            &second,
+            ruca_workspace::workspace_meta::Patch {
+                pinned: Some(state),
+                ..Default::default()
+            },
+        )
+    };
+    patch(true)?;
+    let blocked = inspect(
+        Offer::read_file(&key)?,
+        RuntimeRequest::CleanupRun {
+            request_id: Uuid::new_v4(),
+            unsaved: vec![id(&first)],
+        },
+    )
+    .await?;
+    assert_eq!(blocked["result"]["archived"], 0, "{blocked}");
+    assert_eq!(
+        row(&blocked, "rows", &id(&first))["cause"],
+        "unsaved-editor-changes"
+    );
+    assert_eq!(row(&blocked, "rows", &id(&second))["cause"], "pinned");
+    patch(false)?;
+    let request_id = Uuid::new_v4();
+    let send = || {
+        inspect(
+            Offer::read_file(&key).unwrap(),
+            RuntimeRequest::CleanupRun {
+                request_id,
+                unsaved: vec![],
+            },
+        )
+    };
+    let result = send().await?;
+    assert_eq!(result["result"]["archived"], 2, "{result}");
+    assert!(result["result"]["filesRetained"] == true);
+    assert!(!result.to_string().contains(&id(&other)));
+    assert_eq!(archived()?.len(), 2);
+    assert_eq!(store.workspaces(&project, false)?.len(), 2);
+    for w in [&first, &second, &other] {
+        assert_eq!(fs::read_to_string(w.path.join("note"))?, "keep contents\n");
+        git(&w.path, &["diff", "--exit-code"], &home)?;
+    }
+    let latest = inspect(Offer::read_file(&key)?, RuntimeRequest::CleanupReport).await?;
+    assert_eq!(latest["result"]["report"], result["result"], "{latest}");
+    store.set_archived(&project, &first.path, false)?;
+    assert_eq!(send().await?["result"], result["result"]);
+    assert_eq!(archived()?.len(), 1);
+    let later = peer.call(run, request()).await?;
+    assert_eq!(row(&later, "rows", &id(&first))["cause"], "approval-used");
+    assert_eq!(
+        row(&later, "rows", &id(&second))["cause"],
+        "already-archived"
+    );
+    assert_eq!(archived()?.len(), 1);
+    let local = Command::new(env!("CARGO_BIN_EXE_ruca-host"))
+        .env("RUCA_HOME", &home)
+        .arg("--share-cleanup-worktree")
+        .arg(&other.path)
+        .arg("--allow-cleanup-archive")
+        .arg(&other.path)
+        .arg(other.head.as_ref().unwrap())
+        .args(["cleanup", "run"])
+        .output()?;
+    assert!(
+        local.status.success(),
+        "{}",
+        String::from_utf8_lossy(&local.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&local.stdout)?["archived"],
+        1
+    );
+    assert!(other.path.join("note").exists());
+    store.remove(&project.path)?;
+    store.add_as(&root, ProjectKind::Git)?;
+    assert_eq!(
+        peer.call(report, json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

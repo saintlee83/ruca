@@ -98,6 +98,33 @@ fn rerun_at(
     failed_only: bool,
     token: Option<&str>,
 ) -> io::Result<Value> {
+    rerun_checked(base, number, expected, failed_only, token, |path| {
+        request(
+            Method::POST,
+            base,
+            path,
+            "application/vnd.github+json",
+            None,
+            token,
+        )
+        .and_then(|r| {
+            if r.status().as_u16() == 201 {
+                Ok(())
+            } else {
+                Err(invalid("Expected HTTP 201 for the rerun request"))
+            }
+        })
+    })
+}
+
+pub(super) fn rerun_checked(
+    base: &str,
+    number: u64,
+    expected: &str,
+    failed_only: bool,
+    token: Option<&str>,
+    mut submit: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<Value> {
     let report = observe(base, number, Some(expected), token)?;
     let mut suites = BTreeSet::new();
     let mut checks = BTreeSet::new();
@@ -152,21 +179,7 @@ fn rerun_at(
                 .map(|id| format!("/check-runs/{id}/rerequest")),
         );
     for path in paths {
-        let status = request(
-            Method::POST,
-            base,
-            &path,
-            "application/vnd.github+json",
-            None,
-            token,
-        )
-        .and_then(|r| {
-            if r.status().as_u16() == 201 {
-                Ok(())
-            } else {
-                Err(invalid("Expected HTTP 201 for the rerun request"))
-            }
-        });
+        let status = submit(&path);
         if let Err(e) = status {
             return Err(io::Error::other(format!(
                 "GitHub did not confirm {path} ({e}). Already accepted: {accepted:?}. Inspect the runs before retrying."

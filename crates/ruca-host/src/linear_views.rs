@@ -1,4 +1,5 @@
 mod agent;
+mod changes;
 mod issues;
 
 use crate::shares::{DENIED, Fault, INVALID};
@@ -16,6 +17,8 @@ use std::{
 
 #[derive(clap::Args)]
 pub(super) struct Options {
+    #[command(flatten)]
+    changes: changes::Options,
     /// Share saved views and their issue/project contents from this named Linear account. May be repeated.
     #[arg(long, value_name = "ACCOUNT")]
     share_linear_views: Vec<String>,
@@ -55,6 +58,7 @@ pub(super) struct Options {
 }
 
 pub(super) struct Grants {
+    changes: changes::Permissions,
     accounts: Vec<Account>,
     view_names: BTreeSet<String>,
     team_names: BTreeSet<String>,
@@ -126,8 +130,10 @@ impl Grants {
         };
         let comment_edits = parse_changes(&args.edit_linear_comment)?;
         let comment_deletions = parse_changes(&args.delete_linear_comment)?;
+        let changes = changes::Permissions::parse(&args.changes)?;
         let granted: BTreeSet<_> = view_names
             .iter()
+            .chain(changes.names())
             .chain(&status_names)
             .chain(&team_names)
             .chain(&project_names)
@@ -161,6 +167,7 @@ impl Grants {
             accounts.push(account);
         }
         Ok(Self {
+            changes,
             accounts,
             view_names,
             team_names,

@@ -116,6 +116,28 @@ async fn selected_issue_is_limited_to_live_registered_roots() -> Result<()> {
         false,
     )
     .await?;
+    // A linked workspace does not imply access to the provider's issue body,
+    // its team or any changes, even when the client bypasses capability checks.
+    for method in [
+        "linear.issueContext",
+        "linear.createIssue",
+        "linear.issueCreate",
+        "linear.createProject",
+        "linear.updateIssue",
+        "linear.saveIssue",
+        "linear.issueAttachLink",
+        "linear.issueRelationWrite",
+    ] {
+        for caller in [&mut peer, &mut mobile_peer] {
+            assert_eq!(
+                caller
+                    .call(method, json!({"workspaceId":uuid::Uuid::new_v4()}))
+                    .await?["error"]["code"],
+                "permission_denied",
+                "{method}"
+            );
+        }
+    }
     for (method, params) in [
         (METHOD, json!({"cwd":repo})),
         (

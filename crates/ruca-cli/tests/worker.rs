@@ -1052,3 +1052,88 @@ fn refreshing_an_active_worker_pins_source_id_and_grants_and_preserves_disabled_
     );
     assert_eq!(result(worker(&profile, &["list"])), json!(["counter"]));
 }
+
+#[test]
+fn offline_catalog_installs_only_a_reviewed_release_and_does_not_enable_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let profile = root.join("profile");
+    let package = root.join("counter");
+    let directory = root.join("catalog");
+    for path in [&directory, &package] {
+        fs::create_dir(path).unwrap();
+    }
+    write_plugin(&package, json!([{"kind":"storage:own"}]));
+    let manifest = package.join("orca-plugin.json");
+    let mut raw: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    raw["publisher"] = "tools".into();
+    raw["version"] = "1.2.0".into();
+    fs::write(&manifest, raw.to_string()).unwrap();
+    let catalog = |args: &[&str]| {
+        let mut command = vec!["plugin", "catalog"];
+        command.extend_from_slice(args);
+        call(&profile, &command)
+    };
+    let valid = |args: &[&str]| {
+        let out = catalog(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"]["catalog"].clone()
+    };
+    let folder = directory.to_str().unwrap();
+    let worker = package.to_str().unwrap();
+    let inspected = valid(&["verify", worker]);
+    let key = inspected["approvalFingerprint"].as_str().unwrap();
+    let entry = json!({"id":"tools.counter","source":{"kind":"git","url":"https://github.com/tools/counter.git","ref":"v1.2.0"},
+        "releases":[{"version":"1.2.0","contentHash":inspected["contentHash"],"execution":"trusted-worker","commit":"1".repeat(40),"minimumOrca":"1.4.245"}]});
+    let path = directory.join("orca-catalog.json");
+    let mut doc = json!({"catalogVersion":2,"owner":"tools","name":"Local","plugins":[entry]});
+    for (k, bad) in [
+        ("url", "https://github.com/other/wrong.git"),
+        ("path", "../outside"),
+    ] {
+        let mut broken = doc.clone();
+        broken["plugins"][0]["source"][k] = bad.into();
+        fs::write(&path, broken.to_string()).unwrap();
+        assert!(!catalog(&["inspect", folder]).status.success());
+    }
+    doc["plugins"][0]["releases"][0]["commit"] = "short".into();
+    fs::write(&path, doc.to_string()).unwrap();
+    assert!(!catalog(&["inspect", folder]).status.success());
+    doc["plugins"][0]["releases"][0]["commit"] = "1".repeat(40).into();
+    fs::write(&path, doc.to_string()).unwrap();
+    let offer = valid(&["inspect", folder]);
+    let digest = offer["approvalFingerprint"].as_str().unwrap();
+    assert!(
+        !catalog(&["add", "work", folder, "--fingerprint", "old"])
+            .status
+            .success()
+    );
+    valid(&["add", "work", folder, "--fingerprint", digest]);
+    assert_eq!(valid(&["list"])["catalogs"][0]["catalog"], "work");
+    assert_eq!(
+        valid(&["list", "work"])["plugins"][0]["id"],
+        "tools.counter"
+    );
+    assert_eq!(valid(&["verify", worker, "--catalog", "work"]), inspected);
+    let args = ["install", "work", worker, "--fingerprint", key];
+    fs::write(package.join("extra.txt"), "changed").unwrap();
+    assert!(!catalog(&args).status.success());
+    fs::remove_file(package.join("extra.txt")).unwrap();
+    assert_eq!(valid(&args)["enabled"], false);
+    assert!(!catalog(&args).status.success());
+    valid(&["remove", "work", "--fingerprint", digest]);
+    assert!(valid(&["list"])["catalogs"].as_array().unwrap().is_empty());
+    assert!(
+        !call(
+            &profile,
+            &["plugin", "worker", "run", "tools.counter", "read"]
+        )
+        .status
+        .success()
+    );
+    assert!(path.is_file() && manifest.is_file());
+}

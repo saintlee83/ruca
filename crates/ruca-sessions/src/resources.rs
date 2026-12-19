@@ -153,6 +153,92 @@ fn identity(session: &Session) -> io::Result<Option<(u32, u64, u32, u64)>> {
         .optional().map_err(db_err)
 }
 
+/// Evidence about the original program only. Do not infer an agent from the
+/// terminal's mutable title, screen text, process arguments or an unrelated PID.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessInspection {
+    pub handle: Uuid,
+    pub state: State,
+    pub launch_agent: Option<String>,
+    pub is_running_agent: bool,
+    pub verified: bool,
+    pub has_child_processes: bool,
+    pub child_process_evidence: &'static str,
+    pub foreground_process: Option<String>,
+}
+
+impl Session {
+    pub fn inspect_process(&self, children_requested: bool) -> io::Result<ProcessInspection> {
+        let info = self.info()?;
+        let recorded:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('workspace_activity') WHERE name='launch_agent')",[],|r|r.get(0)).map_err(db_err)?;
+        let launch_agent = if recorded {
+            self.db
+                .query_row(
+                    "SELECT launch_agent FROM workspace_activity WHERE interactive=1",
+                    [],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(db_err)?
+                .flatten()
+        } else {
+            None
+        };
+        let mut out = ProcessInspection {
+            handle: info.id,
+            state: info.state,
+            launch_agent,
+            is_running_agent: false,
+            verified: false,
+            has_child_processes: false,
+            child_process_evidence: "unverifiable",
+            foreground_process: None,
+        };
+        if out.state != State::Running {
+            return Ok(out);
+        }
+        let Some((worker, worker_born, pid, born)) = identity(self)? else {
+            return Ok(out);
+        };
+        let same = || birth(worker) == Some(worker_born) && birth(pid) == Some(born);
+        if !same() {
+            return Ok(out);
+        }
+        let verdict = if children_requested {
+            children::with_children(|lookup| {
+                let pids = lookup(pid)?;
+                if pids.is_empty() {
+                    return Ok(false);
+                }
+                for child in pids {
+                    let child = native::read(child)?;
+                    if child.parent.is_none_or(|p| p == pid) && child.born >= born {
+                        return Ok(true);
+                    }
+                }
+                Err(io::Error::other("Terminal child list changed"))
+            })
+            .ok()
+        } else {
+            None
+        };
+        if same() && self.info()?.state == State::Running {
+            out.verified = true;
+            out.is_running_agent = out.launch_agent.is_some();
+            if let Some(has_children) = verdict {
+                out.has_child_processes = has_children;
+                out.child_process_evidence = if has_children {
+                    "children"
+                } else {
+                    "no-children"
+                };
+            }
+        }
+        Ok(out)
+    }
+}
+
 pub fn measure(
     profile: &Path,
     dirs: &[(&Path, &fs::File)],

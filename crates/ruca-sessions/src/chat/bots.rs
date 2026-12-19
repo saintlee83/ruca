@@ -1,5 +1,11 @@
 //! Workspace-bound bots and reusable, explicitly started tasks.
 use super::*;
+pub mod avatar;
+pub mod inbox;
+pub mod lifecycle;
+mod profile;
+pub mod suggestions;
+mod tools;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Role {
@@ -126,6 +132,8 @@ impl Chats {
 
     /// Gives a bot another name; the rest of its role stays.
     pub fn rename_bot(&self, id: Uuid, name: &str) -> io::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
         let mut role = self.bot(id)?.role;
         role.name = name.to_owned();
         role.validate()?;
@@ -135,7 +143,7 @@ impl Chats {
                 params![serde_json::to_string(&role)?, id.to_string()],
             )
             .map_err(db_err)?;
-        Ok(())
+        tx.commit().map_err(db_err)
     }
 
     pub fn bot(&self, id: Uuid) -> io::Result<Bot> {
@@ -146,7 +154,9 @@ impl Chats {
                 [id.to_string()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .map_err(db_err)?;
+            .optional()
+            .map_err(db_err)?
+            .ok_or(io::ErrorKind::NotFound)?;
         Ok(Bot {
             id,
             cwd: PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?),

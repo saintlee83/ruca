@@ -1,5 +1,5 @@
 //! Commit a single approved staged tree on its original branch without checking out working files.
-mod policy;
+pub(super) mod policy;
 use self::policy::{Git, Policy};
 use super::{
     Answer, BAD, DENIED, Fault, INVALID, Pinned,
@@ -63,6 +63,11 @@ fn target(repo: &Repository, common: &Dir, branch: &str) -> Result<Option<Oid>, 
         .transpose()
 }
 fn staged(repo: &Repository, admin: &Dir) -> Result<Oid, Fault> {
+    staged_index(repo, admin)?
+        .write_tree_to(repo)
+        .map_err(|_| LOCAL)
+}
+pub(super) fn staged_index(repo: &Repository, admin: &Dir) -> Result<git2::Index, Fault> {
     if repo.state() != git2::RepositoryState::Clean {
         return Err(LOCAL);
     }
@@ -81,11 +86,11 @@ fn staged(repo: &Repository, admin: &Dir) -> Result<Oid, Fault> {
     if io::copy(&mut file.take(size + 1), &mut copy).map_err(|_| BAD)? != size {
         return Err(STALE);
     }
-    let mut index = git2::Index::open_ext(copy.path(), repo.object_format()).map_err(|_| LOCAL)?;
+    let index = git2::Index::open_ext(copy.path(), repo.object_format()).map_err(|_| LOCAL)?;
     if index.has_conflicts() || index.iter().any(|e| e.flags_extended != 0) {
         return Err(LOCAL);
     }
-    index.write_tree_to(repo).map_err(|_| LOCAL)
+    Ok(index)
 }
 fn location(
     root: &Dir,

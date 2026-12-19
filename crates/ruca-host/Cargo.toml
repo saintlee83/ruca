@@ -19,6 +19,8 @@ http-body-util = "0.1"
 url = "2"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 ruca-artifacts = { path = "../ruca-artifacts" }
+ruca-plugins = { path = "../ruca-plugins" }
+ruca-update = { path = "../ruca-update" }
 ignore = "0.4"
 notify = "8.2.0"
 globset = "0.4"
@@ -42,7 +44,7 @@ clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", features = ["sink"] }
 libsodium-rs = "0.3.1"
 ruca-transport = { path = "../ruca-transport" }
-ruca-workspace = { workspace = true, features = ["git-inspection","hook-sources","ports"] }
+ruca-workspace = { workspace = true, features = ["managed-skills","git-inspection","hook-sources","ports"] }
 rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

@@ -1,0 +1,189 @@
+use super::{
+    bots::{register, result},
+    peer::Peer,
+    *,
+};
+use ruca_remote::{RuntimeRequest, schedules::Command as Schedule};
+use serde_json::json;
+use uuid::Uuid;
+
+#[tokio::test]
+async fn schedule_plans_remain_disabled_and_owner_actions_are_independent() -> Result<()> {
+    let temp = tempdir()?;
+    let work = temp.path().join("work");
+    let profile = temp.path().join("profile");
+    fs::create_dir(&work)?;
+    let catalog = Store::new(profile.clone());
+    catalog.add_as(&work, ProjectKind::Folder)?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let bot = register(&chats, &work, "planner")?;
+    chats.save_prompt(bot, "report", "PRIVATE_INSTRUCTIONS")?;
+    let active = chats.schedule(bot, "report", 3600, false, true)?;
+    let private = chats.schedule(bot, "report", 3600, false, false)?;
+    let removable = chats.schedule(bot, "report", 3600, false, false)?;
+    let read = chats.schedule(bot, "report", 3600, false, false)?;
+    let runtime = profile.join("link");
+    let mobile = profile.join("mobile");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command
+        .arg("--manage-schedule")
+        .arg(active.to_string())
+        .arg("--remove-schedule")
+        .arg(removable.to_string())
+        .arg("--share-schedule")
+        .arg(read.to_string())
+        .arg("--plan-schedule")
+        .arg(bot.to_string())
+        .arg("report");
+    let _host = start_command(
+        command,
+        &profile,
+        "127.0.0.1:0",
+        &runtime,
+        Some(&mobile),
+        &[],
+    )?;
+    let mut peer = Peer::open(&runtime).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    assert_eq!(
+        phone.call("automation.list", json!({})).await?["error"]["code"],
+        "permission_denied"
+    );
+    let list = inspect(
+        Offer::read_file(&runtime)?,
+        RuntimeRequest::Schedule(Box::new(Schedule::List {})),
+    )
+    .await?;
+    assert_eq!(list["result"]["automations"].as_array().unwrap().len(), 3);
+    assert!(!list.to_string().contains("PRIVATE_INSTRUCTIONS"));
+    assert!(!list.to_string().contains(&private.to_string()));
+    for (method, p) in [
+        ("automation.show", json!({"id":private})),
+        ("automation.update", json!({"id":read,"enabled":true})),
+        ("automation.delete", json!({"id":active})),
+        (
+            "automation.runNow",
+            json!({"id":active,"requestId":Uuid::new_v4()}),
+        ),
+    ] {
+        assert_eq!(
+            peer.call(method, p).await?["error"]["code"],
+            "permission_denied"
+        )
+    }
+    let set = "automation.update";
+    let disabled = result(&mut peer, set, json!({"id":active,"enabled":false})).await?;
+    assert_eq!(disabled["automation"]["enabled"], false);
+    assert!(!chats.schedule_by_id(active)?.enabled);
+    let enable = json!({"id":active,"enabled":true});
+    let enabled = result(&mut peer, set, enable.clone()).await?;
+    assert_eq!(enabled, result(&mut peer, set, enable).await?);
+    assert_eq!(enabled["automation"]["enabled"], true);
+    result(&mut peer, "automation.delete", json!({"id":removable})).await?;
+    assert!(chats.schedule_by_id(removable).is_err());
+    let create = "automation.create";
+    let mut plan = json!({"bot":bot,"saved":"report","rrule":"FREQ=MONTHLY;BYMONTHDAY=-1","timezone":"Asia/Seoul","creationKey":Uuid::new_v4()});
+    let saved = result(&mut peer, create, plan.clone()).await?;
+    assert_eq!(result(&mut peer, create, plan.clone()).await?, saved);
+    let id = saved["id"].as_str().unwrap().parse()?;
+    assert!(!chats.schedule_by_id(id)?.enabled);
+    assert_eq!(
+        peer.call(set, json!({"id":id,"enabled":true})).await?["error"]["code"],
+        "permission_denied"
+    );
+    plan["timezone"] = json!("UTC");
+    assert_eq!(peer.call(create, plan.clone()).await?["ok"], false);
+    plan["creationKey"] = json!(Uuid::new_v4());
+    chats.save_prompt(bot, "report", "different")?;
+    assert_eq!(peer.call(create, plan).await?["ok"], false);
+    assert_eq!(chats.schedules(None)?.len(), 4);
+    catalog.remove(&work)?;
+    catalog.add_as(&work, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call("automation.show", json!({"id":active})).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn schedule_run_now_keeps_the_next_slot_deduplicates_and_preserves_history() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir()?;
+    let work = temp.path().join("work");
+    let profile = temp.path().join("profile");
+    fs::create_dir(&work)?;
+    let catalog = Store::new(profile.clone());
+    catalog.add_as(&work, ProjectKind::Folder)?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let bot = register(&chats, &work, "worker")?;
+    chats.save_prompt(bot, "report", "PRIVATE_INSTRUCTIONS")?;
+    let id = chats.schedule(bot, "report", 3600, false, true)?;
+    let next = chats.schedule_by_id(id)?.next_ms;
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin)?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+    let worker = bin.join("ruca-session");
+    fs::copy(std::env::current_exe()?, &worker)?;
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o700))?;
+    let agent = bin.join("claude");
+    fs::write(
+        &agent,
+        r#"#!/bin/sh
+cat >/dev/null
+echo run >> count
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf93430-f394-4fc1-8769-bb49ee59e99a","result":"done"}\n'
+"#,
+    )?;
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command
+        .env(
+            "PATH",
+            std::env::join_paths([bin.as_path(), Path::new("/bin"), Path::new("/usr/bin")])?,
+        )
+        .arg("--run-schedule")
+        .arg(id.to_string())
+        .arg("--schedule-worker")
+        .arg(&worker)
+        .arg("--remove-schedule")
+        .arg(id.to_string());
+    let link = profile.join("link");
+    let _host = start_command(command, &profile, "127.0.0.1:0", &link, None, &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let run = "automation.runNow";
+    let p = json!({"id":id,"requestId":Uuid::new_v4()});
+    chats.pause_scheduler()?;
+    assert_eq!(
+        peer.call(run, p.clone()).await?["error"]["code"],
+        "schedule_busy"
+    );
+    chats.resume_scheduler()?;
+    let first = result(&mut peer, run, p.clone()).await?;
+    let mut retry = Peer::open(&link).await?;
+    assert_eq!(first, result(&mut retry, run, p).await?);
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let page = result(&mut peer, "automation.runs", json!({"automationId":id})).await?;
+        assert_eq!(page["runs"].as_array().unwrap().len(), 1);
+        assert!(!page.to_string().contains("PRIVATE_INSTRUCTIONS"));
+        if page["runs"][0]["state"] == "completed" {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < until, "schedule did not finish: {page}");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    assert_eq!(chats.schedule_by_id(id)?.next_ms, next);
+    assert_eq!(fs::read_to_string(work.join("count"))?, "run\n");
+    result(&mut peer, "automation.delete", json!({"id":id})).await?;
+    assert_eq!(
+        chats.history(first["chat"].as_str().unwrap().parse()?, None, 1)?[0].answer,
+        "done"
+    );
+    Ok(())
+}

@@ -217,7 +217,9 @@ impl Chats {
         if needle.chars().any(char::is_alphanumeric) {
             let allowed = matching_cwds(&tx, &scopes)?;
             let agents = serde_json::to_string(&providers)?;
-            let mut stmt = tx.prepare(SEARCH_SQL).map_err(db_err)?;
+            let mut stmt = tx
+                .prepare(&titles::select(&tx, SEARCH_SQL)?)
+                .map_err(db_err)?;
             let mut rows=stmt.query(named_params!{":phrase":phrase,":agents":agents,":cwds":allowed,":since":since,":sort":sort,
                 ":candidate_limit":CANDIDATE_LIMIT+1,":limit":limit+1,":offset":offset}).map_err(db_err)?;
             while let Some(row) = rows.next().map_err(db_err)? {
@@ -300,7 +302,7 @@ WITH matches AS MATERIALIZED (
  best AS (SELECT *,row_number() OVER(PARTITION BY provider,native ORDER BY score,number DESC) priority FROM matches),
  totals AS (SELECT chat,max(created) updated,sum((prompt!='')+(answer!='')) messages FROM turns
  WHERE chat IN(SELECT chat FROM matches) GROUP BY chat)
-SELECT b.provider,b.native,c.cwd,i.title,
+SELECT b.provider,b.native,c.cwd,coalesce(:native_title,i.title),
  (SELECT substr(prompt,1,65536) FROM turns x WHERE x.chat=c.id AND prompt!='' ORDER BY number LIMIT 1),
  totals.updated,totals.messages,b.score,b.excerpt,b.excerpt=b.user_excerpt,b.created,(SELECT count(*) FROM matches),
  EXISTS(SELECT 1 FROM json_each('["<system-reminder","<codex_internal_context","<goal_context","<current_datetime","<instructions>","# agents.md instructions"]')

@@ -1,5 +1,6 @@
 //! Guard an explicitly approved binary replacement by the original file identity, version and SHA.
-use super::{Comparison, Dir, Fault, Handle, UNREADABLE, replace_existing};
+use super::{Comparison, Dir, Fault, UNREADABLE, replace_existing};
+use crate::files::read_baseline::Pin;
 use cap_fs_ext::MetadataExt;
 use ring::digest::{Context, SHA256};
 use ruca_transport::catalog::UPLOAD_MAX_BYTES;
@@ -14,7 +15,7 @@ pub(in crate::files) fn key(file: &File) -> std::io::Result<Key> {
     let m = cap_std::fs::File::from_std(file.try_clone()?).metadata()?;
     Ok((m.dev(), m.ino(), m.created().ok()))
 }
-fn digest(mut file: &File) -> Result<[u8; 32], Fault> {
+pub(super) fn digest(mut file: &File) -> Result<[u8; 32], Fault> {
     file.rewind().map_err(|_| UNREADABLE)?;
     let mut stream = file.take(UPLOAD_MAX_BYTES + 1);
     let mut hash = Context::new(&SHA256);
@@ -36,7 +37,7 @@ fn digest(mut file: &File) -> Result<[u8; 32], Fault> {
 pub(in crate::files) fn replace(
     dir: &Dir,
     name: &str,
-    original: &Handle,
+    original: &Pin,
     expected: &str,
     staged: super::staged::Input<'_>,
     recheck: impl Fn() -> Result<(), Fault>,
@@ -56,7 +57,7 @@ pub(in crate::files) fn replace(
         name,
         recheck,
         |current| {
-            if current != original {
+            if original != current {
                 return Ok(Comparison::Conflict("changed"));
             }
             let version = crate::files::stat::version(current.as_file())?;
@@ -92,5 +93,21 @@ pub(in crate::files) fn replace(
             Ok(digest(file)? == previous && crate::files::stat::version(file)? == version)
         },
     )?;
+    // ReplaceFileW gives the selected file the previous creation time.
+    // Record that final timestamp while retaining the staged file identity.
+    #[cfg(windows)]
+    if let Some((device, inode, _)) = installed.get()
+        && reply["unchanged"] != true
+    {
+        let file = crate::files::single_regular(dir, name, false)?.into_std();
+        let actual = key(&file).map_err(|_| UNREADABLE)?;
+        if (actual.0, actual.1) != (device, inode) || digest(&file)? != target {
+            return Err((
+                "file_save_unverified",
+                "Read the installed file before retrying",
+            ));
+        }
+        installed.set(Some(actual));
+    }
     Ok((reply, installed.get()))
 }

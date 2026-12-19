@@ -94,10 +94,11 @@ struct Rule {
     minutes: u64,
     hours: u64,
     days: u64,
+    from_month_end: u64,
     months: u64,
     weekdays: u64,
     either_day: bool,
-    // Daily/weekly RRULEs use Date.setHours semantics for gaps and folds.
+    // Day-based RRULEs use Date.setHours semantics for gaps and folds.
     wall_time: bool,
 }
 
@@ -106,7 +107,7 @@ impl Rule {
         let fields: Vec<_> = text.split_whitespace().collect();
         let [minute, hour, day, month, weekday] = fields.as_slice() else {
             return Err(invalid(
-                "expected five cron fields or FREQ=HOURLY, DAILY, or WEEKLY",
+                "expected five cron fields or a supported FREQ schedule",
             ));
         };
         let restricted = |s: &str| !s.split(',').any(|s| s.split('/').next() == Some("*"));
@@ -114,6 +115,7 @@ impl Rule {
             minutes: Field::Minute.parse(minute)?,
             hours: Field::Hour.parse(hour)?,
             days: Field::Day.parse(day)?,
+            from_month_end: 0,
             months: Field::Month.parse(month)?,
             weekdays: Field::Weekday.parse(weekday)?,
             either_day: restricted(day) && restricted(weekday),
@@ -137,8 +139,10 @@ impl Rule {
         let freq = parts
             .remove("FREQ")
             .ok_or_else(|| invalid("missing RRULE FREQ"))?;
-        if !matches!(freq, "HOURLY" | "DAILY" | "WEEKLY") {
-            return Err(invalid("RRULE supports HOURLY, DAILY, and WEEKLY"));
+        if !matches!(freq, "HOURLY" | "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY") {
+            return Err(invalid(
+                "RRULE supports HOURLY, DAILY, WEEKLY, MONTHLY and YEARLY",
+            ));
         }
         if parts.remove("INTERVAL").is_some_and(|s| s != "1")
             || parts.remove("BYSECOND").is_some_and(|s| s != "0")
@@ -146,12 +150,44 @@ impl Rule {
         {
             return Err(invalid("unsupported RRULE interval, seconds or week start"));
         }
-        let minute = Field::Minute.number(parts.remove("BYMINUTE").unwrap_or("0"))?;
+        let list = |field: Field, raw: &str| -> io::Result<u64> {
+            let mut mask = 0;
+            for term in raw.split(',') {
+                if term.is_empty() || !term.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(invalid("Expected a comma-separated list of RRULE numbers"));
+                }
+                mask |= 1u64 << field.number(term)?;
+            }
+            Ok(mask)
+        };
+        let minutes = list(Field::Minute, parts.remove("BYMINUTE").unwrap_or("0"))?;
         let hours = if freq == "HOURLY" {
             u64::MAX
         } else {
-            1 << Field::Hour.number(parts.remove("BYHOUR").unwrap_or("9"))?
+            list(Field::Hour, parts.remove("BYHOUR").unwrap_or("9"))?
         };
+        let mut days = u64::MAX;
+        let mut from_month_end = 0;
+        let mut months = u64::MAX;
+        if matches!(freq, "MONTHLY" | "YEARLY") {
+            let raw = parts
+                .remove("BYMONTHDAY")
+                .ok_or_else(|| invalid("Monthly and yearly schedules require BYMONTHDAY"))?;
+            days = 0;
+            for term in raw.split(',') {
+                if let Some(n) = term.strip_prefix('-') {
+                    from_month_end |= list(Field::Day, n)?;
+                } else {
+                    days |= list(Field::Day, term)?;
+                }
+            }
+            if freq == "YEARLY" {
+                let raw = parts
+                    .remove("BYMONTH")
+                    .ok_or_else(|| invalid("Yearly schedules require BYMONTH"))?;
+                months = list(Field::Month, raw)?;
+            }
+        }
         let weekdays = if freq == "WEEKLY" {
             let mut mask = 0;
             for day in parts.remove("BYDAY").unwrap_or("").split(',') {
@@ -169,10 +205,11 @@ impl Rule {
             return Err(invalid(&format!("unsupported RRULE part {key:?}")));
         }
         Ok(Self {
-            minutes: 1 << minute,
+            minutes,
             hours,
-            days: u64::MAX,
-            months: u64::MAX,
+            days,
+            from_month_end,
+            months,
             weekdays,
             either_day: false,
             wall_time: freq != "HOURLY",
@@ -180,7 +217,8 @@ impl Rule {
     }
 
     fn matches_date(&self, date: Date) -> bool {
-        let dom = self.days & (1 << date.day()) != 0;
+        let dom = self.days & (1 << date.day()) != 0
+            || self.from_month_end & (1 << (date.days_in_month() - date.day() + 1)) != 0;
         let dow = self.weekdays & (1 << date.weekday().to_sunday_zero_offset()) != 0;
         self.months & (1 << date.month()) != 0
             && if self.either_day {
@@ -359,9 +397,40 @@ mod tests {
     }
 
     #[test]
+    fn month_end_and_sparse_annual_rules_are_symmetric_in_both_directions() {
+        let rule = Calendar::parse(
+            "FREQ=MONTHLY;BYMONTHDAY=-1,31;BYHOUR=9,17;BYMINUTE=0,30",
+            Some("Asia/Seoul"),
+        )
+        .unwrap();
+        let leap = ms("2028-02-29T00:00Z");
+        assert_eq!(rule.next(ms("2028-02-01T00:00Z")).unwrap(), leap);
+        assert_eq!(rule.next(leap).unwrap(), ms("2028-02-29T00:30Z"));
+        assert_eq!(
+            rule.latest(ms("2028-03-10T00:00Z")).unwrap(),
+            ms("2028-02-29T08:30Z")
+        );
+        let annual = Calendar::parse("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29", Some("UTC")).unwrap();
+        assert_eq!(
+            annual.next(ms("2096-03-01T00:00Z")).unwrap(),
+            ms("2104-02-29T09:00Z")
+        );
+        let day31 = Calendar::parse("FREQ=MONTHLY;BYMONTHDAY=31", Some("UTC")).unwrap();
+        assert_eq!(
+            day31.next(ms("2026-01-31T09:00Z")).unwrap(),
+            ms("2026-03-31T09:00Z")
+        );
+    }
+
+    #[test]
     fn rejects_ignored_rrule_parts_unknown_zones_and_invalid_cron() {
         for expr in [
             "FREQ=MONTHLY",
+            "FREQ=MONTHLY;BYMONTHDAY=0",
+            "FREQ=MONTHLY;BYMONTHDAY=-32",
+            "FREQ=YEARLY;BYMONTHDAY=1",
+            "FREQ=YEARLY;BYMONTH=13;BYMONTHDAY=1",
+            "FREQ=DAILY;BYHOUR=1-3",
             "FREQ=HOURLY;BYHOUR=9",
             "FREQ=DAILY;BYDAY=MO",
             "FREQ=WEEKLY",

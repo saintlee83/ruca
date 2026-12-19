@@ -1,5 +1,6 @@
 //! A stage belongs to its authenticated socket. Dropping the socket closes the private file.
 use super::{Scope, nested, parts};
+use crate::files::read_baseline::Pin;
 use crate::{
     Host,
     files::{DENIED, Fault, INVALID, UNREADABLE, create},
@@ -49,7 +50,7 @@ struct Upload {
     parent: Dir,
     file: File,
     editable: bool,
-    original: Option<same_file::Handle>,
+    original: Option<Pin>,
     size: u64,
     received: u64,
     hash: Context,
@@ -76,6 +77,17 @@ fn scope<'a>(host: &'a Host, share: &'a Share, edit: bool) -> Result<Scope<'a>, 
     })
 }
 
+fn decode_chunk(encoded: &str) -> Result<Vec<u8>, Fault> {
+    let bytes = STANDARD
+        .decode(encoded)
+        .or_else(|_| STANDARD_NO_PAD.decode(encoded))
+        .map_err(|_| INVALID)?;
+    if bytes.len() > UPLOAD_CHUNK_BYTES {
+        return Err(INVALID);
+    }
+    Ok(bytes)
+}
+
 impl Session {
     pub fn expire(&mut self) {
         if self
@@ -87,8 +99,78 @@ impl Session {
         }
     }
 
+    // Reuse the staged grant, parent pin, publication and receipt checks.
+    // A failed one-shot operation must release its own stage without touching
+    // one which already existed on the caller's connection.
+    fn inline(&self, host: &Host, params: &Value) -> Result<Value, Fault> {
+        if host.uploads.is_empty() {
+            return Err(DENIED);
+        }
+        if self.0.is_some() {
+            return Err(BUSY);
+        }
+        let fields = params.as_object().ok_or(INVALID)?;
+        if fields.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "worktree"
+                    | "relativePath"
+                    | "expectedExecutionHostId"
+                    | "contentBase64"
+                    | "expectedSha256"
+                    | "createOnly"
+            )
+        }) || params.get("createOnly").is_some_and(|v| v != true)
+        {
+            return Err(INVALID);
+        }
+        let encoded = params["contentBase64"]
+            .as_str()
+            .filter(|s| s.len() <= UPLOAD_CHUNK_BYTES.div_ceil(3) * 4)
+            .ok_or(INVALID)?;
+        let bytes = decode_chunk(encoded)?;
+        let mut begin = json!({"worktree":params["worktree"],"relativePath":params["relativePath"],"totalBytes":bytes.len(),"createOnly":true});
+        if let Some(v) = params.get("expectedExecutionHostId") {
+            begin["expectedExecutionHostId"] = v.clone();
+        }
+        let mut session = Session::default();
+        let id = session.request(host, "files.saveBegin", &begin)?["saveId"].clone();
+        if !bytes.is_empty() {
+            session.append(0, &bytes)?;
+        }
+        let mut commit = json!({"saveId":id});
+        if let Some(v) = params.get("expectedSha256") {
+            commit["expectedSha256"] = v.clone();
+        }
+        session.request(host, "files.saveCommit", &commit)
+    }
+    fn append(&mut self, offset: u64, bytes: &[u8]) -> Result<Value, Fault> {
+        let stage = self.0.as_mut().ok_or(UNKNOWN)?;
+        if offset != stage.received {
+            return Err(OFFSET);
+        }
+        if bytes.is_empty()
+            || bytes.len() > UPLOAD_CHUNK_BYTES
+            || stage.received + bytes.len() as u64 > stage.size
+        {
+            return Err(INVALID);
+        }
+        // Discard any partially written anonymous file after an I/O failure.
+        if stage.file.write_all(bytes).is_err() {
+            self.0 = None;
+            return Err(UNREADABLE);
+        }
+        stage.received += bytes.len() as u64;
+        stage.hash.update(bytes);
+        stage.touched = Instant::now();
+        Ok(json!({"ok":true,"bytesReceived":stage.received}))
+    }
+
     pub fn request(&mut self, host: &Host, method: &str, params: &Value) -> Result<Value, Fault> {
         self.expire();
+        if method == "files.writeBase64" {
+            return self.inline(host, params);
+        }
         if method == "files.saveBegin" {
             if self.0.is_some() {
                 return Err(BUSY);
@@ -129,7 +211,7 @@ impl Session {
             let original = match parent.symlink_metadata(name) {
                 Ok(_) if edit.is_some() => {
                     let file = crate::files::single_regular(&parent, name, false)?;
-                    Some(crate::files::read_baseline::pin(&parent, name, &file)?)
+                    Some(crate::files::read_baseline::hold(&parent, name, &file)?)
                 }
                 Ok(_) => return Err(create::creation_fault(io::ErrorKind::AlreadyExists.into())),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -177,24 +259,7 @@ impl Session {
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= UPLOAD_CHUNK_BYTES.div_ceil(3) * 4)
                     .ok_or(INVALID)?;
-                let bytes = STANDARD
-                    .decode(encoded)
-                    .or_else(|_| STANDARD_NO_PAD.decode(encoded))
-                    .map_err(|_| INVALID)?;
-                if bytes.len() > UPLOAD_CHUNK_BYTES
-                    || stage.received + bytes.len() as u64 > stage.size
-                {
-                    return Err(INVALID);
-                }
-                // A short write may leave bytes in the anonymous file. Discard the stage on error.
-                if stage.file.write_all(&bytes).is_err() {
-                    self.0 = None;
-                    return Err(UNREADABLE);
-                }
-                stage.received += bytes.len() as u64;
-                stage.hash.update(&bytes);
-                stage.touched = Instant::now();
-                Ok(json!({"ok":true, "bytesReceived":stage.received}))
+                self.append(offset, &decode_chunk(encoded)?)
             }
             "files.saveCommit" => {
                 if stage.received != stage.size {

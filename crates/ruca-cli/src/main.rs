@@ -13,6 +13,7 @@ mod issue;
 mod jira;
 mod linear;
 mod migration;
+mod plugin_catalog;
 mod ports;
 mod pull;
 mod references;
@@ -253,6 +254,9 @@ enum RemoteQuery {
 
 #[derive(Subcommand)]
 enum Plugin {
+    /// Review offline v2 catalogs and verify catalogued worker packages.
+    #[command(subcommand)]
+    Catalog(plugin_catalog::Action),
     /// Show or change whether installed plugins can run or contribute themes in this profile.
     System {
         #[arg(value_enum, default_value_t = PluginSystem::Status)]
@@ -439,7 +443,20 @@ enum Repo {
         #[arg(long, value_enum, default_value = "git")]
         kind: Kind,
     },
-    List,
+    List {
+        /// Omit projects marked hidden without unregistering them.
+        #[arg(long)]
+        visible_only: bool,
+    },
+    /// Inspect or change project visibility without touching the checkout.
+    Visibility {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long, conflicts_with = "show")]
+        hide: bool,
+        #[arg(long)]
+        show: bool,
+    },
     /// Look up a project by its registered path.
     Show {
         #[arg(long)]
@@ -1100,6 +1117,7 @@ fn run(cli: Cli) -> io::Result<i32> {
             pull.run(&store, &ws.path, cli.json)?;
         }
         Command::Skills(command) => command.run(&store, cli.json)?,
+        Command::Plugin(Plugin::Catalog(action)) => plugin_catalog::run(&store, action, cli.json)?,
         Command::Plugin(Plugin::System { action }) => {
             let enabled = match action {
                 PluginSystem::Status => store.plugin_system_enabled()?,
@@ -1297,7 +1315,33 @@ fn run(cli: Cli) -> io::Result<i32> {
         Command::Project {
             action: ProjectAction::Group(action),
         } => groups::run(&store, action, cli.json)?,
-        Command::Repo(Repo::List)
+        Command::Repo(Repo::Visibility { repo, hide, show }) => {
+            let (p, hidden) = store.project_hidden(&repo, (hide || show).then_some(hide))?;
+            let state = if hidden.is_some() {
+                "hidden"
+            } else {
+                "visible"
+            };
+            print(
+                cli.json,
+                "visibility",
+                &serde_json::json!({"repo":p,"hidden":hidden.is_some(),"hiddenAt":hidden}),
+                [state],
+            )?;
+        }
+        Command::Repo(Repo::List { visible_only: true }) => {
+            let (mut projects, hidden) = store.project_visibility()?;
+            projects.retain(|p| !hidden.contains_key(&p.path));
+            print(
+                cli.json,
+                "repos",
+                &projects,
+                projects.iter().map(|p| p.path.display()),
+            )?;
+        }
+        Command::Repo(Repo::List {
+            visible_only: false,
+        })
         | Command::Project {
             action: ProjectAction::List,
         } => {
@@ -1394,7 +1438,7 @@ fn run(cli: Cli) -> io::Result<i32> {
                 }
                 Repo::Show { repo } => repo_at(&store, &repo)?,
                 Repo::Remove { repo } => store.remove(&repo)?,
-                Repo::List | Repo::Import { .. } => unreachable!(),
+                Repo::List { .. } | Repo::Visibility { .. } | Repo::Import { .. } => unreachable!(),
             };
             print(cli.json, "repo", &project, [project.path.display()])?;
         }

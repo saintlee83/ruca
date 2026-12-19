@@ -21,7 +21,9 @@ pub mod items;
 pub mod memory;
 mod opencode;
 pub mod options;
+mod paired;
 pub mod queued;
+pub mod quick;
 mod references;
 pub mod reply;
 pub mod webhooks;
@@ -29,6 +31,8 @@ pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod schedule;
 pub mod steps;
+pub mod titles;
+pub mod usage;
 pub mod vault;
 pub mod vault_titles;
 use super::*;
@@ -423,22 +427,31 @@ impl Chats {
         })
     }
     pub fn list(&self) -> io::Result<Vec<Conversation>> {
-        let mut q = self
-            .db
-            .prepare(
-                "SELECT id,cwd,chats.provider,created,coalesce(chat_imports.title,
-                (SELECT title FROM bot_work WHERE chat=chats.id),
-                (SELECT name FROM bot_threads WHERE chat=chats.id),
-                (SELECT substr(prompt,1,60) FROM turns WHERE chat=chats.id ORDER BY number LIMIT 1)),
-                format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id),
-                account.name,account.active FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id
-                LEFT JOIN chat_account_homes account ON account.chat=chats.id ORDER BY created DESC,id",
-            )
-            .map_err(db_err)?;
-        q.query_map([], Self::row)
-            .map_err(db_err)?
-            .map(|r| r.map_err(db_err))
-            .collect()
+        let sql = titles::select(
+            &self.db,
+            "SELECT id,cwd,c.provider,created,coalesce(:native_title,chat_imports.title,
+                (SELECT title FROM bot_work WHERE chat=c.id),
+                (SELECT name FROM bot_threads WHERE chat=c.id)),
+                format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=c.id),
+                account.name,account.active,
+                (SELECT substr(prompt,1,512) FROM turns WHERE chat=c.id ORDER BY number LIMIT 1)
+             FROM chats c LEFT JOIN chat_imports ON chat_imports.chat=c.id
+             LEFT JOIN chat_account_homes account ON account.chat=c.id ORDER BY created DESC,id",
+        )?;
+        let mut q = self.db.prepare(&sql).map_err(db_err)?;
+        q.query_map([], |r| {
+            let mut row = Self::row(r)?;
+            if row.title.is_none() {
+                row.title = r
+                    .get::<_, Option<String>>(11)?
+                    .as_deref()
+                    .and_then(|text| vault_titles::display_text(text, 60));
+            }
+            Ok(row)
+        })
+        .map_err(db_err)?
+        .map(|r| r.map_err(db_err))
+        .collect()
     }
     /// The turns that finished after `after_ms`, oldest first: their conversation, how they
     /// ended, and when.
@@ -476,14 +489,15 @@ impl Chats {
     }
 
     pub fn info(&self, id: Uuid) -> io::Result<Conversation> {
+        let sql=titles::select(
+            &self.db,
+            "SELECT id,cwd,c.provider,created,coalesce(:native_title,chat_imports.title),
+                format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=c.id),
+                account.name,account.active FROM chats c LEFT JOIN chat_imports ON chat_imports.chat=c.id
+                LEFT JOIN chat_account_homes account ON account.chat=c.id WHERE id=?",
+        )?;
         self.db
-            .query_row(
-                "SELECT id,cwd,chats.provider,created,title,format,source_id,provider_id,(SELECT lineage FROM chat_import_lineage WHERE chat=chats.id),
-                account.name,account.active FROM chats LEFT JOIN chat_imports ON chat_imports.chat=chats.id
-                LEFT JOIN chat_account_homes account ON account.chat=chats.id WHERE id=?",
-                [id.to_string()],
-                Self::row,
-            )
+            .query_row(&sql, [id.to_string()], Self::row)
             .map_err(db_err)
     }
     fn reconcile(&self, id: Uuid) -> io::Result<()> {
@@ -1046,6 +1060,7 @@ impl Chats {
         let mut answer = String::new();
         let mut last_update: Option<Instant> = None;
         let mut answer_dirty = false;
+        let mut token_usage = usage::Capture::default();
         let mut open_code = opencode::Parts::default();
         let mut taken: Vec<steps::Step> = Vec::new();
         let store_answer = |answer: &str| {
@@ -1083,6 +1098,7 @@ impl Chats {
                     continue;
                 }
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
+                token_usage.observe(provider, &e);
                 if steps::merge(&mut taken, steps::of(provider, &e)) {
                     store_steps(&taken)?;
                 }
@@ -1212,6 +1228,7 @@ impl Chats {
                 "provider ended before confirming the turn and session ID",
             ));
         }
+        let _ = token_usage.save(&self.db, sid);
         Ok(())
     }
 }

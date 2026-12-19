@@ -1,4 +1,5 @@
-//! Stop one pinned interactive PTY after comparing its worktree's live sessions.
+//! Stop a pinned PTY or a reviewed group of interactive sessions.
+pub mod set;
 use super::*;
 use std::fs::File;
 

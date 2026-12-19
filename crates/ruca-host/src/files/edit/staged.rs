@@ -1,7 +1,6 @@
 //! Validate UTF-8 and signatures incrementally, retaining the original lock during replacement.
-use super::{
-    BINARY, Comparison, Dir, Fault, Handle, INVALID, UNREADABLE, conflict, replace_existing,
-};
+use super::{BINARY, Comparison, Dir, Fault, INVALID, UNREADABLE, conflict, replace_existing};
+use crate::files::read_baseline::Pin;
 use ring::digest::{Context, SHA256};
 use ruca_transport::catalog::{DiskSignature, UPLOAD_MAX_BYTES};
 use serde_json::{Value, json};
@@ -58,7 +57,7 @@ pub(in crate::files) fn commit(
     dir: &Dir,
     name: &str,
     staged: Input<'_>,
-    existing: Option<&Handle>,
+    existing: Option<&Pin>,
     pre: &Value,
     recheck: impl Fn() -> Result<(), Fault>,
     create: impl Fn() -> Result<(), Fault>,
@@ -118,7 +117,7 @@ pub(in crate::files) fn commit(
         name,
         recheck,
         |current| {
-            if current != original {
+            if original != current {
                 return Ok(Comparison::Conflict("changed"));
             }
             let revision = crate::files::stat::version(current.as_file())?;

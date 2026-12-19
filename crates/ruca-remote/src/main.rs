@@ -10,6 +10,53 @@ use std::{
     path::PathBuf,
 };
 
+#[derive(clap::Args)]
+struct CommitActionArgs {
+    #[arg(long)]
+    worktree: String,
+    /// Full selected single-parent commit ID.
+    #[arg(long)]
+    commit_id: String,
+    /// Apply only the candidate matching this preview UUID. Omit for a preview.
+    #[arg(long)]
+    approval: Option<uuid::Uuid>,
+}
+impl CommitActionArgs {
+    fn request(self, revert: bool) -> RuntimeRequest {
+        RuntimeRequest::GitCommitAction {
+            worktree: self.worktree,
+            commit_id: self.commit_id,
+            approval: self.approval,
+            revert,
+        }
+    }
+}
+
+#[derive(clap::Args)]
+struct AdvanceArgs {
+    #[arg(long)]
+    worktree: String,
+    #[arg(long)]
+    branch: String,
+    /// Full current local commit ID.
+    #[arg(long)]
+    expected_head: String,
+    /// Full reviewed origin commit ID.
+    #[arg(long)]
+    target_head: String,
+}
+impl AdvanceArgs {
+    fn request(self, fetch: bool) -> RuntimeRequest {
+        RuntimeRequest::GitAdvance {
+            worktree: self.worktree,
+            branch: self.branch,
+            expected_head: self.expected_head,
+            target_head: self.target_head,
+            fetch,
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(name = env!("CARGO_BIN_NAME"), version, about = "Inspect a directly paired ruca runtime")]
 struct Cli {
@@ -133,6 +180,8 @@ enum Action {
     /// Read Linear views and their contents from shared organizations.
     #[command(subcommand)]
     LinearViews(ruca_remote::linear_views::Views),
+    /// Read issue context or submit an approved Linear change for one organization.
+    LinearChange(ruca_remote::linear_change::Request),
     /// Search or read issues in explicitly shared Linear organizations.
     #[command(subcommand)]
     LinearIssues(ruca_remote::linear_views::Issues),
@@ -219,6 +268,15 @@ enum Action {
     CleanupScan(ruca_remote::cleanup::Scan),
     /// Evaluate read-only cleanup rules across the selected host grants.
     CleanupPreview(ruca_remote::cleanup::Preview),
+    /// Apply the host's saved inactive archive policy to approved checkouts, retaining all files.
+    CleanupRun {
+        #[arg(long)]
+        request_id: uuid::Uuid,
+        #[arg(long = "unsaved-worktree", allow_hyphen_values = true)]
+        unsaved: Vec<String>,
+    },
+    /// Read this host process's latest completed cleanup report.
+    CleanupReport,
     /// Read aggregate bytes and rollout count. Ctrl-C releases this consumer on its connection.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     CodexHistoryUsage {
@@ -326,6 +384,8 @@ enum Action {
         #[arg(long)]
         body: String,
     },
+    /// List, search and read approved Jira issues and comment pages.
+    JiraTasks(ruca_remote::jira_tasks::Request),
     /// Read the approved issue's summary, or available transitions and their required fields.
     JiraIssue {
         #[arg(value_enum)]
@@ -422,6 +482,21 @@ enum Action {
     Status,
     Repositories,
     Worktrees,
+    /// Store or review global or project templates without executing them.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Quick {
+        #[arg(long, allow_hyphen_values = true)]
+        repo: Option<String>,
+        #[command(subcommand)]
+        command: ruca_sessions::chat::quick::Action,
+    },
+    /// Read or edit the profile's default and disabled agent choices.
+    AgentSettings {
+        #[command(subcommand)]
+        change: Option<ruca_remote::settings::Change>,
+    },
+    /// Show aggregate native-chat token measurements in one approved worktree.
+    Usage(ruca_remote::usage::Query),
     /// Read explicitly shared worktree PTY counts and structured provider activity.
     WorktreePs {
         #[arg(long)]
@@ -452,6 +527,51 @@ enum Action {
     FolderCreate(ruca_remote::FolderCreateArgs),
     Projects,
     ProjectSetups,
+    /// Check a bot's selected Composio tools and approved discovery metadata.
+    BotTools(ruca_remote::bot_tools::Request),
+    /// Manage approved bot profiles, creation slots and group rosters.
+    #[command(subcommand)]
+    BotAdmin(ruca_remote::bot_admin::Command),
+    /// Check or select an operator-approved signed backend on the host.
+    #[command(subcommand)]
+    ManagedRuntime(ruca_remote::managed::Command),
+    /// Use approved Workspace resources on the host's Google account.
+    #[command(subcommand)]
+    Google(ruca_remote::google::Command),
+    /// Inspect or invoke explicitly approved installed plugin snapshots.
+    #[command(subcommand)]
+    Plugin(ruca_remote::plugins::Command),
+    /// List, transfer and verify managed agent skills on an approved worktree.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Skills(ruca_remote::skills::Request),
+    /// List, inspect, launch or recover approved provider sessions.
+    Agent {
+        #[command(subcommand)]
+        command: ruca_remote::agents::Command,
+    },
+    /// Select a provider account for an approved new chat, or manage permitted labels.
+    #[command(subcommand)]
+    Account(ruca_remote::agent_accounts::Command),
+    /// List interrupted controlled chat turns available when the host started.
+    ChatRecovery,
+    /// List approved chat slots, or open the one conversation assigned to a slot.
+    ChatCreate {
+        slot: Option<uuid::Uuid>,
+    },
+    /// Inspect or control an explicitly shared provider conversation.
+    Chat(ruca_remote::agent_chat::Request),
+    /// Plan and inspect runs, workers and approval gates in a shared workspace.
+    Run(ruca_remote::orchestration::Request),
+    /// Review and manage selected time schedules for local bots.
+    Schedule {
+        #[command(subcommand)]
+        command: ruca_remote::schedules::Command,
+    },
+    /// Inspect and manage explicitly shared bot boards, memories and discussions.
+    Bot {
+        #[command(subcommand)]
+        command: ruca_remote::bots::Command,
+    },
     /// Inspect a shared local webhook or change its explicitly authorized pause state.
     Webhook {
         #[command(subcommand)]
@@ -565,6 +685,24 @@ enum Action {
         #[arg(long)]
         disable: bool,
     },
+    /// Return the host's CLI resume arguments without launching a provider.
+    SessionResume {
+        file_path: String,
+        #[arg(long,value_parser=["codex","claude","gemini"])]
+        agent: String,
+        #[arg(long)]
+        session_id: Option<String>,
+    },
+    /// Remove only the host-approved imported copy from the local history database.
+    SessionRemoveImport {
+        file_path: String,
+        #[arg(long,value_parser=["codex","claude","gemini","opencode"])]
+        agent: String,
+        #[arg(long)]
+        session_id: Option<String>,
+        #[arg(long)]
+        version: String,
+    },
     /// Prepare a saved history row for handoff on its execution host.
     SessionHandoff {
         /// Logical filePath returned by history-sessions.
@@ -657,6 +795,14 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// Check Git, gh and glab availability and any enabled authentication probes.
+    Preflight {
+        /// Refresh the 30-second host cache.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check the host-approved glab login for gitlab.com without reading CLI output.
+    GitlabDiagnoseAuth,
     /// List agent IDs available on the host's PATH.
     HostAgents {
         #[arg(long)]
@@ -758,6 +904,21 @@ enum Action {
         #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u16).range(1..=1000))]
         limit: u16,
     },
+    /// Check out an existing local branch in an approved clean worktree.
+    GitCheckout {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        branch: String,
+    },
+    /// Advance a clean branch to the reviewed local origin tracking commit.
+    GitFastForward(AdvanceArgs),
+    /// Preview or apply a single approved cherry-pick on a clean checkout.
+    GitCherryPick(CommitActionArgs),
+    /// Preview or revert a single approved commit with a new commit.
+    GitRevert(CommitActionArgs),
+    /// Fetch the reviewed origin branch and fast-forward only to the exact approved commit.
+    GitPull(AdvanceArgs),
     /// Switch the approved worktree to an existing local branch.
     GitSwitchBranch {
         #[arg(long)]
@@ -805,6 +966,13 @@ enum Action {
         #[arg(long, value_parser=["all","tracked"])]
         scope: Option<String>,
     },
+    /// Restore approved working files from the index or move selected untracked files into recovery.
+    GitDiscard {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long = "path", required = true, allow_hyphen_values = true)]
+        paths: Vec<String>,
+    },
     /// Unstage one or more exact files, leaving working file contents intact.
     GitUnstage {
         #[arg(long)]
@@ -835,6 +1003,55 @@ enum Action {
     GitConflictOperation {
         #[arg(long)]
         worktree: String,
+    },
+    /// Update one approved origin tracking branch without switching the checkout.
+    GitFetch {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        branch: String,
+    },
+    /// Refresh one approved origin branch as the base for a new worktree.
+    WorktreePrefetch {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        branch: String,
+    },
+    /// Fetch the approved GitHub PR or GitLab MR head and print its exact commit.
+    WorktreeReviewBase {
+        #[arg(long)]
+        repo: String,
+        #[arg(long,conflicts_with="mr",required_unless_present="mr",value_parser=clap::value_parser!(u32).range(1..))]
+        pr: Option<u32>,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+        mr: Option<u32>,
+    },
+    /// Check availability of the Ollama model selected by this host.
+    GitDraftModels {
+        #[arg(long)]
+        worktree: String,
+    },
+    /// Draft a commit from staged changes, or a PR from a local base branch.
+    GitDraft {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        review_base: Option<String>,
+        #[arg(long)]
+        generation_id: Option<uuid::Uuid>,
+        /// Emit response fragments as JSON lines on stderr.
+        #[arg(long)]
+        stream: bool,
+    },
+    /// Cancel an in-progress draft by UUID. Use --review for a PR draft.
+    GitCancelDraft {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        review: bool,
+        #[arg(long)]
+        generation_id: uuid::Uuid,
     },
     GitStatus {
         #[arg(long)]
@@ -984,12 +1201,46 @@ enum Action {
         #[arg(long)]
         folder_name: Option<String>,
     },
+    /// Clone an operator-approved source under an exact destination parent.
+    RepoClone {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        destination: String,
+        #[arg(long)]
+        folder_name: Option<String>,
+    },
     /// Create and register this exact approved project on the destination runtime.
     RepoCreate {
         parent: String,
         name: String,
         #[arg(long, default_value="git",value_parser=["git","folder"])]
         kind: String,
+    },
+    /// Hide a project in the catalog without unregistering it.
+    RepoHide {
+        #[arg(long, allow_hyphen_values = true)]
+        id: String,
+    },
+    /// Restore a hidden project to visible lists.
+    RepoUnhide {
+        #[arg(long, allow_hyphen_values = true)]
+        id: String,
+    },
+    /// Reorder only selected project slots. Repeat --id in the new order.
+    RepoReorder {
+        #[arg(long = "id", required = true, allow_hyphen_values = true)]
+        ids: Vec<String>,
+    },
+    /// Forget an approved project and its catalog metadata. Keeps files on disk.
+    RepoUnregister {
+        #[arg(long, allow_hyphen_values = true)]
+        id: String,
+    },
+    /// Set the active workspace for the host's CLI, without changing desktop windows.
+    WorktreeActivate {
+        #[arg(long, allow_hyphen_values = true)]
+        worktree: String,
     },
     /// Register the exact existing project approved on the destination runtime.
     RepoAdd {
@@ -1248,6 +1499,41 @@ enum Action {
         #[arg(long)]
         head_sha: String,
     },
+    /// List issue and merge request to-dos for one approved GitLab project.
+    GitlabTodos {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        done: bool,
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
+        page: u32,
+        #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
+    /// Read one UTF-8 page or the final 16 KiB of an approved GitLab job log.
+    GitlabJobTrace {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        job_id: u64,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, conflicts_with = "offset")]
+        log_excerpt: bool,
+    },
+    /// Retry the exact failed or canceled job selected by the host operator.
+    GitlabRetryJob {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        job_id: u64,
+        #[arg(long)]
+        pipeline_id: u64,
+    },
+    /// Change exact host-approved GitHub issues and PRs with a request UUID.
+    GithubChange(ruca_remote::github_change::Request),
+    /// Read selected GitHub issues, PRs, fields and changed files.
+    Github(ruca_remote::github_items::Request),
     /// Read the REST quota of the explicitly shared GitLab account.
     GitlabRateLimit {
         #[arg(long)]
@@ -1476,6 +1762,15 @@ enum Action {
         #[arg(long)]
         preview: bool,
     },
+    /// Print JSON snapshots when a shared chat, worker dock or approval list changes.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Watch(ruca_remote::watch::Options),
+    /// Follow up to four shared terminals over one encrypted binary connection.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    TerminalMultiplex {
+        #[arg(long = "terminal", required = true)]
+        terminals: Vec<uuid::Uuid>,
+    },
     /// Follow scrollback and live terminal bytes until exit, emitting one JSON event per line.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     TerminalFollow {
@@ -1486,6 +1781,20 @@ enum Action {
         /// Stream the retained raw PTY journal from this byte offset (base64 JSON).
         #[arg(long, value_parser = clap::value_parser!(u64).range(..=i64::MAX as u64))]
         after_byte: Option<u64>,
+    },
+    /// Save an owner-approved terminal text file at a previously reviewed SHA-256.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    TerminalFileWrite {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long)]
+        terminal: uuid::Uuid,
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        expected_sha256: String,
+        #[arg(long)]
+        input: PathBuf,
     },
     /// Resolve a link printed by an approved live PTY and optionally read it on the same socket.
     TerminalFile {
@@ -1521,6 +1830,12 @@ enum Action {
         #[arg(long)]
         request_id: uuid::Uuid,
     },
+    /// Preview the operator-selected group of live PTYs. Supply --approval to stop the reviewed set.
+    TerminalStop {
+        worktree: String,
+        #[arg(long)]
+        approval: Option<uuid::Uuid>,
+    },
     /// Stop the named interactive PTY and verify the remaining live set.
     TerminalStopExact {
         worktree: String,
@@ -1532,6 +1847,44 @@ enum Action {
     /// Check whether a shared interactive terminal handle is still live.
     TerminalResolveIdentity {
         terminal: String,
+    },
+    /// Check the original program and optional direct child-process evidence.
+    TerminalInspectProcess {
+        terminal: uuid::Uuid,
+        #[arg(long)]
+        scan_children: bool,
+    },
+    /// Read a verified PTY launch agent without reading the transcript.
+    TerminalAgentStatus {
+        terminal: uuid::Uuid,
+    },
+    /// Wait up to ten seconds for an interactive PTY to exit. Check wait.satisfied.
+    TerminalWait {
+        terminal: uuid::Uuid,
+        #[arg(long,default_value_t=10000,value_parser=clap::value_parser!(u64).range(0..=10000))]
+        timeout_ms: u64,
+    },
+    /// Read profile-wide terminal capacity without listing session IDs.
+    TerminalLimit,
+    /// Set the PTY limit using the daemonNonce from terminal-limit.
+    TerminalSetLimit {
+        #[arg(value_parser=clap::value_parser!(u16).range(1..=4096))]
+        max_terminals: u16,
+        #[arg(long)]
+        daemon_nonce: String,
+    },
+    /// Read the latest plain text using a shared terminal's scrollbackRef.
+    TerminalScrollback {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long = "ref")]
+        reference: String,
+    },
+    /// Ask the live worker to reset input modes without sending text.
+    TerminalResetInputModes {
+        terminal: uuid::Uuid,
+        #[arg(long)]
+        request_id: Option<uuid::Uuid>,
     },
     /// Show the session state, title and most recent screen preview.
     TerminalShow {
@@ -1728,6 +2081,15 @@ enum Action {
         length: u32,
         #[arg(long)]
         snapshot: Option<String>,
+    },
+    /// Save a selected PNG or JPEG as a private temporary file on the runtime.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    ClipboardImage {
+        path: PathBuf,
+    },
+    /// Release a temporary host image by its returned path.
+    ReleaseImage {
+        path: String,
     },
     /// Upload a local file to one approved chat. The receipt includes its attachment ID.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -2114,6 +2476,26 @@ async fn run(cli: Cli) -> Result<bool> {
 
     use ruca_remote::GitOperation;
     let git_commit = matches!(&cli.query, Action::GitCommit { .. });
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let jira_output = match &cli.query {
+        Action::JiraTasks(ruca_remote::jira_tasks::Request {
+            command:
+                ruca_remote::jira_tasks::Command::Image {
+                    key,
+                    attachment_id,
+                    output: Some(path),
+                },
+            ..
+        }) => Some((key.clone(), attachment_id.clone(), path.clone())),
+        _ => None,
+    };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let avatar_output = match &cli.query {
+        Action::Bot {
+            command: ruca_remote::bots::Command::Avatar { output, .. },
+        } => output.clone(),
+        _ => None,
+    };
     let request = match cli.query {
         #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
         Action::AgentTeams(action) => {
@@ -2353,6 +2735,35 @@ async fn run(cli: Cli) -> Result<bool> {
         #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
         Action::WslStdio { .. } => unreachable!(),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::Watch(options) => {
+            use std::io::Write;
+            anyhow::ensure!(!cli.relay_mobile, "Observations require a runtime pairing");
+            let mut output = io::stdout().lock();
+            ruca_remote::watch::follow(runtime_offer()?, route(), options, |event| {
+                writeln!(output, "{event}")?;
+                output.flush()?;
+                Ok(())
+            })
+            .await?;
+            return Ok(true);
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::TerminalMultiplex { terminals } => {
+            use std::io::Write;
+            anyhow::ensure!(
+                !cli.relay_mobile,
+                "Terminal streams require a runtime pairing"
+            );
+            let mut output = io::stdout().lock();
+            ruca_remote::terminal_mux::follow(runtime_offer()?, route(), &terminals, |event| {
+                writeln!(output, "{event}")?;
+                output.flush()?;
+                Ok(())
+            })
+            .await?;
+            return Ok(true);
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::TerminalFollow {
             terminal,
             reconnect,
@@ -2382,11 +2793,26 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::Status => Query::Status.into(),
         Action::Repositories => Query::Repositories.into(),
+        Action::CleanupRun {
+            request_id,
+            unsaved,
+        } => RuntimeRequest::CleanupRun {
+            request_id,
+            unsaved,
+        },
+        Action::CleanupReport => RuntimeRequest::CleanupReport,
         Action::CleanupScan(s) => RuntimeRequest::CleanupScan(s.params()),
         Action::CleanupPreview(p) => RuntimeRequest::CleanupPreview {
             params: p.params()?,
             unsaved: p.unsaved,
         },
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::Quick { repo, command } => RuntimeRequest::Quick {
+            repo,
+            mutation: command.mutation(),
+        },
+        Action::AgentSettings { change } => RuntimeRequest::AgentSettings(change),
+        Action::Usage(query) => RuntimeRequest::Usage(query),
         Action::WorktreePs {
             limit,
             snapshot,
@@ -2413,6 +2839,14 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),
         Action::Projects => RuntimeRequest::Projects,
         Action::ProjectSetups => RuntimeRequest::ProjectSetups,
+        Action::GitCheckout { worktree, branch } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Checkout { branch },
+        },
+        Action::GitCherryPick(args) => args.request(false),
+        Action::GitRevert(args) => args.request(true),
+        Action::GitFastForward(args) => args.request(false),
+        Action::GitPull(args) => args.request(true),
         Action::GitSwitchBranch { worktree, name } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::SwitchBranch { name },
@@ -2448,6 +2882,10 @@ async fn run(cli: Cli) -> Result<bool> {
                 None => GitOperation::Stage { paths },
             },
         },
+        Action::GitDiscard { worktree, paths } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::Discard { paths },
+        },
         Action::GitUnstage { worktree, paths } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::Unstage { paths },
@@ -2471,6 +2909,40 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::GitConflictOperation { worktree } => RuntimeRequest::Git {
             worktree,
             operation: GitOperation::ConflictOperation,
+        },
+        Action::GitFetch { worktree, branch } => RuntimeRequest::GitFetch { worktree, branch },
+        Action::WorktreePrefetch { repo, branch } => {
+            RuntimeRequest::WorktreePrefetch { repo, branch }
+        }
+        Action::WorktreeReviewBase { repo, pr, mr } => RuntimeRequest::ReviewBase {
+            repo,
+            number: pr.or(mr).expect("Clap requires a PR or MR number"),
+            gitlab: mr.is_some(),
+        },
+        Action::GitDraftModels { worktree } => RuntimeRequest::GitDraftModels { worktree },
+        Action::GitDraft {
+            worktree,
+            review_base,
+            stream,
+            generation_id,
+        } => {
+            let generation_id = generation_id.unwrap_or_else(uuid::Uuid::new_v4);
+            eprintln!("{}", serde_json::json!({"generationId":generation_id}));
+            RuntimeRequest::GitDraft {
+                worktree,
+                base: review_base,
+                stream,
+                generation_id,
+            }
+        }
+        Action::GitCancelDraft {
+            worktree,
+            review,
+            generation_id,
+        } => RuntimeRequest::GitCancelDraft {
+            worktree,
+            review,
+            generation_id,
         },
         Action::GitStatus {
             worktree,
@@ -2763,6 +3235,26 @@ async fn run(cli: Cli) -> Result<bool> {
                 RuntimeRequest::SessionSearchStatus
             }
         }
+        Action::SessionResume {
+            file_path,
+            agent,
+            session_id,
+        } => RuntimeRequest::SessionResume {
+            file_path,
+            agent,
+            session_id,
+        },
+        Action::SessionRemoveImport {
+            file_path,
+            agent,
+            session_id,
+            version,
+        } => RuntimeRequest::RemoveImport {
+            file_path,
+            agent,
+            session_id,
+            version,
+        },
         Action::SessionHandoff {
             file_path,
             agent,
@@ -2810,6 +3302,8 @@ async fn run(cli: Cli) -> Result<bool> {
             scope,
         } => RuntimeRequest::DetectWorkspaceAgents(scope),
         Action::ProjectLaunchContext { repo } => RuntimeRequest::ProjectLaunchContext { repo },
+        Action::Preflight { force } => RuntimeRequest::Preflight { force },
+        Action::GitlabDiagnoseAuth => RuntimeRequest::GitlabDiagnoseAuth,
         Action::InstalledAgents { scope } => RuntimeRequest::InstalledAgents {
             worktree_id: scope.worktree_id,
             repo_id: scope.repo_id,
@@ -2852,6 +3346,38 @@ async fn run(cli: Cli) -> Result<bool> {
         }
         Action::WorktreeSet(fields) => RuntimeRequest::WorktreeSet(fields),
         Action::WorktreeOrder { ids } => RuntimeRequest::WorktreeOrder(ids),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::Skills(request) => RuntimeRequest::Skills(Box::new(request)),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::ClipboardImage { path } => {
+            let limit = ruca_transport::catalog::CLIPBOARD_MAX / 4 * 3;
+            let meta = std::fs::symlink_metadata(&path)?;
+            anyhow::ensure!(
+                meta.is_file() && meta.len() > 0 && meta.len() <= limit as u64,
+                "Select a regular image up to 18 MiB"
+            );
+            let mut bytes = Vec::new();
+            File::open(path)?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            anyhow::ensure!(bytes.len() <= limit, "Image grew beyond the upload limit");
+            ruca_sessions::chat::attachments::temporary_image_suffix(&bytes)?;
+            RuntimeRequest::ClipboardImage(bytes)
+        }
+        Action::ReleaseImage { path } => RuntimeRequest::ReleaseImage(path),
+        Action::Agent { command } => RuntimeRequest::Agent(Box::new(command)),
+        Action::Account(command) => RuntimeRequest::AgentAccounts(Box::new(command)),
+        Action::ChatRecovery => RuntimeRequest::ChatRecovery,
+        Action::ChatCreate { slot } => RuntimeRequest::ChatCreate(slot),
+        Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
+        Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
+        Action::Schedule { command } => RuntimeRequest::Schedule(Box::new(command)),
+        Action::Google(command) => RuntimeRequest::Google(Box::new(command)),
+        Action::ManagedRuntime(command) => RuntimeRequest::Managed(Box::new(command)),
+        Action::Plugin(command) => RuntimeRequest::Plugin(Box::new(command)),
+        Action::BotAdmin(command) => RuntimeRequest::BotAdmin(Box::new(command)),
+        Action::BotTools(request) => RuntimeRequest::BotTools(Box::new(request)),
+        Action::Bot { command } => RuntimeRequest::Bot(Box::new(command)),
         Action::Webhook { command } => RuntimeRequest::Webhook(command),
         Action::WorktreeLineageList => RuntimeRequest::WorktreeLineageList,
         Action::WorktreeRetiredNames { repo } => RuntimeRequest::RetiredWorktreeNames { repo },
@@ -2915,11 +3441,31 @@ async fn run(cli: Cli) -> Result<bool> {
             destination,
             folder_name,
         },
+        Action::RepoClone {
+            url,
+            destination,
+            folder_name,
+        } => RuntimeRequest::RepoClone {
+            url,
+            destination,
+            folder_name,
+        },
         Action::RepoCreate { parent, name, kind } => RuntimeRequest::RepoCreate {
             parent_path: parent,
             name,
             folder: kind == "folder",
         },
+        Action::RepoHide { id } => RuntimeRequest::RepoHidden {
+            repo: id,
+            hidden: true,
+        },
+        Action::RepoUnhide { id } => RuntimeRequest::RepoHidden {
+            repo: id,
+            hidden: false,
+        },
+        Action::RepoReorder { ids } => RuntimeRequest::RepoReorder(ids),
+        Action::RepoUnregister { id } => RuntimeRequest::RepoUnregister(id),
+        Action::WorktreeActivate { worktree } => RuntimeRequest::WorktreeActivate(worktree),
         Action::RepoAdd {
             path,
             kind,
@@ -3053,11 +3599,13 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::JiraAddComment { site, key, body } => {
             RuntimeRequest::JiraComment { site, key, body }
         }
+        Action::JiraTasks(request) => RuntimeRequest::JiraTasks(Box::new(request)),
         Action::JiraIssue {
             resource,
             site,
             key,
         } => RuntimeRequest::JiraIssue(resource, site, key),
+        Action::LinearChange(request) => RuntimeRequest::LinearChange(Box::new(request)),
         Action::LinearIssues(q) => RuntimeRequest::LinearIssues(q),
         Action::LinearProjects(q) => RuntimeRequest::LinearProjects(q),
         Action::LinearTeams {
@@ -3094,6 +3642,8 @@ async fn run(cli: Cli) -> Result<bool> {
             RuntimeRequest::GithubProjectCell { cell, value: None }
         }
         Action::GithubProjectTable(p) => RuntimeRequest::GithubProjectTable(p),
+        Action::GithubChange(request) => RuntimeRequest::GithubChange(Box::new(request)),
+        Action::Github(request) => RuntimeRequest::Github(Box::new(request)),
         Action::GithubProjectViews(p) => RuntimeRequest::GithubProjectViews(p),
         Action::GithubProjectResolveRef(p) => RuntimeRequest::GithubProjectResolveRef(p),
         Action::GithubUpdateIssueType {
@@ -3260,6 +3810,37 @@ async fn run(cli: Cli) -> Result<bool> {
             },
             pairing_stdin,
         )?,
+        Action::GitlabTodos {
+            repo,
+            done,
+            page,
+            limit,
+        } => RuntimeRequest::GitlabTodos {
+            repo,
+            done,
+            page,
+            limit,
+        },
+        Action::GitlabJobTrace {
+            repo,
+            job_id,
+            offset,
+            log_excerpt,
+        } => RuntimeRequest::GitlabJobTrace {
+            repo,
+            job_id,
+            offset,
+            log_excerpt,
+        },
+        Action::GitlabRetryJob {
+            repo,
+            job_id,
+            pipeline_id,
+        } => RuntimeRequest::GitlabRetryJob {
+            repo,
+            job_id,
+            pipeline_id,
+        },
         Action::GitlabRateLimit { host, force } => RuntimeRequest::GitlabRateLimit { host, force },
         Action::GitlabListLabels { repo } => RuntimeRequest::GitlabListLabels(repo),
         Action::GitlabListAssignableUsers { repo } => {
@@ -3493,6 +4074,20 @@ async fn run(cli: Cli) -> Result<bool> {
             limit,
             preview,
         },
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::TerminalFileWrite {
+            worktree,
+            terminal,
+            path,
+            expected_sha256,
+            input,
+        } => RuntimeRequest::TerminalFileWrite {
+            worktree,
+            terminal,
+            path,
+            expected_sha256,
+            content: read_edit_text(&input, pairing_stdin, 128 * 1024)?,
+        },
         Action::TerminalFile {
             worktree,
             terminal,
@@ -3525,6 +4120,9 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             mutation_id: request_id,
         },
+        Action::TerminalStop { worktree, approval } => {
+            RuntimeRequest::TerminalStop { worktree, approval }
+        }
         Action::TerminalStopExact {
             worktree,
             terminal,
@@ -3537,6 +4135,44 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::TerminalResolveIdentity { terminal } => {
             RuntimeRequest::TerminalResolveIdentity { terminal }
         }
+        Action::TerminalInspectProcess {
+            terminal,
+            scan_children,
+        } => RuntimeRequest::TerminalInspectProcess {
+            terminal,
+            scan_children,
+        },
+        Action::TerminalAgentStatus { terminal } => RuntimeRequest::TerminalAgentStatus(terminal),
+        Action::TerminalWait {
+            terminal,
+            timeout_ms,
+        } => RuntimeRequest::TerminalWait {
+            terminal,
+            timeout_ms,
+        },
+        Action::TerminalLimit => RuntimeRequest::TerminalLimit,
+        Action::TerminalSetLimit {
+            max_terminals,
+            daemon_nonce,
+        } => RuntimeRequest::TerminalSetLimit {
+            max_terminals,
+            daemon_nonce,
+        },
+        Action::TerminalScrollback {
+            worktree,
+            reference,
+        } => RuntimeRequest::TerminalScrollback {
+            worktree,
+            reference,
+        },
+        Action::TerminalResetInputModes {
+            terminal,
+            request_id,
+        } => RuntimeRequest::TerminalControl {
+            terminal: terminal.to_string(),
+            request_id,
+            action: TerminalControl::ResetInputModes,
+        },
         Action::TerminalShow { terminal } => RuntimeRequest::TerminalShow { terminal },
         Action::TerminalRead {
             terminal,
@@ -3887,6 +4523,33 @@ async fn run(cli: Cli) -> Result<bool> {
             inspect(offer, request).await?
         }
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Some((key, id, path)) = jira_output
+        && reply["ok"] == true
+    {
+        let saved = ruca_remote::jira_tasks::save_image(&reply["result"], &key, &id, &path)?;
+        serde_json::to_writer_pretty(
+            io::stdout().lock(),
+            &serde_json::json!({"ok":true,"result":saved}),
+        )?;
+        println!();
+        return Ok(true);
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if let Some(path) = avatar_output
+        && reply["ok"] == true
+    {
+        let mut value: ruca_sessions::chat::bots::avatar::Portrait =
+            serde_json::from_value(reply["result"].clone())?;
+        value.save_new(&path)?;
+        value.png = None;
+        serde_json::to_writer_pretty(
+            io::stdout().lock(),
+            &serde_json::json!({"ok":true,"result":value}),
+        )?;
+        println!();
+        return Ok(true);
+    }
     serde_json::to_writer_pretty(io::stdout().lock(), &reply)?;
     println!();
     Ok(reply["ok"] == true
@@ -4093,6 +4756,109 @@ mod peer_options_tests {
             .unwrap();
             assert!(explicit.environment.is_none());
             assert!(matches!(explicit.query,Action::ServerAllow {peer,..} if peer=="origin"));
+        });
+    }
+}
+
+#[cfg(test)]
+mod bot_arguments {
+    use super::*;
+    #[test]
+    fn board_fields_and_explicit_snooze_clear_round_trip() {
+        on_cli_stack(|| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let request = uuid::Uuid::new_v4().to_string();
+            let args = [
+                "ruca-remote",
+                "bot",
+                "snooze",
+                "--bot",
+                &id,
+                "--request-id",
+                &request,
+                "--item",
+                "7",
+                "--revision",
+                "3",
+            ];
+            assert!(Cli::try_parse_from(args).is_err());
+            let cli = Cli::try_parse_from(args.into_iter().chain(["--clear"])).unwrap();
+            let Action::Bot { command } = cli.query else {
+                panic!()
+            };
+            let (method, params) = command.rpc();
+            assert_eq!(method, "bots.items.owner.snooze");
+            assert_eq!(
+                params,
+                Some(
+                    serde_json::json!({"botId":id,"requestId":request,"item":7,"revision":3,"until":null,"clear":true})
+                )
+            );
+            assert!(
+                Cli::try_parse_from([
+                    "ruca-remote",
+                    "bot",
+                    "remember",
+                    "--bot",
+                    &id,
+                    "--text",
+                    "new",
+                    "--fact",
+                    "old"
+                ])
+                .is_err()
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod run_arguments {
+    use super::*;
+
+    #[test]
+    fn task_dependencies_survive_cli_and_ambiguous_decisions_are_rejected() {
+        on_cli_stack(|| {
+            let run = uuid::Uuid::new_v4().to_string();
+            let task = uuid::Uuid::new_v4().to_string();
+            let bot = uuid::Uuid::new_v4().to_string();
+            let required = uuid::Uuid::new_v4().to_string();
+            let cli = Cli::try_parse_from([
+                "ruca-remote",
+                "run",
+                "--worktree",
+                "workspace",
+                "add",
+                &run,
+                &task,
+                "--bot",
+                &bot,
+                "--saved",
+                "review",
+                "--requires",
+                &required,
+            ])
+            .unwrap();
+            let Action::Run(request) = cli.query else {
+                panic!()
+            };
+            let (method, params) = request.command.rpc();
+            assert_eq!(method, "orchestration.taskCreate");
+            assert_eq!(params.unwrap()["requires"][0], required);
+            let args = [
+                "ruca-remote",
+                "run",
+                "--worktree",
+                "workspace",
+                "decide",
+                &bot,
+                &task,
+            ];
+            assert!(Cli::try_parse_from(args).is_err());
+            assert!(
+                Cli::try_parse_from(args.into_iter().chain(["--choice", "review", "--reject"]))
+                    .is_err()
+            );
         });
     }
 }

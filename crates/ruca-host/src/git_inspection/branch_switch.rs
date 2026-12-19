@@ -1,4 +1,4 @@
-//! Switch only an explicitly approved clean checkout to an existing local branch.
+//! Switch an approved clean checkout or advance its current branch to a reviewed tip.
 use super::{
     Answer, BAD, DENIED, Fault, INVALID, Pinned,
     branch_create::{BranchWrites, dir_id, directory, logs_enabled},
@@ -22,6 +22,8 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+pub(super) mod action;
+pub(super) mod advance;
 pub(super) mod view;
 use unicode_normalization::UnicodeNormalization;
 use view::View;
@@ -260,10 +262,28 @@ fn add_file(path: &Path, to: &mut GitLock<'_>, limit: u64) -> Result<(), Fault> 
     }
     to.file.sync_all().map_err(|_| CHECK)
 }
+/// The source branch and checkout locks, clean checks, private checkout
+/// and reflog publication are shared by origin and local commit advances.
+trait Update {
+    fn old(&self) -> Oid;
+    fn new_tip(&self) -> Oid;
+    fn tracking_ref(&self) -> Option<String>;
+    fn verify(&self, pin: &Pinned, repo: &Repository, common: &Dir) -> Result<(), Fault>;
+    fn snapshot(
+        &self,
+        pin: &Pinned,
+        repo: &Repository,
+        profile: &Path,
+    ) -> Result<CheckoutObjects, Fault>;
+    fn publish_objects(&self, _repo: &Repository) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn reflog(&self) -> Result<String, Fault>;
+}
+
 impl BranchWrites {
     pub(crate) fn switch_branch(&self, store: &Store, params: &Value) -> Answer {
         let selector = params["worktree"].as_str().ok_or(INVALID)?;
-        let (pin, project, epoch) = self.get(store, selector)?;
         let target = &params["target"];
         if params.as_object().is_none_or(|o| o.len() != 2)
             || target.as_object().is_none_or(|o| o.len() != 2)
@@ -275,54 +295,136 @@ impl BranchWrites {
             .as_str()
             .filter(|s| valid_name(s))
             .ok_or(INVALID)?;
+        self.transition(store, selector, name, None)
+    }
+
+    pub(crate) fn checkout(&self, store: &Store, params: Value) -> Answer {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Checkout {
+            worktree: String,
+            branch: String,
+            #[serde(default)]
+            detached: bool,
+        }
+        let p: Checkout = serde_json::from_value(params).map_err(|_| INVALID)?;
+        if p.detached || !valid_name(&p.branch) {
+            return Err(INVALID);
+        }
+        self.transition(store, &p.worktree, &p.branch, None)
+    }
+
+    fn transition(
+        &self,
+        store: &Store,
+        selector: &str,
+        name: &str,
+        advance: Option<&dyn Update>,
+    ) -> Answer {
+        let (pin, project, epoch) = self.get(store, selector)?;
         pin.share.active(store)?;
         crate::files::check_root(&pin.share)?;
         let repo = pin.repository()?;
-        let common = Dir::from_std_file(pin.common.as_file().try_clone().map_err(|_| BAD)?);
+        let common = pin.common_dir()?;
         let admin = pin.admin_dir()?;
         let from = current(&admin)?;
-        let dst = format!("refs/heads/{name}");
+        let dst = match advance {
+            Some(plan) => plan.tracking_ref(),
+            None => Some(format!("refs/heads/{name}")),
+        };
         let src = format!("refs/heads/{from}");
-        let new = pointer(&repo, &common, &dst)?;
+        let new = match &dst {
+            Some(target) => pointer(&repo, &common, target)?,
+            None => advance.ok_or(INVALID)?.new_tip(),
+        };
         let result = || json!({"ok":true,"branch":name,"head":new.to_string()});
-        if from == name {
+        if let Some(plan) = advance {
+            plan.verify(pin, &repo, &common)?;
+            if from != name || new != plan.new_tip() {
+                return Err(advance::CHANGED);
+            }
+            let old = pointer(&repo, &common, &src)?;
+            if old == new {
+                return Ok(
+                    json!({"ok":true,"branch":name,"head":new.to_string(),"advanced":false}),
+                );
+            }
+            if old != plan.old() {
+                return Err(advance::CHANGED);
+            }
+        } else if from == name {
             return Ok(result());
         }
         let _activity =
             ruca_workspace::index::activity::try_exclusive(store.profile_dir(), &pin.share.path)
                 .map_err(|_| BUSY)?;
-        let check = || guard(store, pin, project, epoch, &self.protected);
+        let check = || {
+            guard(store, pin, project, epoch, &self.protected)?;
+            if let Some(plan) = advance {
+                plan.verify(pin, &pin.repository()?, &common)?;
+            }
+            Ok::<(), Fault>(())
+        };
         check()?;
         let old = pointer(&repo, &common, &src)?;
+        if advance.is_some_and(|plan| old != plan.old()) {
+            return Err(advance::CHANGED);
+        }
         // Also serialize Ruca switchers from distinct worktrees targeting the same branch.
         let mut ref_dirs = Vec::new();
-        for full in [&src, &dst] {
+        for full in std::iter::once(&src).chain(dst.as_ref()) {
             let (parent, leaf) = full.rsplit_once('/').ok_or(INVALID)?;
             let parts = parent.split('/').collect::<Vec<_>>();
             let dir = directory(&common, &parts, true, &self.protected)?;
             ref_dirs.push((dir, format!("{leaf}.lock")));
         }
-        let tips = ref_dirs
+        let mut tips = ref_dirs
             .iter()
             .map(|(d, n)| GitLock::acquire(d, n.clone(), BUSY))
             .collect::<Result<Vec<_>, _>>()?;
         let mut head = GitLock::acquire(&admin, "HEAD.lock".into(), BUSY)?;
         let mut index = GitLock::acquire(&admin, "index.lock".into(), BUSY)?;
+        if advance.is_some() {
+            writeln!(tips[0].file, "{new}").map_err(|_| BAD)?;
+            tips[0].file.sync_all().map_err(|_| BAD)?;
+        }
         let stable = || {
             if current(&admin)? != from
                 || pointer(&repo, &common, &src)? != old
-                || pointer(&repo, &common, &dst)? != new
+                || dst
+                    .as_ref()
+                    .map(|d| pointer(&repo, &common, d))
+                    .transpose()?
+                    .is_some_and(|tip| tip != new)
                 || tips.iter().any(|l| !l.owns_name().unwrap_or(false))
             {
                 return Err(BUSY);
             }
+            for (full, (dir, _)) in std::iter::once(&src).chain(dst.as_ref()).zip(&ref_dirs) {
+                let parts = full
+                    .rsplit_once('/')
+                    .ok_or(INVALID)?
+                    .0
+                    .split('/')
+                    .collect::<Vec<_>>();
+                if dir_id(dir)? != dir_id(&directory(&common, &parts, false, &self.protected)?)? {
+                    return Err(BUSY);
+                }
+            }
             Ok(())
         };
-        free(&common, pin, &dst)?;
+        let reserved = if advance.is_some() {
+            &src
+        } else {
+            dst.as_ref().ok_or(INVALID)?
+        };
+        free(&common, pin, reserved)?;
         stable()?;
-        let objects =
-            CheckoutObjects::open(pin.hook_source(&repo)?, store.profile_dir(), [old, new])
-                .map_err(|_| LOCAL)?;
+        let objects = match advance {
+            Some(plan) => plan.snapshot(pin, &repo, store.profile_dir())?,
+            None => CheckoutObjects::open(pin.hook_source(&repo)?, store.profile_dir(), [old, new])
+                .map_err(|_| LOCAL)?,
+        };
         let scoped = crate::files::IndexFiles::open(store, &pin.share, &self.protected)?;
         let mut spellings = HashMap::new();
         for (relative, [was_tracked, will_be_tracked]) in &objects.paths {
@@ -355,7 +457,13 @@ impl BranchWrites {
                 return Err(LOCAL);
             }
         }
-        let view = View::open(pin, &repo, store, [(&src, old), (&dst, new)])?;
+        // Native Git sees only two verified snapshots in a private Git directory.
+        // The temporary branch never exists in the real repository. A fast-forward
+        // publishes only the source branch tip, preserving the symbolic HEAD.
+        let temporary = advance.map(|_| format!("ruca-forward-{}", uuid::Uuid::new_v4().simple()));
+        let switch_name = temporary.as_deref().unwrap_or(name);
+        let private_target = format!("refs/heads/{switch_name}");
+        let view = View::open(pin, &repo, store, [(&src, old), (&private_target, new)])?;
         let copied = view.path().join("index");
         copy_original(
             &admin,
@@ -413,52 +521,62 @@ impl BranchWrites {
         if dirty {
             return Err(DIRTY);
         }
-        let existing_logs = refs::subdir(&admin, "logs").map_err(|_| DENIED)?;
-        let log_exists = match existing_logs.as_ref().map(|d| d.symlink_metadata("HEAD")) {
-            Some(Ok(_)) => true,
-            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(DENIED),
-            _ => false,
-        };
-        let record = logs_enabled(&repo)? || log_exists;
-        let logs = record
-            .then(|| directory(&admin, &["logs"], true, &self.protected))
-            .transpose()?;
+        let record = logs_enabled(&repo)?;
+        let logs = advance::log_dir(&admin, &["logs"], "HEAD", record, &self.protected)?;
         let mut log = logs
             .as_ref()
-            .map(|d| -> Result<GitLock<'_>, Fault> {
-                let lock = GitLock::acquire(d, "HEAD.lock".into(), BUSY)?;
-                match d.symlink_metadata("HEAD") {
-                    Ok(_) => copy_original(
-                        d,
-                        "HEAD",
-                        lock.file.try_clone().map_err(|_| BAD)?,
-                        &lock,
-                        16 * 1024 * 1024,
-                    )?,
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    Err(_) => return Err(DENIED),
-                }
-                Ok(lock)
-            })
+            .map(|d| advance::stage_log(d, "HEAD"))
             .transpose()?;
-        head.file
-            .set_permissions(
-                admin
-                    .symlink_metadata("HEAD")
-                    .map_err(|_| DENIED)?
-                    .permissions(),
-            )
-            .map_err(|_| BAD)?;
-        writeln!(head.file, "ref: {dst}").map_err(|_| BAD)?;
-        head.file.sync_all().map_err(|_| BAD)?;
+        let (parent, leaf) = src.rsplit_once('/').ok_or(INVALID)?;
+        let branch_parts = std::iter::once("logs")
+            .chain(parent.split('/'))
+            .collect::<Vec<_>>();
+        let branch_logs = if advance.is_some() {
+            advance::log_dir(&common, &branch_parts, leaf, record, &self.protected)?
+        } else {
+            None
+        };
+        let mut branch_log = branch_logs
+            .as_ref()
+            .map(|d| advance::stage_log(d, leaf))
+            .transpose()?;
+        if let Some(plan) = advance {
+            let line = plan.reflog()?;
+            if let Some(entry) = &mut log {
+                advance::append(entry, &line)?;
+            }
+            if let Some(entry) = &mut branch_log {
+                advance::append(entry, &line)?;
+            }
+        } else {
+            head.file
+                .set_permissions(
+                    admin
+                        .symlink_metadata("HEAD")
+                        .map_err(|_| DENIED)?
+                        .permissions(),
+                )
+                .map_err(|_| BAD)?;
+            writeln!(head.file, "ref: {}", dst.as_ref().ok_or(INVALID)?).map_err(|_| BAD)?;
+            head.file.sync_all().map_err(|_| BAD)?;
+        }
         let ready = || {
             stable()?;
 
             if !head.owns_name().unwrap_or(false)
                 || !index.owns_name().unwrap_or(false)
+                || branch_log
+                    .as_ref()
+                    .is_some_and(|l| !l.owns_name().unwrap_or(false))
                 || log
                     .as_ref()
                     .is_some_and(|l| !l.owns_name().unwrap_or(false))
+            {
+                return Err(BUSY);
+            }
+            if let Some(d) = &branch_logs
+                && dir_id(d)?
+                    != dir_id(&directory(&common, &branch_parts, false, &self.protected)?)?
             {
                 return Err(BUSY);
             }
@@ -470,9 +588,15 @@ impl BranchWrites {
             Ok(())
         };
         check()?;
-        free(&common, pin, &dst)?;
+        free(&common, pin, reserved)?;
         scoped.recheck(store)?;
         ready()?;
+        if let Some(plan) = advance {
+            plan.publish_objects(&repo)?;
+            check()?;
+            scoped.recheck(store)?;
+            ready()?;
+        }
         let completed = run(
             git(),
             &[
@@ -481,28 +605,43 @@ impl BranchWrites {
                 "--no-recurse-submodules",
                 "--no-overwrite-ignore",
                 "--",
-                name,
+                switch_name,
             ],
             false,
         );
         let landed = fs::read_to_string(view.path().join("HEAD")).map_err(|_| CHECK)?;
-        if landed.trim_end() != format!("ref: {dst}") {
+        if landed.trim_end() != format!("ref: {private_target}") {
             return Err(CHECK);
         }
+        check().map_err(|_| CHECK)?;
+        free(&common, pin, reserved).map_err(|_| CHECK)?;
+        scoped.recheck(store).map_err(|_| CHECK)?;
         ready().map_err(|_| CHECK)?;
         add_file(&copied, &mut index, 64 * 1024 * 1024)?;
-        if let Some(l) = log.as_mut() {
+        if advance.is_none()
+            && let Some(l) = log.as_mut()
+        {
             add_file(&view.path().join("logs/HEAD"), l, 4096)?;
         }
         index.publish("index").map_err(|_| CHECK)?;
         if let Some(l) = log.as_mut() {
             l.publish("HEAD").map_err(|_| CHECK)?;
         }
-        head.publish("HEAD").map_err(|_| CHECK)?;
-        if current(&admin)? != name || pointer(&repo, &common, &dst)? != new {
+        if let Some(l) = branch_log.as_mut() {
+            l.publish(leaf).map_err(|_| CHECK)?;
+        }
+        if advance.is_some() {
+            tips[0].publish(leaf).map_err(|_| CHECK)?;
+        } else {
+            head.publish("HEAD").map_err(|_| CHECK)?;
+        }
+        if current(&admin)? != name || pointer(&repo, &common, reserved)? != new {
             return Err(CHECK);
         }
         let mut response = result();
+        if advance.is_some() {
+            response["advanced"] = true.into();
+        }
         let clean = run(
             git(),
             &[

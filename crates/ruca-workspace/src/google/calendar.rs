@@ -1,5 +1,5 @@
 use super::*;
-fn calendar(s: &str) -> io::Result<&str> {
+pub(super) fn calendar(s: &str) -> io::Result<&str> {
     opaque(s, 512)?;
     if matches!(s, "." | "..") || s.contains(['/', '\\']) {
         Err(invalid("Invalid calendar ID"))

@@ -16,7 +16,7 @@ pub(super) fn entries(repo: &Repository, from: Option<Oid>, to: Oid) -> Result<V
     }
     let odb = repo.odb().map_err(|_| BAD)?;
     let mut total = 0usize;
-    let mut large = std::collections::HashSet::new();
+    let mut large = std::collections::BTreeSet::new();
     for file in diff.deltas().flat_map(|d| [d.old_file(), d.new_file()]) {
         if file.id().is_zero() || file.mode() == FileMode::Commit {
             continue;

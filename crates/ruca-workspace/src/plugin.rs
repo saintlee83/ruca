@@ -1,9 +1,11 @@
+mod catalog;
 use crate::{Store, invalid};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
     fs::{Dir, File, OpenOptions},
 };
+pub use catalog::WorkerTree;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -21,6 +23,21 @@ impl Store {
         self.change_catalog(|catalog| {
             catalog.plugins_disabled = !enabled;
             Ok(())
+        })
+    }
+
+    /// Reject a stale paired toggle while holding the same catalog lock used
+    /// for local enablement and worker admission.
+    pub fn set_plugin_system_enabled_if(&self, expected: bool, enabled: bool) -> io::Result<()> {
+        self.change_catalog_if(|catalog| {
+            if catalog.plugins_disabled == expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Review the current plugin switch",
+                ));
+            }
+            catalog.plugins_disabled = !enabled;
+            Ok(((), expected != enabled))
         })
     }
 

@@ -6,7 +6,14 @@ use std::fs::File;
 #[derive(Serialize)]
 pub enum Control<'a> {
     Input(&'a str),
+    ResetInputModes,
     Fit {
+        client: &'a str,
+        rows: u16,
+        cols: u16,
+    },
+    /// Change an existing viewport without stealing it back from a newer owner.
+    Adjust {
         client: &'a str,
         rows: u16,
         cols: u16,
@@ -18,6 +25,7 @@ pub enum Control<'a> {
 #[derive(Serialize, Deserialize)]
 pub enum Accepted {
     Input(usize),
+    ResetRequested,
     Size {
         rows: u16,
         cols: u16,
@@ -245,12 +253,14 @@ impl Session {
             Control::Input(text) if text.is_empty() || text.len() > INPUT_LIMIT => {
                 return Err(invalid("invalid terminal input size"));
             }
-            Control::Fit { rows, cols, .. }
+            Control::Fit { rows, cols, .. } | Control::Adjust { rows, cols, .. }
                 if !(8..=200).contains(rows) || !(20..=400).contains(cols) =>
             {
                 return Err(invalid("unsupported terminal size"));
             }
-            Control::Fit { client, .. } | Control::Restore { client }
+            Control::Fit { client, .. }
+            | Control::Adjust { client, .. }
+            | Control::Restore { client }
                 if client.is_empty()
                     || client.len() > 128
                     || client.chars().any(char::is_control) =>
@@ -295,6 +305,14 @@ impl Session {
             ));
         }
         let result = match action {
+            Control::ResetInputModes => {
+                if !self.has_mode_reset || tx.execute(
+                    "UPDATE session SET reset_pending=1 WHERE state='running' AND stop=0 AND reset_pending IS NOT NULL",[]
+                ).map_err(db_err)? != 1 {
+                    return Err(io::Error::from(io::ErrorKind::Unsupported));
+                }
+                Accepted::ResetRequested
+            }
             Control::Input(text) => {
                 Self::queue_input(&tx, text.as_bytes())?;
                 Accepted::Input(text.len())
@@ -308,6 +326,22 @@ impl Session {
                         Ok((r.get(0)?, r.get(1)?))
                     })
                     .map_err(db_err)?;
+                Accepted::Size {
+                    rows,
+                    cols,
+                    previous: Some(previous),
+                }
+            }
+            Control::Adjust { client, rows, cols } => {
+                let previous = tx
+                    .query_row(
+                        "SELECT rows,cols FROM control_fit WHERE id=1 AND client=?",
+                        [client],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db_err)?
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?;
                 Accepted::Size {
                     rows,
                     cols,
@@ -338,18 +372,21 @@ impl Session {
                 }
             }
         };
-        let (rows, cols) = match &result {
-            Accepted::Input(_) => (None, None),
-            Accepted::Size { rows, cols, .. } => {
+        // Resets use the worker's reset flag, not a synthetic keystroke or resize.
+        // Record acceptance in this same transaction without an input queue entry.
+        if !matches!(result, Accepted::ResetRequested) {
+            let (rows, cols) = if let Accepted::Size { rows, cols, .. } = &result {
                 Self::queue_input(&tx, &[])?;
                 (Some(*rows), Some(*cols))
-            }
-        };
-        tx.execute(
-            "INSERT INTO control_pending(input_id,request,rows,cols) VALUES(?,?,?,?)",
-            params![tx.last_insert_rowid(), request, rows, cols],
-        )
-        .map_err(db_err)?;
+            } else {
+                (None, None)
+            };
+            tx.execute(
+                "INSERT INTO control_pending(input_id,request,rows,cols) VALUES(?,?,?,?)",
+                params![tx.last_insert_rowid(), request, rows, cols],
+            )
+            .map_err(db_err)?;
+        }
         tx.execute(
             "INSERT INTO control_receipts VALUES(?,?,?)",
             params![

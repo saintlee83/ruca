@@ -2,12 +2,14 @@
 //! turned on and off, and run in an embedded JavaScript engine. The command line prints
 //! what these give; the desktop shows it.
 
+pub mod catalogs;
 mod engine;
 mod lifecycle;
 mod logs;
 pub use lifecycle::{Kind, manage, status};
 pub use logs::owner_logs;
 mod package;
+pub mod paired;
 mod settings;
 
 use ruca_workspace::{
@@ -210,6 +212,7 @@ fn install(
     path: &Path,
     refresh: Option<(&str, Option<&str>)>,
     off: bool,
+    candidate: Option<&paired::Candidate>,
 ) -> io::Result<Value> {
     let (path, folder) = PluginFolder::open_worker(path)?;
     let origin = path
@@ -228,6 +231,9 @@ fn install(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(io::Error::other)?;
+    if let Some(selected) = candidate {
+        selected.verify(&tx, &path, &id, &snapshot)?;
+    }
     if let Some((expected, approval)) = refresh {
         if expected != id {
             return Err(invalid(
@@ -295,13 +301,19 @@ pub fn refresh(store: &Store, plugin: &str, approval: Option<&str>) -> io::Resul
         .optional()
         .map_err(io::Error::other)?
         .ok_or_else(|| invalid("Unknown installed worker"))?;
-    install(&mut db, Path::new(&origin), Some((plugin, approval)), false)
+    install(
+        &mut db,
+        Path::new(&origin),
+        Some((plugin, approval)),
+        false,
+        None,
+    )
 }
 
 /// Installs the worker in `path`, or takes in its new version, turned off: it runs only once
 /// it is turned on with the consent fingerprint of what it can do.
 pub fn install_folder(store: &Store, path: &Path) -> io::Result<Value> {
-    install(&mut database(store.profile_dir())?, path, None, true)
+    install(&mut database(store.profile_dir())?, path, None, true, None)
 }
 
 /// The installed workers, by key.
@@ -579,7 +591,7 @@ pub fn workspace_created(
 pub fn run(store: &Store, action: Action) -> io::Result<Value> {
     let mut db = database(store.profile_dir())?;
     let result = match action {
-        Action::Install { path } => install(&mut db, &path, None, false)?,
+        Action::Install { path } => install(&mut db, &path, None, false, None)?,
         Action::List => json!(installed(store)?),
         Action::Show {
             plugin,

@@ -35,7 +35,7 @@ fn theme(id: &str, pack: &ThemePack) -> Value {
         "capabilities":[],"contributes":{"themes":pack.themes.iter().map(|(id,t)|json!({"id":id,"title":t.title})).collect::<Vec<_>>()}})
 }
 
-fn inspect_folder(path: &Path, kind: Option<Kind>) -> io::Result<Value> {
+pub(super) fn inspect_folder(path: &Path, kind: Option<Kind>) -> io::Result<Value> {
     let (_, folder) = PluginFolder::open_worker(path)?;
     let raw = folder.worker_manifest()?;
     let id = plugin_key(&raw)?;

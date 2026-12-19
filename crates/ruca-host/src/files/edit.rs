@@ -1,5 +1,7 @@
 pub(super) mod bytes;
 pub(super) mod staged;
+#[cfg(windows)]
+mod windows;
 use super::{
     BINARY, DENIED, Fault, INVALID, MAX_EDIT_BYTES, UNREADABLE, binary_extension, bounded_bytes,
     safe_component,
@@ -368,6 +370,9 @@ fn replace_existing<T>(
         Comparison::Conflict(c) => return Ok(conflict(c)),
         Comparison::Replace(before) => before,
     };
+    #[cfg(windows)]
+    let mut temp = windows::Stage::new(dir)?;
+    #[cfg(not(windows))]
     let mut temp = cap_tempfile::TempFile::new(dir).map_err(|_| UNREADABLE)?;
     ruca_workspace::file_metadata::preserve(file, temp.as_file()).map_err(|_| UNREADABLE)?;
     write(temp.as_file_mut())?;
@@ -376,6 +381,9 @@ fn replace_existing<T>(
     if !unchanged(file, before)? || !check_name()? {
         return Ok(conflict("changed"));
     }
+    #[cfg(windows)]
+    temp.replace(name, current, recheck)?;
+    #[cfg(not(windows))]
     temp.replace(name).map_err(|_| UNREADABLE)?;
     Ok(json!({"ok":true}))
 }
@@ -424,6 +432,47 @@ mod tests {
             std::os::unix::fs::symlink(project.join("token"), &link)?;
             assert!(check(&project, Some(&link)).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn save_replaces_a_locked_unicode_path_and_leaves_no_stage_on_conflict() -> anyhow::Result<()> {
+        let root = tempdir()?;
+        let dir = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority())?;
+        let leaf = "plain 자료.txt";
+        dir.write(leaf, "first")?;
+        let request = |text: &str| json!({"content":text,"diskPrecondition":{"expectedSignature":disk_signature("first")}});
+        let initial = replace(
+            &dir,
+            leaf,
+            &request("changed"),
+            None,
+            || Ok(()),
+            || Err(DENIED),
+        )
+        .unwrap();
+        assert_eq!(initial["ok"], true);
+        assert_eq!(dir.read(leaf)?, b"changed");
+        assert_eq!(dir.entries()?.count(), 1);
+        let stale = replace(
+            &dir,
+            leaf,
+            &request("stale"),
+            None,
+            || Ok(()),
+            || Err(DENIED),
+        )
+        .unwrap();
+        assert_eq!(stale, conflict("changed"));
+        assert_eq!(dir.read(leaf)?, b"changed");
+        assert_eq!(dir.entries()?.count(), 1);
+        let newer = json!({"content":"not admitted","diskPrecondition":{"expectedSignature":disk_signature("changed")}});
+        assert_eq!(
+            replace(&dir, leaf, &newer, None, || Err(DENIED), || Err(DENIED)),
+            Err(DENIED)
+        );
+        assert_eq!(dir.read(leaf)?, b"changed");
+        assert_eq!(dir.entries()?.count(), 1);
         Ok(())
     }
 

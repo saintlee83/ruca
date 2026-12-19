@@ -1,5 +1,7 @@
 //! Owner-approved local handoffs. Only the recipient's saved prompt enters its new conversation.
 use super::*;
+mod approved;
+pub use approved::{Approval, Target};
 
 // A target may use its installed CLI and local configuration. Never copy ambient credentials,
 // agent sockets, per-session overrides, or the sender's Orca profile into the target process.
@@ -117,8 +119,34 @@ impl Chats {
         saved: &str,
         worker: &Path,
     ) -> io::Result<Handoff> {
+        let target = Target {
+            request: request_id,
+            sender: from,
+            parent,
+            recipient: to,
+            saved: saved.to_owned(),
+        };
+        self.dispatch_bound(&target, worker, None)
+    }
+    fn dispatch_bound(
+        &self,
+        target: &Target,
+        worker: &Path,
+        grant: Option<&Approval>,
+    ) -> io::Result<Handoff> {
+        let Target {
+            request: request_id,
+            sender: from,
+            parent,
+            recipient: to,
+            ref saved,
+        } = *target;
+        let saved = saved.as_str();
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        if let Some(grant) = grant {
+            grant.validate(self)?;
+        }
         let generation: String = tx
             .query_row(
                 "SELECT generation FROM bot_handoff_grants WHERE sender=? AND target=?",

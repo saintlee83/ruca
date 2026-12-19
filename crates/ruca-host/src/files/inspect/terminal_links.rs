@@ -45,10 +45,11 @@ const LARGE: Fault = (
 );
 const BINARY: Fault = ("binary_file", "The terminal artifact is binary");
 pub(crate) fn handles(method: &str) -> bool {
-    METHODS.contains(&method)
+    METHODS.contains(&method) || method == "files.writeTerminalArtifact"
 }
 
 struct Approved {
+    editable: bool,
     worktree: String,
     terminal: Uuid,
     born: u64,
@@ -67,19 +68,29 @@ impl Grants {
     pub fn enabled(&self) -> bool {
         !self.items.is_empty()
     }
+    pub fn writable(&self) -> bool {
+        self.items.iter().any(|entry| entry.editable)
+    }
     pub fn open(
         store: &Store,
         terminals: &Shares,
         active: &active::Grants,
         args: &[PathBuf],
+        edits: &[PathBuf],
         credentials: &[Option<&Path>],
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            args.len().is_multiple_of(3) && args.len() <= 48,
+            args.len().is_multiple_of(3)
+                && edits.len().is_multiple_of(3)
+                && args.len() + edits.len() <= 48,
             "Choose at most sixteen terminal file approvals"
         );
         let mut files = Vec::new();
-        for spec in args.chunks_exact(3) {
+        for (spec, editable) in args
+            .chunks_exact(3)
+            .map(|v| (v, false))
+            .chain(edits.chunks_exact(3).map(|v| (v, true)))
+        {
             let workspace = std::path::absolute(&spec[0])?;
             let share = terminals
                 .0
@@ -123,7 +134,20 @@ impl Grants {
                 .and_then(Path::to_str)
                 .map(str::to_owned);
             let protected = validate_edits(std::slice::from_ref(share), store, credentials)?;
+            if editable {
+                let root = canonical_path(parent_path)?;
+                let edit_root = Share::open(root.clone(), root, store.get(&share.project)?)?;
+                validate_edits(&[edit_root], store, credentials)?;
+                anyhow::ensure!(
+                    !is_binary_name(&leaf)
+                        && !crate::files::binary_extension(&leaf)
+                        && handle.as_file().metadata()?.len()
+                            <= crate::files::MAX_EDIT_BYTES as u64,
+                    "Choose a UTF-8 text file up to 128 KiB"
+                );
+            }
             let entry = Approved {
+                editable,
                 worktree: share.id.clone(),
                 terminal,
                 born,
@@ -354,7 +378,9 @@ impl Connection {
                 return Err(DENIED);
             }
             let (data, version) = approval.read(host, &args.worktree)?;
-            let target = if let Some(relative) = &approval.relative {
+            let target = if let Some(relative) = &approval.relative
+                && !approval.editable
+            {
                 json!({"kind":"worktree-file","provider":"local","relativePath":relative,"absolutePath":approval.path})
             } else {
                 if self.leases.len() >= 32 {
@@ -369,6 +395,15 @@ impl Connection {
                 let mut t = json!({"kind":"absolute-file","provider":"local","absolutePath":approval.path,"grantId":id,"byteLength":version.size,"readOnly":true});
                 if binary {
                     t["binary"] = true.into()
+                }
+                if approval.editable
+                    && !binary
+                    && data.len() <= crate::files::MAX_EDIT_BYTES
+                    && !data.contains(&0)
+                    && std::str::from_utf8(&data).is_ok()
+                {
+                    t["readOnly"] = false.into();
+                    t["sha256"] = hex_digest(&data).into();
                 }
                 self.leases.insert(
                     id,
@@ -387,16 +422,18 @@ impl Connection {
         }
         let fields = p.as_object().ok_or(INVALID)?;
         let paged = method == "files.readTerminalArtifactChunk";
+        let writing = method == "files.writeTerminalArtifact";
         if !fields.keys().all(|k| {
             matches!(k.as_str(), "worktree" | "grantId" | "absolutePath")
                 || paged && matches!(k.as_str(), "offset" | "length")
+                || writing && matches!(k.as_str(), "content" | "expectedSha256")
         }) {
             return Err(INVALID);
         }
         let id = Uuid::parse_str(p["grantId"].as_str().ok_or(INVALID)?).map_err(|_| DENIED)?;
         let lease = self.leases.get_mut(&id).ok_or(DENIED)?;
         let approval = &host.terminal_files.items[lease.item];
-        if p["absolutePath"].as_str() != approval.path.to_str() {
+        if (writing && !approval.editable) || p["absolutePath"].as_str() != approval.path.to_str() {
             return Err(DENIED);
         }
         let (bytes, version) = approval.read(host, p["worktree"].as_str().ok_or(INVALID)?)?;
@@ -408,9 +445,84 @@ impl Connection {
         if lease.until <= Instant::now() {
             return Err(DENIED);
         }
+        if writing {
+            let result = approval.replace(host, p, &bytes, lease)?;
+            self.leases.remove(&id);
+            return Ok(result);
+        }
         let result = artifact(method, p, &bytes, &version, approval, request)?;
         lease.until = Instant::now() + TTL;
         Ok(result)
+    }
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    digest::digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Approved {
+    // Atomic publication changes the physical file identity, which retires
+    // this owner's grant. A different inode never inherits write access.
+    fn replace(&self, host: &Host, p: &Value, bytes: &[u8], lease: &Lease) -> Result<Value, Fault> {
+        let expected = p["expectedSha256"].as_str().ok_or(INVALID)?;
+        let content = p["content"].as_str().ok_or(INVALID)?;
+        let selector = p["worktree"].as_str().ok_or(INVALID)?;
+        if !self.editable
+            || bytes.len() > crate::files::MAX_EDIT_BYTES
+            || bytes.contains(&0)
+            || std::str::from_utf8(bytes).is_err()
+        {
+            return Err(DENIED);
+        }
+        if expected != hex_digest(bytes) {
+            return Err(STALE);
+        }
+        host.active_terminals.with_session(
+            &host.store,
+            [&host.terminals, &host.terminals],
+            &self.terminal.to_string(),
+            |session, share| {
+                if !share.matches(selector) || share.id != self.worktree {
+                    return Err(DENIED);
+                }
+                let dir = self.parent.checked_root()?;
+                let recheck = || {
+                    let info = session.info().map_err(|_| DENIED)?;
+                    if info.state != State::Running
+                        || info.created_ms != self.born
+                        || lease.until <= Instant::now()
+                    {
+                        return Err(DENIED);
+                    }
+                    if stat::version(&self.file(&host.store, share)?)? != lease.version {
+                        return Err(STALE);
+                    }
+                    Ok(())
+                };
+                recheck()?;
+                let current = single_file(&dir, &self.leaf)?;
+                let reads = crate::files::Reads::default();
+                reads.record(&share.id, &self.leaf, &dir, &self.leaf, &current, bytes)?;
+                let before = reads.take(&share.id, &self.leaf).ok_or(STALE)?;
+                let mut reply = edit::replace(
+                    &dir,
+                    &self.leaf,
+                    &json!({"content":content}),
+                    Some(&before),
+                    recheck,
+                    || Err(DENIED),
+                )?;
+                if reply["ok"] == true {
+                    reply["sha256"] = hex_digest(content.as_bytes()).into();
+                    reply["bytesWritten"] = content.len().into();
+                }
+                Ok(reply)
+            },
+        )
     }
 }
 

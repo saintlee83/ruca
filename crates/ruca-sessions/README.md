@@ -49,6 +49,21 @@ Stores session-specific SQLite files and chat databases in the `sessions/` direc
 
 Each session retains approximately 4 MiB of recent original output and the last screen frame. Chat history preserves up to 128 KiB of prompt and 1 MiB of response per turn. Records can be read after an operating system restart or forced termination, though the currently running local processes will be terminated. The provider CLI must preserve sessions to enable continuity with previous chats. Conversation logs include user messages, agent responses, and completion or failure statuses.
 
+**Start fresh and keep local history**
+
+`ruca-session chat context CHAT_ID` shows the latest turn, the most recent
+clear boundary and a version when a reset is available. Use
+`ruca-session chat clear-context CHAT_ID --version VERSION --request-id UUID`
+to detach the provider thread. The next ordinary send starts fresh. This
+keeps local messages, selected account, model, instructions, attachments and
+the provider's own history. A running turn, saved prompt or live Continue in
+CLI link prevents the change. A retry with the same request UUID returns
+the original boundary without clearing a newer thread.
+
+`ruca-session chat close CHAT_ID --turn NUMBER` closes that structured turn.
+The number must identify the latest turn. Closing preserves the queue and
+history, leaves independent terminals running and never closes bot workers.
+
 **Fetch previous conversation**
 
 `chat import` reads a conversation from a specified file and outputs a local conversation ID. `--cwd` is the workspace to display the fetched conversation, defaulting to the current directory.
@@ -69,6 +84,24 @@ ruca-session chat history CHAT_UUID
 - Orca native chat reads user and assistant text for the specified session and active epoch from the domain SQLite journal. It also restores additional text from `journal_text_tail`. Close the app and use the checkpoint-completed journal or SQLite backup. It does not write to the original file while retrieving the file.
 - The retrieved conversation is read-only. Check the original session ID in the `chat list`.`imported` field. Store the text of user and assistant messages in turn-by-turn chronological order. Exclude tool data, attached files, reasoning blocks, and account settings. You can also read OpenCode conversations from Orca journal.
 - If the same format and session ID are provided again, the same local ID is returned. A new turn is appended to the existing record. In OpenCode SQLite, turns already retrieved are marked as completed, so modifications to the last response are rejected. For different formats, extensions to the last response are also reflected. If previous content is modified, the file is split, or the file is damaged, the entire retrieval is canceled. Support for JSON and JSONL files, and session text, is up to 64 MiB each, with each JSONL line limited to 4 MiB, and up to 50,000 turns per conversation. Turn-level prompt and response limits match those of local chat.
+
+**Prepare a native CLI resume**
+
+`ruca-session chat prepare-resume CHAT_ID` returns the verified workspace,
+provider thread ID and an argument array for an idle native Codex, Claude
+or Gemini conversation. It starts no process. The command excludes imports,
+named accounts, bot work and pending messages. A provider ID found in a
+transcript is never used to attach to a native session.
+
+**Remove an imported copy**
+
+Run `ruca-session chat remove-import CHAT_ID` to review the local copy's
+identity, number of turns and version. Pass the reviewed value with
+`--version VERSION` to remove that copy and its search entries in one
+transaction. Changes after review require a new version. The original
+provider file, independent handoff exports and other conversations remain.
+Importing the original again creates a new Ruca conversation. An earlier
+removal receipt cannot remove the new copy.
 
 **Local Bot and Manual Work**
 
@@ -274,7 +307,60 @@ ruca-session chat handoff CHAT_UUID --full
 
 `chat handoff` creates a JSON file in `sessions/handoffs` in the current profile. It includes completed and imported turns from the selected chat in chronological order. It includes 12 recent turns by default and up to 32, retaining the first 2,048 characters of each message. Check `truncated` and the omitted-turn count for scope. The `--full` option exports the entire chat, including the state and stored text of incomplete and failed turns. Exports over 50,000 turns or 64 MiB of text are rejected. The `snapshot` field is the file path. The `prompt` field is text the owner can send to a follow-up agent that can read the file. The owner invokes the provider or sends the file separately. Review the path and contents before sharing, since the snapshot includes excerpts from the selected chat.
 
+### Personal chat titles
+
+`ruca-session chat title CHAT_UUID` returns the saved label, its revision and
+whether the chat can be renamed. A new conversation starts at revision 0.
+
+```sh
+ruca-session chat title "$CHAT" --name "Release checklist" --revision 0
+ruca-session chat title "$CHAT" --regenerate --revision 1
+ruca-session chat title "$CHAT" --clear --revision 2
+```
+
+Use the revision returned by each command. A no-op leaves it unchanged.
+Regeneration uses the first visible user prompt from up to 16 opening turns
+and filters provider context locally. Clearing restores the default preview
+and preserves the revision history. Labels can be up to 96 UTF-16 units
+on a single line. Renames are reflected in conversation lists, history,
+search result titles and handoff previews. They do not change the transcript
+or provider thread. Imported archives and bot, group and run conversations
+keep their original naming rules.
+
+### Review and update a bot board
+
+```sh
+ruca-session bot item --bot "$BOT" board
+ruca-session bot item --bot "$BOT" recent 1 --limit 10
+ruca-session bot item --bot "$BOT" opened --board-revision 5
+ruca-session bot item --bot "$BOT" batch-status --request-id "$REQUEST" \
+  --item 1:2 --item 3:1 --status done --note "Verified"
+```
+
+Use the current `boardRevision` to acknowledge the whole board, and use
+the `review` field on each item for batch changes. Repeat `--item` for
+1 to 200 distinct items. Every revision must still match. A retry with
+the same UUID and arguments returns the original receipt. The board page
+accepts `--closed`, repeated `--chat`, `--before` and `--limit`.
+
+### Review an unused bot registration
+
+Use `ruca-session bot remove-empty BOT_UUID` to check whether a bot can be
+removed and read its current role revision. After review, pass that value
+to `ruca-session bot remove-empty BOT_UUID --revision REVISION`. Only the
+unused registration is removed. The workspace folder and its files stay in
+place. A thread, task, prompt, membership, handoff, tool selection, avatar,
+memory record or schedule blocks removal. A retry with the same UUID and
+revision confirms the earlier removal. Creation receipts remain bound to
+the original ID.
+
 ### Bot conversations and work items
+
+Use `ruca-session bot thread --bot BOT_UUID new --request-id UUID` to
+open a blank session without sending a prompt. Another request reuses an
+unused blank chat if one exists. A named thread, pending message, upload,
+setting, board item or turn prevents that reuse. Retry the same request UUID
+to find the originally selected chat after a restart.
 
 When you specify a name to open a bot's conversation, reopening the same conversation with the same name returns the same conversation ID. Omitting a name opens `home` conversation. `chat send`·`history`·`cancel` represent regular conversations using the bot's provider, workspace, and role.
 
@@ -323,6 +409,12 @@ ruca-session bot group stop GROUP_UUID --thread THREAD_UUID --post POST_NUMBER -
 ```
 
 Repeat `--to` to select a recipient, and use `--all` to select all current members. `--note` records only the owner's post. `--reply-to` extracts up to 2,048 characters of the owner's post and up to 512 characters of each member's response from a specified post in the same room, then delivers the excerpt along with a new message. Subsequent executions begin with an explicit transmission from the owner. `read` returns the room's post, the actual turn state, and the first 4,096 characters of each response. The full responses can be retrieved via the conversation's `chat history`. Use `--limit` and `--before` to read the previous page.
+
+`ruca-session bot group reorder GROUP_UUID --revision N --sidebar-order 5`
+sets a group sort key. The list uses ascending order, then the group UUID.
+Unranked groups follow ranked ones. `ruca-session bot group delete-empty
+GROUP_UUID --revision N` removes an empty group with no additional rooms,
+posts or worker chats. It leaves the member bots in place.
 
 `bot group update GROUP_UUID --revision N --bot BOT_A --bot BOT_C` replaces all members. `show` use the latest version read. If a member to be deleted is running, stop it first. Retries use the same request UUID and parameters, and previously accepted requests will not be re-executed. Reservations that cannot be executed due to host shutdown are marked as paused for that turn. This group is operated by the same host's owner via CLI, and does not provide members from other computers, automatic mention delivery based on bot responses, or image attachments.
 
@@ -436,6 +528,31 @@ Editing the prompt text preserves the image selection. A queued image cannot be 
 
 Save text with `ruca-session chat queue add CHAT --prompt "…"`. The reply includes an ID and revision. Use `queue list CHAT`, `queue edit CHAT ID --revision N --prompt "…"` and `queue remove CHAT ID --revision N` while it is pending. `queue send CHAT ID --revision N` starts the reviewed revision when the chat is idle. If the chat is busy the message stays pending. Retrying a successful send returns the same turn number.
 
+To keep a pending message from being sent during an edit, run
+`ruca-session chat queue hold CHAT ID acquire --revision N --edit-id UUID`
+with a fresh v4 UUID. Use `renew` within 45 seconds or `release` to cancel.
+Pass the same `--edit-id UUID` to `edit` or `remove` to finish the edit and
+release the message together. `queue holds CHAT` lists active deadlines.
+Edits after expiry need a fresh review of the current queue.
+
+To pause delivery of every saved prompt in a chat, run
+`ruca-session chat queue review CHAT`, then
+`ruca-session chat queue pause CHAT --version VERSION` with the returned
+`delivery.version`. The pause survives a restart. Editing and adding queued
+prompts remain available. The pause does not interrupt a running turn or
+block direct local input. To open the queue again, review the pending
+messages and use `ruca-session chat queue resume CHAT --version VERSION`.
+The version covers ordering, revisions, additions, removals and the pause
+generation. A change requires another review. Resuming preserves per-message
+edit holds and starts no worker. An open desktop can resume automatic delivery
+or display Retry after a previously blocked attempt.
+
+Use `ruca-session chat queue move CHAT ID --revision N --before OTHER_ID` or
+`--end` to reorder pending prompts. Read the queue again before sending. All
+displaced messages receive new revisions, including the previous first message.
+[Paired chat access](../ruca-host/README.md#shared-agent-conversations) uses
+the same queue and revision checks.
+
 Set a model and goal with `ruca-session chat options CHAT --model MODEL --goal "Preserve compatibility"`. Codex and Claude receive the model at launch and on resume. The provider receives the goal with each prompt. Run `chat options CHAT` to inspect the saved values or use `--clear-model` and `--clear-goal` to reset them while the conversation is idle.
 
 An explicit `chat references` request extracts canonical issue and review URLs from one completed or imported assistant answer (up to 1 MiB). Add `--attach` to save the URLs and originating conversation in its exact, registered active workspace. Repeating a request deduplicates by canonical URL and chat identity.
@@ -492,3 +609,69 @@ After the period expires, reads are immediately invalidated. Active receivers au
 Call logs for local receivers are displayed per minute, including accepted calls and rejected calls, overbudget calls, and duplicate calls. Requests with the same hook, minute, and type are aggregated into a single row, and the most recent 100 aggregated rows per hook are retained. The ID and duplicate count for accepted calls maintain the existing format. Requests rejected at the HTTP layer, those with unknown hooks, and samples reattempted by owners are excluded from aggregation. Aggregation begins from the time of schema 7 upgrade, and prior duplicate requests are not carried back to earlier reception minutes due to insufficient knowledge of the original reception time. Owners are identified as `ruca-session webhook calls --hook HOOK_ID`, and runtime instances with read access are identified as `ruca-remote --environment NAME webhook calls --hook HOOK_ID`.
 
 `ruca-session webhook delete --hook HOOK_ID` removes the registration and event trigger, and cancels pending operations that have not yet been executed. It deletes call logs, differential aggregation, and retention records, while preserving bots, shared prompts, and previous chat history. Deleted keys cannot be reused in other hooks. If you attempt to delete a key with the same ID again, it will confirm the deletion status.
+
+### Preview a calendar and inspect run history
+
+```sh
+ruca-session bot schedule-preview --schedule 'FREQ=MONTHLY;BYMONTHDAY=-1;BYHOUR=9,17' --timezone Asia/Seoul --count 6
+ruca-session bot schedule-runs "$SCHEDULE" --limit 20
+```
+
+A preview returns UTC timestamps and Unix milliseconds without changing a
+schedule. Use `--after-ms` for a specific starting point. Monthly rules
+require `BYMONTHDAY`. Yearly rules also require `BYMONTH`. Negative month
+days count back from the end of the month. Positive month days that do not
+exist are skipped. For example, `FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29` selects
+leap days. Minute and hour lists are supported where those fields apply.
+Day-based rules use the same daylight-saving handling as daily schedules.
+
+Run history lists the first turn's state for each slot, newest first. Pass
+`nextBefore` with `--before` to get the previous page.
+
+### Report native chat usage
+
+`ruca-session usage --cwd /projects/demo --days 30 --daily` groups completed
+turns in this exact directory by provider and UTC day. Omit `--daily` for
+one row per provider. Choose 1 to 366 calendar days. The optional
+`--through-ms` is an inclusive upper bound on the turn start time in Unix
+milliseconds. Results include local bot work that uses the same native
+chat engine. Imported transcripts and other directories are excluded.
+
+The worker records numeric counters only after a successful turn. It uses
+Codex completion usage, Claude result usage, Gemini result statistics when
+available and identified OpenCode step finishes. Repeated OpenCode step
+IDs replace earlier values for that step. Older sessions and providers
+that omit counters can have more `completedTurns` than `measuredTurns`.
+Input and output sums cover measured turns only. Optional cache and
+reasoning sums are null if a measured turn omitted the counter. Providers
+differ in what they count as input and output, so retain each provider's
+own numbers and avoid adding the optional columns again. This report
+does not estimate cost or account quota.
+
+### Exchange quick commands
+
+Use `ruca-session quick list` for global headless templates or
+`ruca-session quick --repo PROJECT list` for one project registration.
+The `terminal`, `prompt` and `delete` subcommands use the same arguments
+as [paired quick commands](../ruca-host/README.md#terminal-command-and-agent-prompt-templates).
+
+To avoid overwriting a running desktop's saved window state, the local
+owner can import one selected entry from a JSON array or the
+`settings.quick_commands` array in a desktop profile. `--index` starts at
+one. A project-specific entry requires its matching `--repo` path. For an
+agent prompt supply `--agent` because the desktop format stores the action
+type without a provider ID. Export writes a single-entry desktop-format
+array to a new file. There is no automatic synchronization.
+
+```sh
+ruca-session quick-import build --index 2 --input /path/to/desktop.json
+ruca-session quick-export build --output build-template.json
+```
+
+### Rename a provider account
+
+`ruca-session account rename --provider codex work new-label` changes the
+display name while retaining the same local home and existing conversation
+bindings. Use `--provider claude` for Claude. A live host grant bound to the
+old label must be reissued for the new name. Removing a named account
+disables future use and retains the data on disk.

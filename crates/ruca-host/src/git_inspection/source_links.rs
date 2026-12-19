@@ -6,7 +6,7 @@ use ruca_workspace::index::hosted::{self, Remote};
 use ruca_workspace::{Store, repo_hooks::read_single_config};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     time::{Duration, Instant},
 };
 
@@ -104,7 +104,7 @@ fn file_target(repo: &Repository, common: &Dir) -> Result<Option<(Remote, String
     let head = head_id(repo)?;
     let mut refs = BTreeMap::new();
     let mut containing = Vec::new();
-    let mut cached = HashMap::<Oid, bool>::new();
+    let mut cached = BTreeMap::<Oid, bool>::new();
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut walked = 0;
     for entry in repo.references().map_err(|_| BAD)? {

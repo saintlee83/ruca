@@ -1,5 +1,9 @@
 //! Owner-selected GitHub check details. All authenticated requests stay at the selected API repository.
 mod excerpt;
+mod items;
+mod writes;
+pub use items::ItemRead;
+pub use writes::{TargetKind, Write, WriteReceipt, WriteTarget};
 #[cfg(test)]
 mod tests;
 

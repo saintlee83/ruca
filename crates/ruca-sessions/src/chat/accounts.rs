@@ -1,5 +1,7 @@
+mod selection;
 use super::*;
 use rusqlite::Transaction;
+pub use selection::Selection;
 use std::process::Child;
 
 pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
@@ -60,6 +62,19 @@ fn decode_home(raw: &[u8]) -> io::Result<PathBuf> {
     Ok(PathBuf::from(serde_json::from_slice::<OsString>(raw)?))
 }
 
+fn check_name(name: &str) -> io::Result<()> {
+    if name.is_empty()
+        || name.trim() != name
+        || name.len() > 128
+        || name.chars().any(char::is_control)
+    {
+        return Err(invalid(
+            "Choose an account name of 1–128 bytes without surrounding whitespace or control characters",
+        ));
+    }
+    Ok(())
+}
+
 impl Chats {
     pub fn accounts(&self) -> io::Result<Vec<Account>> {
         let mut q = self.db.prepare("SELECT provider,name,home FROM provider_accounts WHERE active=1 ORDER BY provider,name").map_err(db_err)?;
@@ -82,15 +97,7 @@ impl Chats {
         home: Option<&Path>,
     ) -> io::Result<Account> {
         variable(provider)?;
-        if name.is_empty()
-            || name.trim() != name
-            || name.len() > 128
-            || name.chars().any(char::is_control)
-        {
-            return Err(invalid(
-                "Choose an account name of 1–128 bytes without surrounding whitespace or control characters",
-            ));
-        }
+        check_name(name)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         let accounts = self.accounts()?;
@@ -207,6 +214,7 @@ impl Chats {
         if private_home(&home)? != home {
             return Err(invalid("The selected provider home has moved"));
         }
+        selection::check_home(&tx, chat, &home)?;
         delegation::provider_environment(cmd);
         cmd.env(variable(provider)?, home);
         cmd.spawn()

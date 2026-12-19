@@ -1,4 +1,5 @@
 //! Owner-directed runs of named bot tasks within one local workspace.
+mod dock;
 use super::*;
 use rusqlite::Transaction;
 use std::collections::BTreeSet;

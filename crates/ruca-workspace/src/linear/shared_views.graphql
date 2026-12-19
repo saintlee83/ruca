@@ -193,3 +193,14 @@ query IssueTaskTarget($id: String!) {
 mutation UpdatePinnedIssueTask($id: String!, $input: IssueUpdateInput!) {
   issueUpdate(id: $id, input: $input) { success issue { id } }
 }
+
+query ApprovedTeam($id:String!){
+  viewer { ...Workspace } team(id:$id){ id }
+}
+query ApprovedIssue($id:String!){
+  viewer { ...Workspace }
+  issue(id:$id){ id title description priority updatedAt estimate dueDate }
+}
+query ApprovedPair($id:String!,$other:String!){
+  viewer { ...Workspace } issue(id:$id){ id } other:issue(id:$other){ id }
+}

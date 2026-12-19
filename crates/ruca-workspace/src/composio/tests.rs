@@ -263,3 +263,57 @@ fn disconnect_checks_owner_visibility_and_exact_id_before_removing_once() {
         }
     }
 }
+
+#[test]
+fn paired_discovery_projects_bounded_fields_and_pins_private_users_and_toolkits() {
+    use paired::Read;
+    let entry = json!({"slug":"MAIL_READ","name":"Read mail","toolkit":{"slug":"mail"},
+        "input_parameters":{"default":"secret"},"auth_config":{"key":"secret"},"owner":"other"});
+    let account = json!({"id":"private-id","user_id":"chosen-user","toolkit":{"slug":"mail"},"status":"ACTIVE","data":{"token":"private"}});
+    let mut wrong = account.clone();
+    wrong["user_id"] = "forbidden".into();
+    let answers = vec![
+        ok(
+            json!({"items":[{"slug":"mail","name":"Mail","secret":"private"}],"next_cursor":"opaque"}),
+        ),
+        ok(json!({"items":[entry]})),
+        ok(entry.clone()),
+        ok(json!({"items":[entry]})),
+        ok(json!({"items":[account]})),
+        ok(json!({"items":[wrong]})),
+        ok(json!({"items":[{"slug":"mail","description":"local-project-key"}]})),
+    ];
+    let (_, requests) = serve(answers, |origin| {
+        let api = client(origin);
+        assert_eq!(
+            api.read_for_runtime(Read::Apps(None, page())).unwrap(),
+            json!({"items":[{"slug":"mail","name":"Mail"}],"next":"opaque"})
+        );
+        let tool = json!({"slug":"MAIL_READ","name":"Read mail","app":"mail"});
+        assert_eq!(
+            api.read_for_runtime(Read::App("mail", None, page()))
+                .unwrap()["items"][0],
+            tool
+        );
+        assert_eq!(api.read_for_runtime(Read::Tool("MAIL_READ")).unwrap(), tool);
+        assert!(
+            api.read_for_runtime(Read::App("other", None, page()))
+                .is_err()
+        );
+        assert_eq!(
+            api.read_for_runtime(Read::Accounts("chosen-user", page()))
+                .unwrap(),
+            json!({"items":[{"app":"mail","status":"ACTIVE"}],"next":null})
+        );
+        assert!(
+            api.read_for_runtime(Read::Accounts("chosen-user", page()))
+                .is_err()
+        );
+        assert!(api.read_for_runtime(Read::Apps(None, page())).is_err());
+    });
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.method == "GET" && r.bytes.is_empty())
+    );
+}

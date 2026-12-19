@@ -1,6 +1,7 @@
 //! Side-by-side installation of the native backend bundle. A single state file selects a complete version.
 mod archive;
 pub mod guest;
+pub mod paired;
 use crate::{Update, bounded, copy_hash};
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
@@ -114,6 +115,13 @@ fn sync_dir(path: &Path) -> Result<()> {
 
 impl Runtime {
     pub fn open(root: &Path, create: bool) -> Result<Self> {
+        Self::open_locked(root, create, true)
+    }
+    /// A paired request must not outlive a busy owner's runtime command.
+    pub fn try_open(root: &Path) -> Result<Self> {
+        Self::open_locked(root, false, false)
+    }
+    fn open_locked(root: &Path, create: bool, wait: bool) -> Result<Self> {
         let root = std::path::absolute(root)?;
         if !create {
             ensure!(root.is_dir(), "Unknown managed runtime root");
@@ -133,7 +141,11 @@ impl Runtime {
             }
             Err(e) => return Err(e.into()),
         };
-        lock.lock()?;
+        if wait {
+            lock.lock()?;
+        } else {
+            lock.try_lock().map_err(io::Error::from)?;
+        }
         Ok(Self { root, _lock: lock })
     }
     fn state(&self) -> Result<Option<State>> {

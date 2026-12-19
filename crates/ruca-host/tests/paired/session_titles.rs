@@ -523,3 +523,271 @@ async fn session_handoff_matches_the_granted_row_and_reuses_one_private_snapshot
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn resume_preparation_binds_the_thread_turn_workspace_and_runtime_without_running_it()
+-> Result<()> {
+    use ruca_remote::RuntimeRequest;
+    let temp = history_tempdir()?;
+    let profile = temp.path().join("profile");
+    let work = temp.path().join("work");
+    fs::create_dir(&work)?;
+    let catalog = Store::new(profile.clone());
+    catalog.add_as(&work, ProjectKind::Folder)?;
+    let owner = Sessions::at(&profile)?;
+    let chats = owner.chats()?;
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    let create = |provider| -> Result<_> {
+        let id = chats.create(&work, provider)?;
+        let tid = Uuid::new_v4();
+        db.execute(
+            "UPDATE chats SET thread=? WHERE id=?",
+            rusqlite::params![tid.to_string(), id.to_string()],
+        )?;
+        db.execute("INSERT INTO turns(chat,session,state,prompt,answer,created) VALUES(?,?,'completed','private prompt','private response',1)",
+            rusqlite::params![id.to_string(),Uuid::new_v4().to_string()])?;
+        Ok((id, tid))
+    };
+    let (id, thread) = create(Provider::Codex)?;
+    let (other, _) = create(Provider::Claude)?;
+    let (unavailable, _) = create(Provider::OpenCode)?;
+    assert!(chats.prepare_session_resume(unavailable).is_err());
+    assert_eq!(chats.prepare_session_resume(other)?.argv[1], "--resume");
+    assert!(chats.review_import_removal(id).is_err());
+    let file = format!("ruca-session://chat/{id}");
+    let link = profile.join("link");
+    let mobile = profile.join("mobile");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[
+            ("--prepare-session-resume", Path::new(&id.to_string())),
+            ("--share-session-history", Path::new(&other.to_string())),
+        ],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let call = "aiVault.prepareSessionResume";
+    let req = json!({"agent":"codex","sessionId":thread,"filePath":file,"codexHome":null});
+    assert_eq!(
+        phone.call(call, req.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let direct = RuntimeRequest::SessionResume {
+        agent: "codex".into(),
+        file_path: file.clone(),
+        session_id: Some(thread.to_string()),
+    };
+    let reply = inspect(Offer::read_file(&link)?, direct).await?;
+    assert_eq!(
+        reply["result"]["argv"],
+        json!(["codex", "resume", thread]),
+        "{reply}"
+    );
+    assert_eq!(reply["result"]["executionHostId"], "local");
+    assert!(!reply.to_string().contains("private prompt"));
+    assert!(!reply.to_string().contains("private response"));
+    assert!(owner.list()?.is_empty());
+    for (key, value) in [
+        ("agent", json!("claude")),
+        ("sessionId", json!(Uuid::new_v4())),
+        ("filePath", json!(format!("ruca-session://chat/{other}"))),
+        ("filePath", json!("/not/a/logical/id")),
+        ("codexHome", json!(work)),
+        ("fork", json!(true)),
+        ("executionHostId", json!("runtime:foreign")),
+    ] {
+        let mut bad = req.clone();
+        bad[key] = value;
+        assert_eq!(peer.call(call, bad).await?["ok"], false);
+    }
+    let queued = chats.queue_add(id, "pending".into())?;
+    assert_eq!(
+        peer.call(call, req.clone()).await?["error"]["code"],
+        "session_changed"
+    );
+    chats.queue_edit(id, queued.id, queued.revision, None)?;
+    assert_eq!(peer.call(call, req.clone()).await?["ok"], true);
+    db.execute(
+        "UPDATE chats SET thread=? WHERE id=?",
+        rusqlite::params![Uuid::new_v4().to_string(), id.to_string()],
+    )?;
+    assert_eq!(
+        peer.call(call, req.clone()).await?["error"]["code"],
+        "session_changed"
+    );
+    db.execute(
+        "UPDATE chats SET thread=? WHERE id=?",
+        rusqlite::params![thread.to_string(), id.to_string()],
+    )?;
+    db.execute(
+        "INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,'completed','later',2)",
+        rusqlite::params![id.to_string(), Uuid::new_v4().to_string()],
+    )?;
+    assert_eq!(
+        peer.call(call, req.clone()).await?["error"]["code"],
+        "session_changed"
+    );
+    catalog.remove(&work)?;
+    catalog.add_as(&work, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call(call, req).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_a_reviewed_import_preserves_provider_files_reimports_and_unrelated_search_results()
+-> Result<()> {
+    use ruca_remote::RuntimeRequest;
+    let temp = history_tempdir()?;
+    let profile = temp.path().join("profile");
+    let owner = Sessions::at(&profile)?;
+    let chats = owner.chats()?;
+    let import = |file: &Path, thread: Uuid, words: &str| -> Result<Uuid> {
+        let rows=words.split_whitespace().enumerate().map(|(i,text)|{
+            json!({"type":"user","sessionId":thread,"timestamp":format!("2016-01-0{}T00:00:00.000Z",i+1),"message":{"content":text}}).to_string()
+        }).collect::<Vec<_>>().join("\n");
+        fs::write(file, rows)?;
+        Ok(chats.import(file, Some(Provider::Claude), None, temp.path())?)
+    };
+    let source = temp.path().join("source.jsonl");
+    let other_source = temp.path().join("other.jsonl");
+    let thread = Uuid::new_v4();
+    let id = import(&source, thread, "originalsearchword")?;
+    let other = import(&other_source, Uuid::new_v4(), "unrelatedcontent")?;
+    assert!(chats.prepare_session_resume(id).is_err());
+    let first = chats.review_import_removal(id)?;
+    assert_eq!(
+        chats
+            .search("originalsearchword", None, None, None, 20)?
+            .hits
+            .len(),
+        1
+    );
+    let serve = |name: &str, version: &str| -> Result<Host> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        command.args([
+            "--delete-imported-session",
+            &id.to_string(),
+            version,
+            "--share-session-history",
+            &other.to_string(),
+        ]);
+        start_command(
+            command,
+            &profile,
+            "127.0.0.1:0",
+            &profile.join(name),
+            Some(&profile.join(format!("{name}.mobile"))),
+            &[],
+        )
+    };
+    let stale = serve("old", &first.version)?;
+    assert_eq!(
+        import(&source, thread, "originalsearchword appendedtext")?,
+        id
+    );
+    let original = fs::read(&source)?;
+    let call = "aiVault.deleteSession";
+    let old = json!({"agent":"claude","sessionId":thread,"filePath":first.file_path,"version":first.version});
+    let mut past = Peer::open(&profile.join("old")).await?;
+    assert_eq!(
+        past.call(call, old).await?["error"]["code"],
+        "session_changed"
+    );
+    drop(stale);
+    let review = chats.review_import_removal(id)?;
+    assert_ne!(review.version, first.version);
+    let _host = serve("live", &review.version)?;
+    let link = profile.join("live");
+    let mut peer = Peer::open(&link).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(
+            fs::File::open(profile.join("live.mobile"))?,
+            "mobile",
+        )?,
+        false,
+    )
+    .await?;
+    let params = json!({"agent":"claude","sessionId":thread,"filePath":review.file_path,"version":review.version});
+    assert_eq!(
+        phone.call(call, params.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    for (key, value) in [
+        ("filePath", json!(source)),
+        ("filePath", json!(format!("ruca-session://chat/{other}"))),
+        ("version", json!(first.version)),
+        ("sessionId", json!(Uuid::new_v4())),
+        ("agent", json!("codex")),
+        ("force", json!(true)),
+    ] {
+        let mut bad = params.clone();
+        bad[key] = value;
+        assert_eq!(peer.call(call, bad).await?["ok"], false);
+    }
+    // Fail after turn and FTS removal, before commit. Both must roll back.
+    let check = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    check.execute_batch(
+        "CREATE TRIGGER test_abort_import_removal BEFORE DELETE ON chats
+        BEGIN SELECT RAISE(ABORT,'forced failure'); END;",
+    )?;
+    assert_eq!(peer.call(call, params.clone()).await?["ok"], false);
+    assert_eq!(chats.review_import_removal(id)?.version, review.version);
+    assert_eq!(
+        chats
+            .search("originalsearchword", None, None, None, 20)?
+            .hits[0]
+            .chat,
+        id
+    );
+    check.execute_batch("DROP TRIGGER test_abort_import_removal")?;
+    let remove = RuntimeRequest::RemoveImport {
+        agent: "claude".into(),
+        file_path: review.file_path,
+        session_id: Some(thread.to_string()),
+        version: review.version,
+    };
+    let done = inspect(Offer::read_file(&link)?, remove).await?;
+    assert_eq!(done["result"]["deleted"], true, "{done}");
+    assert_eq!(done["result"]["originalDeleted"], false);
+    assert!(!done.to_string().contains("originalsearchword"));
+    assert!(chats.info(id).is_err());
+    assert!(
+        chats
+            .search("originalsearchword", None, None, None, 20)?
+            .hits
+            .is_empty()
+    );
+    assert_eq!(
+        chats.search("unrelatedcontent", None, None, None, 20)?.hits[0].chat,
+        other
+    );
+    assert_eq!(fs::read(&source)?, original);
+    let new_id = import(&source, thread, "originalsearchword appendedtext")?;
+    assert_ne!(id, new_id);
+    assert_eq!(peer.call(call, params).await?["result"]["replayed"], true);
+    assert_eq!(
+        chats
+            .search("originalsearchword", None, None, None, 20)?
+            .hits[0]
+            .chat,
+        new_id
+    );
+    assert_eq!(fs::read(&source)?, original);
+    chats.clear_search_index()?;
+    let offline = chats.review_import_removal(new_id)?;
+    assert!(chats.remove_import(new_id, &offline.version)?);
+    assert!(!chats.search_status()?.initialized);
+    assert_eq!(fs::read(&source)?, original);
+    Ok(())
+}

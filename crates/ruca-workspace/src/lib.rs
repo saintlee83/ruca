@@ -35,6 +35,8 @@ pub mod history_usage;
 pub mod hook_inspection;
 pub mod lineage;
 pub mod local_base;
+#[cfg(feature = "managed-skills")]
+pub mod managed_skills;
 pub mod manifest_tools;
 pub mod plugin;
 #[cfg(feature = "ports")]

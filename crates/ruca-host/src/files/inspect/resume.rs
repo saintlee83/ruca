@@ -2,6 +2,7 @@
 mod folders;
 use super::{Scope, nested, parts};
 use crate::files::edit::{bytes, staged::Input};
+use crate::files::read_baseline::Pin;
 use crate::{
     files::{DENIED, EditPermissions, Fault, INVALID, UNREADABLE, create, dir_id},
     shares::{Share, Shares},
@@ -49,8 +50,8 @@ struct Stage {
     // Each request must reopen this directory through its current grant.
     parent: same_file::Handle,
     file: Option<File>,
-    identity: Option<same_file::Handle>,
-    original: Option<same_file::Handle>,
+    identity: Option<Pin>,
+    original: Option<Pin>,
     committed_as: Option<(String, bool)>,
     received: u64,
     hash: Context,
@@ -402,7 +403,7 @@ impl Service {
             let original = match parent.symlink_metadata(name) {
                 Ok(_) if save => {
                     let file = super::single_file(&parent, name)?;
-                    Some(crate::files::read_baseline::pin(&parent, name, &file)?)
+                    Some(crate::files::read_baseline::hold(&parent, name, &file)?)
                 }
                 Ok(_) => {
                     return Err(create::creation_fault(
@@ -454,7 +455,7 @@ impl Service {
             }
             let mut file = super::single_file(&parent, name)?;
             let h = crate::files::read_baseline::pin(&parent, name, &file)?;
-            if &h != id {
+            if id != &h {
                 return Err(DENIED);
             }
             copy_checked(
@@ -583,7 +584,7 @@ impl Service {
         {
             return Err(DENIED);
         }
-        s.identity = Some(crate::files::read_baseline::pin(&parent, name, &file)?);
+        s.identity = Some(crate::files::read_baseline::hold(&parent, name, &file)?);
         Ok(json!({"ok":true}))
     }
 }

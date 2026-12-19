@@ -15,6 +15,8 @@ use std::{
 };
 
 mod fork_merges;
+mod jobs;
+pub(crate) use jobs::Retries;
 
 const COMMENT_UNCONFIRMED: &str =
     "The GitLab comment could not be confirmed. Refresh the discussion before retrying.";

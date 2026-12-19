@@ -116,15 +116,16 @@ impl Chats {
         let allowed = grants.map(serde_json::to_string).transpose()?;
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let mut lookup = tx
-            .prepare(
-                "SELECT c.id, coalesce(nullif(i.title,''),
+            .prepare(&titles::select(
+                &tx,
+                "SELECT c.id, coalesce(:native_title,nullif(i.title,''),
                  (SELECT title FROM bot_work WHERE chat=c.id),
                  (SELECT name FROM bot_threads WHERE chat=c.id))
              FROM chats c LEFT JOIN chat_imports i ON i.chat=c.id
              WHERE c.provider=?1 AND (?3 IS NULL OR c.id IN (SELECT value FROM json_each(?3)))
              AND (c.id=?2 OR c.thread=?2 OR i.provider_id=?2 OR i.source_id=?2)
              ORDER BY (c.id=?2) DESC LIMIT 2",
-            )
+            )?)
             .map_err(db_err)?;
         // Bound preview reads when a granted archive contains only injected context.
         let mut prompts = tx

@@ -1,16 +1,26 @@
 mod activity;
+mod agent_chat;
 mod agent_path;
 #[cfg(unix)]
 mod agent_teams;
 mod agent_updates;
+mod agents;
 mod artifacts;
+mod bot_admin;
+mod bot_tools;
+mod bots;
 mod catalog;
+mod catalog_edits;
+mod chat_store;
 mod chat_upload;
 mod child_tree;
+mod clipboard;
 mod devices;
+mod executable;
 mod files;
 mod folders;
 mod git_inspection;
+mod google;
 mod history;
 mod hosted_account;
 mod hosted_stacks;
@@ -18,22 +28,35 @@ mod introductions;
 mod jira;
 mod linear_context;
 mod linear_views;
+mod managed;
 mod memory;
 mod nested_worktrees;
+mod observations;
+mod options;
+mod orchestration;
 mod peer_box;
 mod peer_desktops;
 mod peer_mail;
+mod plugins;
 mod ports;
+mod preflight;
 mod project_groups;
+mod provider_pages;
 mod relay;
 mod repo_settings;
+mod schedules;
+mod session_archive;
 mod session_handoff;
 mod session_search;
+mod settings;
 mod shares;
 mod shells;
+mod skills;
 mod ssh_targets;
+mod terminal_mux;
 mod terminal_stream;
 mod terminals;
+mod usage;
 #[cfg(target_os = "linux")]
 mod user_service;
 mod user_webhooks;
@@ -78,6 +101,34 @@ use tokio_tungstenite::{
     about = "Serve a local ruca project's catalog to directly paired v2 clients"
 )]
 struct Args {
+    #[command(flatten)]
+    bots: bots::BotOptions,
+    #[command(flatten)]
+    bot_admin: bot_admin::Options,
+    #[command(flatten)]
+    bot_tools: Box<bot_tools::Options>,
+    #[command(flatten)]
+    plugins: plugins::Options,
+    #[command(flatten)]
+    google: Box<google::Options>,
+    #[command(flatten)]
+    managed: Box<managed::Options>,
+    #[command(flatten)]
+    schedules: schedules::ScheduleOptions,
+    #[command(flatten)]
+    skills: skills::SkillOptions,
+    #[command(flatten)]
+    catalog_edits: catalog_edits::CatalogOptions,
+    #[command(flatten)]
+    agent_chats: agent_chat::ChatOptions,
+    #[command(flatten)]
+    runs: orchestration::RunOptions,
+    /// Share profile-wide terminal capacity and aggregate counts with runtime clients.
+    #[arg(long)]
+    share_terminal_limit: bool,
+    /// Let runtime clients change the profile limit after reading the current policy.
+    #[arg(long)]
+    edit_terminal_limit: bool,
     /// Bind an isolated, already-running local tmux leader to this active registered worktree.
     #[arg(long,requires_all=["agent_team_socket","agent_team_tmux","agent_team_leader"])]
     share_agent_team: Option<PathBuf>,
@@ -120,6 +171,9 @@ struct Args {
     /// Allow read-only cleanup scan and preview of this registered active or archived checkout.
     #[arg(long)]
     share_cleanup_worktree: Vec<PathBuf>,
+    /// Permit logical archival at exactly this HEAD when the saved inactivity rule matches.
+    #[arg(long,num_args=2,value_names=["WORKTREE","HEAD"],action=clap::ArgAction::Append,requires="share_cleanup_worktree")]
+    allow_cleanup_archive: Vec<String>,
     /// Share only aggregate rollout file counts and disk usage in this one Codex home.
     #[arg(long, value_name = "CODEX_HOME")]
     share_codex_history_usage: Option<PathBuf>,
@@ -138,6 +192,9 @@ struct Args {
     /// Permit desktop clone-target checks on public direct children of this existing parent.
     #[arg(long, value_name = "EXISTING_PARENT")]
     share_clone_parent: Vec<PathBuf>,
+    /// Clone this exact public HTTPS URL or local checkout into an absent child of the existing parent.
+    #[arg(long,num_args=3,value_names=["SOURCE","EXISTING_PARENT","NAME"],action=clap::ArgAction::Append)]
+    allow_clone_repo: Vec<String>,
     /// Permit a desktop to create this exact Git project or plain folder under an existing parent.
     #[arg(long,num_args=3,value_names=["KIND","EXISTING_PARENT","NAME"],action=clap::ArgAction::Append)]
     allow_create_repo: Vec<String>,
@@ -199,6 +256,12 @@ struct Args {
     /// Share local agent IDs and Windows shell availability with paired runtime clients.
     #[arg(long)]
     share_host_diagnostics: bool,
+    /// Allow checking github.com authentication through this installed gh executable.
+    #[arg(long, requires = "share_host_diagnostics", value_name = "GH")]
+    check_github_auth: Option<PathBuf>,
+    /// Allow checking gitlab.com authentication through this installed glab executable.
+    #[arg(long, requires = "share_host_diagnostics", value_name = "GLAB")]
+    check_gitlab_auth: Option<PathBuf>,
     /// Allow an explicitly chosen login shell to refresh the shared agent inventory PATH.
     #[arg(long, requires = "share_host_diagnostics", value_name = "SHELL")]
     agent_login_shell: Option<PathBuf>,
@@ -211,174 +274,12 @@ struct Args {
     /// Include terminal CPU and resident bytes from this registered worktree in paired host-memory.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_memory: Vec<PathBuf>,
-    /// Let runtime pairings scan active and archived local checkouts of this registered primary project.
-    #[arg(long, value_name = "PROJECT")]
-    share_detected_worktrees: Vec<PathBuf>,
-    /// Share generated managed worktree names already reserved in this project.
-    #[arg(long, value_name = "PROJECT")]
-    share_retired_worktree_names: Vec<PathBuf>,
-    /// Share verified parent-child links only when both active Git checkouts are selected.
-    #[arg(long, value_name = "WORKTREE")]
-    share_worktree_lineage: Vec<PathBuf>,
-    /// Let a paired desktop order this particular active local Git checkout.
-    #[arg(long, value_name = "WORKTREE")]
-    allow_order_worktree: Vec<PathBuf>,
-    /// Let a desktop edit the selected Git checkout's label, note, pinned and unread flags.
-    #[arg(long, value_name = "WORKTREE")]
-    edit_worktree_metadata: Vec<PathBuf>,
-    /// Publish this active Git checkout as a possible parent for paired runtime callers.
-    #[arg(long, value_name = "WORKTREE")]
-    resolve_worktree_parent: Vec<PathBuf>,
-    /// Permit a runtime pairing to create this one named local branch and managed checkout at the exact commit.
-    #[arg(long, num_args=3,value_names=["PRIMARY_GIT_PROJECT","NAME","FULL_BASE_COMMIT"])]
-    allow_create_worktree: Vec<String>,
-    /// Allow physical archive of this exact clean attached checkout at its reviewed commit.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,num_args=4,value_names=["PROJECT","MANAGED_WORKTREE","ARCHIVE_HEAD","ORIGINAL_INSTANCE_UUID"])]
-    allow_archive_worktree: Vec<String>,
-    /// Allow the original archived checkout to return at this exact retained branch commit.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,num_args=4,value_names=["PROJECT","MANAGED_WORKTREE","RESTORE_HEAD","ORIGINAL_INSTANCE_UUID"])]
-    allow_restore_worktree: Vec<String>,
-    /// Permit clean detachment of this exact managed Git checkout while retaining its branch and files for recovery.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[arg(long,num_args=3,value_names=["MANAGED_WORKTREE","FULL_HEAD","INSTANCE_UUID"])]
-    allow_remove_worktree: Vec<String>,
-    /// Permit listing the physically nested Git checkouts under this linked worktree.
-    #[arg(long, value_name = "WORKTREE")]
-    share_worktree_removal_preview: Vec<PathBuf>,
-    /// Permit runtime credentials to inspect setup suggestions, default Git base and sparse presets for this registered primary project.
-    #[arg(long, value_name = "PROJECT")]
-    share_repo_settings: Vec<PathBuf>,
-    /// Share the selected group metadata and its folder hook preview with paired desktops.
-    #[arg(long, value_name = "GROUP_ID")]
-    share_project_group: Vec<String>,
-    /// Allow paired desktops to edit the selected group display and hook policy.
-    #[arg(long, value_name = "GROUP_ID")]
-    edit_project_group: Vec<String>,
-    /// Allow paired desktops to manage this project group's subtree and register child groups.
-    #[arg(long, value_name = "GROUP_ID")]
-    manage_project_group_tree: Vec<String>,
-    /// Allow paired desktops to move this registered project between editable groups and the root.
-    #[arg(long, value_name = "PROJECT")]
-    move_group_project: Vec<PathBuf>,
-    /// Share nested checkout names below this exact directory.
-    #[arg(long, value_name = "DIRECTORY")]
-    scan_project_root: Vec<PathBuf>,
-    /// Allow paired runtime clients to scan and register selected checkouts below this directory.
-    #[arg(long, value_name = "DIRECTORY")]
-    import_project_root: Vec<PathBuf>,
-    /// Allow runtime credentials to inspect only the shared setup/archive configuration in this primary checkout.
-    #[arg(long, value_name = "PROJECT")]
-    share_repo_hooks: Vec<PathBuf>,
-    /// Allow runtime clients to inspect setup/archive hooks at local commits in this registered Git project.
-    #[arg(long, value_name = "PROJECT")]
-    share_repo_hook_sources: Vec<PathBuf>,
-    /// Allow runtime clients to search this registered project’s local and remote-tracking branch names.
-    #[arg(long, value_name = "PROJECT")]
-    share_repo_refs: Vec<PathBuf>,
-    /// Permit desktop runtime credentials to read GitHub check details and job log excerpts for this project's selected origin and account.
-    #[arg(long, value_name = "PROJECT")]
-    share_github_check_details: Vec<PathBuf>,
-    /// Share GitHub CLI account metadata for this registered project's origin host.
-    #[arg(long,num_args=3,value_names=["PROJECT","HOST","GH_EXECUTABLE"])]
-    share_github_accounts: Vec<String>,
-    /// Allow runtime peers to choose a preconfigured GitHub CLI account for this primary project (repeat per profile).
-    #[arg(long,num_args=2,value_names=["PROJECT","ACCOUNT_PROFILE"])]
-    edit_github_login: Vec<String>,
-    /// Permit desktop runtime credentials to list checks, commit statuses and approval blockers for this GitHub project.
-    #[arg(long, value_name = "PROJECT")]
-    share_github_checks: Vec<PathBuf>,
-    /// Permit desktop clients to add a published child PR to an existing GitHub.com parent for this exact registered checkout and selected account.
-    #[arg(long, value_name = "WORKTREE")]
-    create_hosted_review_stacks: Vec<PathBuf>,
-    /// Permit a desktop runtime to create a pull or merge request for this registered checkout.
-    #[arg(long, value_name = "WORKTREE")]
-    create_hosted_reviews: Vec<PathBuf>,
-    /// Share review creation eligibility for this checkout with desktop runtime clients.
-    #[arg(long, value_name = "WORKTREE")]
-    share_hosted_review_eligibility: Vec<PathBuf>,
-    /// Share hosted branch review details for branches in this primary Git project.
-    #[arg(long, value_name = "PROJECT")]
-    share_hosted_review_branches: Vec<PathBuf>,
-    /// Maximum age of a reused branch review (0 always rechecks, 60s found, up to 900s absent).
-    #[arg(long, default_value_t=0, value_parser=clap::value_parser!(u64).range(0..=900))]
-    hosted_review_branch_cache_seconds: u64,
-    /// Share the selected named account's visible personal and organization GitHub project titles and links.
-    #[arg(long, value_name = "CHECKOUT")]
-    share_github_project_discovery: Vec<PathBuf>,
-    /// Allow desktop peers to change item fields in one named GitHub Project.
-    #[arg(long,num_args=4,value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
-    edit_github_project_fields: Vec<PathBuf>,
-    /// Read item rows and configuration from one named GitHub Project, including content across repositories.
-    #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
-    share_github_project_table: Vec<PathBuf>,
-    /// Share the identity and view summaries of one GitHub Project v2 through this checkout and account.
-    #[arg(long, num_args=4, value_names=["CHECKOUT","OWNER_TYPE","OWNER","PROJECT_NUMBER"])]
-    share_github_project_views: Vec<PathBuf>,
-    /// Allow runtime clients to list issue types for this registered repository and GitHub account.
-    #[arg(long, value_name = "PROJECT")]
-    share_github_issue_types: Vec<PathBuf>,
-    /// Allow desktop peers to assign and clear issue types in this registered GitHub project.
-    #[arg(long, value_name = "PROJECT")]
-    edit_github_issue_types: Vec<PathBuf>,
-    /// Share only the account-wide REST quota of this selected GitLab profile account.
-    #[arg(long, value_name = "ACCOUNT")]
-    share_gitlab_rate_limit: Option<String>,
-    /// Read issue and MR cards for one selected GitLab project and account.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_work_items: Vec<PathBuf>,
-    /// Read item bodies, discussions, MR diffs, reviews and same-project CI for this GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_work_item_details: Vec<PathBuf>,
-    /// Allow runtime clients to resolve and reopen merge request discussions on this GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    resolve_gitlab_discussions: Vec<PathBuf>,
-    /// Allow desktop peers to merge reviewed source revisions within this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    merge_gitlab_mrs: Vec<PathBuf>,
-    /// Allow one registered source fork in a previously approved GitLab merge target. Repeat per pair.
-    #[arg(long, num_args = 2, value_names = ["TARGET", "SOURCE"])]
-    allow_gitlab_mr_fork: Vec<PathBuf>,
-    /// Allow desktop peers to edit merge request metadata and mark drafts ready in this project.
-    #[arg(long, value_name = "PROJECT")]
-    update_gitlab_mrs: Vec<PathBuf>,
-    /// Allow desktop peers to create issues as the selected GitLab user in this registered project.
-    #[arg(long, value_name = "PROJECT")]
-    create_gitlab_issues: Vec<PathBuf>,
-    /// Allow desktop peers to edit issue fields and apply label changes in this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    update_gitlab_issues: Vec<PathBuf>,
-    /// Allow desktop peers to close or reopen merge requests in this registered project.
-    #[arg(long, value_name = "PROJECT")]
-    update_gitlab_mr_state: Vec<PathBuf>,
-    /// Allow desktop peers to replace or clear the reviewers of merge requests in this project.
-    #[arg(long, value_name = "PROJECT")]
-    update_gitlab_mr_reviewers: Vec<PathBuf>,
-    /// Share the issue list for this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_issue_list: Vec<PathBuf>,
-    /// Share the merge request list for this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_mr_list: Vec<PathBuf>,
-    /// Share the combined work item list for this registered GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_work_item_list: Vec<PathBuf>,
-    /// Allow desktop peers to post text comments on GitLab issues in this project.
-    #[arg(long, value_name = "PROJECT")]
-    comment_gitlab_issues: Vec<PathBuf>,
-    /// Allow desktop peers to post text comments on GitLab merge requests in this project.
-    #[arg(long, value_name = "PROJECT")]
-    comment_gitlab_mrs: Vec<PathBuf>,
-    /// Permit desktop peers to create discussions on verified added lines of this project's MRs.
-    #[arg(long, value_name = "PROJECT")]
-    comment_gitlab_mr_diffs: Vec<PathBuf>,
-    /// Share the label names of a selected GitLab project.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_labels: Vec<PathBuf>,
-    /// Share a selected GitLab project's assignable users, including inherited members.
-    #[arg(long, value_name = "PROJECT")]
-    share_gitlab_assignable_users: Vec<PathBuf>,
+    #[command(flatten)]
+    projects: options::WorktreeOptions,
+    #[command(flatten)]
+    reviews: options::ReviewOptions,
+    #[command(flatten)]
+    gitlab: options::GitlabOptions,
     /// Share GitHub label and assignable-user suggestions for this registered project.
     #[arg(long, value_name = "PROJECT")]
     share_github_field_options: Vec<PathBuf>,
@@ -398,57 +299,8 @@ struct Args {
     /// Allow the paired runtime to save the private issue command text for this primary project.
     #[arg(long, value_name = "PROJECT")]
     edit_issue_command: Vec<PathBuf>,
-    /// Require a chat introduction or a previous server approval for new requests addressed to this local bot.
-    #[arg(long, value_name = "BOT_ID")]
-    require_server_introductions: Vec<uuid::Uuid>,
-    /// Share the list of allowed peer servers for this local bot.
-    #[arg(long, value_name = "BOT_ID")]
-    share_server_allowances: Vec<uuid::Uuid>,
-    /// Let a paired runtime preapprove or revoke this one peer for this one bot.
-    #[arg(long, num_args = 2, value_names = ["BOT_ID", "ENVIRONMENT"], action=clap::ArgAction::Append)]
-    edit_server_allowance: Vec<String>,
-    /// Share incoming requests waiting for a decision for this local bot.
-    #[arg(long, value_name = "BOT_ID")]
-    share_server_asks: Vec<uuid::Uuid>,
-    /// Let runtime clients decide pending requests for this bot, including future approval of the sending host.
-    #[arg(long, value_name = "BOT_ID")]
-    decide_server_asks: Vec<uuid::Uuid>,
-    /// Receive runtime attachment uploads into this local chat without starting a turn.
-    #[arg(long, value_name = "CHAT_ID")]
-    receive_chat_attachments: Vec<uuid::Uuid>,
-    /// Share full-text search across saved conversations and aggregate index status with paired runtimes.
-    #[arg(long)]
-    share_session_search: bool,
-    /// Allow paired runtimes to enable or disable indexing of the profile's stored history.
-    #[arg(long)]
-    manage_session_search: bool,
-    /// Let paired runtimes prepare a full local handoff snapshot and prompts for this saved chat.
-    #[arg(long, value_name = "CHAT_ID")]
-    prepare_session_handoff: Vec<uuid::Uuid>,
-    /// Share this saved chat's history row, including its workspace, title and recent messages.
-    #[arg(long, value_name = "CHAT_ID")]
-    share_session_history: Vec<uuid::Uuid>,
-    /// Share the title of one recorded Claude or Codex chat with paired runtime clients.
-    #[arg(long, value_name = "CHAT_ID")]
-    share_session_title: Vec<uuid::Uuid>,
-    /// Share the card and recent call states of this exact registered local webhook.
-    #[arg(long, value_name = "HOOK_ID")]
-    share_webhook: Vec<String>,
-    /// Permit reading retained call envelopes and previewing filters on this exact retention generation.
-    #[arg(long, value_name = "HOOK_ID")]
-    inspect_webhook_bodies: Vec<String>,
-    /// Allow runtime clients to pause and resume this exact webhook’s existing saved automation.
-    #[arg(long, value_name = "HOOK_ID")]
-    allow_pause_webhook: Vec<String>,
-    /// Allow one real saved-task sample per operation ID on this exact live local hook.
-    #[arg(long, value_name = "HOOK_ID")]
-    allow_sample_webhook: Vec<String>,
-    /// Allow a paired runtime to remove this exact local webhook and its event trigger.
-    #[arg(long, value_name = "HOOK_ID")]
-    allow_delete_webhook: Vec<String>,
-    /// Share committed attachment previews and byte ranges in this exact chat.
-    #[arg(long, value_name = "CHAT_ID")]
-    share_chat_attachments: Vec<uuid::Uuid>,
+    #[command(flatten)]
+    sessions: options::SessionOptions,
     /// Permit paired runtime clients to save and remove sparse presets on this Git project.
     #[arg(long, value_name = "PROJECT")]
     edit_sparse_presets: Vec<PathBuf>,
@@ -491,30 +343,8 @@ struct Args {
     /// Permit bounded byte-range reads in this registered worktree. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     share_binary_files: Vec<PathBuf>,
-    /// Share worktree status and this entire repository's Git history with runtime clients.
-    #[arg(long, value_name = "WORKTREE")]
-    share_git: Vec<PathBuf>,
-    /// Expose public forge commit and file links for this registered Git worktree to paired desktops.
-    #[arg(long, value_name = "WORKTREE")]
-    share_git_links: Vec<PathBuf>,
-    /// Allow status inspection of this exact initialized submodule under a --share-git parent.
-    #[arg(long)]
-    share_git_submodule: Vec<PathBuf>,
-    /// Allow authenticated desktops to create new local branches in this worktree's shared repository.
-    #[arg(long, value_name = "WORKTREE")]
-    create_git_branches: Vec<PathBuf>,
-    /// Permit switching to an existing local branch in this registered worktree.
-    #[arg(long, value_name = "WORKTREE")]
-    switch_git_branches: Vec<PathBuf>,
-    /// Allow a runtime credential to stage or unstage named files in this registered Git worktree.
-    #[arg(long, value_name = "WORKTREE")]
-    edit_git_index: Vec<PathBuf>,
-    /// Approve one current conflict version and resolution for a runtime client.
-    #[arg(long, num_args=3, value_names=["WORKTREE","FILE","RESOLUTION"], action=clap::ArgAction::Append)]
-    resolve_git_conflict: Vec<String>,
-    /// Approve one commit of this worktree's current staged tree, branch and parent.
-    #[arg(long, value_name = "WORKTREE")]
-    allow_git_commit: Vec<PathBuf>,
+    #[command(flatten)]
+    repository: options::GitOptions,
     /// Permit reading and guarded replacement of existing project text files. May be repeated.
     #[arg(long, value_name = "WORKTREE")]
     edit_files: Vec<PathBuf>,
@@ -695,6 +525,7 @@ struct Host {
     ssh_moves: ssh_targets::move_address::Moves,
     project_groups: project_groups::Groups,
     clone_parents: files::nested_projects::Grants,
+    repo_clone: files::nested_projects::creation::Clones,
     repo_create: files::nested_projects::creation::Creations,
     repo_add: files::nested_projects::registration::Destinations,
     nested_projects: files::nested_projects::Grants,
@@ -721,8 +552,15 @@ struct Host {
     gitlab_issue_notes: repo_settings::gitlab_items::Projects,
     gitlab_mr_notes: repo_settings::gitlab_items::Projects,
     gitlab_inline_notes: repo_settings::gitlab_items::Projects,
+    gitlab_todos: repo_settings::gitlab_items::Projects,
+    gitlab_traces: repo_settings::gitlab_items::Projects,
+    gitlab_retries: repo_settings::gitlab_items::Retries,
     gitlab_labels: repo_settings::gitlab_items::Projects,
     gitlab_assignable_users: repo_settings::gitlab_items::Projects,
+    github_writes: repo_settings::github::Writes,
+    github_items: repo_settings::github::CheckGrants,
+    github_pr_files: repo_settings::github::CheckGrants,
+    github_quota: repo_settings::github::CheckGrants,
     github_checks: repo_settings::github::CheckGrants,
     github_issue_types: repo_settings::github::CheckGrants,
     github_type_edits: repo_settings::github::CheckGrants,
@@ -746,11 +584,22 @@ struct Host {
     manage_session_search: bool,
     share_session_titles: Vec<uuid::Uuid>,
     prepare_session_handoff: Vec<uuid::Uuid>,
+    session_archive: Option<session_archive::Access>,
     share_session_history: Vec<uuid::Uuid>,
     share_server_asks: Vec<uuid::Uuid>,
     decide_server_asks: Vec<uuid::Uuid>,
     receive_chat_attachments: Vec<uuid::Uuid>,
     share_chat_attachments: Vec<uuid::Uuid>,
+    runs: Option<orchestration::Grants>,
+    agent_chats: Option<agent_chat::Grants>,
+    skills: skills::Grants,
+    schedules: Option<schedules::Grants>,
+    bots: Option<bots::Grants>,
+    bot_admin: Option<bot_admin::Grants>,
+    plugins: plugins::Grants,
+    google: Option<google::Grants>,
+    bot_tools: Option<bot_tools::Grants>,
+    managed: Option<managed::Grant>,
     webhooks: Option<user_webhooks::Grants>,
     sparse_edits: repo_settings::Grants,
     base_edits: repo_settings::Grants,
@@ -759,11 +608,13 @@ struct Host {
     port_scans: ports::Grants,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     port_stops: ports::Stops,
+    preflight: preflight::Checks,
     diagnostics: shares::Shares,
     removal_previews: nested_worktrees::Previews,
     detected_worktrees: repo_settings::Grants,
     retired_worktrees: repo_settings::Grants,
     worktree_lineage: worktree_lineage::Grants,
+    catalog_edits: catalog_edits::Grants,
     worktree_order: worktree_edits::Grants,
     worktree_annotations: worktree_edits::Grants,
     caller_parents: worktree_lineage::Grants,
@@ -803,19 +654,26 @@ struct Host {
     watches: files::watch::Grants,
     formatters: files::format::Grants,
     directory_pages: Arc<files::pages::Cache>,
+    fetches: git_inspection::fetch::Grants,
+    drafts: git_inspection::drafts::Grants,
+    jira_summary: Option<Arc<jira::summary::Grant>>,
     git: git_inspection::Grants,
     git_links: git_inspection::Grants,
     git_index: git_inspection::Grants,
     conflicts: git_inspection::conflict::Grants,
+    discard: git_inspection::discard::Grants,
     commits: git_inspection::commit::Grants,
     branch_creates: git_inspection::BranchWrites,
     branch_switches: git_inspection::BranchWrites,
+    branch_advances: git_inspection::BranchAdvances,
+    commit_action: Option<git_inspection::CommitAction>,
     git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
     edit_permissions: files::EditPermissions,
     creates: shares::Shares,
     uploads: shares::Shares,
     upload_protected: Vec<same_file::Handle>,
+    clipboard: Option<clipboard::Images>,
     upload_slots: Arc<Semaphore>,
     resumable_uploads: files::resume::Service,
     directory_copies: files::copy_directory::Grants,
@@ -829,8 +687,13 @@ struct Host {
     active_terminals: terminals::active::Grants,
     terminal_files: files::terminal_links::Grants,
     worktree_ps: worktree_ps::Grants,
+    usage: Option<usage::Grants>,
+    agent_settings: settings::AgentAccess,
+    quick: Option<settings::quick::Grants>,
+    terminal_limit: Option<terminals::policy::Grant>,
     terminal_controls: shares::Shares,
     terminal_stops: shares::Shares,
+    terminal_stop_set: Option<terminals::stop_set::Grant>,
     terminal_start: Option<terminals::launch::Grant>,
     persistent_identity: bool,
     devices: Mutex<Devices>,
@@ -901,7 +764,68 @@ type Socket = ruca_relay_client::Socket;
 impl Host {
     // Use the same grants for the initial WebSocket limit and the authenticated method check.
     fn scoped_edit_frame(&self, method: Option<&str>) -> bool {
+        if self.plugins.large(method) || self.google.as_ref().is_some_and(|g| g.large(method)) {
+            return true;
+        }
+        if self.linear_views.changes_enabled()
+            && matches!(
+                method,
+                None | Some(
+                    "linear.createIssue"
+                        | "linear.issueCreate"
+                        | "linear.createProject"
+                        | "linear.updateIssue"
+                        | "linear.saveIssue"
+                )
+            )
+        {
+            return true;
+        }
+        if self.jira_summary.is_some() && method.is_none_or(|m| m == "jira.generateIssueSummary") {
+            return true;
+        }
+        if self.quick.as_ref().is_some_and(|g| g.writable())
+            && method.is_none_or(|m| m == "settings.updateTerminalQuickCommands")
+        {
+            return true;
+        }
+        if self.terminal_files.writable()
+            && method.is_none_or(|m| m == "files.writeTerminalArtifact")
+        {
+            return true;
+        }
+        if self.github_writes.enabled()
+            && matches!(
+                method,
+                None | Some(
+                    "github.createIssue"
+                        | "github.updateIssue"
+                        | "github.project.updateIssueBySlug"
+                        | "github.project.updatePullRequestBySlug"
+                        | "github.project.addIssueCommentBySlug"
+                        | "github.project.updateIssueCommentBySlug"
+                        | "ruca.github.editComment"
+                        | "github.addIssueComment"
+                        | "github.updatePR"
+                        | "github.addPRReviewComment"
+                        | "github.addPRReviewCommentReply"
+                )
+            )
+        {
+            return true;
+        }
+        if self
+            .agent_chats
+            .as_ref()
+            .is_some_and(|g| g.large_request(method))
+            || self.bots.as_ref().is_some_and(|g| g.large_request(method))
+        {
+            return true;
+        }
         [
+            ("clipboard.saveImageAsTempFile", self.clipboard.is_some()),
+            ("clipboard.appendImageUploadChunk", self.clipboard.is_some()),
+            ("skills.uploadChunk", self.skills.can_upload()),
             ("worktree.set", self.worktree_annotations.enabled()),
             ("worktree.persistSortOrder", self.worktree_order.enabled()),
             (
@@ -941,7 +865,9 @@ impl Host {
         .any(|(name, granted)| granted && method.is_none_or(|requested| requested == name))
     }
     fn accepts_large_requests(&self) -> bool {
-        self.formatters.enabled()
+        self.github_writes.can_upload()
+            || self.bots.as_ref().is_some_and(|g| g.accepts_avatar())
+            || self.formatters.enabled()
             || self.artifact_publishers.enabled()
             || self.cleanup.enabled()
             || !self.prepare_session_handoff.is_empty()
@@ -956,11 +882,20 @@ const LARGE_RPC_FRAME: usize = 6 * 1024 * 1024;
 const EDIT_FRAME: usize = 2 * 1024 * 1024;
 
 async fn receive(ws: &mut Socket, limit: usize) -> Result<String> {
+    match receive_frame(ws, limit).await? {
+        Message::Text(text) => Ok(text.to_string()),
+        _ => bail!("Expected text during authentication"),
+    }
+}
+async fn receive_frame(ws: &mut Socket, limit: usize) -> Result<Message> {
     loop {
         match ws.next().await.context("Disconnected")?? {
             Message::Text(text) => {
                 ensure!(text.len() <= limit, "Runtime request is too large");
-                return Ok(text.to_string());
+                return Ok(Message::Text(text));
+            }
+            Message::Binary(frame) if frame.len() <= SMALL_FRAME => {
+                return Ok(Message::Binary(frame));
             }
             Message::Ping(_) => ws.flush().await?,
             Message::Pong(_) => (),
@@ -1112,6 +1047,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     };
     let mut upload = files::upload::Session::default();
     let resume = files::resume::Connection::new(&host.resumable_uploads);
+    let mut image_upload = clipboard::Session::default();
+    let mut skill_upload = skills::Session::default();
     let mut chat_upload = chat_upload::Session::default();
     let mut terminal_file_links = files::terminal_links::Connection::default();
     let directory = host.directory_pages.connection();
@@ -1119,9 +1056,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut account_installation = None;
     let mut update_events: Option<(String, tokio::sync::broadcast::Receiver<&'static str>)> = None;
     let cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
+    let mut observation = observations::Connection::default();
+    let mut draft = git_inspection::drafts::Connection::default();
     let mut history_reads = history::Connection::default();
     let file_reads = Arc::new(files::Reads::default());
     let mut streams = terminal_stream::Streams::default();
+    let mut mux = terminal_mux::Mux::default();
     let mut jira = jira::Stream::default();
     let mut watch: Option<files::watch::Watch> = None;
     let mut heartbeat = tokio::time::interval_at(
@@ -1135,13 +1075,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         file_reads.expire();
         upload.expire();
         chat_upload.expire();
+        skill_upload.expire();
+        image_upload.expire();
         let frame = tokio::select! {
-            frame = timeout(Duration::from_secs(60), receive(&mut ws, limit)) => frame??,
-            _ = tick.tick(), if streams.active() => {
+            frame = timeout(Duration::from_secs(60), receive_frame(&mut ws, limit)) => frame??,
+            _ = tick.tick(), if streams.active() || mux.active() => {
+                if mux.active(){mux.poll(&mut ws,&mut channel,&host).await?;}
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if watch.is_some() || history_reads.active() || update_events.is_some() => {
+            _ = heartbeat.tick(), if observation.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
@@ -1153,6 +1096,21 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             result = async {update_events.as_mut().unwrap().1.recv().await}, if update_events.is_some()=>{
                 let agent=result.context("Agent update subscriber fell behind")?;
                 terminal_stream::emit(&mut ws,&mut channel,&host.id,&update_events.as_ref().unwrap().0,json!({"agent":agent})).await?;
+                continue;
+            }
+            (id,event)=observation.next(), if observation.active()=>{
+                match event{
+                    Ok(data)=>terminal_stream::emit(&mut ws,&mut channel,&host.id,&id,data).await?,
+                    Err(fault)=>timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,Err(fault)))).await??,
+                }
+                continue;
+            }
+            (id,event)=draft.next(), if draft.active()=>{
+                use git_inspection::drafts::Event;
+                match event {
+                    Event::Delta(value)=>terminal_stream::emit(&mut ws,&mut channel,&host.id,&id,value).await?,
+                    Event::Finished(answer)=>timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,answer))).await??,
+                }
                 continue;
             }
             (id,usage) = history_reads.next(), if history_reads.active() => {
@@ -1172,6 +1130,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,reply)).await??;
                 continue;
             }
+        };
+        let frame = match frame {
+            Message::Binary(encrypted) if device.is_none() && mux.enabled() => {
+                let bytes = channel.open_binary(&encrypted)?;
+                mux.receive(&mut ws, &mut channel, &host, &bytes).await?;
+                continue;
+            }
+            Message::Text(value) => value,
+            _ => bail!("Expected an authenticated RPC request"),
         };
         let request: Value = serde_json::from_str(&channel.open_text(&frame)?)?;
         ensure!(
@@ -1200,8 +1167,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         ensure!(
             frame.len() <= ordinary_limit
                 || (device.is_none()
+                    && method == "github.uploadAttachment"
+                    && host.github_writes.can_upload())
+                || (device.is_none()
                     && frame.len() <= EDIT_FRAME
                     && host.scoped_edit_frame(Some(&method)))
+                || (device.is_none()
+                    && method == "bots.avatar.upload"
+                    && host.bots.as_ref().is_some_and(|g| g.accepts_avatar()))
                 || (method == "aiVault.prepareSessionHandoffPrompt"
                     && !host.prepare_session_handoff.is_empty())
                 || (method == "aiVault.listSessions" && !host.share_session_history.is_empty())
@@ -1295,6 +1268,14 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             match (&mut presence, &caller) {
                 (Some(client), None) => client.query(&method, params),
                 _ => Err(shares::DENIED),
+            }
+        } else if matches!(method.as_str(), "preflight.check" | "gitlab.diagnoseAuth") {
+            if caller.is_some() || !host.share_host_diagnostics {
+                Err(shares::DENIED)
+            } else {
+                host.preflight
+                    .query(host.store.profile_dir(), &method, &params)
+                    .await
             }
         } else if method == "preflight.refreshAgents" {
             if caller.is_some() || !worker.share_host_diagnostics {
@@ -1442,6 +1423,43 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             }
         } else if matches!(
             method.as_str(),
+            "clipboard.startImageUpload"
+                | "clipboard.appendImageUploadChunk"
+                | "clipboard.commitImageUpload"
+                | "clipboard.abortImageUpload"
+                | "clipboard.saveImageAsTempFile"
+                | "ruca.clipboard.release"
+        ) {
+            if caller.is_some() || worker.clipboard.is_none() {
+                Err(shares::DENIED)
+            } else {
+                let (session, result) = tokio::task::spawn_blocking(move || {
+                    let reply = image_upload.request(
+                        worker.clipboard.as_ref().expect("enabled"),
+                        &method,
+                        params,
+                    );
+                    (image_upload, reply)
+                })
+                .await?;
+                image_upload = session;
+                result
+            }
+        } else if skills::handles(&method) {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                let (state, result) = tokio::task::spawn_blocking(move || {
+                    let result =
+                        skill_upload.request(&worker.store, &worker.skills, &method, params);
+                    (skill_upload, result)
+                })
+                .await?;
+                skill_upload = state;
+                result
+            }
+        } else if matches!(
+            method.as_str(),
             "agentSessionAttachment.uploadStart"
                 | "agentSessionAttachment.uploadAppend"
                 | "agentSessionAttachment.uploadCommit"
@@ -1488,7 +1506,11 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             }
         } else if matches!(
             method.as_str(),
-            "files.saveBegin" | "files.saveChunk" | "files.saveCommit" | "files.saveAbort"
+            "files.saveBegin"
+                | "files.saveChunk"
+                | "files.saveCommit"
+                | "files.saveAbort"
+                | "files.writeBase64"
         ) {
             if caller.is_some() || (worker.uploads.is_empty() && worker.edits.is_empty()) {
                 Err(shares::DENIED)
@@ -1552,6 +1574,33 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             }
         } else if matches!(
             method.as_str(),
+            "jira.generateIssueSummary" | "jira.cancelGenerateIssueSummary"
+        ) {
+            match &host.jira_summary {
+                Some(grant) if caller.is_none() => {
+                    match grant.handle(&mut draft, id, &method, params) {
+                        Ok(Some(reply)) => Ok(reply),
+                        Ok(None) => continue,
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => Err(shares::DENIED),
+            }
+        } else if method == "jira.attachmentImage" {
+            match &host.jira {
+                Some(grant) if device.is_none() && grant.has_images() => grant.image(params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "jira.getIssue" | "jira.issueComments" | "jira.listIssues" | "jira.searchIssues"
+        ) {
+            match &host.jira {
+                Some(grant) if device.is_none() => grant.cards(&method, params).await,
+                _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
             "jira.getIssueStream" | "jira.issueCommentsStream" | "ruca.jira.cancelStream"
         ) {
             match &host.jira {
@@ -1566,6 +1615,81 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                 }
                 _ => Err(shares::DENIED),
+            }
+        } else if matches!(
+            method.as_str(),
+            "git.discoverCommitMessageModels"
+                | "git.generateCommitMessage"
+                | "git.generatePullRequestFields"
+                | "git.cancelGenerateCommitMessage"
+                | "git.cancelGeneratePullRequestFields"
+        ) {
+            if caller.is_some() || !host.drafts.enabled() {
+                Err(shares::DENIED)
+            } else if method == "git.discoverCommitMessageModels" {
+                host.drafts.models(&host.store, params).await
+            } else if method.starts_with("git.cancel") {
+                host.drafts.cancel(&method, params)
+            } else {
+                match draft.start(&host, &method, id, params) {
+                    Ok(()) => continue,
+                    Err(e) => Err(e),
+                }
+            }
+        } else if observations::handles(&method) {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                match observation.handle(&host, id, &method, params) {
+                    Ok(None) => continue,
+                    Ok(Some(v)) => Ok(v),
+                    Err(e) => Err(e),
+                }
+            }
+        } else if method == "terminal.multiplex" {
+            if caller.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
+            {
+                Err(shares::DENIED)
+            } else {
+                match mux.start(id, &params) {
+                    Ok(()) => {
+                        terminal_stream::emit(
+                            &mut ws,
+                            &mut channel,
+                            &host.id,
+                            id,
+                            json!({"type":"ready"}),
+                        )
+                        .await?;
+                        continue;
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        } else if method == "terminal.openInputSession" {
+            if caller.is_some() || host.terminal_controls.is_empty() {
+                Err(shares::DENIED)
+            } else {
+                mux.open_input(&host, params).await
+            }
+        } else if method == "terminal.updateViewport" {
+            if caller.is_some() || host.terminal_controls.is_empty() {
+                Err(shares::DENIED)
+            } else {
+                mux.viewport(&host, params).await
+            }
+        } else if method == "terminal.ackOutput" {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                streams.ack(&params)
+            }
+        } else if method == "terminal.wait" {
+            if caller.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
+            {
+                Err(shares::DENIED)
+            } else {
+                terminals::active::wait(worker, params).await
             }
         } else if matches!(
             method.as_str(),
@@ -1608,10 +1732,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             tokio::task::spawn_blocking(move || {
                 if matches!(
                     method.as_str(),
-                    "workspaceCleanup.scan" | "workspaceCleanup.preview"
+                    "workspaceCleanup.scan"
+                        | "workspaceCleanup.preview"
+                        | "workspaceCleanup.runNow"
+                        | "workspaceCleanup.report"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);
+                    }
+                    if method == "workspaceCleanup.runNow" {
+                        return worker.cleanup.run_now(&worker.store, params);
+                    }
+                    if method == "workspaceCleanup.report" {
+                        return worker.cleanup.last(&worker.store, &params);
                     }
                     return worker.cleanup.query(
                         &worker.store,
@@ -1728,6 +1861,107 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
+                    "repo.setHidden" | "repo.reorder" | "repo.rm" | "worktree.activate"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.catalog_edits.query(&worker.store, &method, &params);
+                }
+                if agents::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return agents::query(&worker, &method, params);
+                }
+                if agent_chat::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.agent_chats.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
+                if orchestration::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.runs.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
+                if schedules::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.schedules.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
+                if managed::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .managed
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&method, params);
+                }
+                if bot_tools::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .bot_tools
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&method, params);
+                }
+                if google::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .google
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&method, params);
+                }
+                if plugins::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.plugins.query(&worker.store, &method, params);
+                }
+                if bot_admin::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.bot_admin.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
+                if bots::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .bots
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&method, params);
+                }
+                if matches!(
+                    method.as_str(),
                     "webhooks.list"
                         | "webhooks.card"
                         | "webhooks.calls"
@@ -1825,6 +2059,85 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker.gitlab_merges.merge_mr(&worker.store, &params, || {
                         worker.hosted_branches.invalidate_project(&params)
                     });
+                }
+                if matches!(
+                    method.as_str(),
+                    "gitlab.todos" | "gitlab.jobTrace" | "gitlab.retryJob"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return match method.as_str() {
+                        "gitlab.todos" => worker.gitlab_todos.todos(&worker.store, &params),
+                        "gitlab.jobTrace" => worker.gitlab_traces.trace(&worker.store, &params),
+                        _ => worker.gitlab_retries.retry(&worker.store, &params),
+                    };
+                }
+                if matches!(
+                    method.as_str(),
+                    "github.repoSlug"
+                        | "github.repoUpstream"
+                        | "github.listIssues"
+                        | "github.listWorkItems"
+                        | "github.countWorkItems"
+                        | "github.issue"
+                        | "github.workItem"
+                        | "github.workItemDetails"
+                        | "github.project.workItemDetailsBySlug"
+                        | "github.workItemByOwnerRepo"
+                        | "github.prForBranch"
+                        | "github.prComments"
+                        | "github.listLabels"
+                        | "github.listAssignableUsers"
+                        | "github.prFileContents"
+                        | "github.rateLimit"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    let grants = match method.as_str() {
+                        "github.prFileContents" => &worker.github_pr_files,
+                        "github.rateLimit" => &worker.github_quota,
+                        "github.listLabels" | "github.listAssignableUsers" => {
+                            &worker.github_field_options
+                        }
+                        _ => &worker.github_items,
+                    };
+                    return grants.items(&worker.store, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "github.uploadAttachment"
+                        | "github.createIssue"
+                        | "github.updateIssue"
+                        | "github.project.updateIssueBySlug"
+                        | "github.project.updatePullRequestBySlug"
+                        | "github.project.addIssueCommentBySlug"
+                        | "github.project.updateIssueCommentBySlug"
+                        | "ruca.github.editComment"
+                        | "github.addIssueComment"
+                        | "github.updatePR"
+                        | "github.updatePRState"
+                        | "github.project.deleteIssueCommentBySlug"
+                        | "ruca.github.deleteComment"
+                        | "github.updatePRTitle"
+                        | "github.addPRReviewComment"
+                        | "github.addPRReviewCommentReply"
+                        | "github.markPRDraft"
+                        | "github.markPRReadyForReview"
+                        | "github.requestPRReviewers"
+                        | "github.removePRReviewers"
+                        | "github.resolveReviewThread"
+                        | "github.setPRCommentReaction"
+                        | "github.setPRFileViewed"
+                        | "github.setPRAutoMerge"
+                        | "github.rerunPRChecks"
+                        | "github.mergePR"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.github_writes.query(&worker.store, &method, params);
                 }
                 if method == "gitlab.rateLimit" {
                     if caller.is_some() {
@@ -2003,6 +2316,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return session_handoff::query(&worker, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "aiVault.prepareSessionResume" | "aiVault.deleteSession"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.session_archive.as_ref().ok_or(shares::DENIED)?.call(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
                 if method == "aiVault.listSessions" {
                     if caller.is_some() || worker.share_session_history.is_empty() {
                         return Err(shares::DENIED);
@@ -2173,6 +2499,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         params,
                     );
                 }
+                if matches!(
+                    method.as_str(),
+                    "linear.issueContext"
+                        | "linear.createIssue"
+                        | "linear.issueCreate"
+                        | "linear.createProject"
+                        | "linear.updateIssue"
+                        | "linear.saveIssue"
+                        | "linear.issueAttachLink"
+                        | "linear.issueRelationWrite"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.linear_views.change(&worker.store, &method, params);
+                }
                 if method == "linear.issueUpdateTask" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2325,6 +2667,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         .git_links
                         .source_link(&worker.store, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "ruca.git.commitActionPreview" | "git.cherryPick" | "git.revert"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.commit_action.as_ref().ok_or(shares::DENIED)?.call(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
                 if method == "git.commit" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2336,6 +2691,28 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.conflicts.apply(&worker.store, &params);
+                }
+                if matches!(method.as_str(), "git.discard" | "git.bulkDiscard") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.discard.query(&worker.store, &method, &params);
+                }
+                if matches!(method.as_str(), "git.fastForward" | "git.pull") {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.branch_advances.query(
+                        &worker.store,
+                        params,
+                        (method == "git.pull").then_some(&worker.fetches),
+                    );
+                }
+                if method == "git.checkout" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.branch_switches.checkout(&worker.store, params);
                 }
                 if method == "git.switchBranch" {
                     if caller.is_some() {
@@ -2452,6 +2829,18 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                     return Err(shares::DENIED);
                 }
+                if matches!(
+                    method.as_str(),
+                    "git.fetch"
+                        | "worktree.prefetchCreateBase"
+                        | "worktree.resolvePrBase"
+                        | "worktree.resolveMrBase"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.fetches.query(&worker.store, &method, &params);
+                }
                 if method == "worktree.create" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2508,6 +2897,38 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.detected_worktrees.detected(&worker.store, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "settings.getAgentLaunch" | "settings.mutateAgentLaunch"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.agent_settings.query(&worker.store, &method, params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "settings.getTerminalQuickCommands" | "settings.updateTerminalQuickCommands"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.quick.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
+                if method == "usage.call" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .usage
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .query(&worker.store, params);
                 }
                 if method == "worktree.ps" {
                     if caller.is_some() {
@@ -2724,6 +3145,20 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return result;
                 }
+                if matches!(
+                    method.as_str(),
+                    "terminal.inspectProcess" | "terminal.agentStatus" | "terminal.isRunningAgent"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.active_terminals.inspect(
+                        &worker.store,
+                        [&worker.terminals, &worker.terminal_controls],
+                        &method,
+                        params,
+                    );
+                }
                 if method == "terminal.create" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2752,6 +3187,32 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .identity(&worker.store, scopes, &params)
                     };
                 }
+                if matches!(
+                    method.as_str(),
+                    "terminalDaemon.limit" | "terminalDaemon.setLimit"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.terminal_limit.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
+                if matches!(
+                    method.as_str(),
+                    "ruca.terminal.stopPreview" | "terminal.stop"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .terminal_stop_set
+                        .as_ref()
+                        .ok_or(shares::DENIED)?
+                        .call(&worker.store, &method, params);
+                }
                 if method == "terminal.stopExact" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -2761,6 +3222,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "terminal.list"
+                        | "terminal.resetInputModes"
+                        | "session.readTerminalScrollback"
                         | "terminal.show"
                         | "terminal.read"
                         | "terminal.send"
@@ -2812,6 +3275,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     return worker
                         .clone_parents
                         .check_clone_target(&worker.store, &params);
+                }
+                if method == "repo.clone" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.repo_clone.clone_repo(&worker.store, params);
                 }
                 if method == "repo.create" {
                     if caller.is_some() {
@@ -2969,14 +3438,96 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     if result["deviceScope"] == "runtime" {
                         let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker
+                            .agent_chats
+                            .as_ref()
+                            .is_some_and(|grants| grants.has_chats())
+                        {
+                            caps.push(json!("ruca.watch.chat.v1"));
+                        }
+                        if worker.runs.is_some() {
+                            caps.push(json!("ruca.watch.runs.v1"));
+                        }
+                        for (grants, name) in [
+                            (&worker.github_items, "ruca.github.items.v1"),
+                            (&worker.github_quota, "ruca.github.quota.v1"),
+                            (&worker.github_pr_files, "ruca.github.files.v1"),
+                            (&worker.github_field_options, "ruca.github.fields.v1"),
+                        ] {
+                            if grants.enabled() {
+                                caps.push(json!(name));
+                            }
+                        }
+                        if worker.github_writes.can_upload() {
+                            caps.push(json!(ruca_remote::github_change::IMAGE));
+                        }
+                        if worker.github_writes.enabled() {
+                            caps.push(json!(ruca_remote::github_change::CAPABILITY));
+                        }
+                        if worker.clipboard.is_some() {
+                            caps.push(json!(ruca_transport::catalog::CLIPBOARD_IMAGE_UPLOAD));
+                        }
+                        if worker.gitlab_retries.enabled() {
+                            caps.push(json!("ruca.gitlab.retryJob.v1"));
+                        }
                         if worker.gitlab_quota.is_some() {
                             caps.push(json!("gitlab.rateLimit.v1"));
+                        }
+                        if worker.linear_views.changes_enabled() {
+                            caps.push(json!(ruca_remote::linear_change::WRITE));
+                        }
+                        if worker.linear_views.context_enabled() {
+                            caps.push(json!(ruca_remote::linear_change::READ));
+                        }
+                        if let Some(bot_admin) = &worker.bot_admin {
+                            caps.push(json!(ruca_remote::bot_admin::CAPABILITY));
+                            if bot_admin.can_remove_bots() {
+                                caps.push(json!(ruca_remote::bot_admin::REMOVE_EMPTY));
+                            }
+                        }
+                        if worker.cleanup.runnable() {
+                            caps.push(json!(ruca_remote::cleanup::ARCHIVE));
+                        }
+                        if worker.discard.enabled() {
+                            caps.push(json!("ruca.git.discard.v1"));
+                        }
+                        if worker.commit_action.is_some() {
+                            caps.push(json!(ruca_transport::catalog::APPROVED_COMMIT_ACTION));
+                        }
+                        if worker.branch_advances.enabled() {
+                            caps.push(json!("ruca.git.advance.v1"));
+                        }
+                        if let Some(installation) = &worker.managed {
+                            installation.capabilities(caps);
+                        }
+                        if worker.bot_tools.is_some() {
+                            caps.push(json!(ruca_remote::bot_tools::CAPABILITY));
+                        }
+                        if worker.google.is_some() {
+                            caps.push(json!(ruca_remote::google::CAPABILITY));
+                        }
+                        if worker.plugins.catalogs_enabled() {
+                            caps.push(json!(ruca_remote::plugins::CATALOG));
+                        }
+                        if worker.plugins.enabled() {
+                            caps.push(json!(ruca_remote::plugins::CAPABILITY));
+                        }
+                        caps.extend(worker.agent_settings.capabilities());
+                        if let Some(quick) = &worker.quick {
+                            caps.push(json!(ruca_remote::settings::QUICK_READ));
+                            if quick.writable() {
+                                caps.push(json!(ruca_remote::settings::QUICK_EDIT));
+                            }
                         }
                         if worker.share_activity_stats {
                             caps.push(json!("stats.summary.v1"));
                         }
                         if worker.share_host_diagnostics {
                             caps.push(json!("preflight.installedAgents.v1"));
+                            caps.push(json!("preflight.check.v1"));
+                            if worker.preflight.gitlab_enabled() {
+                                caps.push(json!("gitlab.diagnoseAuth.v1"));
+                            }
                             caps.push(json!("preflight.refreshAgents.report.v1"));
                             if !worker.diagnostics.is_empty() {
                                 caps.push(json!("preflight.detectAgents.project.v1"));
@@ -2990,6 +3541,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.manage_session_search {
                             caps.push(json!("aiVault.setSearchEnabled.v1"));
+                        }
+                        if let Some(archive) = &worker.session_archive {
+                            archive.capabilities(caps);
                         }
                         if !worker.prepare_session_handoff.is_empty() {
                             caps.push(json!("aiVault.session-handoff.v1"));
@@ -3047,6 +3601,8 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             (&worker.gitlab_issue_notes, "gitlab.addIssueComment.v1"),
                             (&worker.gitlab_mr_notes, "gitlab.addMRComment.v1"),
                             (&worker.gitlab_inline_notes, "gitlab.addMRInlineComment.v1"),
+                            (&worker.gitlab_todos, "ruca.gitlab.todos.v1"),
+                            (&worker.gitlab_traces, "ruca.gitlab.jobTrace.v1"),
                             (&worker.gitlab_labels, "gitlab.listLabels.v1"),
                             (&worker.gitlab_merges, "gitlab.mergeMR.v1"),
                             (&worker.gitlab_mr_updates, "gitlab.updateMR.v1"),
@@ -3173,6 +3729,54 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             ]);
                         }
                     }
+                    if result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(worker.catalog_edits.capabilities());
+                    }
+                    if result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(worker.skills.capabilities());
+                    }
+                    if result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(agents::capabilities(&worker));
+                    }
+                    if let Some(chats) = &worker.agent_chats
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(chats.capabilities());
+                    }
+                    if let Some(runs) = &worker.runs
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(runs.capabilities());
+                    }
+                    if worker.schedules.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::schedules::CAPABILITY));
+                    }
+                    if let Some(bots) = &worker.bots
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(bots.capabilities());
+                    }
                     if let Some(webhooks) = &worker.webhooks
                         && result["deviceScope"] == "runtime"
                     {
@@ -3191,12 +3795,33 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         let caps = result["capabilities"].as_array_mut().unwrap();
                         caps.push(json!(ruca_transport::catalog::APPROVED_TERMINAL_LINKS));
                         caps.extend(files::terminal_links::METHODS.iter().map(|m| json!(m)));
+                        if worker.terminal_files.writable() {
+                            caps.push(json!(ruca_transport::catalog::TERMINAL_TEXT_EDIT));
+                        }
                     }
                     if !worker.git_links.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("git.remoteCommitUrl.v1"),
                             json!("git.remoteFileUrl.v1"),
                         ]);
+                    }
+                    if worker.fetches.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.git.fetchHead.v1"));
+                    }
+                    if worker.jira_summary.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::jira_tasks::SUMMARY));
+                    }
+                    if worker.drafts.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!("ruca.git.drafts.v1"));
                     }
                     if !worker.git.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -3284,10 +3909,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .push(json!(ruca_transport::catalog::RESUMABLE_UPLOAD));
                     }
                     if !worker.uploads.is_empty() && result["deviceScope"] == "runtime" {
-                        result["capabilities"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!(ruca_transport::catalog::UPLOAD_NEW));
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!(ruca_transport::catalog::UPLOAD_NEW),
+                            json!(ruca_transport::catalog::UPLOAD_INLINE),
+                        ]);
                     }
                     if !worker.transfers.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -3314,6 +3939,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("linear.resolveCurrentIssue.v1"));
                     }
+                    if worker.usage.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::usage::CAPABILITY));
+                    }
                     if worker.worktree_ps.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -3325,8 +3956,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!("terminal.readOnly.v1"),
+                            json!("ruca.terminal.process.v1"),
+                            json!("ruca.terminal.waitExit.v1"),
+                            json!("ruca.terminal.scrollback.v1"),
                             json!("terminal.jsonStream.v1"),
                             json!("terminal.byteCursor.v1"),
+                            json!(ruca_transport::terminal::CAPABILITY),
+                            json!("terminal.ackOutput.v1"),
                         ]);
                     }
                     if worker.watches.enabled() && result["deviceScope"] == "runtime" {
@@ -3334,6 +3970,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("files.watch.v1"));
+                    }
+                    if worker.repo_clone.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_REPO_CLONE));
                     }
                     if worker.clone_parents.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -3376,6 +4018,22 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .as_array_mut()
                             .unwrap()
                             .push(json!("ruca.folderMetadataUpdate.v1"));
+                    }
+                    if worker.jira.as_ref().is_some_and(|g| g.has_images())
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::jira_tasks::IMAGE));
+                    }
+                    if worker.jira.as_ref().is_some_and(|g| g.has_cards())
+                        && result["deviceScope"] == "runtime"
+                    {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::jira_tasks::CAPABILITY));
                     }
                     if worker.jira.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -3433,17 +4091,33 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                                 ruca_transport::catalog::APPROVED_TERMINAL_CREATE
                             }));
                     }
+                    if worker.terminal_stop_set.is_some() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_transport::catalog::APPROVED_TERMINAL_SET_STOP));
+                    }
                     if !worker.terminal_stops.is_empty() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
                             .unwrap()
                             .push(json!("terminal.stopExact.v1"));
                     }
-                    if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
+                    if let Some(policy) = &worker.terminal_limit
+                        && result["deviceScope"] == "runtime"
+                    {
                         result["capabilities"]
                             .as_array_mut()
                             .unwrap()
-                            .push(json!("terminal.control.v1"));
+                            .extend(policy.capabilities());
+                    }
+                    if !worker.terminal_controls.is_empty() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!("terminal.control.v1"),
+                            json!("terminal.updateViewport.v1"),
+                            json!("terminal.openInputSession.v1"),
+                            json!("terminal.resetInputModes.v1"),
+                        ]);
                     }
                     if worker.history.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -3523,7 +4197,11 @@ async fn main() -> Result<()> {
         );
     }
     if let Some(Action::Cleanup { command }) = args.action {
-        return git_inspection::cleanup::owner(command, &args.share_cleanup_worktree);
+        return git_inspection::cleanup::owner(
+            command,
+            &args.share_cleanup_worktree,
+            &args.allow_cleanup_archive,
+        );
     }
     if let Some(Action::Memory { worktrees }) = args.action {
         return memory::owner(&worktrees);
@@ -3637,7 +4315,7 @@ async fn serve_host(
 }
 
 async fn serve_with_token(
-    args: Args,
+    mut args: Args,
     devices: Devices,
     store: Store,
     jira: Option<jira::Grant>,
@@ -3655,6 +4333,12 @@ async fn serve_with_token(
     );
     #[cfg(target_os = "linux")]
     let notify_manager = service_token.is_some();
+    let options = std::mem::take(&mut args.google);
+    let google = tokio::task::spawn_blocking(move || google::Grants::open(options)).await??;
+    let options = std::mem::take(&mut args.bot_tools);
+    let profile = store.profile_dir().to_owned();
+    let bot_tools =
+        tokio::task::spawn_blocking(move || bot_tools::Grants::open(&profile, *options)).await??;
     let listener = TcpListener::bind(args.listen).await?;
     let addr = listener.local_addr()?;
     let (id, key) = devices.identity()?;
@@ -3668,12 +4352,12 @@ async fn serve_with_token(
         &store,
         &args.allow_move_ssh_target,
         &output_paths,
-        args.share_files.iter().chain(&args.share_git),
+        args.share_files.iter().chain(&args.repository.share_git),
     )?;
     let pending_ssh = ssh_targets::add::Pending::open(
         &args.allow_add_ssh_target,
         &output_paths,
-        args.share_files.iter().chain(&args.share_git),
+        args.share_files.iter().chain(&args.repository.share_git),
     )?;
     #[cfg(unix)]
     let agent_teams = agent_teams::Team::open(&args, &store).await?;
@@ -3692,13 +4376,20 @@ async fn serve_with_token(
     let files = shares::Shares::open(&store, &args.share_files)?;
     let artifacts = shares::Shares::open(&store, &args.share_artifacts)?;
     let artifact_publishers = artifacts::publish::Grants::open(&store, &args.manage_artifact)?;
-    let git_links = git_inspection::Grants::open(&store, &args.share_git_links)?;
-    let mut git = git_inspection::Grants::open(&store, &args.share_git)?;
+    let git_links = git_inspection::Grants::open(&store, &args.repository.share_git_links)?;
+    let mut git = git_inspection::Grants::open(&store, &args.repository.share_git)?;
     let edits = shares::Shares::open(&store, &args.edit_files)?;
     let uploads = shares::Shares::open(&store, &args.upload_files)?;
     let transfers = shares::Shares::open(&store, &args.transfer_files)?;
     let creates = shares::Shares::open(&store, &args.create_files)?;
+    let discard_roots = args
+        .repository
+        .allow_git_discard
+        .chunks_exact(3)
+        .map(|v| PathBuf::from(&v[0]))
+        .collect();
     let conflict_roots = args
+        .repository
         .resolve_git_conflict
         .chunks_exact(3)
         .map(|v| PathBuf::from(&v[0]))
@@ -3710,36 +4401,71 @@ async fn serve_with_token(
         .chain(args.allow_delete_directory.chunks_exact(2))
         .map(|p| PathBuf::from(&p[0]))
         .collect();
+    let advance_roots: Vec<_> = args
+        .repository
+        .allow_git_fast_forward
+        .chunks_exact(4)
+        .map(|v| PathBuf::from(&v[0]))
+        .collect();
+    let mut update_roots = advance_roots.clone();
+    update_roots.extend(
+        args.repository
+            .allow_git_commit_action
+            .chunks_exact(5)
+            .map(|v| PathBuf::from(&v[0])),
+    );
+    let writable_roots = [
+        &args.edit_files,
+        &args.create_files,
+        &args.transfer_files,
+        &directory_transfer_roots,
+        &args.upload_files,
+        &args.resumable_upload_files,
+        &args.replace_upload_files,
+        &args.repository.switch_git_branches,
+        &update_roots,
+        &args.repository.edit_git_index,
+        &discard_roots,
+        &conflict_roots,
+        &args.repository.allow_git_commit,
+    ];
     let agent_updates = agent_updates::Service::open(
         &args.share_agent_cli,
         &args.allow_agent_cli_update,
         store.profile_dir(),
-        [
-            &args.edit_files,
-            &args.create_files,
-            &args.transfer_files,
-            &directory_transfer_roots,
-            &args.upload_files,
-            &args.resumable_upload_files,
-            &args.replace_upload_files,
-            &args.switch_git_branches,
-            &args.edit_git_index,
-            &conflict_roots,
-            &args.allow_git_commit,
-        ],
+        writable_roots,
     )?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
     let mut credentials = output_paths.to_vec();
     credentials.extend(pending_ssh.credentials().map(Some));
     credentials.extend(ssh_moves.credentials().map(Some));
     let credentials = credentials.as_slice();
+    let managed = managed::Grant::open(*args.managed, writable_roots, credentials)?;
+    let fetches = git_inspection::fetch::Grants::open(
+        &store,
+        &args.repository.allow_fetch_branch,
+        &args.repository.allow_fetch_review,
+        credentials,
+    )?;
+    let jira_summary = jira::summary::Grant::open(&args.reviews.allow_jira_summary)?;
+    let drafts = git_inspection::drafts::Grants::open(
+        &store,
+        &args.repository.allow_git_draft,
+        credentials,
+    )?;
     let cleanup =
-        git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?;
+        git_inspection::cleanup::Grants::open(&store, &args.share_cleanup_worktree, credentials)?
+            .approve_archives(&store, &args.allow_cleanup_archive)?;
     if !args.share_clone_parent.is_empty() {
         std::fs::create_dir_all(store.profile_dir())?;
     }
     let clone_parents =
         files::nested_projects::Grants::open(&store, &args.share_clone_parent, &[], credentials)?;
+    let repo_clone = files::nested_projects::creation::Clones::open(
+        &store,
+        &args.allow_clone_repo,
+        credentials,
+    )?;
     let repo_create = files::nested_projects::creation::Creations::open(
         &store,
         &args.allow_create_repo,
@@ -3759,7 +4485,7 @@ async fn serve_with_token(
         args.allow_relink_folder,
         credentials,
     )?;
-    git.allow_submodules(&store, &args.share_git_submodule, credentials)?;
+    git.allow_submodules(&store, &args.repository.share_git_submodule, credentials)?;
     let formatters = files::format::Grants::open(
         &store,
         &args.format_files,
@@ -3782,78 +4508,105 @@ async fn serve_with_token(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let remove_worktree = git_inspection::retire_worktree::Grant::open(
         &store,
-        &args.allow_remove_worktree,
+        &args.projects.allow_remove_worktree,
         credentials,
     )?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let archive_worktree = git_inspection::archive_worktree::Grant::open(
         &store,
-        &args.allow_archive_worktree,
+        &args.projects.allow_archive_worktree,
         ruca_workspace::lineage::archive::Action::Archive,
         credentials,
     )?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let restore_worktree = git_inspection::archive_worktree::Grant::open(
         &store,
-        &args.allow_restore_worktree,
+        &args.projects.allow_restore_worktree,
         ruca_workspace::lineage::archive::Action::Restore,
         credentials,
     )?;
     let create_worktree = git_inspection::new_worktree::Grant::open(
         &store,
-        &args.allow_create_worktree,
+        &args.projects.allow_create_worktree,
         credentials,
     )?;
-    let caller_parents =
-        worktree_lineage::Grants::open_caller(&store, &args.resolve_worktree_parent, credentials)?;
+    let caller_parents = worktree_lineage::Grants::open_caller(
+        &store,
+        &args.projects.resolve_worktree_parent,
+        credentials,
+    )?;
     let worktree_annotations =
-        worktree_edits::Grants::open(&store, &args.edit_worktree_metadata, credentials)?;
+        worktree_edits::Grants::open(&store, &args.projects.edit_worktree_metadata, credentials)?;
     let worktree_order =
-        worktree_edits::Grants::open(&store, &args.allow_order_worktree, credentials)?;
+        worktree_edits::Grants::open(&store, &args.projects.allow_order_worktree, credentials)?;
     let worktree_lineage =
-        worktree_lineage::Grants::open(&store, &args.share_worktree_lineage, credentials)?;
-    let retired_worktrees =
-        repo_settings::Grants::open(&store, &args.share_retired_worktree_names, credentials)?;
+        worktree_lineage::Grants::open(&store, &args.projects.share_worktree_lineage, credentials)?;
+    let retired_worktrees = repo_settings::Grants::open(
+        &store,
+        &args.projects.share_retired_worktree_names,
+        credentials,
+    )?;
     let detected_worktrees =
-        repo_settings::Grants::open(&store, &args.share_detected_worktrees, credentials)?;
+        repo_settings::Grants::open(&store, &args.projects.share_detected_worktrees, credentials)?;
     let removal_previews =
-        nested_worktrees::Previews::open(&store, &args.share_worktree_removal_preview)?;
+        nested_worktrees::Previews::open(&store, &args.projects.share_worktree_removal_preview)?;
     files::validate_edits(&diagnostics.0, &store, credentials)?;
-    let mut hook_paths = args.share_repo_hooks;
-    hook_paths.extend_from_slice(&args.share_repo_hook_sources);
+    let mut hook_paths = args.projects.share_repo_hooks;
+    hook_paths.extend_from_slice(&args.projects.share_repo_hook_sources);
     let repo_hooks = repo_settings::Grants::open(&store, &hook_paths, credentials)?;
     let hook_sources =
-        repo_settings::Grants::open(&store, &args.share_repo_hook_sources, credentials)?;
+        repo_settings::Grants::open(&store, &args.projects.share_repo_hook_sources, credentials)?;
     anyhow::ensure!(
         hook_sources.only_git(),
         "Choose a registered primary Git checkout to share hook sources"
     );
     let hosted_reviews = hosted_stacks::Grants::open_with(
         &store,
-        &args.create_hosted_reviews,
+        &args.reviews.create_hosted_reviews,
         credentials,
         hosted_stacks::Access::Create,
     )
     .await?;
     let hosted_branches = hosted_stacks::Grants::open_with(
         &store,
-        &args.share_hosted_review_branches,
+        &args.reviews.share_hosted_review_branches,
         credentials,
         hosted_stacks::Access::Branch,
     )
     .await?;
     let hosted_eligibility = hosted_stacks::Grants::open_with(
         &store,
-        &args.share_hosted_review_eligibility,
+        &args.reviews.share_hosted_review_eligibility,
         credentials,
         hosted_stacks::Access::Preview,
     )
     .await?;
-    let hosted_stacks =
-        hosted_stacks::Grants::open(&store, &args.create_hosted_review_stacks, credentials).await?;
+    let hosted_stacks = hosted_stacks::Grants::open(
+        &store,
+        &args.reviews.create_hosted_review_stacks,
+        credentials,
+    )
+    .await?;
     let github_merge_queue = repo_settings::github::CheckGrants::open(
         &store,
         &args.share_github_merge_queue,
+        credentials,
+    )?;
+    let github_writes =
+        repo_settings::github::Writes::open(&store, &args.reviews, credentials).await?;
+    let github_items = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.reviews.share_github_items,
+        credentials,
+    )?;
+    let github_pr_files = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.reviews.share_github_pr_files,
+        credentials,
+    )?;
+    let github_quota = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.reviews.share_github_quota,
         credentials,
     )?;
     let github_field_options = repo_settings::github::CheckGrants::open(
@@ -3863,40 +4616,41 @@ async fn serve_with_token(
     )?;
     let github_project_discovery = repo_settings::github_discovery::Accounts::open(
         &store,
-        &args.share_github_project_discovery,
+        &args.reviews.share_github_project_discovery,
         credentials,
     )
     .await?;
     let github_project_field_edits = repo_settings::github_views::Projects::for_edits(
         &store,
-        &args.edit_github_project_fields,
+        &args.reviews.edit_github_project_fields,
         credentials,
     )
     .await?;
     let github_project_tables = repo_settings::github_views::Projects::open(
         &store,
-        &args.share_github_project_table,
+        &args.reviews.share_github_project_table,
         credentials,
     )
     .await?;
     let github_project_views = repo_settings::github_views::Projects::open(
         &store,
-        &args.share_github_project_views,
+        &args.reviews.share_github_project_views,
         credentials,
     )
     .await?;
     let github_type_edits = repo_settings::github::CheckGrants::for_type_edits(
         &store,
-        &args.edit_github_issue_types,
+        &args.reviews.edit_github_issue_types,
         credentials,
     )
     .await?;
     let github_issue_types = repo_settings::github::CheckGrants::open(
         &store,
-        &args.share_github_issue_types,
+        &args.reviews.share_github_issue_types,
         credentials,
     )?;
     let gitlab_quota = args
+        .gitlab
         .share_gitlab_rate_limit
         .as_deref()
         .map(|name| ruca_workspace::gitlab::quota::Grant::open(&store, name))
@@ -3904,167 +4658,222 @@ async fn serve_with_token(
         .context("Select the named GitLab profile account to share its quota")?;
     let gitlab_issue_list = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_issue_list,
+        &args.gitlab.share_gitlab_issue_list,
         credentials,
         4,
     )
     .await?;
     let gitlab_mr_list = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_mr_list,
+        &args.gitlab.share_gitlab_mr_list,
         credentials,
         4,
     )
     .await?;
     let gitlab_work_item_list = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_work_item_list,
+        &args.gitlab.share_gitlab_work_item_list,
         credentials,
         4,
     )
     .await?;
     let gitlab_issue_notes = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.comment_gitlab_issues,
+        &args.gitlab.comment_gitlab_issues,
         credentials,
         1,
     )
     .await?;
     let gitlab_inline_notes = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.comment_gitlab_mr_diffs,
+        &args.gitlab.comment_gitlab_mr_diffs,
         credentials,
         1,
     )
     .await?;
     let gitlab_mr_notes = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.comment_gitlab_mrs,
+        &args.gitlab.comment_gitlab_mrs,
         credentials,
         1,
     )
     .await?;
+    let gitlab_todos = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.gitlab.share_gitlab_todos,
+        credentials,
+        2,
+    )
+    .await?;
+    let gitlab_traces = repo_settings::gitlab_items::Projects::open(
+        &store,
+        &args.gitlab.share_gitlab_job_traces,
+        credentials,
+        2,
+    )
+    .await?;
+    let gitlab_retries = repo_settings::gitlab_items::Retries::open(
+        &store,
+        &args.gitlab.retry_gitlab_job,
+        credentials,
+    )
+    .await?;
     let gitlab_labels = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_labels,
+        &args.gitlab.share_gitlab_labels,
         credentials,
         4,
     )
     .await?;
     let gitlab_assignable_users = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_assignable_users,
+        &args.gitlab.share_gitlab_assignable_users,
         credentials,
         4,
     )
     .await?;
     let gitlab_merges = repo_settings::gitlab_items::Projects::for_merges(
         &store,
-        &args.merge_gitlab_mrs,
-        &args.allow_gitlab_mr_fork,
+        &args.gitlab.merge_gitlab_mrs,
+        &args.gitlab.allow_gitlab_mr_fork,
         credentials,
     )
     .await?;
     let gitlab_mr_updates = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.update_gitlab_mrs,
+        &args.gitlab.update_gitlab_mrs,
         credentials,
         1,
     )
     .await?;
     let gitlab_issue_creation = repo_settings::gitlab_items::Projects::for_creation(
         &store,
-        &args.create_gitlab_issues,
+        &args.gitlab.create_gitlab_issues,
         credentials,
     )
     .await?;
     let gitlab_issue_updates = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.update_gitlab_issues,
+        &args.gitlab.update_gitlab_issues,
         credentials,
         1,
     )
     .await?;
     let gitlab_mr_state = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.update_gitlab_mr_state,
+        &args.gitlab.update_gitlab_mr_state,
         credentials,
         1,
     )
     .await?;
     let gitlab_reviewers = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.update_gitlab_mr_reviewers,
+        &args.gitlab.update_gitlab_mr_reviewers,
         credentials,
         1,
     )
     .await?;
     let gitlab_discussions = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.resolve_gitlab_discussions,
+        &args.gitlab.resolve_gitlab_discussions,
         credentials,
         1,
     )
     .await?;
     let gitlab_item_details = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_work_item_details,
+        &args.gitlab.share_gitlab_work_item_details,
         credentials,
         4,
     )
     .await?;
     let gitlab_items = repo_settings::gitlab_items::Projects::open(
         &store,
-        &args.share_gitlab_work_items,
+        &args.gitlab.share_gitlab_work_items,
         credentials,
         4,
     )
     .await?;
-    let github_login =
-        repo_settings::github_login::Projects::open(&store, &args.edit_github_login, credentials)?;
+    let github_login = repo_settings::github_login::Projects::open(
+        &store,
+        &args.reviews.edit_github_login,
+        credentials,
+    )?;
     let github_accounts = repo_settings::github_accounts::Accounts::open(
         &store,
-        &args.share_github_accounts,
+        &args.reviews.share_github_accounts,
         credentials,
     )?;
-    let github_checks =
-        repo_settings::github::CheckGrants::open(&store, &args.share_github_checks, credentials)?
-            .with_cadence(args.github_check_refresh);
+    let github_checks = repo_settings::github::CheckGrants::open(
+        &store,
+        &args.reviews.share_github_checks,
+        credentials,
+    )?
+    .with_cadence(args.github_check_refresh);
     let github_check_details = repo_settings::github::CheckGrants::open(
         &store,
-        &args.share_github_check_details,
+        &args.reviews.share_github_check_details,
         credentials,
     )?;
-    let repo_refs = repo_settings::Grants::open(&store, &args.share_repo_refs, credentials)?;
+    let repo_refs =
+        repo_settings::Grants::open(&store, &args.projects.share_repo_refs, credentials)?;
     let project_groups = project_groups::Groups::open(
         &store,
-        &args.share_project_group,
-        &args.edit_project_group,
-        &args.manage_project_group_tree,
-        &args.move_group_project,
+        &args.projects.share_project_group,
+        &args.projects.edit_project_group,
+        &args.projects.manage_project_group_tree,
+        &args.projects.move_group_project,
     )?;
     let nested_projects = files::nested_projects::Grants::open(
         &store,
-        &args.scan_project_root,
-        &args.import_project_root,
+        &args.projects.scan_project_root,
+        &args.projects.import_project_root,
         credentials,
     )?;
     let repo_settings =
-        repo_settings::Grants::open(&store, &args.share_repo_settings, credentials)?;
+        repo_settings::Grants::open(&store, &args.projects.share_repo_settings, credentials)?;
     let base_edits = repo_settings::Grants::open(&store, &args.edit_repo_base, credentials)?;
     let sparse_edits = repo_settings::Grants::open(&store, &args.edit_sparse_presets, credentials)?;
     let issue_edits = repo_settings::Grants::open(&store, &args.edit_issue_command, credentials)?;
     let issue_commands =
         repo_settings::Grants::open(&store, &args.share_issue_command, credentials)?;
-    let branch_creates =
-        git_inspection::BranchWrites::open(&store, &args.create_git_branches, credentials)?;
-    let branch_switches =
-        git_inspection::BranchWrites::open(&store, &args.switch_git_branches, credentials)?;
-    let commits =
-        git_inspection::commit::Grants::open(&store, &args.allow_git_commit, credentials)?;
-    let conflicts =
-        git_inspection::conflict::Grants::open(&store, &args.resolve_git_conflict, credentials)?;
-    let index_shares = shares::Shares::open(&store, &args.edit_git_index)?;
+    let branch_creates = git_inspection::BranchWrites::open(
+        &store,
+        &args.repository.create_git_branches,
+        credentials,
+    )?;
+    let branch_switches = git_inspection::BranchWrites::open(
+        &store,
+        &args.repository.switch_git_branches,
+        credentials,
+    )?;
+    let branch_advances = git_inspection::BranchAdvances::open(
+        &store,
+        &advance_roots,
+        &args.repository.allow_git_fast_forward,
+        credentials,
+    )?;
+    let commit_action = git_inspection::CommitAction::open(
+        &store,
+        &args.repository.allow_git_commit_action,
+        credentials,
+    )?;
+    let commits = git_inspection::commit::Grants::open(
+        &store,
+        &args.repository.allow_git_commit,
+        credentials,
+    )?;
+    let discard = git_inspection::discard::Grants::open(
+        &store,
+        &args.repository.allow_git_discard,
+        credentials,
+    )?;
+    let conflicts = git_inspection::conflict::Grants::open(
+        &store,
+        &args.repository.resolve_git_conflict,
+        credentials,
+    )?;
+    let index_shares = shares::Shares::open(&store, &args.repository.edit_git_index)?;
     let git_index_protected = files::validate_edits(&index_shares.0, &store, credentials)?;
     let git_index = git_inspection::Grants::from_shares(&store, index_shares)?;
     let edit_permissions = files::EditPermissions::open(&store, &edits, &creates, credentials)?;
@@ -4108,6 +4917,8 @@ async fn serve_with_token(
         .transpose()?;
     let linear_context =
         linear_context::Grants::open(&store, &args.share_linear_context, credentials)?;
+    let quick = settings::quick::Grants::open(&store, &args.sessions, credentials)?;
+    let usage = usage::Grants::open(&store, &args.sessions.share_workspace_usage, credentials)?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
@@ -4118,6 +4929,7 @@ async fn serve_with_token(
         &terminals,
         &active_terminals,
         &args.share_terminal_file,
+        &args.sessions.edit_terminal_file,
         credentials,
     )?;
     let terminal_start = terminals::launch::Grant::open(
@@ -4129,50 +4941,53 @@ async fn serve_with_token(
         [&edits, &uploads, &creates, &transfers],
         credentials,
     )?;
+    let terminal_stop_set =
+        terminals::stop_set::Grant::open(&store, args.sessions.stop_terminal_set)?;
     let terminal_stops = shares::Shares::open(&store, &args.stop_terminals)?;
     let server_allowance_edits = introductions::allowances::Edit::open(
         &store,
-        &args.edit_server_allowance,
+        &args.sessions.edit_server_allowance,
         &key.public_key,
     )?;
-    if !args.require_server_introductions.is_empty()
-        || !args.share_server_allowances.is_empty()
-        || !args.share_server_asks.is_empty()
-        || !args.decide_server_asks.is_empty()
+    if !args.sessions.require_server_introductions.is_empty()
+        || !args.sessions.share_server_allowances.is_empty()
+        || !args.sessions.share_server_asks.is_empty()
+        || !args.sessions.decide_server_asks.is_empty()
     {
         ensure!(
-            args.require_server_introductions.len()
-                + args.share_server_allowances.len()
-                + args.share_server_asks.len()
-                + args.decide_server_asks.len()
+            args.sessions.require_server_introductions.len()
+                + args.sessions.share_server_allowances.len()
+                + args.sessions.share_server_asks.len()
+                + args.sessions.decide_server_asks.len()
                 <= 128,
             "Select at most 128 bot grants for incoming server requests"
         );
         let chats = ruca_sessions::Store::at(store.profile_dir())?.chats()?;
         for id in args
+            .sessions
             .require_server_introductions
             .iter()
-            .chain(&args.share_server_allowances)
-            .chain(&args.share_server_asks)
-            .chain(&args.decide_server_asks)
+            .chain(&args.sessions.share_server_allowances)
+            .chain(&args.sessions.share_server_asks)
+            .chain(&args.sessions.decide_server_asks)
         {
             chats
                 .bot(*id)
                 .context("Choose a registered local bot for incoming requests")?;
         }
     }
-    if !args.receive_chat_attachments.is_empty()
-        || !args.share_chat_attachments.is_empty()
-        || !args.share_session_title.is_empty()
-        || !args.share_session_history.is_empty()
-        || !args.prepare_session_handoff.is_empty()
+    if !args.sessions.receive_chat_attachments.is_empty()
+        || !args.sessions.share_chat_attachments.is_empty()
+        || !args.sessions.share_session_title.is_empty()
+        || !args.sessions.share_session_history.is_empty()
+        || !args.sessions.prepare_session_handoff.is_empty()
     {
         let chats = ruca_sessions::Store::at(store.profile_dir())?.chats()?;
         ensure!(
-            args.share_session_title.len() <= 64,
+            args.sessions.share_session_title.len() <= 64,
             "Share at most 64 session titles"
         );
-        for &id in &args.share_session_title {
+        for &id in &args.sessions.share_session_title {
             use ruca_sessions::chat::Provider;
             ensure!(
                 matches!(chats.info(id)?.provider, Provider::Claude | Provider::Codex),
@@ -4180,40 +4995,93 @@ async fn serve_with_token(
             );
         }
         ensure!(
-            args.share_session_history.len() <= 64,
+            args.sessions.share_session_history.len() <= 64,
             "Share at most 64 history rows"
         );
         ensure!(
-            args.prepare_session_handoff.len() <= 64,
+            args.sessions.prepare_session_handoff.len() <= 64,
             "Select at most 64 chats for history handoff"
         );
         for &id in args
+            .sessions
             .share_chat_attachments
             .iter()
-            .chain(&args.share_session_history)
-            .chain(&args.prepare_session_handoff)
+            .chain(&args.sessions.share_session_history)
+            .chain(&args.sessions.prepare_session_handoff)
         {
             chats.info(id)?;
         }
-        for &id in &args.receive_chat_attachments {
+        for &id in &args.sessions.receive_chat_attachments {
             anyhow::ensure!(
                 chats.info(id)?.imported.is_none(),
                 "Select a writable local chat"
             );
         }
     }
+    let session_archive = session_archive::Access::open(
+        &store,
+        &args.sessions.prepare_session_resume,
+        &args.sessions.delete_imported_session,
+        credentials,
+    )?;
     let linear_views = linear_views::Grants::open(&store, &args.linear).await?;
+    let preflight = preflight::Checks::open(
+        args.check_github_auth.as_deref(),
+        args.check_gitlab_auth.as_deref(),
+        [&edits, &uploads, &creates, &transfers],
+    )?;
+    let schedules = schedules::Grants::open(
+        &store,
+        args.schedules,
+        credentials,
+        [&edits, &uploads, &creates, &transfers],
+    )?;
+    let skills = skills::Grants::open(&store, args.skills, credentials)?;
+    let catalog_edits = catalog_edits::Grants::open(&store, args.catalog_edits, credentials)?;
+    let bot_admin = bot_admin::Grants::open(&store, args.bot_admin, credentials)?;
+    let agent_chats = agent_chat::Grants::open(
+        &store,
+        args.agent_chats,
+        credentials,
+        [&edits, &uploads, &creates, &transfers],
+    )?;
+    let runs = orchestration::Grants::open(
+        &store,
+        args.runs,
+        credentials,
+        [&edits, &uploads, &creates, &transfers],
+    )?;
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
+    let plugins = plugins::Grants::open(&store, args.plugins)?;
+    let bots = bots::Grants::open(store.profile_dir(), args.bots)?;
     let webhooks = user_webhooks::Grants::open(
         store.profile_dir(),
-        &args.share_webhook,
-        &args.allow_pause_webhook,
-        &args.inspect_webhook_bodies,
-        &args.allow_sample_webhook,
-        &args.allow_delete_webhook,
+        &args.sessions.share_webhook,
+        &args.sessions.allow_pause_webhook,
+        &args.sessions.inspect_webhook_bodies,
+        &args.sessions.allow_sample_webhook,
+        &args.sessions.allow_delete_webhook,
     )?;
+    let clipboard = args
+        .sessions
+        .receive_clipboard_images
+        .then(|| clipboard::Images::open(store.profile_dir()))
+        .transpose()?;
     let host = Arc::new(Host {
+        clipboard,
+        preflight,
+        schedules,
+        skills,
+        catalog_edits,
+        agent_chats,
+        runs,
+        bots,
+        bot_admin,
+        plugins,
+        google,
+        bot_tools,
+        managed,
         webhooks,
         linear_views,
         linear_context,
@@ -4237,6 +5105,7 @@ async fn serve_with_token(
         repo_settings,
         project_groups,
         clone_parents,
+        repo_clone,
         repo_create,
         repo_add,
         nested_projects,
@@ -4249,7 +5118,7 @@ async fn serve_with_token(
         hosted_reviews,
         hosted_eligibility,
         hosted_branches,
-        hosted_branch_ttl: args.hosted_review_branch_cache_seconds,
+        hosted_branch_ttl: args.reviews.hosted_review_branch_cache_seconds,
         github_issue_types,
         github_type_edits,
         github_project_views,
@@ -4272,26 +5141,34 @@ async fn serve_with_token(
         gitlab_issue_notes,
         gitlab_mr_notes,
         gitlab_inline_notes,
+        gitlab_todos,
+        gitlab_traces,
+        gitlab_retries,
         gitlab_labels,
         gitlab_assignable_users,
+        github_writes,
+        github_items,
+        github_pr_files,
+        github_quota,
         github_field_options,
         github_checks,
         github_accounts,
         github_login,
         issue_commands,
         issue_edits,
-        require_server_introductions: args.require_server_introductions,
-        share_server_allowances: args.share_server_allowances,
+        require_server_introductions: args.sessions.require_server_introductions,
+        share_server_allowances: args.sessions.share_server_allowances,
         server_allowance_edits,
-        share_server_asks: args.share_server_asks,
-        decide_server_asks: args.decide_server_asks,
-        receive_chat_attachments: args.receive_chat_attachments,
-        share_session_search: args.share_session_search,
-        manage_session_search: args.manage_session_search,
-        share_session_titles: args.share_session_title,
-        share_session_history: args.share_session_history,
-        prepare_session_handoff: args.prepare_session_handoff,
-        share_chat_attachments: args.share_chat_attachments,
+        share_server_asks: args.sessions.share_server_asks,
+        decide_server_asks: args.sessions.decide_server_asks,
+        receive_chat_attachments: args.sessions.receive_chat_attachments,
+        share_session_search: args.sessions.share_session_search,
+        manage_session_search: args.sessions.manage_session_search,
+        share_session_titles: args.sessions.share_session_title,
+        share_session_history: args.sessions.share_session_history,
+        prepare_session_handoff: args.sessions.prepare_session_handoff,
+        session_archive,
+        share_chat_attachments: args.sessions.share_chat_attachments,
         sparse_edits,
         base_edits,
         key,
@@ -4308,13 +5185,19 @@ async fn serve_with_token(
         watches,
         formatters,
         directory_pages,
+        fetches,
+        drafts,
+        jira_summary,
         git,
         git_links,
         git_index,
         conflicts,
+        discard,
         commits,
         branch_creates,
         branch_switches,
+        branch_advances,
+        commit_action,
         git_index_protected,
         edits,
         edit_permissions,
@@ -4334,8 +5217,17 @@ async fn serve_with_token(
         active_terminals,
         terminal_files,
         worktree_ps,
+        usage,
+        quick,
+        agent_settings: settings::AgentAccess::new(
+            args.share_host_diagnostics || args.sessions.share_agent_preferences,
+            args.sessions.edit_agent_preferences,
+        ),
+        terminal_limit: (args.share_terminal_limit || args.edit_terminal_limit)
+            .then(|| terminals::policy::Grant::new(args.edit_terminal_limit)),
         terminal_controls,
         terminal_stops,
+        terminal_stop_set,
         terminal_start,
         cleanup,
         share_activity: args.share_activity,
@@ -4380,13 +5272,18 @@ async fn serve_with_token(
         persistent_identity: args.identity_file.is_some(),
         devices: Mutex::new(devices),
     });
-    if host.resumable_uploads.enabled() {
+    if host.resumable_uploads.enabled() || host.clipboard.is_some() {
         let weak = Arc::downgrade(&host);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let Some(host) = weak.upgrade() else { break };
-                host.resumable_uploads.expire();
+                if let Some(images) = &host.clipboard {
+                    images.expire();
+                }
+                if host.resumable_uploads.enabled() {
+                    host.resumable_uploads.expire();
+                }
             }
         });
     }

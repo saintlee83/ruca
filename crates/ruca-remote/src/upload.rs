@@ -6,8 +6,8 @@ use anyhow::{Context as _, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::digest::{Context, SHA256};
 use ruca_transport::catalog::{
-    CHAT_UPLOAD, CHAT_UPLOAD_CHUNK, CHAT_UPLOAD_MAX, UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES,
-    UPLOAD_NEW,
+    CHAT_UPLOAD, CHAT_UPLOAD_CHUNK, CHAT_UPLOAD_MAX, UPLOAD_CHUNK_BYTES, UPLOAD_INLINE,
+    UPLOAD_MAX_BYTES, UPLOAD_NEW,
 };
 use serde_json::{Value, json};
 use std::{
@@ -239,6 +239,42 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
             .is_some_and(|caps| caps.iter().any(|c| c == capability)),
         "Host did not advertise the required upload capability {capability}"
     );
+    if capability == UPLOAD_NEW
+        && size <= UPLOAD_CHUNK_BYTES as u64
+        && status["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|c| c == UPLOAD_INLINE))
+    {
+        let mut bytes = vec![0u8; size as usize];
+        file.read_exact(&mut bytes)?;
+        ensure!(
+            file.read(&mut [0])? == 0 && file.metadata()?.modified()? == before.modified()?,
+            "Input changed during upload"
+        );
+        let digest: String = ring::digest::digest(&SHA256, &bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ensure!(
+            expected.is_none_or(|hash| hash == digest),
+            "Input did not match the requested SHA-256"
+        );
+        let params = json!({"worktree":begin_params["worktree"],"relativePath":label,"createOnly":true,
+            "contentBase64":STANDARD.encode(bytes),"expectedSha256":digest});
+        let uncertain =
+            format!("Check {label:?} for {size} bytes and SHA-256 {digest} before retrying");
+        let reply = timeout(WAIT, conn.call("files.writeBase64", Some(params)))
+            .await
+            .with_context(|| uncertain.clone())?
+            .with_context(|| uncertain.clone())?;
+        let receipt = accepted(reply.clone()).with_context(|| uncertain.clone())?;
+        ensure!(
+            receipt["ok"] == true && receipt["bytesWritten"] == size && receipt["sha256"] == digest,
+            "{uncertain}"
+        );
+        return Ok(reply);
+    }
     let begin = accepted(timeout(WAIT, conn.call(begin_method, Some(begin_params))).await??)?;
     let id = begin[id_key]
         .as_str()

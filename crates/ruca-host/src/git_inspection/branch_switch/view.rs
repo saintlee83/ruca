@@ -12,13 +12,13 @@ pub(in crate::git_inspection) struct View {
     work: StableDir,
 }
 
-struct StableDir {
-    path: PathBuf,
+pub(in crate::git_inspection) struct StableDir {
+    pub(in crate::git_inspection) path: PathBuf,
     #[cfg(windows)]
     _leases: Vec<std::fs::File>,
 }
 impl StableDir {
-    fn open(real: &Path, file: &fs::File) -> Result<Self, Fault> {
+    pub(in crate::git_inspection) fn open(real: &Path, file: &fs::File) -> Result<Self, Fault> {
         #[cfg(target_os = "linux")]
         let path = {
             use std::os::fd::AsRawFd;

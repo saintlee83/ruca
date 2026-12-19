@@ -39,6 +39,32 @@ impl Grants {
         }
         let p = params.as_object().filter(|p| p.len() == 1).ok_or(INVALID)?;
         let handle = p.get("terminal").and_then(Value::as_str).ok_or(INVALID)?;
+        let info = self.lookup(store, scopes, handle)?;
+        let live = match info.state {
+            State::Running => true,
+            State::Starting => return Err(UNAVAILABLE),
+            _ => false,
+        };
+        Ok(json!({"identity":{"handle":handle,"live":live}}))
+    }
+
+    fn lookup(
+        &self,
+        store: &Store,
+        scopes: [&Shares; 2],
+        handle: &str,
+    ) -> Result<ruca_sessions::Info, Fault> {
+        self.with_session(store, scopes, handle, |session, _| {
+            session.info().map_err(|_| UNAVAILABLE)
+        })
+    }
+    pub(crate) fn with_session<T>(
+        &self,
+        store: &Store,
+        scopes: [&Shares; 2],
+        handle: &str,
+        operation: impl FnOnce(ruca_sessions::Session, &crate::shares::Share) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
         let id = uuid::Uuid::parse_str(handle).map_err(|_| DENIED)?;
         if id.to_string() != handle {
             return Err(DENIED);
@@ -64,14 +90,52 @@ impl Grants {
         {
             return Err(DENIED);
         }
-        let live = match session.info().map_err(|_| UNAVAILABLE)?.state {
-            State::Running => true,
-            State::Starting => return Err(UNAVAILABLE),
-            State::Exited | State::Stopped | State::Lost | State::Failed => false,
-        };
-        Ok(json!({"identity":{"handle":handle,"live":live}}))
+        operation(session, share)
     }
 
+    pub(crate) fn inspect(
+        &self,
+        store: &Store,
+        scopes: [&Shares; 2],
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Fault> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Inspect {
+            terminal: String,
+            expected_incarnation_id: Option<String>,
+            #[serde(default)]
+            scan_child_processes: bool,
+        }
+        if !params.is_object() {
+            return Err(INVALID);
+        }
+        let q: Inspect = serde_json::from_value(params).map_err(|_| INVALID)?;
+        if q.expected_incarnation_id
+            .as_ref()
+            .is_some_and(|id| id != &q.terminal)
+        {
+            return Err(DENIED);
+        }
+        if q.scan_child_processes && method != "terminal.inspectProcess" {
+            return Err(INVALID);
+        }
+        let status = self.with_session(store, scopes, &q.terminal, |session, _| {
+            session
+                .inspect_process(q.scan_child_processes)
+                .map_err(|_| UNAVAILABLE)
+        })?;
+        Ok(match method {
+            "terminal.inspectProcess" => json!({"process":status}),
+            "terminal.isRunningAgent" => json!({"isRunningAgent":status.is_running_agent}),
+            "terminal.agentStatus" => {
+                json!({"agentStatus":{"handle":status.handle,"isRunningAgent":status.is_running_agent,"status":null,
+                "launchAgent":status.launch_agent,"verified":status.verified}})
+            }
+            _ => return Err(INVALID),
+        })
+    }
     pub(crate) fn resolve(
         &self,
         store: &Store,
@@ -144,5 +208,60 @@ impl Grants {
             return Err(NO_ACTIVE);
         }
         Ok(json!({"handle":session.id()}))
+    }
+}
+
+/// Each probe rechecks the checkout and registration. Never keep a catalog lock across a wait.
+pub(crate) async fn wait(host: std::sync::Arc<crate::Host>, params: Value) -> Result<Value, Fault> {
+    use tokio::time::{Duration, Instant, sleep_until};
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Wait {
+        terminal: String,
+        #[serde(rename = "for")]
+        condition: String,
+        timeout_ms: Option<u64>,
+    }
+    if !params.is_object() {
+        return Err(INVALID);
+    }
+    let wait: Wait = serde_json::from_value(params).map_err(|_| INVALID)?;
+    let timeout = wait.timeout_ms.unwrap_or(10000);
+    if wait.condition != "exit" || timeout > 10000 {
+        return Err(INVALID);
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout);
+    loop {
+        let worker = host.clone();
+        let handle = wait.terminal.clone();
+        let info = tokio::task::spawn_blocking(move || {
+            worker.active_terminals.lookup(
+                &worker.store,
+                [&worker.terminals, &worker.terminal_controls],
+                &handle,
+            )
+        })
+        .await
+        .map_err(|_| UNAVAILABLE)??;
+        let exited = matches!(info.state, State::Exited | State::Stopped);
+        if !exited && matches!(info.state, State::Lost | State::Failed) {
+            return Err((
+                "terminal_unavailable",
+                "No confirmed terminal exit is available",
+            ));
+        }
+        if exited || Instant::now() >= deadline {
+            let mut result = json!({"handle":info.id,"condition":"exit","satisfied":exited,
+                "status":if exited{"exited"}else if info.state==State::Running{"running"}else{"unknown"},"exitCode":info.exit_code});
+            match (info.state, info.exit_code) {
+                (State::Stopped, _) => result["exitCause"] = json!({"kind":"operator_close"}),
+                (State::Exited, Some(code)) => {
+                    result["exitCause"] = json!({"kind":"exited","exitCode":code})
+                }
+                _ => {}
+            }
+            return Ok(json!({"wait":result}));
+        }
+        sleep_until(deadline.min(Instant::now() + Duration::from_millis(200))).await;
     }
 }

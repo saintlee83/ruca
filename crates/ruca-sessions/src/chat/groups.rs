@@ -1,4 +1,5 @@
 //! Human-directed, host-local group rooms. A member's native chat belongs to one room and one membership.
+mod management;
 use super::*;
 use rusqlite::Transaction;
 use std::collections::BTreeSet;
@@ -20,6 +21,8 @@ pub(super) fn initialize(db: &Connection) -> rusqlite::Result<()> {
 
 #[derive(Serialize)]
 pub struct Group {
+    #[serde(rename = "sidebarOrder", skip_serializing_if = "Option::is_none")]
+    pub sidebar_order: Option<u32>,
     pub id: String,
     pub name: String,
     pub revision: u64,
@@ -94,11 +97,15 @@ fn ids(db: &Connection, sql: &str, value: &str) -> io::Result<Vec<String>> {
 impl Chats {
     pub fn group(&self, id: Uuid) -> io::Result<Group> {
         let id = id.to_string();
-        let (name,revision,list):(String,u64,String)=self.db.query_row(
-            "SELECT name,revision,(SELECT json_group_array(bot) FROM (SELECT bot FROM bot_group_members WHERE g=?1 ORDER BY bot)) FROM bot_groups WHERE id=?1",
-            [&id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(db_err)?.ok_or_else(||invalid("Unknown bot group"))?;
+        let order = management::order(&self.db)?;
+        let (name,revision,list,sidebar_order):(String,u64,String,Option<u32>)=self.db.query_row(
+            &format!("SELECT name,revision,(SELECT json_group_array(bot) FROM (SELECT bot FROM bot_group_members WHERE g=?1 ORDER BY bot)),{order}
+                FROM bot_groups WHERE id=?1"),
+            [&id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(db_err)?
+            .ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"Unknown bot group"))?;
         let members = serde_json::from_str(&list)?;
         Ok(Group {
+            sidebar_order,
             id,
             name,
             revision,
@@ -108,14 +115,16 @@ impl Chats {
     pub fn groups(&self, after: Option<Uuid>, limit: u16) -> io::Result<Vec<Group>> {
         page(limit)?;
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
-        let mut q = tx
-            .prepare("SELECT id FROM bot_groups WHERE id>? ORDER BY id LIMIT ?")
-            .map_err(db_err)?;
+        let order = management::order(&tx)?;
+        let mut q=tx.prepare(&format!(
+            "WITH ranked AS (SELECT id,coalesce({order},4294967296) AS position FROM bot_groups)
+             SELECT id FROM ranked WHERE ?1 IS NULL OR (position,id)>(SELECT position,id FROM ranked WHERE id=?1)
+             ORDER BY position,id LIMIT ?2"
+        )).map_err(db_err)?;
         let ids = q
-            .query_map(
-                params![after.map(|u| u.to_string()).unwrap_or_default(), limit],
-                |r| r.get::<_, String>(0),
-            )
+            .query_map(params![after.map(|u| u.to_string()), limit], |r| {
+                r.get::<_, String>(0)
+            })
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
@@ -134,10 +143,54 @@ impl Chats {
         Ok(ids)
     }
     pub fn create_group(&self, title: &str, members: &[Uuid]) -> io::Result<Group> {
+        self.create_group_once(None, title, members)
+    }
+    pub fn create_group_once(
+        &self,
+        slot: Option<Uuid>,
+        title: &str,
+        members: &[Uuid],
+    ) -> io::Result<Group> {
         name(title)?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         let members = self.roster(members)?;
+        let mut claim = None;
+        if let Some(slot) = slot {
+            if slot.is_nil() {
+                return Err(invalid("Choose a nonempty group slot"));
+            }
+            let hash = ring::digest::digest(
+                &ring::digest::SHA256,
+                &serde_json::to_vec(&(title, &members))?,
+            );
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS paired_group_creations(
+                slot TEXT PRIMARY KEY, hash BLOB NOT NULL, group_id TEXT NOT NULL UNIQUE)",
+            )
+            .map_err(db_err)?;
+            let saved: Option<(Vec<u8>, String)> = tx
+                .query_row(
+                    "SELECT hash,group_id FROM paired_group_creations WHERE slot=?",
+                    [slot.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            if let Some((digest, saved)) = saved {
+                if digest != hash.as_ref() {
+                    return Err(invalid("The group slot has already been used"));
+                }
+                let group = self.group(saved.parse().map_err(io::Error::other)?)?;
+                // A later owner edit must not reveal unapproved membership
+                // through replaying an old group creation.
+                if group.members.iter().any(|member| !members.contains(member)) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                return Ok(group);
+            }
+            claim = Some((slot, hash));
+        }
         let id = Uuid::new_v4();
         let g = id.to_string();
         tx.execute(
@@ -154,6 +207,13 @@ impl Chats {
             tx.execute(
                 "INSERT INTO bot_group_members VALUES(?,?,?)",
                 params![g, m, Uuid::new_v4().to_string()],
+            )
+            .map_err(db_err)?;
+        }
+        if let Some((slot, hash)) = claim {
+            tx.execute(
+                "INSERT INTO paired_group_creations(slot,hash,group_id) VALUES(?,?,?)",
+                params![slot.to_string(), hash.as_ref(), g],
             )
             .map_err(db_err)?;
         }
@@ -260,14 +320,18 @@ impl Chats {
     }
     pub fn new_group_room(&self, g: Uuid, title: &str) -> io::Result<Uuid> {
         name(title)?;
-        self.group(g)?;
         let id = Uuid::new_v4();
-        self.db
+        if self
+            .db
             .execute(
-                "INSERT INTO bot_group_rooms VALUES(?,?,?,?)",
+                "INSERT INTO bot_group_rooms SELECT ?1,id,?3,?4 FROM bot_groups WHERE id=?2",
                 params![id.to_string(), g.to_string(), title, now()],
             )
-            .map_err(db_err)?;
+            .map_err(db_err)?
+            != 1
+        {
+            return Err(invalid("Unknown bot group"));
+        }
         Ok(id)
     }
     fn require_group_room(&self, g: &str, room: &str) -> io::Result<()> {

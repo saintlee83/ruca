@@ -268,7 +268,16 @@ Use the first reply's `result.diskSignature` for `$signature`. The CLI sends `fi
 
 An editor using the original `files.write` method can send `files.read` and then `files.write` with `worktree`, `relativePath` and `content` on the same authenticated runtime socket. A complete editable read records the file identity and a SHA-256 digest of the bytes for up to two minutes. One write attempt consumes that observation. Read again before the next save or after reconnecting. A socket can retain up to 16 such reads. A missing observation returns `disk_precondition_required`. If the file was replaced or changed between the read and write, the host returns `diskConflict: changed`. This path requires the selected registration to remain active. Separate CLI invocations can carry the explicit disk signature shown above.
 
-If another edit changed the content, the CLI exits with status 1 and returns `result.diskConflict` equal to `changed`. Read the latest text before merging and retrying. An identical save succeeds without replacing the file. A missing file normally returns `missing`. Hard links, special files, unsupported metadata, Git administrative directories and alternate device filenames are excluded. The host rechecks the grant, directory and file identities, takes an OS file lock, syncs the replacement and renames it in the same directory. Cooperating writers serialize. Other local processes can ignore advisory locks and change the namespace during the final rename.
+If another edit changed the content, the CLI exits with status 1 and returns `result.diskConflict` equal to `changed`. Read the latest text before merging and retrying. An identical save succeeds without replacing the file. A missing file normally returns `missing`. Hard links, special files, unsupported metadata, Git administrative directories and alternate device filenames are excluded. The host rechecks the grant, directory and file identities, takes an OS file lock and syncs the replacement before publishing it. Cooperating writers serialize. Other local processes can ignore advisory locks and change the namespace during the final rename.
+
+Windows hosts keep the original locked and pin the staged file by identity.
+If a regular rename returns access denied, the host rechecks both paths
+and uses [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)
+with a backup in a reserved `.orca-create-stage-*` directory. A successful
+save verifies the new contents, the replacement identity and any backup
+before cleanup. After `file_save_unverified`, inspect the destination and
+the retained staging directory locally before retrying. The backup, when
+present, is named `original`.
 
 To restore a file removed since its last read, the owner can also pass `--create-files /projects/example` on the host. Use `write-file --allow-missing` with the original signature and the desired input. This sets `diskPrecondition.allowMissing: true` on `files.writeIfUnchanged`. Both grants must identify the same active registration. The parent directory must already exist. The host stages and syncs the complete UTF-8 text before publishing it at the missing name. If another creator wins, its file stays intact. An existing file still receives the usual signature and identical-content checks. Removing and registering the project again requires new restore authorization on the host. [Pinned Orca disk precondition](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/file-write/file-write-disk-precondition.ts)
 
@@ -288,7 +297,9 @@ The client negotiates the original `files.write.staged.v1` capability and sends 
 
 A changed Windows save holds the original file handle and lock through the final rename. It checks the original bytes, file identity, owner, group, DACL, link count and available streams before publishing the staged file. On a volume that explicitly lacks named streams, an unsupported stream query can pass this check.
 
-On Wine 11.0 with its Linux-backed C: drive, metadata verification passed for an ordinary file. The host returned `file_unavailable` because Wine rejects replacing a destination with an open handle, including for the extended POSIX rename that Rust 1.95 tries. The original bytes and signature survived. Reads, identical saves and stale-signature rejection worked. Wine implements `ReplaceFileW` by moving the original aside before publishing, which leaves an interval without the original name. The Windows CI smoke requires successful changed saves and stale rejection. Native NTFS results should be checked for the specific release. [Wine rename implementation](https://github.com/wine-mirror/wine/blob/wine-11.0/server/fd.c#L2917-L2927) · [Wine ReplaceFileW](https://github.com/wine-mirror/wine/blob/wine-11.0/dlls/kernelbase/file.c#L2776-L2806) · [Rust 1.95 Windows rename](https://github.com/rust-lang/rust/blob/1.95.0/library/std/src/sys/fs/windows.rs#L1239-L1294) · [Packaged smoke test](../../packaging/smoke-backend.py)
+The host closes read and upload receipts for the displaced file only after it verifies the new bytes and backup and requests removal of the backup by handle. Other readers can delay cleanup of the staging directory. The host never recursively deletes a recovery directory. [Windows file disposition](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_file_disposition_information_ex)
+
+The former rename-only implementation failed on some Wine filesystems when the target was still open. Wine can move the old name to the backup before publishing a replacement. Programs watching the directory can briefly see the original name absent. An interrupted replacement may require local recovery. Native NTFS behavior should also be tested on Windows. [Wine replacement behavior](https://github.com/wine-mirror/wine/blob/wine-11.0/dlls/kernelbase/file.c#L2776-L2806) · [Packaged smoke test](../../packaging/smoke-backend.py)
 
 ## Read worktree PTY and agent summaries
 
@@ -336,6 +347,23 @@ ruca-remote terminal-stop-exact /projects/example SESSION_UUID --target-only --p
 ```
 
 Check `postStopVerified` in the result. A new PTY can start after the stop request, and an inventory change can prevent verification. A retry with the same UUID cannot stop a replacement session.
+
+### Stop the reviewed group of terminals
+
+Use `--stop-terminal-set WORKTREE` to approve one group of up to 64 live interactive PTYs in a registered worktree. Start the host while those terminals are running. Only a runtime pairing receives this capability. This grant excludes structured chat workers and terminals from earlier registrations. An unverifiable launch or an empty group prevents approval.
+
+```sh
+ruca-host --pairing-file /private/group.link --stop-terminal-set /projects/example
+ruca-remote --pairing-file /private/group.link terminal-stop /projects/example
+# Review livePtyIds, then supply the approval UUID from that response.
+ruca-remote --pairing-file /private/group.link terminal-stop /projects/example --approval "$approval"
+```
+
+The preview makes no changes. The CLI checks `ruca.terminal.stopSet.v1` before calling `ruca.terminal.stopPreview` or `terminal.stop`. The host holds the launch reservation and the current project registration while comparing the directory, session IDs and creation times. A change to the live group rejects the request. A host restart invalidates the previous approval. The option grants neither terminal input nor access to transcripts.
+
+Each PTY owns a separate SQLite database. The host prepares all stop requests before committing the first one. A preparation failure cancels all prepared requests. A commit failure or an exit timeout can leave some stops unconfirmed. Check `requestedPtyIds`, `stoppedPtyIds`, `unconfirmedPtyIds` and `postStopVerified` in the receipt. Verification covers the reviewed PTYs. New arrivals can start while those workers exit. The same approval returns the saved receipt for the rest of the host process without selecting more terminals. History is retained.
+
+### Send input and resize terminals
 
 Start the host with `--control-terminals WORKTREE` to grant input, resizing and read access to interactive PTYs launched in that worktree. The option works on its own and can be repeated. The runtime access link grants the holder the authority of the shell running in each selected terminal. Commands entered there run with the shell user's filesystem and process permissions.
 
@@ -386,6 +414,34 @@ Start the host with `--share-session-search` to let paired runtimes search the e
 `ruca-session chat vault-list` lists native chats and previously imported transcripts in this profile. Pass `--share-session-history CHAT_ID` to `ruca-host` for each chat whose workspace path and five most recent visible messages may be disclosed. A paired client uses `ruca-remote --environment lab history-sessions` on a direct or SSH route. This read permission is independent from title sharing, search and index management.
 
 Use `--path /absolute/workspace --scope-only` for a directory and its children. Supply the previous `--after-fingerprint` to retrieve only changes, or add `--force` to refresh the full body. Rows identify a stored chat with `ruca-session://chat/UUID`. Times and message counts follow the stored turns. The store currently records no provider token totals or child transcript counts.
+
+## Prepare a native session or remove an imported history copy
+
+Grant `--prepare-session-resume CHAT_ID` only for a specific idle native
+Codex, Claude or Gemini conversation. The runtime may retrieve its workspace
+path, provider thread UUID and the same argument list used by Continue in
+CLI. The host checks the original workspace registration, last turn,
+provider and thread. No provider is started. Named accounts, queued work,
+bot chats, imports, home overrides and fork requests are excluded.
+
+```sh
+ruca-remote --environment lab session-resume "ruca-session://chat/$CHAT" --agent codex
+```
+
+For a read-only import the owner can run
+`ruca-session chat remove-import CHAT_ID` to inspect the exact local copy
+and obtain its version. The separate host grant
+`--delete-imported-session CHAT_ID VERSION` allows removal of that reviewed
+copy from the Ruca chat database and search index. Only the logical file ID
+is accepted. The provider transcript and exported snapshots are preserved.
+
+```sh
+ruca-remote --environment lab session-remove-import "ruca-session://chat/$CHAT" --agent claude --version "$VERSION"
+```
+
+A new import or an extension to the reviewed copy cannot be removed with
+a stale version. Both commands require a runtime credential. History,
+search and handoff privileges do not grant these operations.
 
 ## Prepare a saved conversation for handoff
 
@@ -676,6 +732,43 @@ One path calls `git.stage` or `git.unstage`. Repeated paths call `git.bulkStage`
 
 Use up to 128 literal file names, 4 MiB per file and 16 MiB of file content per request. The index limit is 64 MiB. Directories, links, nested projects, ignored new files, external clean filters, and custom working-tree encodings require the owner’s local Git CLI. Mobile credentials cannot use this grant.
 
+## Discard reviewed working changes
+
+Choose the exact current file versions at host startup. Each approval
+requires an active registered checkout, a literal relative path, and
+either `tracked` or `untracked`. Repeat for up to 16 files.
+
+```sh
+ruca-host --pairing-file "$LINK" \
+  --allow-git-discard "$WORKTREE" src/report.rs tracked \
+  --allow-git-discard "$WORKTREE" scratch.txt untracked
+ruca-remote --pairing-file "$LINK" git-discard --worktree "$WORKTREE" \
+  --path src/report.rs --path scratch.txt
+```
+
+A tracked working change is restored from its current index blob. A
+selected untracked file is moved into private recovery. The index, HEAD
+and unselected files stay intact. The response contains a `recoveryId`.
+Find `origin.json` and the original entries under
+`RUCA_HOME/git-discard-recovery/RECOVERY_ID`. To recover, inspect that map
+and copy the original to an unused name. Recovery requires the same volume
+as the working files. Restored files use private read/write permissions on
+Unix, with the executable bit set for an executable index entry.
+
+The host checks every selected file before moving any of them. A changed
+working file, staged version, branch, registration, parent directory or
+Git lock invalidates the operation. It excludes conflicts, ignored files,
+symlinks, hard links, filters, working-tree encodings, line-ending
+conversions and files over 4 MiB. The containing directory must exist.
+A retry of the exact set returns its receipt during this host process.
+A later attempt to reuse only some of a consumed set fails.
+
+File changes are individually published without overwriting another
+writer. A batch has no filesystem-wide atomic rename. On an interruption
+or a recovery error, check the journal before retrying. Originals that
+could not be restored without hiding another edit stay there. Review and
+remove recovery files locally when no longer needed.
+
 ## Commit the approved staged tree
 
 Inspect the staged changes with `git diff --cached`. On the host, select the active registered worktree. This captures its attached local branch, current parent (or initial branch) and exact staged tree for one commit. The paired desktop supplies the message, using its runtime offer directly or over OpenSSH.
@@ -710,9 +803,10 @@ The owner starts a runtime host for the exact registered checkout. A paired desk
 ruca-host --pairing-file /private/switch.link --switch-git-branches /projects/checkout
 ruca-remote --pairing-file /private/switch.link git-switch-branch --worktree /projects/checkout --name feature/review
 ruca-remote --environment lab git-switch-branch --worktree /projects/checkout --name main
+ruca-remote --environment lab git-checkout --worktree /projects/checkout --branch feature/review
 ```
 
-The RPC accepts `git.switchBranch` with `{"worktree":"…","target":{"kind":"local","name":"feature/review"}}`. A successful response contains `{"ok":true,"branch":"feature/review","head":"…"}` and the full commit ID. Selecting the current branch returns its current head even with edits. An actual switch requires a clean attached branch. It refuses staged, unstaged and untracked changes, an ignored file that the target would overwrite, a branch checked out by another registered Git worktree, a pending Git operation, and Ruca terminal or agent workers recorded as starting, running or lost anywhere beneath the checkout. The grant is tied to the owner's registration and excludes mobile credentials. Remove or archive the registration to stop new switches.
+The same grant permits `git.checkout` with `worktree` and an existing local `branch`. Detached checkout is excluded. The RPC accepts `git.switchBranch` with `{"worktree":"…","target":{"kind":"local","name":"feature/review"}}`. A successful response contains `{"ok":true,"branch":"feature/review","head":"…"}` and the full commit ID. Selecting the current branch returns its current head even with edits. An actual switch requires a clean attached branch. It refuses staged, unstaged and untracked changes, an ignored file that the target would overwrite, a branch checked out by another registered Git worktree, a pending Git operation, and Ruca terminal or agent workers recorded as starting, running or lost anywhere beneath the checkout. The grant is tied to the owner's registration and excludes mobile credentials. Remove or archive the registration to stop new switches.
 
 Ruca opens the selected branch's local objects and verifies both snapshots. The installed Git executable checks out regular files with standard file and executable modes using a temporary private Git directory and an empty hooks directory. Registered nested projects, detached or unborn HEADs, submodules, symlinks, hard-linked files, sparse or split indexes, reftable storage, custom content filters or encodings, and file names with ambiguous case or Unicode spellings or unsupported characters require the local owner CLI. File names may contain ordinary Unicode letters, numbers and common combining accents, including Hangul. The bounded remote operation accepts up to 64,000 tree entries across the two snapshots, 16 MiB per stored blob and 128 MiB of unique blob data. Target kinds `remote` and `new` remain local-owner operations.
 
@@ -1091,7 +1185,13 @@ ruca-remote --pairing-file /private/runtime.link upload-file \
 
 The CLI prints the accepted byte count and SHA-256 after the host publishes the complete file. Supply `--sha256 HEX` to also check a known digest of the local input. Empty files and arbitrary byte values are supported. Each file can hold up to 50 MiB. The host accepts a maximum of eight simultaneous uploads, with one per authenticated runtime connection. The same command supports the existing SSH and WSL runtime routes. Files go beneath the registered root. Dot-prefixed path components, nested projects, links and protected host paths are excluded. A name already in use, including a broken symlink, wins over an upload racing to publish at that name.
 
-The client requires the `files.upload.new.v1` capability. `files.saveBegin` accepts `worktree`, `relativePath` and `totalBytes`, returning a connection-bound `saveId`. Send up to 384 KiB of bytes per `files.saveChunk` using `contentBase64` and the exact next byte `offset`. An out-of-order or repeated chunk returns `upload_offset` without appending bytes. `files.saveCommit` checks the total length and accepts an optional lowercase `expectedSha256`; the ruca CLI always sends it. A mismatch leaves the destination untouched. Commit returns `ok`, `bytesWritten` and `sha256`. The create-only upload accepts binary data. An editable worktree can use the same staged methods to replace existing text with a disk precondition as described in [Save larger text files](#save-larger-text-files). [Pinned staged-save parameters](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/filesystem/files-staged-save-params.ts)
+The client requires the `files.upload.new.v1` capability. On a host advertising
+`files.writeBase64.createOnly.v1`, files up to 384 KiB use one
+`files.writeBase64` request. This includes empty files. The host still checks
+the destination, owner grant, digest and exclusive publication. An existing
+file is never replaced. Check the destination after a lost response.
+
+For larger files and older hosts, `files.saveBegin` accepts `worktree`, `relativePath` and `totalBytes`, returning a connection-bound `saveId`. Send up to 384 KiB of bytes per `files.saveChunk` using `contentBase64` and the exact next byte `offset`. An out-of-order or repeated chunk returns `upload_offset` without appending bytes. `files.saveCommit` checks the total length and accepts an optional lowercase `expectedSha256`; the ruca CLI always sends it. A mismatch leaves the destination untouched. Commit returns `ok`, `bytesWritten` and `sha256`. The create-only upload accepts binary data. An editable worktree can use the same staged methods to replace existing text with a disk precondition as described in [Save larger text files](#save-larger-text-files). [Pinned staged-save parameters](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/filesystem/files-staged-save-params.ts)
 
 Call `files.saveAbort` with the ID to discard accepted bytes. Before commit, disconnection or a host restart discards the private stage. An upload that receives no valid chunk for 60 seconds expires. Restart a transfer from byte zero on a new connection. A disconnect after sending commit may lose the receipt for an already published file. Compare the destination's size and SHA-256 with the source before retrying. A subsequent upload to an existing name returns `already_exists`. If a local process moves the parent during publication, `upload_location_changed` means the host created the file in the opened directory and could no longer verify its original location. Inspect that directory before retrying. An operating-system crash or forced process kill during final publication can leave a private `.orca-create-stage-*` directory beside the destination. The destination becomes visible only after the complete payload has been synced.
 
@@ -1140,6 +1240,28 @@ ruca-remote --pairing-file /private/runtime.link --ssh dev-host terminal-file \
 Use the path as printed by the terminal. Ruca checks the last 128 KiB of that PTY's output for the complete link when resolving it. The default `resolve` view returns the upstream terminal path and open target. For a file outside the worktree, `text`, `preview`, `stat` and `chunk` resolve and read on the same authenticated connection. A chunk accepts `--offset` and `--length`, with up to 512 KiB per request. A grant expires after 10 minutes of inactivity. Closing the connection, stopping the PTY, replacing the file or re-registering the worktree invalidates it. A content change requires a fresh grant even if the path still identifies the same file.
 
 A selected file inside the worktree returns a `worktree-file` target. Its subsequent read uses the corresponding ordinary file sharing permission. Add `--share-files /projects/demo` for text or stat and `--share-binary-files /projects/demo` for preview or chunk. The host never issues a write grant here. At most sixteen exact approvals are allowed, with a 10 MiB limit for each selected file. Text and preview keep their respective 512 KiB and Base64 transport limits. Desktop and SSH runtime pairings are supported. Mobile pairing, automatic cross-workspace lookup and native-chat selectors have no terminal file grant.
+
+### Save a selected terminal text file
+
+Use `--edit-terminal-file WORKTREE PTY FILE` in place of the read-only
+`--share-terminal-file` for that one file. The owner also shares this
+running terminal's worktree with `--share-terminals`. A separate editor
+grant over the whole folder is unnecessary. The selected file is accessible
+only after the live PTY has printed the complete path. The connection gets
+a short-lived grant to a single physical file, including for a selected
+path inside the checkout. Use UTF-8 text of at most 128 KiB without NULs.
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-file --worktree "$ROOT"   --terminal "$PTY" --path "$PRINTED"
+ruca-remote --pairing-file "$LINK" terminal-file-write --worktree "$ROOT"   --terminal "$PTY" --path "$PRINTED" --expected-sha256 "$ORIGINAL" --input edited.txt
+```
+
+Review the original content and use its `openTarget.sha256`. The client
+resolves the link again on its authenticated connection. The host checks
+the terminal incarnation, checkout registration, file identity, version
+and digest before publishing. A successful replacement retires the original
+physical file grant. Reapprove the replacement for a later edit. If a
+response is lost, check the saved file before granting access again.
 
 ### File change subscriptions
 
@@ -1414,11 +1536,44 @@ ruca-remote --pairing-file /private/runtime.link cleanup-preview --rules review-
 
 `workspaceCleanup.scan` returns `scannedAt`, `candidates` and `errors`. A broad suggestion scan considers archived checkouts idle for seven days and checkouts idle for thirty days. Use `--all` for the whole approved selection or `--worktree-id ID` for fresh Git evidence of a particular checkout. A targeted request overrides the broad scan's `--skip-git ID` hint. Primary checkouts and plain folders remain protected. Each query refreshes Ruca's recorded terminal and agent activity. Git activity uses the checkout's HEAD reflog and directory timestamps. Scan results include bounded, local Git and ignored-file evidence. The host compares ignored files against the primary checkout only when the primary is also shared. With a single grant it conservatively counts unique-looking ignored files in that checkout.
 
-`workspaceCleanup.preview` returns `evaluatedAt` and `rows` with the applicable action or keep cause. Rules start disabled. A one-hour activity grace period follows a rule match. Current selection, pinned worktrees, live PTYs and agents, unsaved editor reports, dirty or ignored files, missing Git evidence and unpushed work can keep a checkout. A returned `delete` describes the rule decision. No files, branches or sessions are deleted. The pinned upstream policy reports inactive archival as unavailable. The headless classifier has local ancestry and identical-tree evidence. For rewritten branches it compares the current blob identities and modes at up to 64 changed paths. Provider-confirmed merges, automation and worker provenance, and detached GUI tab activity require separate data sources. Submodules or nested registrations that prevent complete inspection produce an unknown Git verdict.
+`workspaceCleanup.preview` returns `evaluatedAt` and `rows` with the applicable action or keep cause. Rules start disabled. A one-hour activity grace period follows a rule match. Current selection, pinned worktrees, live PTYs and agents, unsaved editor reports, dirty or ignored files, missing Git evidence and unpushed work can keep a checkout. A returned `delete` describes the rule decision. No files, branches or sessions are deleted. The read-only policy reports inactive archival as unavailable unless a matching archive grant is supplied. The headless classifier has local ancestry and identical-tree evidence. For rewritten branches it compares the current blob identities and modes at up to 64 changed paths. Provider-confirmed merges, automation and worker provenance, and detached GUI tab activity require separate data sources. Submodules or nested registrations that prevent complete inspection produce an unknown Git verdict.
 
 The local owner can inspect the full rules JSON with `ruca --json cleanup rules`, set a complete rules object with `--file FILE`, or use `--repo PROJECT --file FILE` for a project override. `--repo PROJECT --off` disables that project. `--repo PROJECT --reset` restores inheritance. A preview's `--rules` overrides the global policy for that request only. Project overrides retain precedence.
 
 `workspaceCleanup.reportUnsavedEditors` replaces the reporter's set of worktree IDs on its authenticated connection. Other reporters and sockets retain their own sets. An empty list clears that reporter, and disconnecting clears everything submitted on that socket. Pass `cleanup-preview --unsaved-worktree ID` to exercise this protection from the CLI. Mobile credentials cannot inspect or report cleanup state. Removing and re-registering the project invalidates its grant. The owner command checks the original catalog snapshot without modifying it.
+
+### Archive inactive workspaces without removing files
+
+Set the saved inactive rule to `enabled: true`, choose `action: "archive"` and
+set `afterDays` in the owner policy. Each linked checkout needs both a
+review grant and a separate approval for its exact current commit.
+
+```sh
+ruca-host --share-cleanup-worktree "$W" --allow-cleanup-archive "$W" "$HEAD" cleanup preview
+ruca-host --share-cleanup-worktree "$W" --allow-cleanup-archive "$W" "$HEAD" cleanup run
+```
+
+A local run prints its result and exits. For remote operation, use the
+same flags on a serving host. The built-in preview lists all shared
+worktrees. Runs apply the saved policy to approved targets only.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-cleanup-worktree "$W" --allow-cleanup-archive "$W" "$HEAD"
+ruca-remote --pairing-file "$LINK" cleanup-preview
+ruca-remote --pairing-file "$LINK" cleanup-run --request-id "$REQUEST"
+ruca-remote --pairing-file "$LINK" cleanup-report
+```
+
+Use a new UUID for each run, reusing it only to recover the same result.
+Pass `--unsaved-worktree ID` for any local editor buffers the host cannot
+observe. A busy checkout, changed branch, uncommitted or at-risk files,
+an active selection, a pin, a nested project or incomplete evidence prevents
+archival. A delete decision appears as `deletion-not-authorized`. The host
+rechecks the reviewed catalog and editor reports before saving all changes
+together. Each successful grant can hide its worktree once per host process.
+The process retains up to 128 run receipts and exposes its most recent one.
+A restart requires new approvals. To restore visibility, use
+`ruca worktree restore --worktree "$W"`. The branch and checkout stay on disk.
 
 ### Resuming an interrupted binary upload
 
@@ -1439,7 +1594,7 @@ To replace an existing binary, grant `--replace-upload-files /work/demo` on the 
 ruca-remote --pairing-file /private/runtime.link upload-file --resumable --worktree /work/demo --path builds/report.bin --input ./new-report.bin --replace-sha256 "$ORIGINAL_SHA256"
 ```
 
-The original replacement temporary name is `builds/.report.bin.orca-save-NONCE`. The runtime RPC `files.replaceWithUpload` requires `bytesPrecondition.expectedSha256`. The host pins the original file at the first chunk and checks its identity, bytes and version during the guarded save. A changed or missing destination yields `diskConflict`. To restore a missing destination, the host must also grant `--resumable-upload-files` on that checkout and the client must specify `--allow-missing`. Regular-file, metadata-preservation and exclusive-creation checks apply to the final publication. A platform error during guarded replacement leaves the original in place.
+The original replacement temporary name is `builds/.report.bin.orca-save-NONCE`. The runtime RPC `files.replaceWithUpload` requires `bytesPrecondition.expectedSha256`. The host pins the original file at the first chunk and checks its identity, bytes and version during the guarded save. A changed or missing destination yields `diskConflict`. To restore a missing destination, the host must also grant `--resumable-upload-files` on that checkout and the client must specify `--allow-missing`. Regular-file, metadata-preservation and exclusive-creation checks apply to the final publication. On a Windows publication error, check the destination and any retained `.orca-create-stage-*` recovery directory before retrying.
 
 ## Project groups
 
@@ -1966,3 +2121,1313 @@ ruca-host service uninstall
 ```
 
 Stop disables autostart and keeps the pairing for the next start. Uninstall removes the managed pairing, journal and unit and retains `host.db`. A subsequent install issues a fresh credential, so the previous pairing cannot reconnect. If a managed file was replaced, restore the original or move the conflicting file aside before retrying. A previously published file that went missing must be restored from the original inode or the original installation can be uninstalled. The service unit uses the owner's normal systemd configuration under `$HOME` (including `XDG_CONFIG_HOME` inside that home). SSH foreground enrollment continues to terminate with its control channel, and `--pairing-file` continues to require an unused output path.
+
+### Paired bot boards, memory and discussions
+
+Select local UUIDs on the host. With no grants the bot commands are disabled.
+All grants apply to runtime clients, including the saved SSH route. Mobile
+invites cannot use them. Restart the host to change the selection.
+
+| Read access | Read and write access | Scope |
+| --- | --- | --- |
+| `--share-bot-board BOT` | `--edit-bot-board BOT` | Board contents, links, change log, named chat list and recent task titles and states |
+| `--share-bot-avatar BOT` | `--edit-bot-avatar BOT` | The uploaded PNG and its version |
+| `--share-bot-memory BOT` | `--edit-bot-memory BOT` | Current facts and retained history, including previous text |
+| `--share-bot-group GROUP` | `--annotate-bot-group GROUP` | Group roster, threads, posts and replies |
+
+Each flag accepts one UUID and may be repeated. Memory edits affect the bot's
+future instructions. Group annotation permits new threads and owner notes only.
+These grants do not authorize launching a bot, reading individual chat messages,
+or retrieving saved prompts. Board, avatar and memory grants expose the bot's display
+name and provider in `bot list`. A group grant does not share its members' boards.
+
+```sh
+ruca-host --pairing-file "$LINK" --edit-bot-board "$BOT" \
+  --share-bot-memory "$BOT" --annotate-bot-group "$GROUP"
+ruca-remote --pairing-file "$LINK" bot list
+ruca-remote --pairing-file "$LINK" bot add --bot "$BOT" --request-id "$REQUEST" --title "Review release notes"
+ruca-remote --pairing-file "$LINK" bot items --bot "$BOT" --all
+ruca-remote --pairing-file "$LINK" bot show --bot "$BOT" --item 1
+ruca-remote --pairing-file "$LINK" bot memory --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot read --group "$GROUP"
+```
+
+Use a fresh request UUID per board change or group note. Retry the same
+operation with the same UUID after a lost response. For an existing item supply
+its latest `--revision`. Read the item again on conflict. Continue item lists
+with `--before` and the returned `next_before`, and events with `--after` and
+`next_after`. Use `--until` in Unix milliseconds or `--clear` with `bot snooze`.
+A new thread has no retry key. Check `bot threads` before repeating a creation.
+To change a fact pass its current `--fact` text and `--version`. To undo a
+change use the `seq` from `bot history` with `bot undo --sequence`.
+
+### Review and change multiple board items
+
+`bot board --bot ID` returns open item summaries including snoozed items.
+Pass `--closed` to page through completed and canceled items, repeat
+`--chat ID` to restrict the counts and rows, and pass `nextBefore` as
+`--before`. Use `bot recent --bot ID --item N` to see the latest events first.
+A board editor can acknowledge the whole board at its observed
+`boardRevision` with `bot board-opened --bot ID --board-revision N`.
+
+```sh
+ruca-remote --pairing-file "$LINK" bot board --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot batch-status --bot "$BOT" \
+  --request-id "$REQUEST" --item 1:2 --item 4:1 --status done --note "Checked"
+```
+
+Copy the `review` strings from the board. Every item needs its current
+revision. A stale, invalid or repeated item rolls back the whole request.
+Retry the same request UUID and arguments to recover its original receipt.
+Use `--note` for waiting and `--reason` for cancellation. Single-item
+shortcuts are `bot done`, `bot cancel` and `bot owner-comment`.
+These actions change the board without dispatching workers.
+
+### Bot activity and suggestions
+
+A board reader can list task and conversation titles with `bot activity`, filter
+to named chats with `bot own-chats`, search titles with `bot search` and review
+unacknowledged activity with `bot unseen`. These commands accept `--bot ID`,
+`--limit 1..100` and `--after SESSION_ID` from the previous page's `nextAfter`.
+Message text is excluded. Board editors acknowledge the displayed version.
+If the turn finishes first, its result stays unread.
+
+```sh
+ruca-remote --pairing-file "$LINK" bot search --bot "$BOT" release
+ruca-remote --pairing-file "$LINK" bot seen --bot "$BOT" "$SESSION" --version "$VERSION"
+ruca-remote --pairing-file "$LINK" bot look-now --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot up-next --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot seen-through --bot "$BOT" "$LAST_SUGGESTION"
+ruca-remote --pairing-file "$LINK" bot draft --bot "$BOT" "$SUGGESTION"
+```
+
+A board editor can use `look-now` to suggest up to 20 open, unsnoozed items,
+prioritizing items which need owner input. This uses the existing board and
+does not contact a model. `up-next` and `new-suggestions` are read-only.
+`seen-through` acknowledges through a displayed ID, preserving later results.
+`draft` returns the board item's unsent request. `dismiss` hides that revision
+of the item. Neither action runs a worker. A changed item requires a new review.
+The local owner can also use `ruca-session bot inbox --bot ID --help`.
+
+### Bot avatars
+
+Share a bot's picture separately from its messages, memory and board.
+`bot avatar` reports the current version and PNG data. With `--output`,
+the client verifies the declared dimensions and SHA-256 digest, then creates
+a new local file without replacing an existing one. The initial version
+is zero. Both replacement and clearing require the observed version.
+Use a square PNG between 512 and 2000 pixels, at most 2 MiB.
+
+```sh
+ruca-remote --pairing-file "$LINK" bot avatar --bot "$BOT"
+ruca-remote --pairing-file "$LINK" bot set-avatar --bot "$BOT" --input photo.png --version "$VERSION"
+ruca-remote --pairing-file "$LINK" bot avatar --bot "$BOT" --output copy.png
+ruca-remote --pairing-file "$LINK" bot clear-avatar --bot "$BOT" --version "$NEW_VERSION"
+```
+
+The owner can also run `ruca-session bot inbox --bot ID avatar` or
+`ruca-session bot inbox --bot ID set-avatar --version VERSION --input photo.png`.
+Use `--clear` in place of the input to clear the avatar locally.
+
+### Terminal capacity, exit waits and input recovery
+
+`--share-terminal-limit` permits aggregate counts across the profile. It does
+not expose lost session IDs or terminal text. `--edit-terminal-limit` also lets
+runtime clients change the maximum number of starting and running PTYs (1–4096).
+The default unlimited policy appears as `null`. Lowering the cap leaves existing
+processes alive. A limit change or host restart invalidates the last
+`daemonNonce`. On conflict or a lost reply, read the policy again.
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-limit
+ruca-remote --pairing-file "$LINK" terminal-set-limit 12 --daemon-nonce "$NONCE"
+```
+
+With `--share-terminals PATH` or `--control-terminals PATH`, use the
+`scrollbackRef` from `terminal-show` for the latest 1 MiB of plain text. This
+reference identifies the PTY, so the returned text advances with its journal.
+The response flags truncation if earlier bytes were dropped. `terminal-wait`
+checks a registered interactive terminal for exit for up to ten seconds.
+A timeout returns `wait.satisfied=false`. The host checks registration again on
+each poll. Input mode reset requires control permission. Its receipt confirms
+that the live worker was asked to reset modes. Retry with the same UUID.
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-show "$PTY"
+ruca-remote --pairing-file "$LINK" terminal-scrollback --worktree "$WORKTREE" --ref "$REF"
+ruca-remote --pairing-file "$LINK" terminal-wait "$PTY" --timeout-ms 3000
+ruca-remote --pairing-file "$LINK" terminal-reset-input-modes "$PTY" --request-id "$REQUEST"
+```
+
+### Paired runs and approval gates
+
+Select registered workspace paths on the host. The following grants include
+read access to that workspace's objectives, tasks, worker states, gate questions
+and option names. They do not expose the bodies of saved prompts.
+
+| Flag | Additional access |
+| --- | --- |
+| `--share-runs PATH` | Metadata only |
+| `--plan-runs PATH` | Create and select runs, plan tasks and request approvals |
+| `--stop-runs PATH` | Stop an entire run or a worker |
+| `--share-run-output PATH` | Read worker answers, which may contain sensitive text |
+
+The host checks the workspace registration and directory identity on every
+request. The commands accept direct runtime links and SSH environments. They
+do not accept mobile invites. Use a new UUID for each new run, task and gate.
+Reusing the same UUID with the same content returns the existing record.
+
+```sh
+ruca-remote --pairing-file "$LINK" run --worktree "$W" create "$RUN" --objective "Check the release"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" add "$RUN" "$TASK" --bot "$BOT" --saved review
+ruca-remote --pairing-file "$LINK" run --worktree "$W" tasks "$RUN"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" ask "$BOT" "$GATE" --question "Run the review?" --choice review
+```
+
+Use `--requires TASK` on a later task for each predecessor. Planning grants
+never authorize execution. To allow a start, the operator must select the
+existing pair with `--start-run-task RUN:TASK` or `--decide-run-gate BOT:GATE`
+and provide `--run-session-worker /absolute/path/to/ruca-session` alongside
+a workspace grant. A gate decision can be limited to rejection by omitting
+the worker. Only install trusted workers and provider CLIs. The worker must
+be installed outside the shared workspaces. A replaced binary, a changed
+saved prompt or an unmet dependency blocks a new start. Retry the same
+task or decision after a lost reply. Each starts at most one provider turn.
+
+```sh
+ruca-remote --pairing-file "$LINK" run --worktree "$W" start "$RUN" "$TASK"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" worker "$RUN" "$TASK"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" output "$RUN" "$TASK" --offset 0
+ruca-remote --pairing-file "$LINK" run --worktree "$W" decide "$BOT" "$GATE" --reject
+```
+
+`output` returns at most 64 KiB per call. While `more` is true, pass `next`
+as the next UTF-8 byte offset. The response carries the worker state.
+
+`run --worktree "$W" session-address "$SESSION"` resolves an original run
+worker session UUID to its conversation inside that workspace. To inspect
+an existing worker's original saved task text or answer, grant
+`--share-run-transcript RUN:TASK` alongside a workspace permission. Use
+`run --worktree "$W" transcript "$RUN" "$TASK" prompt` or replace `prompt`
+with `answer`. The same UTF-8 chunk rules apply. Answer-only permissions do
+not grant access to the saved prompt.
+
+### Hand off a saved bot task
+
+The host owner first approves a direction with
+`ruca-session bot allow-handoff --from "$SENDER" --to "$RECIPIENT"`.
+Choose an existing parent task conversation belonging to the sender, a
+saved prompt on the recipient and a fresh UUID for the handoff. Both bots
+must belong to the same registered run workspace for paired handoffs.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-runs "$W" \
+  --allow-run-handoff "$REQUEST" "$SENDER" "$PARENT" "$RECIPIENT" audit \
+  --run-session-worker /absolute/path/to/ruca-session \
+  --share-handoff-output "$REQUEST"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" dispatch "$REQUEST" --dry-run
+ruca-remote --pairing-file "$LINK" run --worktree "$W" dispatch "$REQUEST"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" request-show "$REQUEST"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" session-workers "$PARENT"
+ruca-remote --pairing-file "$LINK" run --worktree "$W" outcome "$REQUEST" --offset 0
+```
+
+The runtime can inspect the slot with `dispatch-show REQUEST`. Dispatch
+checks the original grant, saved prompt, recipient role and memory before
+admission. Only one child and initial turn are recorded per request. A
+retry returns the original receipt. A delegated child cannot dispatch again.
+The worker uses the recipient's own context. The parent transcript stays
+with the sender.
+
+For an existing request, `--share-run-handoff REQUEST` allows metadata
+without launching work. `--share-handoff-output REQUEST` also permits the
+initial completed answer in pages up to 64 KiB. These grants omit raw
+worker errors, prompts and later messages. Revoking the direction invalidates
+the old request grants even if the direction is later enabled again.
+
+### Shared agent conversations
+
+Use `--share-agent-chat CHAT_UUID` to share the title, provider, prompt and
+answer text, image IDs, pending messages, and current options of one chat in
+a registered workspace. This includes potentially sensitive conversation text.
+File bytes still need separate attachment permissions. The host checks the
+chat database and workspace registration on each call. Mobile invites have
+no access to these commands.
+
+`--control-agent-chat CHAT_UUID --chat-session-worker /absolute/path/to/ruca-session`
+also permits sending arbitrary instructions to that agent, changing the model
+and goal, editing the queue and stopping the specified active turn. Only grant
+control to trusted clients. The agent runs on the host under its configured
+permissions. These commands cannot change its permission mode. The same
+restrictions on the installed worker apply as for paired runs.
+
+For a personal conversation, `chat "$CHAT" info` returns `canRename` and
+`titleRevision`. With control access and `ruca.agentChat.title.v1`, use
+`chat "$CHAT" rename --title "Release checklist" --revision 0`,
+`rename --clear --revision N` or `regenerate-name --revision N`.
+Regeneration uses visible prompt text locally. Read the current revision
+again if another window has changed the label.
+
+To let a trusted client create one conversation, generate a distinct slot
+UUID and start the host with `--create-agent-chat SLOT_UUID PROVIDER WORKTREE`
+and the same `--chat-session-worker` flag. Choose `codex`, `claude`, `gemini`
+or `opencode`. Creating a conversation grants control over it and does not
+launch a provider. The configured provider must be available to send turns.
+Run `chat-create` without an argument to see the available slots, then pass
+one slot to get a new `sessionId`. Repeat that call after a host restart with
+the same grant to recover the same conversation and its queue. Removing and
+registering the project again invalidates the binding. A slot cannot select
+a different workspace, account, provider or pre-existing chat.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat-create
+ruca-remote --pairing-file "$LINK" chat-create "$SLOT_UUID"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" info
+ruca-remote --pairing-file "$LINK" chat "$CHAT" history --limit 10
+ruca-remote --pairing-file "$LINK" chat "$CHAT" item 5 answer --offset 0
+ruca-remote --pairing-file "$LINK" chat "$CHAT" send --request-id "$REQUEST" --prompt "Summarize the diff"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" queue
+ruca-remote --pairing-file "$LINK" chat "$CHAT" move "$ITEM" --revision 1 --end
+ruca-remote --pairing-file "$LINK" chat "$CHAT" submit "$ITEM" --revision 2
+```
+
+History previews contain up to 8 KiB per field. Pass `nextBefore` to
+`history --before` for earlier turns. Use `item` for 64 KiB UTF-8 chunks
+and pass `next` as the next offset while `more` is true.
+
+`send` stores the message before attempting delivery. A busy chat returns
+`queued: true`. `enqueue` only adds to the queue. A desktop viewing this
+conversation can automatically dispatch pending messages. With no open
+desktop use `submit` when the chat is idle. Repeat the same request UUID
+and content after a lost admission reply. If delivery fails, check the
+queue and history before resubmitting. Moving prompts invalidates the
+revisions of all displaced rows. Use `cancel TURN` with the observed turn
+number so a late cancellation cannot interrupt the following message.
+
+The queue page includes `delivery.paused`, `delivery.pending` and
+`delivery.version`. A controlled chat on a host advertising
+`ruca.agentChat.queueDelivery.v1` supports a persistent pause. Use the version
+from the complete reviewed queue. Pages from different versions should be
+read again before a decision.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat "$CHAT" queue
+ruca-remote --pairing-file "$LINK" chat "$CHAT" pause-queue --version "$VERSION"
+# Read the queue again before resuming.
+ruca-remote --pairing-file "$LINK" chat "$CHAT" resume-queue --version "$PAUSED_VERSION"
+```
+
+During a pause, `send` can save new items with `queued: true` and
+`queuePaused: true`. Submitting a pending, unheld message returns
+`chat_queue_paused`. Editing, reordering or adding messages invalidates
+an earlier review. A resume lifts only the queue-wide pause. Individual
+holds and active turns are preserved. A retry cannot lift a later pause.
+Resuming dispatches nothing by itself. An open desktop can pick up the
+queue or require a manual Retry. Without one, use `submit`.
+
+To prevent automatic dispatch while editing, reserve a specific queue
+revision on hosts advertising `ruca.agentChat.editHold.v1`. Use a fresh
+private v4 UUID for `EDIT`. The queue response lists held IDs, revisions and
+expiration times in `holds`. It never returns editor IDs.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat "$CHAT" hold "$ITEM" acquire --revision 2 --edit-id "$EDIT"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" hold "$ITEM" renew --revision 2 --edit-id "$EDIT"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" edit "$ITEM" --revision 2 --edit-id "$EDIT" --prompt 'Review tests'
+```
+
+The hold expires 45 seconds after acquisition or renewal. Saving or removing
+the message with the same edit UUID releases it atomically. Use `release` in
+place of `renew` to abandon the edit. Other clients cannot send, remove,
+change or reorder the held message. An older desktop may ask for a manual
+retry after a blocked send. Review the queue again after expiry or a lost reply.
+
+### Reset provider context without deleting the conversation
+
+The owner reviews `ruca-session chat context CHAT_ID`. An idle, unmanaged
+chat can return a version. To enable the reset, share or control that chat
+and grant `--allow-chat-clear CHAT_ID VERSION`. A control grant alone cannot
+reset provider context. The next send starts a fresh provider thread.
+History, attachments, model, instructions and account selection remain.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-agent-chat "$CHAT" --allow-chat-clear "$CHAT" "$VERSION"
+ruca-remote --pairing-file "$LINK" chat "$CHAT" commands
+ruca-remote --pairing-file "$LINK" chat "$CHAT" clear-context --version "$VERSION" --request-id "$REQUEST"
+```
+
+The host compares the reviewed thread, account, last turn and workspace.
+Running turns, pending prompts and a linked CLI prevent clearing. Retry with
+the same request UUID after a lost response. A different request must refer
+to a current approved version. The legacy `agentSession.hold`,
+`agentSession.release` and `agentSession.restartResume` calls acknowledge
+older clients only. They do not start providers or claim edit holds.
+
+With a controlled chat, `chat CHAT_ID close TURN` stops only the selected
+structured turn and waits for its worker to exit. It preserves the local
+journal and pending queue. A stale number cannot close a more recent turn.
+Bot and group work stays with its owner.
+
+### Catalog changes from a runtime client
+
+The operator can grant the following rights independently, repeating each
+flag for every permitted path. A replaced checkout or a new registration at
+the same path needs a new grant. Use the project IDs from `repositories` for project
+operations. Hidden projects remain in the catalog with a `hiddenAt` timestamp.
+This is a presentation preference and does not restrict access.
+
+| Host flag | Commands in `ruca-remote` |
+| --- | --- |
+| `--edit-project-list PROJECT_ROOT` | `repo-hide --id ID`, `repo-unhide --id ID`, `repo-reorder --id ID1 --id ID2` |
+| `--allow-activate-worktree PATH` | `worktree-activate --worktree ID_OR_PATH` selects the profile's active workspace for CLI operations |
+| `--allow-unregister-project PROJECT_ROOT` | `repo-unregister --id ID` forgets the project and removes its catalog metadata, including selection and workspace notes. Files and Git checkouts stay on disk. |
+
+Reordering moves only the named projects among their existing positions.
+An unauthorized or duplicate ID rejects the entire request. Activation does
+not open or switch desktop windows. Mobile credentials cannot change the catalog.
+
+### Clone into an approved directory
+
+```sh
+ruca-host --pairing-file "$LINK" --allow-clone-repo "$SOURCE" "$PARENT" tools
+ruca-remote --pairing-file "$LINK" repo-clone --url "$SOURCE" --destination "$PARENT" --folder-name tools
+```
+
+The host chooses the source, existing absolute parent path and new directory
+name together. Use a public HTTPS Git URL without credentials, query parameters
+or redirects, or an absolute path to a trusted local primary checkout. The client
+must repeat the approved source exactly. The operator can grant up to eight
+destinations. `--share-clone-parent` on its own grants only preflight checks.
+
+Git runs in private staging with global configuration, credential helpers,
+hooks and submodule recursion disabled. It has a two-minute timeout and does
+not hold the catalog lock during the transfer. Publication requires an absent
+destination on the profile's filesystem. Even an existing empty directory is
+left untouched. A retry on a registered clone verifies its origin and keeps
+local edits. An in-progress clone returns `clone_busy`. Use the same arguments
+again after a lost reply.
+
+### Host preflight and model choices
+
+`--share-host-diagnostics` enables `ruca-remote preflight`. It checks for
+Git, gh and glab and caches the report for 30 seconds. Use `--force` to
+refresh it. Authentication appears as `null` unless the operator supplies
+`--check-github-auth /absolute/path/to/gh` or
+`--check-gitlab-auth /absolute/path/to/glab`. Each approved CLI runs
+`auth status --hostname` against its public service with a five-second timeout.
+The host reports the exit status and discards stdout and stderr. A failed
+check does not identify the reason for a login problem. The glab grant also
+enables a fresh `ruca-remote gitlab-diagnose-auth` check for gitlab.com.
+
+For a shared Codex conversation, `ruca-remote chat CHAT_UUID models` lists
+the host's built-in model and reasoning effort choices. It does not query
+the provider account. `chat CHAT_UUID options` includes the selected effort.
+
+### GitLab project to-dos, job traces and retries
+
+Each grant uses a registered primary checkout and its selected GitLab account.
+The host pins the numeric project ID. The host and repository must still
+match when the request completes.
+
+| Host grant | Paired or SSH command |
+| --- | --- |
+| `--share-gitlab-todos PROJECT` | `gitlab-todos --repo ID [--done] [--page 2]` |
+| `--share-gitlab-job-traces PROJECT` | `gitlab-job-trace --repo ID --job-id N [--log-excerpt]` |
+| `--retry-gitlab-job PROJECT JOB PIPELINE` | `gitlab-retry-job --repo ID --job-id N --pipeline-id P` |
+
+To-do pages include issue and merge request targets only. The host checks
+the project of each returned record. Follow `nextPage` even if a filtered
+page is empty. CI logs can contain secrets. Only enable trace access for
+trusted clients. A trace is limited to 8 MiB of UTF-8. Pages return up to
+256 KiB. Pass `nextOffset` to `--offset` while `more` is true, or use
+`--log-excerpt` for the last 16 KiB.
+
+Retrying a failed or canceled job can incur runner costs and run deployment
+steps. It requires approval of the exact job and pipeline. The runtime
+records an attempt before sending the POST and verifies the replacement's
+project, pipeline, commit and job name. A second call rechecks the replacement
+without reposting. If confirmation was lost, check the pipeline directly.
+
+### Transfer managed skills
+
+A skill contains instructions that an agent may use in future conversations.
+Inspect the source and its assets before authorizing the exact hash. A
+worktree grant for other files does not authorize skill installation through
+these commands.
+
+```sh
+ruca skills inspect ./release-notes
+ruca-host --pairing-file "$LINK" --share-managed-skills "$WORKTREE" \
+  --install-skill "$WORKTREE" "$HASH" --share-skill-bundle "$WORKTREE" "$HASH"
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" push ./release-notes --hash "$HASH" --preview
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" push ./release-notes --hash "$HASH"
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" list
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" inspect release-notes
+ruca-remote --pairing-file "$LINK" skills --worktree "$WORKTREE" pull release-notes --hash "$HASH" --output ./copy
+```
+
+Each host grant is independent. `--share-managed-skills` permits listing the
+ledger and checking installed metadata. `--share-skill-bundle` permits downloading
+one version. The client verifies the name and SHA-256 before publishing a new
+directory without the host's ownership marker. It never replaces a local directory.
+
+For updates use `--update-skill WORKTREE OLD_HASH NEW_HASH` on the host and
+`push DIRECTORY --expected OLD_HASH --hash NEW_HASH` on the client. For removal
+use `--remove-skill WORKTREE HASH` and `remove NAME --expected HASH`. Add
+`--preview` to verify an install, update or removal without applying it.
+Modified or unmanaged directories fail verification.
+
+The client transfers up to 4 MiB of files, at most 1 MiB per file. An upload
+belongs to one runtime connection. The host accepts identical repeated chunks
+and discards a canceled, disconnected or expired upload. The client and host
+both verify the complete package before installation. A repeat upload of the
+already installed and unchanged version reports `changed: false`.
+
+### Cancellable Git drafts from a local model
+
+`--allow-git-draft WORKTREE PORT MODEL` permits a runtime client to send
+staged or committed changes in the selected Git checkout to one Ollama model
+on the host's IPv4 loopback interface. Only grant access to trusted clients
+and a trusted local service. Drafts may reveal repository content. The
+client cannot override the model, endpoint or launch command.
+
+```sh
+ruca-host --pairing-file "$LINK" --allow-git-draft "$WORKTREE" 11434 "$MODEL"
+ruca-remote --pairing-file "$LINK" git-draft-models --worktree "$WORKTREE"
+ruca-remote --pairing-file "$LINK" git-draft --worktree "$WORKTREE" --stream
+ruca-remote --pairing-file "$LINK" git-draft --worktree "$WORKTREE" --review-base main
+ruca-remote --pairing-file "$LINK" git-cancel-draft --worktree "$WORKTREE" --generation-id "$ID" --review
+```
+
+Without `--review-base` the source is the staged diff. A review uses the
+merge base of HEAD and a local branch or a fully qualified local or tracking
+ref. The host rejects empty diffs and diffs above 256 KiB. It checks the diff
+again before returning the final draft. Drafting does not create a commit or
+publish a review.
+
+The client prints the generation UUID to stderr before sending the request.
+To cancel from a second connection, supply that UUID and the same workspace.
+Use `--review` only for review drafts. At most one generation can run in
+each approved checkout. Closing the connection drops its model request.
+With `--stream`, JSON lines on stderr contain provisional response fragments.
+Use the validated final title and body on stdout. The local owner CLI also
+accepts `ruca git --worktree PATH draft --model MODEL --stream`.
+
+### Time schedules on a paired host
+
+These flags apply to individual stored time schedules. The desktop runtime
+and SSH route can read run states without receiving saved prompts, output or
+provider error messages. The host checks the original bot and its workspace
+registration for each request.
+
+| Host permission | Corresponding commands in `ruca-remote schedule` |
+| --- | --- |
+| `--share-schedule ID` | `list`, `show ID`, `runs ID [--before SLOT_MS]` |
+| `--manage-schedule ID` | Also `set ID --enabled true` or `set ID --enabled false` |
+| `--remove-schedule ID` | Also `remove ID`. Past chats remain in the profile. |
+| `--run-schedule ID --schedule-worker /absolute/path/to/ruca-session` | Also `run-now ID --request-id UUID` |
+
+A manual run requires an enabled, idle schedule whose next slot is in the
+future and a scheduler that is not paused. It leaves the next regular slot
+unchanged. Reusing the request UUID returns the same chat. A scheduled run
+still needs the ordinary scheduler service.
+
+`--plan-schedule BOT_UUID SAVED_NAME` allows a client to propose a calendar for
+that saved task. Use `schedule plan --creation-key UUID --bot BOT_UUID --saved SAVED_NAME --rrule EXPRESSION --timezone ZONE`.
+The host saves a disabled plan. The operator can review it with
+`ruca-session bot schedules`. Planning alone cannot start or enable a job.
+
+### Fetch an approved worktree base
+
+```sh
+ruca-host --pairing-file "$LINK" \
+  --allow-fetch-branch "$PROJECT" "$ORIGIN" main \
+  --allow-fetch-review "$PROJECT" "$ORIGIN" pr 7 \
+  --allow-fetch-review "$PROJECT" "$ORIGIN" mr 9
+ruca-remote --pairing-file "$LINK" git-fetch --worktree "$PROJECT" --branch main
+ruca-remote --pairing-file "$LINK" worktree-prefetch --repo "$PROJECT" --branch main
+ruca-remote --pairing-file "$LINK" worktree-review-base --repo "$PROJECT" --pr 7
+ruca-remote --pairing-file "$LINK" worktree-review-base --repo "$PROJECT" --mr 9
+```
+
+The operator supplies the primary checkout and its exact direct origin URL.
+Choose a public HTTPS repository or a trusted local primary checkout. Each
+grant selects one branch or review number. The server fetches only that
+advertised head. It uses a private Git directory and the selected repository's
+object store. Neither the current branch, the index nor `FETCH_HEAD` is changed.
+
+Branch updates fast-forward `refs/remotes/origin/BRANCH` only. Review heads
+are recorded separately under `refs/ruca/reviews/`. Results include the
+reference and the verified commit for a subsequent worktree operation.
+A deleted review or a changed origin is an error. Failed fetches may leave
+unreferenced objects. Worktree creation requires its own approval.
+
+### Advance a clean local Git branch
+
+Use a separate grant for the checked-out branch, its current full commit ID
+and the exact new tip reviewed by the operator. The checked-out branch and
+the origin branch must have the same name. An origin fetch grant is also
+required for `git-pull`. For a linked worktree, grant the fetch on the
+registered primary project.
+
+```sh
+ruca-host --pairing-file "$LINK" \
+  --allow-git-fast-forward "$WORKTREE" main "$FROM" "$TO" \
+  --allow-fetch-branch "$PROJECT" "$ORIGIN" main
+ruca-remote --pairing-file "$LINK" git-pull --worktree "$WORKTREE" \
+  --branch main --expected-head "$FROM" --target-head "$TO"
+```
+
+Use `git-fast-forward` with the same arguments for an already fetched
+`origin/main`. That operation requires no network access or fetch grant.
+Both methods require a runtime pairing and advertise `ruca.git.advance.v1`.
+They enforce the clean checkout restrictions of `git-switch-branch`, require
+complete history and verify that the target descends from the approved
+commit. A successful advance keeps the branch attached and updates its
+files, index and applicable reflogs. A repeat at the approved tip returns
+`advanced: false`.
+
+A pull can refresh the origin tracking ref before a dirty checkout, a busy
+lock or a diverging local branch prevents the second step. A different
+advertised tip is rejected before replacing the tracking ref. If Git cannot
+verify the final checkout, inspect the worktree, branch and reflogs locally.
+No merge commit, force update, rebase or push is performed.
+
+### Review a cherry-pick or revert on a paired checkout
+
+The owner chooses one registered checkout, its checked-out local branch, the
+full current HEAD, the operation and a full single-parent commit ID. Choose
+one action per host. Use an absolute path for the registered worktree.
+A runtime pairing with this grant can preview and confirm that change.
+It cannot supply a replacement message or a different ref.
+
+```sh
+ruca-host --pairing-file "$LINK" --allow-git-commit-action "$WORKTREE" main "$HEAD_ID" cherry-pick "$COMMIT_ID"
+ruca-remote --pairing-file "$LINK" git-cherry-pick --worktree "$WORKTREE" --commit-id "$COMMIT_ID"
+# Review the expected HEAD, subject, paths, tree and candidate commit ID.
+ruca-remote --pairing-file "$LINK" git-cherry-pick --worktree "$WORKTREE" --commit-id "$COMMIT_ID" --approval "$APPROVAL"
+```
+
+For a revert, select `revert` on the host and use `git-revert` on the client.
+The new revert commit has the current HEAD as its parent. The existing
+history stays in place. A cherry-pick keeps the original author and uses
+the repository owner's configured committer. Commit timestamps are fixed
+at preview time. Both commands check `ruca.git.commitAction.v1`.
+
+Preview uses a private object store and leaves the real worktree, index,
+refs and object database untouched. A merge conflict, an empty change or
+an unsupported policy produces no candidate. Confirming a candidate requires
+the original registration, checked-out branch, parent ID, commit policy
+and a clean, idle checkout. The host applies the result through the same
+private checkout and locked index, branch and reflog publication used for
+fast-forward. On success a repeated request for the same approval returns
+the receipt at the applied tip. A restart invalidates the approval.
+For an unverified final checkout, inspect the branch, index and files locally
+before trying a new operation.
+
+The current scope is an ordinary files-based repository with complete
+history, an unsigned commit policy, no applicable commit hooks, no custom
+attributes and regular tracked files. Use local Git for a root or merge
+commit, signature requirements, conflicts or a sequencer already in progress.
+A preview covers up to 256 changed paths and 2,048 generated objects totaling
+up to 64 MiB. Checkout snapshot limits also apply.
+
+### Temporary image transfers
+
+The host flag `--receive-clipboard-images` allows runtime credentials to
+upload a PNG or JPEG and receive its temporary path on the host. Use this
+for an image already saved to a file. The CLI does not read or change
+the system clipboard. An SSH client can use the same commands on its target.
+
+```sh
+ruca-remote --pairing-file "$LINK" clipboard-image ./diagram.png
+ruca-remote --pairing-file "$LINK" release-image "$HOST_IMAGE_PATH"
+```
+
+Uploads are connection-specific, expire after five minutes of inactivity,
+and are capped at 18 MiB. Each CLI upload verifies a SHA-256 digest. The host
+decodes the image with bounded dimensions and memory before creating a file.
+The client cannot choose its directory or file name. Only files held by this
+host instance can be released. Finished images expire after 15 minutes and
+are cleaned up on orderly shutdown. A forced process exit can leave files
+in the profile's `clipboard-images` directory. The host keeps at most 64
+images and 128 MiB of retained image bytes per instance.
+
+### Follow several terminals on one connection
+
+```sh
+ruca-remote --pairing-file "$LINK" terminal-multiplex --terminal "$FIRST" --terminal "$SECOND"
+```
+
+Use one to four distinct PTY UUIDs on a runtime with `--share-terminals PATH`
+or `--control-terminals PATH`. The CLI prints JSON events tagged by terminal
+and stream ID. It acknowledges output after writing it to stdout. Snapshots
+arrive as start, chunk and end events. One terminal exiting does not end the
+other subscriptions. SSH and WSL use the same protocol. Use `terminal-follow`
+for reconnectable single-terminal byte cursors.
+
+The underlying `terminal.multiplex` call uses encrypted version-one binary
+frames. A client can negotiate byte credit and pause a stream. JSON
+`terminal.subscribe` clients can request `outputAck: 1` and acknowledge
+UTF-16 code units with `terminal.ackOutput`. Tokens belong to one socket.
+
+With control permission a client may obtain a connection-specific
+`terminal.openInputSession` for a registered live PTY and subscribe with
+`inputAck: 1`. Sequence numbers start at one. Duplicate input is acknowledged
+without resending. A gap asks for the next missing sequence. An unknown
+delivery must not be resent. A viewport claim can replace the current owner.
+Passive size updates must match that owner. Detaching the current owner
+requests restoration of the original size. Inputs and viewport ownership do
+not transfer to another socket. Mobile invites do not grant terminal access.
+
+### Watch shared chats, workers and approvals
+
+```sh
+ruca-remote --pairing-file "$LINK" watch status
+ruca-remote --pairing-file "$LINK" watch chat "$CHAT"
+ruca-remote --pairing-file "$LINK" watch workers --worktree "$WORKTREE" "$RUN"
+ruca-remote --pairing-file "$LINK" watch --count 2 approvals --worktree "$WORKTREE" "$BOT"
+```
+
+A watch prints an initial JSON line and one line each time the sampled state
+changes. Use Ctrl+C or `--count` to end it. The count includes the initial
+snapshot. Each socket holds one watch. The host samples every 750 ms and
+rechecks the original grants. Intermediate states may be coalesced. This
+is a view of current state, not a durable event journal.
+
+`status` lists shared native chat states without text. A single chat watch
+includes the latest turn preview, model settings and queued item IDs and
+revisions. The same chat permissions apply to history reads. Worker and
+approval watches use the selected workspace's run grants. They show up to
+25 recent workers or 100 pending questions without prompts or answers.
+
+For older worker pages use `run --worktree PATH dock RUN --before SEQUENCE`.
+Use `acknowledge RUN TASK --settlement VALUE` with the exact returned settlement
+and a planning grant. Pass `--unread` to undo an acknowledgement. Reading
+`dock-result` requires the output grant. `dock-stop` needs the stop grant.
+
+### Inspect the program that started a PTY
+
+With an existing read or control grant for the terminal's registered
+workspace, use `ruca-remote terminal-agent-status ID` or
+`ruca-remote terminal-inspect-process ID --scan-children`. The local
+equivalent is `ruca-session inspect-process ID --scan-children`.
+
+New interactive workers record the recognized launch agent without recording
+its argument list. The host verifies the original worker and PTY process
+birth times before reporting it as live. This identifies a directly launched
+agent and does not infer which program was later started inside a shell.
+Foreground status stays unknown when there is no independent evidence.
+Child-process evidence distinguishes `children`, `no-children` and
+`unverifiable`. The last of these does not establish that a shell is idle.
+
+### GitHub work items over pairing and SSH
+
+`--share-github-items PROJECT` shares task metadata, issue and PR descriptions,
+discussion and review comments, and branch lookups for the selected origin.
+Use `--share-github-field-options PROJECT` for label and assignee pickers,
+`--share-github-quota PROJECT` for account quota counters, and
+`--share-github-pr-files PROJECT` for changed PR file contents, including
+PR fork revisions. These rights are independent. Each uses the primary
+registered checkout, the direct origin and the host-selected account.
+
+```sh
+ruca-remote --pairing-file "$LINK" github --repo "$ID" slug
+ruca-remote --pairing-file "$LINK" github --repo "$ID" list --query 'is:open label:bug'
+ruca-remote --pairing-file "$LINK" github --repo "$ID" count --kind pr
+ruca-remote --pairing-file "$LINK" github --repo "$ID" details 24
+ruca-remote --pairing-file "$LINK" github --repo "$ID" comments 24 --review
+ruca-remote --pairing-file "$LINK" github --repo "$ID" file 24 src/lib.rs --head-sha "$HEAD_SHA"
+```
+
+Search uses the single-repository GitHub.com task filters. Use `--kind issue`
+or `--kind pr` for type-specific filters. A mixed list keeps independent counts
+and page positions and reports unsuccessful sources in `incomplete`. Missing
+counts do not become zero. File reads return at most 128 KiB of UTF-8 per
+page. Supply `--original` for the base version and `--offset` with the previous
+`next` while `more` is true.
+
+### GitHub changes over pairing and SSH
+
+Select a named account on the registered primary checkout. Each host flag
+grants a separate action. The host checks the actor, repository and selected
+issue or PR against GitHub when it starts and again for each request. A
+mobile credential carries none of these grants.
+
+| Host flag | Allowed `github-change` commands |
+| --- | --- |
+| `--upload-github-images PROJECT` | `upload` for an image on GitHub.com |
+| `--create-github-issues PROJECT` | `create` |
+| `--edit-github-issue PROJECT NUMBER` | `edit-issue` for the title, description or open state |
+| `--comment-github-issue PROJECT NUMBER` | `comment` on that issue |
+| `--edit-github-comment PROJECT ISSUE COMMENT_ID` | `edit-comment` for that author's comment only |
+| `--delete-github-comment PROJECT ISSUE COMMENT_ID` | `delete-comment` for that author's comment only |
+| `--edit-github-pr PROJECT NUMBER` | `edit-pr`, `title`, `state` |
+| `--review-github-pr PROJECT NUMBER HEAD` | `review` and `reply` at the approved 40-digit commit |
+| `--manage-github-pr PROJECT NUMBER HEAD` | `draft`, `ready`, `request-reviewers`, `remove-reviewers`, `thread`, `reaction`, `viewed` |
+| `--auto-merge-github-pr PROJECT NUMBER HEAD` | `auto-merge` with `--strategy merge`, `squash`, `rebase` or `off` |
+| `--rerun-github-checks PROJECT NUMBER HEAD` | `rerun` for failed jobs or `rerun --all` for all completed checks |
+| `--merge-github-pr PROJECT NUMBER HEAD` | `merge` using a merge commit with that exact SHA |
+
+For a separately authorized GitHub.com repository,
+`github-change --repo ID --request-id UUID upload --input image.png`
+sends one PNG or JPEG of up to 2 MiB. The host verifies the image and uses
+a filename based on the request UUID. The response contains the URL.
+No issue or comment is posted. This upload sends the selected image bytes
+including any embedded metadata. A confirmed retry reconstructs the URL
+from its saved asset ID. Live uploads depend on GitHub service support.
+
+Use a fresh UUID for each intentional change. Keep it if the connection
+breaks. For example, to post one comment on an approved issue, run
+
+```sh
+REQUEST_ID=$(uuidgen)
+ruca-remote --pairing-file "$LINK" github-change --repo "$ID" \
+  --request-id "$REQUEST_ID" comment 24 --body 'I verified this on the release branch.'
+```
+
+An edit needs `--updated-at` from a recent `github details` result. The host
+compares the value before submitting. A concurrent provider edit can still
+race that check. Review actions and merges take `--head`. GitHub also checks
+the SHA in the merge request. Review management, auto-merge and check
+reruns require separate approval of the exact head. Review thread and
+reaction targets use GraphQL node IDs and must belong to this PR. The
+host maps GitHub Actions checks to workflow runs on the selected repository
+and commit. A batch of rerun requests can succeed partially. Inspect its
+current state before retrying with another UUID.
+
+For issue and PR details, issue edits, PR text or state edits and issue
+comments, `--repo slug:HOST/OWNER/REPO` selects a registered project by its
+direct GitHub origin. The same host grants still apply. A missing match or
+multiple eligible checkouts with that slug are refused. A comment change
+requires its numeric ID and `--updated-at` from the issue discussion. The host
+checks the original author and parent issue even for a deletion.
+
+```sh
+ruca-remote --pairing-file "$LINK" github --repo slug:github.com/owner/project details 24
+ruca-remote --pairing-file "$LINK" github-change --repo slug:github.com/owner/project \
+  --request-id "$REQUEST" edit-comment 24 987 --updated-at "$WHEN" --body "Updated text"
+```
+
+The host reserves the UUID in its private profile before submitting and saves
+only hashes and provider-issued IDs. Repeating an identical confirmed request
+returns the stored receipt with `replayed` set to true. The same UUID cannot
+be reused with a different action, target, account or content. An incomplete
+receipt returns `github_change_unconfirmed` without submitting again. Inspect
+the repository before creating a new request. An edit refused before sending
+may have reserved the UUID as well.
+
+### List, launch and recover shared agents
+
+`ruca-remote agent list` includes explicitly shared chats and live terminals
+whose directly launched agent and process identity can be verified. Chat
+access and terminal access retain their own grants. Workspace IDs in this
+list are opaque. Use `--worktree ID` or `--state` to narrow the list.
+A terminal reports an unknown task state because a live process alone cannot
+tell us whether the agent has finished a task.
+
+```sh
+ruca-remote --pairing-file "$LINK" agent list
+ruca-remote --pairing-file "$LINK" agent show "$SESSION"
+ruca-remote --pairing-file "$LINK" agent read "$SESSION" --limit 20
+ruca-remote --pairing-file "$LINK" agent pane "$PANE_KEY" --worktree "$WORKTREE_ID"
+ruca-remote --pairing-file "$LINK" agent terminal-id "$PANE_KEY" --worktree "$WORKTREE_ID"
+```
+
+Use the session ID from `orcaSessionId`. Chat reads return up to 100 recent
+messages, with `limited` and `shortened` indicators when appropriate.
+Use `chat SESSION item TURN answer` for longer content. Terminal reads return
+visible lines of the PTY screen. The CLI never treats those lines as a
+provider transcript. Headless terminal tabs have one leaf. Their pane keys
+use the session UUID for both IDs and stop resolving on exit.
+
+For a chat, choose the host-approved provider, worktree ID and slot from
+`chat-create`. For a terminal, the host must have selected a recognized
+agent executable with `--start-terminal` and `--terminal-program`. Its
+arguments come from the owner. Choose a fresh operation UUID for each new
+terminal. A terminal launch grant alone does not allow reading its screen.
+
+```sh
+ruca-remote --pairing-file "$LINK" agent launch codex --surface chat \
+  --worktree "$WORKTREE_ID" --operation-id "$SLOT_UUID"
+ruca-remote --pairing-file "$LINK" agent launch claude --surface terminal \
+  --worktree "$ROOT" --operation-id "$REQUEST"
+ruca-remote --pairing-file "$LINK" agent replay claude --surface terminal \
+  --worktree "$ROOT" --operation-id "$REQUEST"
+```
+
+After a lost response, `replay` only looks for the matching session and
+checks the original grant. It does not start an agent. A missing receipt
+does not confirm whether an earlier launch started. Inspect the workspace
+before making a new request.
+
+### Continue an interrupted chat
+
+A controlled chat's `info` result includes `continuation.turnItemId` only
+when the latest native turn can be continued on its original provider thread.
+Pass that exact ID to `continue`. It is an opaque reference on the current
+host process. Only one request can admit the continuation. An identical retry
+can return its turn number with `replayed` set to true. Admission does not
+mean the provider has completed the turn. Read `history` to check the result.
+
+```sh
+ruca-remote --pairing-file "$LINK" chat "$CHAT" info
+ruca-remote --pairing-file "$LINK" chat "$CHAT" continue "$TURN_ITEM_ID"
+ruca-remote --pairing-file "$LINK" chat-recovery
+```
+
+`chat-recovery` lists eligible controlled chats interrupted before the host
+started. No agent runs at startup. Choose one listed chat and use
+`chat CHAT resume TURN_ITEM_ID` or `chat CHAT dismiss TURN_ITEM_ID`.
+Dismissal hides the startup offer for the lifetime of this host. A deliberate
+`continue` remains available through the chat itself. A newer turn,
+changed provider thread or account, or a nonempty queue prevents submission.
+After restarting the host, check the new offer before taking any action.
+The provider receives the same verification instruction as Continue in
+the desktop app. The old prompt and attachments are not resubmitted.
+
+To change one idle Codex chat's reasoning effort, use
+`chat CHAT effort --model MODEL high` or `chat CHAT effort --model MODEL --clear`.
+The selected model must still match. Choose a level returned by
+`chat CHAT models`. Changes leave the default picker settings for new desktop
+conversations intact.
+
+### Share workspace token counts
+
+`--share-workspace-usage WORKTREE` shares provider-level counts for
+completed native turns in one registered workspace, including bot work.
+The client can request UTC calendar days or a combined interval without
+receiving chat IDs, prompts, answers, account names or worker commands.
+The host accepts only `ruca:nativeTurns` through this usage permission.
+Sharing a conversation does not enable workspace usage reports.
+
+```sh
+ruca-remote --pairing-file "$LINK" usage --worktree "$ROOT" --days 7 --daily
+ruca-session usage --cwd "$ROOT" --days 7 --daily
+```
+
+Compare `measuredTurns` with `completedTurns` before interpreting a total.
+Older turns can lack counters. [Measurement and date rules](../ruca-sessions/README.md#report-native-chat-usage)
+
+### Shared agent picker preferences
+
+The owner can share the profile's default and disabled agent IDs with
+`--share-agent-preferences` or `--share-host-diagnostics`. Only
+`--edit-agent-preferences` permits changes. Read the current revision before
+each edit. A concurrent change from the desktop, the local CLI or another
+runtime client causes a `settings_changed` error.
+
+```sh
+ruca-remote --pairing-file "$LINK" agent-settings
+ruca-remote --pairing-file "$LINK" agent-settings default codex --revision "$REVISION"
+ruca-remote --pairing-file "$LINK" agent-settings availability claude \
+  --enabled false --revision "$NEXT_REVISION"
+```
+
+Choose `auto` for automatic selection or `blank` for an empty terminal.
+Disabling the selected default resets it to automatic. A disabled agent
+cannot be selected as default. This permission does not authorize running
+a command, modifying its arguments or changing provider permission modes.
+
+### Terminal command and agent prompt templates
+
+Global and project-specific quick commands have independent grants. Only
+share a scope if it is safe to disclose all of its saved text. Neither
+reading nor editing a template runs a command, sends a prompt or grants
+terminal control. The saved `appendEnter` preference is metadata.
+
+| Scope | Read | Read and edit |
+| --- | --- | --- |
+| Global | `--share-quick-commands` | `--edit-quick-commands` |
+| One registered project | `--share-project-commands PROJECT` | `--edit-project-commands PROJECT` |
+
+Omit `--repo` for global templates. Use the primary project path or ID
+for project templates. A fresh registration cannot access old templates.
+Each scope holds up to 64 entries totaling 256 KiB. IDs may contain letters,
+numbers, dash, underscore, colon and period. Each entry has its own revision.
+
+```sh
+ruca-remote --pairing-file "$LINK" quick --repo "$ID" list
+ruca-remote --pairing-file "$LINK" quick --repo "$ID" terminal validate \
+  --label "Check the project" --command "cargo check --locked"
+ruca-remote --pairing-file "$LINK" quick --repo "$ID" prompt review \
+  --label "Review the diff" --agent codex --prompt "Check the staged changes"
+ruca-remote --pairing-file "$LINK" quick --repo "$ID" delete validate --revision "$REVISION"
+```
+
+Use `--revision` to edit an existing entry. Creation requires an unused ID.
+After a conflict or lost reply, list the scope again. These headless templates
+live separately from the desktop's saved window state. The [local owner CLI](../ruca-sessions/README.md#exchange-quick-commands)
+can read a selected desktop entry or export a template to a new file.
+
+### Browse selected Jira issues and attachments
+
+Use the existing `--share-jira-site SITE` and repeated
+`--share-jira-issue KEY` grants for runtime issue cards, full issues and
+comments. A page scans at most eight approved keys with two concurrent
+summary reads. Search compares the title and key locally, so the query
+is never passed to Jira as JQL. Read `unavailable` for skipped resources.
+Continue with `--after` and `nextAfter` even if a search page has no matches.
+For a large issue or comment page, use `jira-stream` instead of a single reply.
+
+```sh
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" list
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" search payments
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" get ENG-7
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" comments ENG-7 --limit 10
+```
+
+To share an image, add `--share-jira-image ENG-7 12345` on the host and run
+`jira-tasks --site "$SITE" image ENG-7 12345 --output diagram.png` on the client.
+The host verifies that the issue lists that numeric attachment and retrieves
+it from the selected API without following a response URL or a redirect.
+Only PNG, JPEG, GIF and WebP up to 2 MiB are supported here. The client checks
+the declared size, format signature and digest and creates a new local file.
+
+### Draft a Jira title from an unsaved description
+
+Use `--allow-jira-summary SITE PORT MODEL` to select the site label and a
+model served by Ollama on the host's IPv4 loopback interface. This grant
+does not require Jira credentials or permit site access. It sends only
+the supplied description and optional project and issue type names to
+the selected model. Review the returned title before creating an issue.
+
+```sh
+DRAFT=$(uuidgen)
+REQUEST=$(uuidgen)
+ruca-remote --pairing-file "$LINK" jira-tasks --site "$SITE" summarize \
+  --draft-id "$DRAFT" --request-id "$REQUEST" --input description.txt
+```
+
+To cancel from a second connection, run `jira-tasks --site "$SITE" cancel
+--draft-id "$DRAFT" --request-id "$REQUEST"` with the same pairing. Use a
+fresh request UUID for each generation. One title request can run at a time.
+Disconnecting also drops the model request. Descriptions are limited to
+32,000 UTF-16 units and a title to 255.
+
+### Make targeted Linear changes
+
+Use `linear-change --workspace ORGANIZATION_UUID` over a runtime pairing
+or SSH. The host captures a named account at startup and verifies the
+current viewer, organization, registration and target before each change.
+Read and write permissions are independent.
+
+| Host flag | Commands allowed |
+| --- | --- |
+| `--share-linear-issues ACCOUNT` | `context ISSUE_UUID` |
+| `--share-linear-comments ACCOUNT` as well | `context ISSUE_UUID --comments 1..5` |
+| `--create-linear-issues ACCOUNT TEAM_UUID` | `create` and `task` in that team |
+| `--create-linear-projects ACCOUNT TEAM_UUID` | `project` for that team |
+| `--edit-linear-issue ACCOUNT ISSUE_UUID` | `edit` and `save` on that issue |
+| `--link-linear-issue ACCOUNT ISSUE_UUID` | `link` with a credential-free HTTP(S) URL |
+| `--relate-linear-issues ACCOUNT ISSUE_UUID OTHER_UUID` | `relate` for the ordered pair |
+
+```sh
+ruca-remote --pairing-file "$LINK" linear-change --workspace "$ORG" context "$ISSUE" --comments 3
+ruca-remote --pairing-file "$LINK" linear-change --workspace "$ORG" task \
+  --team "$TEAM" --write-id "$WRITE_ID" --title "Validate new build" --priority 2
+ruca-remote --pairing-file "$LINK" linear-change --workspace "$ORG" save "$ISSUE" \
+  --updated-at "$UPDATED" --clear-estimate --due-date 2027-01-07
+```
+
+Choose a fresh version 4 UUID for each new issue, project, attachment or
+relationship. The service receives this ID. If a reply is lost, the host
+checks for that same record and its requested fields. Inspect the specified
+ID before starting another write. Edits check the observed `updatedAt`
+before sending. A concurrent provider change may still race that check.
+Use `--clear-due-date` and `--clear-estimate` to remove saved fields.
+An edit which already matches the requested values returns `unchanged`.
+
+### Choose a named home for an approved chat
+
+By default, a new chat slot uses the provider's ambient profile. The host
+can restrict a slot to one or more existing private Codex or Claude homes
+with repeated `--allow-chat-account SLOT_UUID NAME` arguments. The slot's
+provider determines the account type. This grant permits agent turns with
+that account. Only grant it to a trusted client. No provider directory,
+access token or sign-in data is returned by the account list.
+
+```sh
+ruca-host --pairing-file "$LINK" --create-agent-chat "$SLOT" codex "$ROOT" \
+  --chat-session-worker "$SESSION_BIN" --allow-chat-account "$SLOT" work
+ruca-remote --pairing-file "$LINK" account list
+ruca-remote --pairing-file "$LINK" account select-codex "$SLOT" "$ACCOUNT_ID"
+```
+
+Selecting an account opens the slot's one conversation without sending a
+prompt. Use `select-claude` for a Claude slot. With a single approved home,
+`chat-create SLOT` also selects it. With multiple choices, explicitly name
+one. Repeat the selection with `--replay-only` to recover an existing chat.
+After a host restart, retrieve fresh account handles. A new registration,
+a different account or a replacement directory cannot take over a chat.
+
+The separate host flags `--share-agent-account PROVIDER NAME`,
+`--rename-agent-account PROVIDER NAME` and `--revoke-agent-account PROVIDER NAME`
+permit listing, renaming or disabling future use of one registration. Use
+`account rename-codex ACCOUNT_ID NEW_NAME` or `account remove-codex ACCOUNT_ID`
+with the relevant grant. Claude has the corresponding commands. Renaming
+retires the original host label. Revocation retains the provider files and
+does not stop an already running process.
+
+### Offline plugin catalog grants
+
+Review the [local catalog](../ruca-cli/README.md#offline-plugin-catalogs)
+and its package fingerprints on the host. Repeat the flags for each
+authorized alias or worker.
+
+| Operator choice | Runtime permission |
+| --- | --- |
+| `--offer-plugin-catalog ALIAS DIRECTORY CATALOG_SHA` | Register the reviewed local document under this alias once |
+| `--share-plugin-catalog ALIAS` | Read an existing catalog and its release metadata |
+| `--remove-plugin-catalog ALIAS CATALOG_SHA` | Remove this registration, preserving installed code |
+| `--install-catalog-worker ALIAS DIRECTORY WORKER_SHA` | Install one approved worker from an already registered catalog, disabled |
+
+```sh
+ruca-remote --pairing-file "$LINK" plugin catalog-list
+ruca-remote --pairing-file "$LINK" plugin catalog-add team --fingerprint "$CATALOG_SHA"
+ruca-remote --pairing-file "$LINK" plugin catalog-list --catalog team --offset 0 --limit 10
+ruca-remote --pairing-file "$LINK" plugin install acme.counter --fingerprint "$WORKER_SHA"
+ruca-remote --pairing-file "$LINK" plugin catalog-remove team --fingerprint "$CATALOG_SHA"
+```
+
+The catalog response omits paths and repository URLs. A catalog grant
+alone never authorizes installation or activation. After initial registration,
+the owner must grant installation separately. The host revalidates both
+the package and the original catalog registration inside the worker write
+transaction. Removing and re-adding even an identical document invalidates
+previous installation and removal grants.
+
+### Approved plugin workers
+
+The host can share selected trusted-worker packages with runtime clients.
+Inspect the installed worker with `ruca --json plugin inspect PLUGIN`
+and review the source and the `approvalFingerprint` before enabling a grant.
+The host checks the installation identity, code and dependency hashes
+inside the transaction used for the operation. Reinstalling the same
+worker does not transfer its old grants.
+
+| Host option | Scope |
+| --- | --- |
+| `--share-plugin ID` | Name, version, fingerprint, enabled state and declared actions |
+| `--share-plugin-logs ID` | Also list redacted invocation outcomes |
+| `--manage-plugin ID SHA` | Enable or disable that installed snapshot |
+| `--allow-plugin-command ID SHA COMMAND` | Invoke the exact declared command, including any data it returns |
+| `--allow-plugin-event ID SHA EVENT` | Deliver one declared event type |
+| `--allow-plugin-workspaces ID SHA` | Allow the worker's declared `workspace:read` access during approved calls, including project names and local paths |
+| `--control-plugin-system` | Change the global worker and theme switch after checking its current state |
+| `--uninstall-plugin ID SHA` | Remove the selected worker and erase its private data |
+
+```sh
+ruca-remote --pairing-file "$LINK" plugin list
+ruca-remote --pairing-file "$LINK" plugin inspect counter
+ruca-remote --pairing-file "$LINK" plugin consent counter enable --fingerprint "$SHA"
+ruca-remote --pairing-file "$LINK" plugin run counter increment \
+  --request-id "$REQUEST" --args '{"step":1}'
+ruca-remote --pairing-file "$LINK" plugin logs counter
+```
+
+Review the worker before allowing any invocation. Its own settings and
+stored data may affect the result. The command or event UUID commits in
+the same transaction as the worker's state. Repeating a successful call
+returns a completion receipt without re-running the worker or retrieving
+the original result. Failed activations roll back worker changes. Log
+entries contain declared operation names and outcomes. Arguments, console
+output, exception details and returned values stay out of the log.
+
+**Install or update from a reviewed host directory.** Inspect the local
+folder with `ruca --json plugin inspect FOLDER`. For a new worker use
+`--install-plugin-source FOLDER NEW_SHA`. To update an installed worker from
+its original directory, use `--update-plugin-source ID OLD_SHA NEW_SHA`.
+A paired client can list the offered snapshots, recheck one using
+`plugin refresh ID`, then run `plugin install ID --fingerprint NEW_SHA`
+or `plugin update ID --fingerprint NEW_SHA`. Only the owner chooses a
+directory. These approvals are single-use. A changed source fails before
+publication. The new worker is saved disabled, with no automatic activation.
+
+### Start a blank bot chat
+
+A runtime with `--edit-bot-board BOT` can open a dedicated blank chat using
+`ruca-remote --pairing-file "$LINK" bot new-session --bot "$BOT" --request-id "$REQUEST"`.
+The resulting `sessionId` uses the bot's provider. Concurrent opens can
+share an unused blank thread. A repeated request UUID returns its original
+thread even after messages arrive. This command never starts the provider.
+Reading or sending chat content requires separate chat permissions.
+
+### Bot profile and group administration
+
+`--create-bot SLOT_UUID PROVIDER WORKTREE` authorizes one registration in
+an active project. Choose a separate UUID for each slot. `bot-admin choices`
+returns eligible providers and opaque workspace IDs. Repeating the same
+request, even after restart, returns the registered bot ID. Changing the
+role or project registration cannot repurpose the slot. Creating a bot does
+not send work to it or share its private information.
+
+| Host option | Permitted operation |
+| --- | --- |
+| `--delete-empty-bot BOT REVISION` | Remove only this reviewed, unused registration while keeping the folder |
+| `--share-bot-profile BOT` | Read that role, including instructions, via `bot-admin roster` |
+| `--edit-bot-profile BOT` | Also replace the role at the reviewed revision, affecting future prompts |
+| `--create-bot-group SLOT_UUID BOT` | Create one group with exactly the configured roster. Repeat for each required member |
+| `--manage-bot-group GROUP` | View or change the name, member list and sort key with the current group revision |
+| `--delete-empty-bot-group GROUP REVISION` | Remove this exact empty group once at the reviewed revision |
+| `--allow-group-member GROUP BOT` | Permit adding this additional bot to the managed group |
+| `--stop-bot-group GROUP` | Stop selected worker replies on one existing group post |
+
+```sh
+ruca-remote --pairing-file "$LINK" bot-admin choices
+ruca-remote --pairing-file "$LINK" bot-admin create "$SLOT" --name Reviewer \
+  --purpose "Review changes in this workspace"
+ruca-remote --pairing-file "$LINK" bot-admin roster
+ruca-remote --pairing-file "$LINK" bot-admin create-group "$GROUP_SLOT" --name Review
+ruca-remote --pairing-file "$LINK" bot-admin update-group "$GROUP" \
+  --revision "$REVISION" --member "$BOT_ONE" --member "$BOT_TWO"
+```
+
+The owner can preview an unused registration with
+`ruca-session bot remove-empty BOT`. Supply the returned role revision to
+`--delete-empty-bot BOT REVISION`. The approved runtime can then run
+`ruca-remote --pairing-file "$LINK" bot-admin delete-empty-bot "$BOT" --revision "$REVISION"`.
+The host rechecks the current role and dependencies in the removal transaction.
+A newly opened chat, saved task, group membership, memory history, tool
+selection or other bot state blocks the removal. A role or board edit grant
+alone cannot remove a bot. There is no folder deletion option.
+
+`bot-admin reorder-group GROUP --revision N --sidebar-order 5` changes a
+single group's position. Ranked groups come first, with the UUID breaking
+ties. `bot-admin delete-empty-group GROUP --revision N` requires a separate
+grant. A new thread, post or worker chat blocks removal, even when the
+roster revision has not changed. Existing bots and their work stay in place.
+
+Role edits replace all role fields. Group edits with member arguments
+replace the entire roster. With no members specified, a name edit keeps
+the existing roster. Group administration does not grant access to messages
+or enable starting agent turns. Select a group read or note grant separately.
+
+### Google Workspace permissions
+
+Use a dedicated, short-lived OAuth access token with just the scopes needed by
+the selected services. Supply one token through a noninteractive pipe, closed
+after the token. Keep secrets out of command lines and inherited environments.
+For example, with a private token file outside every shared directory:
+
+```sh
+ruca-host --listen 127.0.0.1:0 --pairing-file "$LINK" \
+  --google-token-stdin --share-google-calendar primary \
+  --share-gmail-search alerts 'label:alerts' --share-gmail-message "$MESSAGE" \
+  --edit-google-document "$DOC" --edit-google-sheet "$SHEET" 'Data!A1:C10' \
+  < "$PRIVATE_TOKEN_FILE"
+```
+
+The host holds the credential in memory. Restart with a new token after expiry
+or revocation. The SSH foreground mode already uses stdin and cannot share
+this input. Only a runtime pairing with `ruca.google.workspace.v1` can call
+these commands. Each permission applies to all runtime clients on this host.
+
+| Host option | Allowed `ruca-remote google` operations |
+| --- | --- |
+| `--share-google-calendar-list` | `calendars` lists calendar metadata for the account |
+| `--share-google-calendar CAL` | `events CAL` and `event CAL ID` report summaries, times, status and ETags |
+| `--create-google-events CAL` | `add-event CAL --request-id UUID --title TEXT --start YYYY-MM-DD --end YYYY-MM-DD` creates an all-day event with an exclusive end date and no invitees |
+| `--edit-google-event CAL ID` | `event CAL ID` and `rename-event CAL ID --etag ETAG --title TEXT` using the quoted ETag |
+| `--share-google-folder ID` | `folder ID` and `search-files ID NAME` list direct children by metadata |
+| `--share-google-file ID` | `file ID` returns file metadata |
+| `--share-google-document ID` | `doc ID` returns plain text from the document body and its revision |
+| `--edit-google-document ID` | Also `append ID --revision REV --text TEXT` and `replace ID --revision REV --find MATCH --text TEXT` using a required revision ID. Replacement covers all case-sensitive matches in the document |
+| `--share-google-sheet ID RANGE` | `sheet ID RANGE` returns displayed cell values and a snapshot hash |
+| `--edit-google-sheet ID RANGE` | Also `write ID RANGE --revision HASH --values '[["ready",1]]'` for raw values within the chosen rectangle |
+| `--share-gmail-search ALIAS QUERY` | `mail-search ALIAS` returns message and thread IDs for the fixed search |
+| `--share-gmail-message ID` | `message ID` returns From, To, Date and Subject headers |
+| `--share-gmail-text ID` | Also `message ID --body` includes inline UTF-8 plain text up to 512 KiB |
+| `--edit-gmail-label ID LABEL` | `label ID LABEL --add true` or `--add false` for one custom label ID, INBOX, UNREAD, STARRED or IMPORTANT |
+| `--share-google-contacts` | `contacts QUERY` searches the address book for names, email addresses and phone numbers |
+
+Run `ruca-remote --pairing-file "$LINK" google status` to see permission counts
+and search aliases. This reports configuration without validating the token
+against Google. A listed message or file still needs its own read permission.
+Repeat a paged command with the same arguments and `--cursor UUID` from
+`next` to continue. The host keeps up to 128 page references for ten minutes.
+Use `--limit` from 1 to 100, default 20.
+
+Specify a tab and an exact, finite A1 rectangle of up to 20,000 cells.
+Sheets rechecks displayed values immediately before writing. Another editor
+can still change cells between those two requests, and changes with identical
+displayed values can go undetected. Use a dedicated range when concurrent
+edits are possible. Reuse the same UUID to reconcile an uncertain event
+creation. Inspect the destination after any unconfirmed write before retrying.
+The runtime does not send mail, expose attachments, share files, manage OAuth
+or disclose saved Gmail queries in results. An operator-provided search query
+is visible in the local host command line.
+
+### Select a signed backend release
+
+Use `--share-managed-runtime ROOT` for version, selected archive hash,
+publisher fingerprint and health. The dedicated private runtime directory
+must be outside writable worktrees. Keep host credentials elsewhere.
+This feature handles native backend bundles. It never starts an installer,
+executes the selected tools or restarts a service.
+
+To offer a package, supply the absolute paths of a signed local manifest and
+an independently trusted publisher public key. Put the archive beside the
+manifest. See [signing backend bundles](../ruca-update/README.md).
+
+```sh
+ruca-host --pairing-file "$LINK" --share-managed-runtime "$ROOT" \
+  --offer-managed-release "$MANIFEST" "$PUBLIC_KEY" --allow-managed-action install
+ruca-remote --pairing-file "$LINK" managed-runtime status
+ruca-remote --pairing-file "$LINK" managed-runtime check
+ruca-remote --pairing-file "$LINK" managed-runtime stage --approval "$APPROVAL"
+ruca-remote --pairing-file "$LINK" managed-runtime progress
+ruca-remote --pairing-file "$LINK" managed-runtime install --approval "$APPROVAL"
+```
+
+Check the operation, platform, version and SHA-256 before copying `approval`
+from the host response. A release offer permits staging a private verified
+copy for the running host. A separate action grant permits a single change
+to the reviewed local selection. The client cannot supply a feed, key,
+directory, version or process command.
+
+| Operator action | Selected release |
+| --- | --- |
+| `install` | An initial signed release at an empty selection |
+| `update` | A newer verified release from the original publisher |
+| `recover` | The exact signed package recorded for the active version |
+| `rollback` | The verified previous version already stored on the host. Omit the release offer |
+
+Use the matching `managed-runtime` command and the same approval on retry.
+An owner changing the selection, replacing the runtime root or presenting
+a different signed release requires another review. Only runtime pairings
+can see or change the selection. Check `healthy` and `stale` after a lost
+reply. Use `ruca-update runtime --root "$ROOT" path ruca-host` locally to
+obtain the verified executable path for a later owner-controlled restart.
+
+### Composio tool selections
+
+The runtime grant `--share-bot-tools BOT USER` shares the tool names already
+saved for one bot and one named Composio user in this profile. It also
+reports the names that a client may edit. It needs no project key. Grant
+individual edits with `--edit-bot-tool BOT SLUG` for each allowed tool.
+
+```sh
+ruca-host --pairing-file "$LINK" --share-bot-tools "$BOT" user_123 \
+  --edit-bot-tool "$BOT" GMAIL_LIST_DRAFTS --edit-bot-tool "$BOT" GMAIL_GET_DRAFT
+ruca-remote --pairing-file "$LINK" bot-tools --bot "$BOT" list
+ruca-remote --pairing-file "$LINK" bot-tools --bot "$BOT" context
+ruca-remote --pairing-file "$LINK" bot-tools --bot "$BOT" add GMAIL_LIST_DRAFTS --version "$VERSION"
+```
+
+Use the latest returned `version` for every change. `remove SLUG` deselects
+one name. `update --tool SLUG --tool SLUG` replaces the editable subset,
+and `update --clear` clears only that subset. A change by the owner or a
+host restart can require a fresh version. None of these commands installs
+an MCP server, runs tools or sends a bot prompt.
+
+For live read-only discovery, additionally pass `--share-composio-catalog BOT`
+for `apps`, `app SLUG` and `details TOOL` or `--share-composio-connections BOT`
+for `connections`. Both require `--composio-key-stdin`. Supply a single key
+over noninteractive stdin and close the pipe. Google token input and SSH
+foreground mode also use stdin, so run those on a separate host process.
+The remote client receives app slugs and connection statuses without
+account identifiers, credentials or authorization links. Public descriptions
+are limited to 4 KiB. Pass the returned `next` as `--cursor` with unchanged
+filters for the next page. The operator CLI handles hosted sign-in links
+and disconnection. Mobile invitations have no access.

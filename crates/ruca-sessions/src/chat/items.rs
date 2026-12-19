@@ -1,4 +1,5 @@
 //! Owner-managed work items and persistent named conversations for each local bot.
+mod owner;
 use super::*;
 use rusqlite::{Row, Transaction};
 
@@ -82,6 +83,10 @@ pub enum Change {
         #[serde(rename = "link_kind")]
         kind: LinkKind,
         reference: String,
+    },
+    OwnerComment {
+        number: u64,
+        text: String,
     },
     Comment {
         number: u64,
@@ -302,10 +307,24 @@ impl Chats {
         Ok(Items { items, next_before })
     }
     pub fn item_detail(&self, bot: Uuid, n: u64, after: u64, limit: u16) -> io::Result<Detail> {
+        self.item_window(bot, n, after, limit, false)
+    }
+    fn item_window(
+        &self,
+        bot: Uuid,
+        n: u64,
+        after: u64,
+        limit: u16,
+        newest: bool,
+    ) -> io::Result<Detail> {
         let limit = page_limit(limit)?;
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         let item = self.item(bot, n)?;
-        let mut q=tx.prepare("SELECT revision,request,at,operation FROM bot_item_events WHERE bot=? AND item=? AND revision>? ORDER BY revision LIMIT ?").map_err(db_err)?;
+        let mut q=tx.prepare(if newest{
+            "SELECT revision,request,at,operation FROM bot_item_events WHERE bot=? AND item=? AND revision<? ORDER BY revision DESC LIMIT ?"
+        }else{
+            "SELECT revision,request,at,operation FROM bot_item_events WHERE bot=? AND item=? AND revision>? ORDER BY revision LIMIT ?"
+        }).map_err(db_err)?;
         let mut rows = q
             .query(params![bot.to_string(), n, after, limit + 1])
             .map_err(db_err)?;
@@ -437,11 +456,27 @@ impl Chats {
         expected: Option<u64>,
         change: Change,
     ) -> io::Result<Receipt> {
-        let operation = serde_json::to_string(
-            &serde_json::json!({"change":change,"expected_revision":expected}),
-        )?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let result = self.apply_item(&tx, bot, request, expected, change, None)?;
+        tx.commit().map_err(db_err)?;
+        Ok(result)
+    }
+
+    fn apply_item(
+        &self,
+        tx: &Transaction<'_>,
+        bot: Uuid,
+        request: Uuid,
+        expected: Option<u64>,
+        change: Change,
+        batch: Option<Uuid>,
+    ) -> io::Result<Receipt> {
+        let mut operation = serde_json::json!({"change":change,"expected_revision":expected});
+        if let Some(id) = batch {
+            operation["batchRequestId"] = id.to_string().into();
+        }
+        let operation = serde_json::to_string(&operation)?;
         let recorded: Option<(String, String, u64, u64)> = tx
             .query_row(
                 "SELECT bot,operation,item,revision FROM bot_item_events WHERE request=?",
@@ -493,6 +528,7 @@ impl Chats {
             change => {
                 let number = match &change {
                     Change::Set { number, .. }
+                    | Change::OwnerComment { number, .. }
                     | Change::Comment { number, .. }
                     | Change::Link { number, .. }
                     | Change::Snooze { number, .. } => *number,
@@ -550,7 +586,9 @@ impl Chats {
                     }
                     tx.execute("UPDATE bot_items SET title=coalesce(?1,title),description=coalesce(?2,description),done_means=coalesce(?3,done_means),
                         status=coalesce(?4,status) WHERE number=?5",params![title,description,done_means,status.map(Status::name),number]).map_err(db_err)?;
-                } else if let Change::Comment { text, .. } = change {
+                } else if let Change::Comment { text, .. } | Change::OwnerComment { text, .. } =
+                    change
+                {
                     field(&text, 8000, false, true)?
                 } else if let Change::Snooze { until, .. } = change {
                     if expected.is_none() {
@@ -585,7 +623,6 @@ impl Chats {
         };
         tx.execute("INSERT INTO bot_item_events(item,revision,bot,request,operation,at) VALUES(?,?,?,?,?,?)",
             params![number,revision,bot.to_string(),request.to_string(),operation,at]).map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
         Ok(Receipt {
             number,
             revision,

@@ -15,6 +15,7 @@ pub(super) struct Objects {
     root: Dir,
     scratch: TempDir,
     packed: bool,
+    pub(super) staged: Option<(Dir, std::collections::BTreeSet<Oid>)>,
 }
 impl Objects {
     pub(super) fn path(&self) -> &Path {
@@ -39,6 +40,7 @@ impl Objects {
             repo,
             scratch,
             packed: false,
+            staged: None,
         })
     }
     fn regular(dir: &Dir, name: &str, limit: u64) -> io::Result<(fs::File, u64)> {
@@ -149,7 +151,12 @@ impl Objects {
         let hex = id.to_string();
         let (sub, name) = hex.split_at(2);
         let mut loose = false;
-        if let Some(dir) = subdir(&self.root, sub)? {
+        // Only the named, locally generated objects come from this second
+        // directory. Require loose files and the same size, type and hash
+        // verification as a repository snapshot. Never follow alternates.
+        let staged = self.staged.as_ref().filter(|(_, ids)| ids.contains(&id));
+        let source = staged.map_or(&self.root, |(dir, _)| dir);
+        if let Some(dir) = subdir(source, sub)? {
             match dir.symlink_metadata(name) {
                 Ok(_) => {
                     let fanout = self.scratch.path().join(sub);
@@ -163,6 +170,9 @@ impl Objects {
             }
         }
         if !loose {
+            if staged.is_some() {
+                return Err(unsafe_storage());
+            }
             self.packs()?;
         }
         let odb = self.repo.odb().map_err(io::Error::other)?;

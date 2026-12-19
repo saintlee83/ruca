@@ -79,6 +79,11 @@ pub fn owner_logs(
         tx.execute("DELETE FROM worker_logs WHERE worker_id=?1", [plugin])
             .map_err(io::Error::other)?;
     }
+    let result = read(&tx, plugin, after)?;
+    tx.commit().map_err(io::Error::other)?;
+    Ok(result)
+}
+pub(super) fn read(tx: &Connection, plugin: &str, after: Option<&str>) -> io::Result<Value> {
     let (nonce, last):(String,i64)=tx.query_row("SELECT nonce,coalesce((SELECT seq FROM sqlite_sequence WHERE name='worker_logs'),0) FROM worker_log_identity WHERE slot=1",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(io::Error::other)?;
     let after = after
         .and_then(|s| s.split_once(':'))
@@ -95,6 +100,5 @@ pub fn owner_logs(
         query.query_map(params![plugin,after],|r| Ok(json!({"ts":r.get::<_,i64>(0)?,"level":r.get::<_,String>(1)?,"line":r.get::<_,String>(2)?}))).map_err(io::Error::other)?
             .collect::<rusqlite::Result<Vec<_>>>().map_err(io::Error::other)?
     };
-    tx.commit().map_err(io::Error::other)?;
     Ok(json!({"pluginKey":plugin,"lines":lines,"cursor":format!("{nonce}:{last}")}))
 }

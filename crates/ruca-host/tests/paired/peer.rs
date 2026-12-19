@@ -66,6 +66,43 @@ impl Peer {
             .await?;
         Ok(())
     }
+    #[cfg(unix)]
+    pub(super) async fn binary(
+        &mut self,
+        opcode: u8,
+        stream: u32,
+        seq: u64,
+        payload: &[u8],
+    ) -> Result<()> {
+        let data = ruca_transport::terminal::Frame {
+            opcode,
+            stream,
+            seq,
+            payload,
+        }
+        .encode()?;
+        self.socket
+            .send(Message::Binary(self.channel.seal_binary(&data)?.into()))
+            .await?;
+        Ok(())
+    }
+    #[cfg(unix)]
+    pub(super) async fn binary_reply(&mut self) -> Result<(u8, u32, u64, Vec<u8>)> {
+        let message = tokio::time::timeout(Duration::from_secs(8), self.socket.next())
+            .await?
+            .context("Disconnected")??;
+        let Message::Binary(bytes) = message else {
+            anyhow::bail!("Expected a terminal frame")
+        };
+        let plain = self.channel.open_binary(&bytes)?;
+        let frame = ruca_transport::terminal::Frame::decode(&plain)?;
+        Ok((
+            frame.opcode,
+            frame.stream,
+            frame.seq,
+            frame.payload.to_owned(),
+        ))
+    }
     pub(super) async fn recv(&mut self) -> Result<Value> {
         tokio::time::timeout(Duration::from_secs(4), self.next_frame()).await?
     }

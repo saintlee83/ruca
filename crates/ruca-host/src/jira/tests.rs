@@ -730,3 +730,166 @@ async fn connection_status_caches_only_the_approved_viewer_and_live_failure_inva
     task.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn approved_card_search_paginates_keys_without_sending_query_text_and_pins_comments()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let service = TcpListener::bind("127.0.0.1:0").await?;
+    let mut approved = grant(&service)?;
+    let mut second = approved.issues[KEY].try_clone().unwrap();
+    second.url_mut().set_path("/rest/api/3/issue/ENG-9");
+    approved.issues.insert("ENG-9".into(), second);
+    let (link, _, task) = host(&temp.path().join("cards"), Some(approved)).await?;
+    let mut cli = Peer::open(&link, "runtime").await?;
+    for (method, p) in [
+        ("jira.listIssues", json!({"siteId":"elsewhere"})),
+        ("jira.searchIssues", json!({"siteId":SITE,"query":"   "})),
+        (
+            "jira.listIssues",
+            json!({"siteId":SITE,"jql":"unrestricted"}),
+        ),
+        ("jira.listIssues", json!({"siteId":SITE,"after":"ENG-8"})),
+        ("jira.getIssue", json!({"siteId":SITE,"key":"ENG-8"})),
+        (
+            "jira.issueComments",
+            json!({"siteId":SITE,"key":KEY,"maxResults":101}),
+        ),
+    ] {
+        cli.send("denied", method, p).await?;
+        assert_eq!(cli.recv().await?["ok"], false);
+    }
+    assert!(
+        timeout(Duration::from_millis(60), service.accept())
+            .await
+            .is_err()
+    );
+    let fields = "summary%2Cproject%2Cissuetype%2Cstatus%2Ccreated%2Cupdated";
+    let issue = json!({"id":"77","key":KEY,"fields":{"summary":"Check payments","created":"before","updated":"today","extra":"not part of card"}});
+    for (id, query, count) in [("match", "PAYMENTS", 1), ("empty", "OR project=other", 0)] {
+        cli.send(
+            id,
+            "jira.searchIssues",
+            json!({"siteId":SITE,"query":query,"limit":1}),
+        )
+        .await?;
+        reply(
+            provider(&service, &format!("issue/{KEY}?fields={fields}")).await?,
+            &issue,
+        )
+        .await?;
+        let row = cli.recv().await?;
+        assert_eq!(row["result"]["issues"].as_array().unwrap().len(), count);
+        assert_eq!(row["result"]["nextAfter"], KEY);
+        assert!(!row.to_string().contains("not part of card"));
+    }
+    cli.send(
+        "next",
+        "jira.listIssues",
+        json!({"siteId":SITE,"after":KEY}),
+    )
+    .await?;
+    reply(
+        provider(&service, &format!("issue/ENG-9?fields={fields}")).await?,
+        &issue,
+    )
+    .await?;
+    let wrong = cli.recv().await?;
+    assert_eq!(wrong["result"]["unavailable"], json!(["ENG-9"]));
+    assert_eq!(wrong["result"]["issues"], json!([]));
+    assert!(wrong["result"]["nextAfter"].is_null());
+    cli.send("detail", "jira.getIssue", json!({"key":KEY,"siteId":SITE}))
+        .await?;
+    reply(provider(&service, "issue/ENG-7").await?, &issue).await?;
+    assert_eq!(cli.recv().await?["result"], issue);
+    cli.send(
+        "page",
+        "jira.issueComments",
+        json!({"key":KEY,"siteId":SITE,"startAt":3,"maxResults":2}),
+    )
+    .await?;
+    reply(provider(&service, "issue/ENG-7?fields=key").await?, &issue).await?;
+    let comments = json!({"startAt":3,"comments":[{"id":"9","body":"hello"}]});
+    reply(
+        provider(&service, "issue/77/comment?startAt=3&maxResults=2").await?,
+        &comments,
+    )
+    .await?;
+    assert_eq!(cli.recv().await?["result"], comments);
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn images_require_a_distinct_grant_ignore_provider_links_and_check_the_download() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let service = TcpListener::bind("127.0.0.1:0").await?;
+    let mut permission = grant(&service)?;
+    permission.reads.share_jira_image = vec![KEY.into(), "5".into()];
+    let (link, _, serving) = host(&temp.path().join("images"), Some(permission)).await?;
+    let mut cli = Peer::open(&link, "runtime").await?;
+    let method = "jira.attachmentImage";
+    for p in [
+        json!({"siteId":SITE,"key":KEY,"attachmentId":"6"}),
+        json!({"siteId":"other","key":KEY,"attachmentId":"5"}),
+        json!({"siteId":SITE,"key":KEY,"attachmentId":"5","url":"https://elsewhere.invalid"}),
+    ] {
+        cli.send("denied", method, p).await?;
+        assert_eq!(cli.recv().await?["ok"], false);
+    }
+    assert!(
+        timeout(Duration::from_millis(50), service.accept())
+            .await
+            .is_err()
+    );
+    let request = json!({"siteId":SITE,"key":KEY,"attachmentId":"5"});
+    const GIF: &[u8] =
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    for outcome in ["ok", "redirect", "mismatch", "reflected"] {
+        cli.send(outcome, method, request.clone()).await?;
+        let mut payload = GIF.to_vec();
+        if outcome == "reflected" {
+            payload.extend_from_slice(TOKEN.as_bytes());
+        }
+        let item = json!({"id":"5","size":payload.len(),"mimeType":"image/gif","filename":"../outside.gif","content":"https://elsewhere.invalid/never"});
+        reply(
+            provider(&service, "issue/ENG-7?fields=attachment").await?,
+            &json!({"key":KEY,"id":"77","fields":{"attachment":[item]}}),
+        )
+        .await?;
+        let mut download = provider(&service, "attachment/content/5?redirect=false").await?;
+        let head = if outcome == "redirect" {
+            "HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+        } else {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: image/gif\r\nConnection: close\r\n\r\n",
+                payload.len()
+            )
+        };
+        download.write_all(head.as_bytes()).await?;
+        if outcome != "redirect" {
+            if outcome == "mismatch" {
+                payload[0] = 0;
+            }
+            download.write_all(&payload).await?;
+        }
+        let result = cli.recv().await?;
+        assert_eq!(result["ok"], outcome == "ok", "{result}");
+        if outcome == "ok" {
+            assert!(!result.to_string().contains("outside"));
+            let path = temp.path().join("verified.gif");
+            let save = || ruca_remote::jira_tasks::save_image(&result["result"], KEY, "5", &path);
+            save()?;
+            assert!(save().is_err());
+            assert_eq!(fs::read(path)?, GIF);
+            let mut forged = result["result"].clone();
+            forged["sha256"] = "wrong".into();
+            let path = temp.path().join("bad.gif");
+            assert!(ruca_remote::jira_tasks::save_image(&forged, KEY, "5", &path).is_err());
+            assert!(!path.exists());
+        }
+    }
+    serving.abort();
+    Ok(())
+}

@@ -1,4 +1,5 @@
 //! Read saved views for an explicitly named Linear account. Every page includes its viewer identity.
+pub mod changes;
 mod issues;
 mod teams;
 use super::{Linear, invalid, uuid};

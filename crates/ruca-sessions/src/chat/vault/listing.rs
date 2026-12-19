@@ -23,7 +23,7 @@ struct Request {
 const LIST: &str = "
 SELECT c.id,c.provider,coalesce(i.provider_id,c.thread,i.source_id,c.id),c.cwd,c.created,
        coalesce((SELECT max(created) FROM turns WHERE chat=c.id),c.created) AS updated,
-       coalesce(nullif(i.title,''),(SELECT title FROM bot_work WHERE chat=c.id),
+       coalesce(:native_title,nullif(i.title,''),(SELECT title FROM bot_work WHERE chat=c.id),
               (SELECT name FROM bot_threads WHERE chat=c.id)),o.model,(i.chat IS NOT NULL OR EXISTS(SELECT 1 FROM bot_group_chats WHERE chat=c.id
                     UNION ALL SELECT 1 FROM run_workers WHERE chat=c.id))
 FROM chats c LEFT JOIN chat_imports i ON i.chat=c.id LEFT JOIN chat_options o ON o.chat=c.id
@@ -78,7 +78,7 @@ impl Chats {
         let scopes = scope_directories(&req.scope_paths);
         let grants = grants.map(serde_json::to_string).transpose()?;
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
-        let mut list = tx.prepare(LIST).map_err(db_err)?;
+        let mut list = tx.prepare(&titles::select(&tx, LIST)?).map_err(db_err)?;
         let mut candidates = list
             .query(named_params! {":grants":grants})
             .map_err(db_err)?;
