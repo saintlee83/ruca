@@ -60,12 +60,19 @@ impl Desktop {
         }
         let sessions = self.sessions.clone();
         s.last = Some(Instant::now());
-        s.pending = Some(Job::start(ctx, move || {
+        let owners = self.terminal_owners();
+        self.sleeping.pending = Some(Job::start(ctx, move || {
             let mut live = Live::default();
-            for info in sessions.list()? {
+            for (info, recorded) in sessions.list_for_desktop()? {
                 if matches!(info.state, State::Running | State::Starting) {
-                    live.ids.insert(info.id);
-                    let path = ruca_workspace::canonical_path(&info.cwd).unwrap_or(info.cwd);
+                    let path = if let Some(owner) = owners.owner(&info, recorded.as_deref()) {
+                        // A stale duplicate in a second saved strip must not
+                        // mark that workspace awake as well.
+                        ruca_workspace::simplified_path(owner).to_owned()
+                    } else {
+                        live.ids.insert(info.id);
+                        ruca_workspace::canonical_path(&info.cwd).unwrap_or(info.cwd)
+                    };
                     live.dirs.insert(path);
                 }
             }
@@ -101,10 +108,8 @@ impl Desktop {
         }
         // A saved split can contain PTYs started in a subdirectory. Check its
         // stable IDs until that workspace has been restored into this window.
-        workspace
-            .path
-            .to_str()
-            .and_then(|key| self.saved.workspaces.get(key))
+        self.saved
+            .workspace_tabs(&workspace.path)
             .is_some_and(|saved| {
                 saved.tabs.iter().any(|tab| match tab {
                     SavedTab::Chat

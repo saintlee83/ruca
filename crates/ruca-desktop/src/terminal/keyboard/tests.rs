@@ -584,3 +584,5 @@ dd bs=1 count="$1" of=captured 2>/dev/null"#;
     assert_eq!(std::fs::read(root.path().join("captured"))?, expected);
     Ok(())
 }
+
+mod ime;

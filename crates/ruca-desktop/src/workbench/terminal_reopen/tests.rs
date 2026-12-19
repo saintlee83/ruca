@@ -66,6 +66,7 @@ fn a_closed_split_reopens_as_one_fresh_configured_shell_without_replaying_its_co
     tabs.reveal(Tab::new_chat());
     tabs.move_to_group(tabs.front, true, true, false);
     let split = Split::Branch {
+        ratio: Default::default(),
         down: false,
         first: Box::new(Split::Leaf(first)),
         second: Box::new(Split::Leaf(active)),
@@ -243,6 +244,8 @@ fn startup_directory_must_still_be_in_the_original_workspace() -> io::Result<()>
     let root = workspace.canonicalize()?;
     let old = child.canonicalize()?;
     assert_eq!(reopen_cwd(&workspace, &old)?, old);
+    // An unregistered Agents folder can still use Windows' verbatim path.
+    assert_eq!(reopen_cwd(&root, &old)?, old);
     assert_eq!(reopen_cwd(&workspace, &tmp.path().canonicalize()?)?, root);
     fs::remove_dir(&child)?;
     assert_eq!(reopen_cwd(&workspace, &old)?, root);

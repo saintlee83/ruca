@@ -324,6 +324,7 @@ fn the_first_and_last_terminal_panes_keep_their_strip_and_its_successor() -> std
     tabs.move_to_group(2, true, false, false);
     let slot = tabs.insert_in_group(
         Tab::Terminal(Split::Branch {
+            ratio: Default::default(),
             down: false,
             first: leaf(left)?,
             second: leaf(right)?,

@@ -408,6 +408,7 @@ fn file_drop_targets_the_inactive_groups_exact_leaf_without_typing_enter() -> io
     let (a, first) = Queue::attach(h.state(), &path, false)?;
     let (b, other) = Queue::attach(h.state(), &path, true)?;
     let split = Split::Branch {
+        ratio: Default::default(),
         down: true,
         first: Box::new(Split::Leaf(a)),
         second: Box::new(Split::Leaf(b)),

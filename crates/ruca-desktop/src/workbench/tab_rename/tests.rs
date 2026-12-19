@@ -245,6 +245,7 @@ fn terminal_rename_keeps_pane_names_and_returns_to_the_same_split() -> io::Resul
     let (old, next) = (first.id(), second.id());
     let input = second.input_id();
     let split = Split::Branch {
+        ratio: Default::default(),
         down: true,
         first: Box::new(Split::Leaf(first)),
         second: Box::new(Split::Leaf(second)),

@@ -12,6 +12,35 @@ pub(crate) enum LaunchTarget {
     Split { pane: Uuid, down: bool },
 }
 
+struct Placement {
+    workspace: PathBuf,
+    directory: StartDirectory,
+    beside: Option<(Uuid, bool)>,
+    second: bool,
+}
+
+enum StartDirectory {
+    Exact(PathBuf),
+    Inherit {
+        startup: PathBuf,
+        reported: Option<PathBuf>,
+    },
+}
+
+impl StartDirectory {
+    /// Run on the launch worker. A reported folder or workspace can be on
+    /// a disconnected volume and the pane may have moved in the meantime.
+    fn resolve(self, workspace: &Path) -> io::Result<PathBuf> {
+        match self {
+            Self::Exact(cwd) => Ok(cwd),
+            Self::Inherit { startup, reported } => match reported {
+                Some(dir) if dir.is_dir() => Ok(dir),
+                _ => super::terminal_reopen::reopen_cwd(workspace, &startup),
+            },
+        }
+    }
+}
+
 impl LaunchTarget {
     pub(crate) fn index(self, tabs: &crate::tabs::Tabs) -> Option<usize> {
         tabs.list.iter().position(|tab| match self {
@@ -36,11 +65,33 @@ impl Desktop {
         workspace: PathBuf,
         second: bool,
     ) {
+        self.new_terminal_at(ctx, workspace.clone(), workspace, second);
+    }
+
+    /// Explorer selects an initial directory. Both explicit entry points
+    /// honor the terminal application and the built-in shell settings.
+    pub(crate) fn new_terminal_at(
+        &mut self,
+        ctx: &egui::Context,
+        workspace: PathBuf,
+        cwd: PathBuf,
+        second: bool,
+    ) {
         #[cfg(target_os = "macos")]
-        if self.open_external_terminal(ctx, &workspace) {
+        if self.open_external_terminal(ctx, &cwd) {
             return;
         }
-        self.start_terminal_in_group(ctx, workspace, vec![], None, second, None);
+        self.launch_terminal(
+            ctx,
+            Placement {
+                workspace,
+                directory: StartDirectory::Exact(cwd),
+                beside: None,
+                second,
+            },
+            vec![],
+            None,
+        );
     }
 
     pub(crate) fn start_session(
@@ -103,6 +154,47 @@ impl Desktop {
         second: bool,
         source: Option<TerminalChat>,
     ) {
+        // A shell without OSC 7 can still have started in an Explorer
+        // subfolder. Reuse it only while the original path remains valid.
+        let inherited = beside.filter(|_| source.is_none()).and_then(|(pane, _)| {
+            let terminal = self
+                .benches
+                .get(&workspace)?
+                .terminals()
+                .flat_map(|s| s.leaves())
+                .find(|t| t.id() == pane)?;
+            Some(StartDirectory::Inherit {
+                startup: terminal.startup_cwd().to_owned(),
+                reported: terminal.reported_dir(),
+            })
+        });
+        let directory = inherited.unwrap_or_else(|| StartDirectory::Exact(workspace.clone()));
+        self.launch_terminal(
+            ctx,
+            Placement {
+                workspace,
+                directory,
+                beside,
+                second,
+            },
+            argv,
+            source,
+        );
+    }
+
+    fn launch_terminal(
+        &mut self,
+        ctx: &egui::Context,
+        place: Placement,
+        argv: Vec<OsString>,
+        source: Option<TerminalChat>,
+    ) {
+        let Placement {
+            workspace,
+            directory,
+            beside,
+            second,
+        } = place;
         if let Some(tabs) = self.benches.get_mut(&workspace) {
             tabs.initial_shell = false;
         }
@@ -118,17 +210,7 @@ impl Desktop {
             argv
         };
         let sessions = self.sessions.clone();
-        // Splits inherit the last reported working directory of the source pane.
-        let reported = beside.filter(|_| source.is_none()).and_then(|(pane, _)| {
-            self.benches
-                .get(&workspace)?
-                .terminals()
-                .flat_map(|s| s.leaves())
-                .find(|t| t.id() == pane)?
-                .reported_dir()
-                .filter(|dir| dir.is_dir())
-        });
-        let cwd = reported.unwrap_or_else(|| workspace.clone());
+        let owner = workspace.clone();
         let rows = self.settings.scrollback_rows;
         #[cfg(test)]
         let fixture = ctx.data_mut(|d| d.remove_temp::<Uuid>(egui::Id::new("next-test-shell")));
@@ -144,12 +226,13 @@ impl Desktop {
                 if let Some(id) = fixture {
                     return Terminal::attach(sessions.open(id)?);
                 }
+                let cwd = directory.resolve(&owner)?;
                 if let Some(source) = source {
                     let session =
                         sessions.start_chat_terminal(&cwd, source, &std::env::current_exe()?)?;
                     Terminal::attach_with_scrollback(session, rows)
                 } else {
-                    Terminal::open(&sessions, &cwd, &argv, rows)
+                    Terminal::open(&sessions, &owner, &cwd, &argv, rows)
                 }
             }),
         );
@@ -314,6 +397,8 @@ impl Desktop {
 mod tests {
     mod agent_rows;
     mod close_focus;
+    mod divider_state;
+    mod explorer_shell;
     mod preview;
     mod shortcut_notices;
     use super::*;
@@ -371,6 +456,35 @@ mod tests {
     }
 
     #[test]
+    fn attaching_from_history_reveals_the_requested_child_under_an_expanded_sibling()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (mut app, path) = window(root.path())?;
+        let mut active = terminal(&app, &path)?;
+        active.expanded = true;
+        active.last_active = true;
+        let other = root.path().join("other");
+        std::fs::create_dir(&other)?;
+        let mut child = terminal(&app, &other)?;
+        child.defer_focus();
+        let id = child.id();
+        let (split, _) = Split::Leaf(active).insert(&|_| true, false, child);
+        app.benches.insert(
+            path.clone(),
+            Tabs::new(vec![Tab::Chat, Tab::Terminal(split)], 0),
+        );
+        app.attach_session(path.clone(), id, false);
+        let tabs = &app.benches[&path];
+        assert_eq!(tabs.list.len(), 2);
+        let Some(Tab::Terminal(split)) = tabs.front() else {
+            panic!("inactive tab")
+        };
+        assert_eq!(split.focused().id(), id);
+        assert!(split.leaves().iter().all(|t| !t.expanded));
+        Ok(())
+    }
+
+    #[test]
     fn review_note_ranges_wait_until_the_requested_terminal_is_installed() -> io::Result<()> {
         use crate::{diff::Note, review::Delivery};
         let tmp = tempfile::tempdir()?;
@@ -418,6 +532,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let (mut app, path) = window(root.path())?;
         let pair = Tab::Terminal(Split::Branch {
+            ratio: Default::default(),
             down: true,
             first: Box::new(Split::Leaf(terminal(&app, &path)?)),
             second: Box::new(Split::Leaf(terminal(&app, &path)?)),
@@ -509,6 +624,7 @@ mod tests {
         app.sidebar_open = false;
         let pair = |first, second| {
             Tab::Terminal(Split::Branch {
+                ratio: Default::default(),
                 down: true,
                 first: Box::new(Split::Leaf(first)),
                 second: Box::new(Split::Leaf(second)),
@@ -597,9 +713,11 @@ mod tests {
         let gone = Uuid::new_v4();
         let mut saved = SavedTabs {
             tabs: vec![SavedTab::Terminal(Split::Branch {
+                ratio: Default::default(),
                 down: false,
                 first: Box::new(Split::Leaf(first)),
                 second: Box::new(Split::Branch {
+                    ratio: Default::default(),
                     down: true,
                     first: Box::new(Split::Leaf(gone)),
                     second: Box::new(Split::Leaf(second)),
@@ -657,6 +775,7 @@ mod tests {
                 tabs: vec![
                     SavedTab::Terminal(Split::Leaf(left.id())),
                     SavedTab::Terminal(Split::Branch {
+                        ratio: Default::default(),
                         down: !down,
                         first: Box::new(Split::Leaf(gone)),
                         second: Box::new(Split::Leaf(survivor.id())),
@@ -943,8 +1062,10 @@ mod tests {
         b.defer_focus();
         let ids = [a.input_id(), b.input_id(), c.input_id()];
         let split = Split::Branch {
+            ratio: Default::default(),
             down: false,
             first: Box::new(Split::Branch {
+                ratio: Default::default(),
                 down,
                 first: Box::new(Split::Leaf(a)),
                 second: Box::new(Split::Leaf(b)),

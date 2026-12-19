@@ -1,5 +1,8 @@
 //! A terminal tab: one session, or sessions split into resizable panes.
 
+mod divider;
+pub(crate) use divider::{Divider, Ratio};
+
 use crate::controls::{self, menu_row};
 use crate::icons::Icon;
 use crate::shortcuts::{self, Command};
@@ -15,6 +18,9 @@ pub enum Split<T> {
     Branch {
         /// The second pane sits below the first instead of to its right.
         down: bool,
+        /// The first child's share of this branch. Automatic sizing equalizes siblings.
+        #[serde(default, skip_serializing_if = "Ratio::is_auto")]
+        ratio: Ratio,
         first: Box<Self>,
         second: Box<Self>,
     },
@@ -49,10 +55,12 @@ impl<T> Split<T> {
             Self::Leaf(value) => Split::Leaf(leaf(value)),
             Self::Branch {
                 down,
+                ratio,
                 first,
                 second,
             } => Split::Branch {
                 down: *down,
+                ratio: *ratio,
                 first: Box::new(first.map(leaf)),
                 second: Box::new(second.map(leaf)),
             },
@@ -65,11 +73,13 @@ impl<T> Split<T> {
             Self::Leaf(value) => leaf(value).map(Split::Leaf),
             Self::Branch {
                 down,
+                ratio,
                 first,
                 second,
             } => match (first.filter_map(leaf), second.filter_map(leaf)) {
                 (Some(first), Some(second)) => Some(Split::Branch {
                     down,
+                    ratio,
                     first: Box::new(first),
                     second: Box::new(second),
                 }),
@@ -85,6 +95,7 @@ impl<T> Split<T> {
                 down: direction,
                 first,
                 second,
+                ..
             } if *direction == down => first.span(down) + second.span(down),
             _ => 1,
         }
@@ -96,6 +107,7 @@ impl<T> Split<T> {
             Self::Leaf(leaf) if at(&leaf) => (
                 Self::Branch {
                     down,
+                    ratio: Ratio::default(),
                     first: Box::new(Self::Leaf(leaf)),
                     second: Box::new(Self::Leaf(new)),
                 },
@@ -104,6 +116,7 @@ impl<T> Split<T> {
             leaf @ Self::Leaf(_) => (leaf, Some(new)),
             Self::Branch {
                 down: direction,
+                ratio,
                 first,
                 second,
             } => {
@@ -115,12 +128,29 @@ impl<T> Split<T> {
                 (
                     Self::Branch {
                         down: direction,
+                        ratio,
                         first: Box::new(first),
                         second: Box::new(second),
                     },
                     new,
                 )
             }
+        }
+    }
+
+    /// `terminal.equalizePaneSizes`: forgets where the dividers were dragged to. They fall
+    /// back to their defaults, which give the panes of a row or a column the same size.
+    fn equalize(&mut self) {
+        if let Self::Branch {
+            first,
+            second,
+            ratio,
+            ..
+        } = self
+        {
+            *ratio = Ratio::default();
+            first.equalize();
+            second.equalize();
         }
     }
 
@@ -158,6 +188,7 @@ impl<T> Split<T> {
             down,
             first,
             second,
+            ..
         } = self
         else {
             return None;
@@ -178,6 +209,7 @@ impl<T> Split<T> {
                     down: axis,
                     first,
                     second,
+                    ..
                 } => {
                     neighbor = if from_end && axis == down {
                         second
@@ -196,6 +228,7 @@ impl<T> Split<T> {
             leaf @ Self::Leaf(_) => (Some(leaf), None),
             Self::Branch {
                 down,
+                ratio,
                 first,
                 second,
             } => {
@@ -210,6 +243,7 @@ impl<T> Split<T> {
                 let rest = match second {
                     Some(second) => Self::Branch {
                         down,
+                        ratio,
                         first: Box::new(first),
                         second: Box::new(second),
                     },
@@ -335,7 +369,8 @@ impl Split<Terminal> {
                 None
             }
             Some((_, Action::Equalize)) => {
-                self.equalize(ui.ctx());
+                self.equalize();
+                ui.ctx().request_repaint();
                 None
             }
             Some((_, Action::Split { .. })) => {
@@ -354,17 +389,6 @@ impl Split<Terminal> {
         egui::Id::new(("split", second.leaves()[0].id()))
     }
 
-    /// `terminal.equalizePaneSizes`: forgets where the dividers were dragged to. They fall
-    /// back to their defaults, which give the panes of a row or a column the same size.
-    fn equalize(&self, ctx: &egui::Context) {
-        if let Self::Branch { first, second, .. } = self {
-            let id = Self::divider(second);
-            ctx.data_mut(|data| data.remove::<egui::containers::panel::PanelState>(id));
-            first.equalize(ctx);
-            second.equalize(ctx);
-        }
-    }
-
     fn panes(
         &mut self,
         ui: &mut Ui,
@@ -377,6 +401,7 @@ impl Split<Terminal> {
             Self::Leaf(terminal) => pane(ui, terminal, commands, split, edged, workspace),
             Self::Branch {
                 down,
+                ratio,
                 first,
                 second,
             } => {
@@ -387,41 +412,13 @@ impl Split<Terminal> {
                 // Orca's E′: the frame shows through a gap between the cards, with no line,
                 // not even under the pointer.
                 let gap = theme::GUTTER as i8;
-                let quiet = egui::Stroke::NONE;
-                let a = controls::panel_edge(ui, quiet, quiet, |ui, own| {
-                    if *down {
-                        let space = ui.available_height();
-                        egui::TopBottomPanel::top(id)
-                            .frame(Frame::NONE.inner_margin(egui::Margin {
-                                bottom: gap,
-                                ..Default::default()
-                            }))
-                            .show_separator_line(false)
-                            .resizable(true)
-                            .default_height(space * share)
-                            .height_range(60.0..=(space - 60.0).max(60.0))
-                            .show_inside(ui, |ui| {
-                                own(ui);
-                                first.panes(ui, commands, split, edged, workspace)
-                            })
-                            .inner
-                    } else {
-                        let space = ui.available_width();
-                        egui::SidePanel::left(id)
-                            .frame(Frame::NONE.inner_margin(egui::Margin {
-                                right: gap,
-                                ..Default::default()
-                            }))
-                            .show_separator_line(false)
-                            .resizable(true)
-                            .default_width(space * share)
-                            .width_range(120.0..=(space - 120.0).max(120.0))
-                            .show_inside(ui, |ui| {
-                                own(ui);
-                                first.panes(ui, commands, split, edged, workspace)
-                            })
-                            .inner
-                    }
+                let frame = Frame::NONE.inner_margin(egui::Margin {
+                    bottom: if *down { gap } else { 0 },
+                    right: if *down { 0 } else { gap },
+                    ..Default::default()
+                });
+                let a = Divider::pane(id, *down, share).show(ui, frame, ratio, |ui| {
+                    first.panes(ui, commands, split, edged, workspace)
                 });
                 let b = egui::CentralPanel::default()
                     .frame(Frame::NONE)
@@ -1044,6 +1041,7 @@ mod tests {
                 down,
                 first,
                 second,
+                ..
             } => format!(
                 "({}{}{})",
                 shape(first),

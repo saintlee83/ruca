@@ -19,6 +19,7 @@ mod quick;
 mod tab_closing;
 #[cfg(test)]
 mod tab_flow_tests;
+mod tab_input;
 mod tab_menu;
 mod tab_rename;
 mod tab_switcher;
@@ -28,6 +29,7 @@ mod terminal_chat;
 mod terminal_launch;
 mod terminal_reopen;
 pub(crate) use tab_closing::{ClosingTabs, ReturnInput};
+pub(crate) use tab_input::QueuedSwitch;
 pub(crate) use tab_menu::reference as tab_reference;
 pub(crate) use tab_rename::TabRename;
 pub(crate) use tab_switcher::TabSwitcher;
@@ -39,7 +41,7 @@ use crate::icons::{self, Icon};
 use crate::navigation::Navigation;
 use crate::right_sidebar::Activity;
 use crate::shortcuts::{self, Command};
-use crate::split::Action;
+use crate::split::{Action, Divider, Ratio};
 use crate::tabs::Tab;
 use crate::terminal::{Link, Terminal};
 use crate::theme::{self, HEADER_HEIGHT};
@@ -711,8 +713,9 @@ impl Desktop {
         let tab = match tabs.closed.pop() {
             Some(ClosedTab::Terminal(snapshot)) => {
                 let rows = self.settings.scrollback_rows;
+                let owner = workspace.to_owned();
                 return self.reopen_terminal(ctx, workspace, snapshot, move |store, cwd, argv| {
-                    Terminal::open(store, cwd, argv, rows)
+                    Terminal::open(store, &owner, cwd, argv, rows)
                 });
             }
             Some(ClosedTab::Tool(tab)) => *tab,
@@ -875,7 +878,7 @@ impl Desktop {
             tabs.reveal(Tab::Browser);
         }
         self.settle_tabs();
-        self.restore_after_terminal_close(ctx);
+        self.restore_tab_input(ctx);
         // A page other than the workbench fills the column without the tab strip.
         if self.page != Page::Workbench {
             if self.page != Page::Settings {
@@ -1486,10 +1489,12 @@ impl Desktop {
             self.apply_tab_menu(ui.ctx(), &workspace, strip, index, action);
             return;
         }
-        if let Some(index) = select
-            && let Some(tabs) = self.benches.get_mut(&workspace)
-        {
-            tabs.focus(index);
+        if let Some(index) = select {
+            let previous = self.departing_input();
+            if let Some(tabs) = self.benches.get_mut(&workspace) {
+                tabs.focus(index);
+                self.selected_chat_input(ui.ctx(), previous);
+            }
         }
         if let Some((from, to)) = target.filter(|_| dropped)
             && let Some(tabs) = self.benches.get_mut(&workspace)
@@ -1527,33 +1532,43 @@ impl Desktop {
         let split = shown.and_then(|tabs| {
             tabs.group_fronts()?;
             let group = tabs.group.as_ref()?;
-            Some((group.down, group.before))
+            Some((group.down, group.before, group.ratio))
         });
-        if let Some((down, before)) = split {
-            self.split_contents(ui, path, down, before);
+        if let Some((down, before, ratio)) = split {
+            self.split_contents(ui, path, down, before, ratio);
             return;
         }
-        let (front, beside) = shown.map_or((0, None), |tabs| (tabs.front, tabs.beside()));
+        let (front, beside) =
+            shown.map_or((0, None), |tabs| (tabs.front, tabs.beside_layout(&path)));
         let Some(beside) = beside else {
             self.tab_contents(ui, path, front, false, false);
             return;
         };
         // The front tab keeps the left; the tab shown beside it takes the right, past a gutter
         // with the handle Orca's groups have.
-        let space = ui.available_width();
-        let id = egui::Id::new("tab-beside");
-        controls::panel_edge(ui, Stroke::NONE, Stroke::NONE, |ui, own| {
-            egui::SidePanel::right(id)
-                .frame(egui::Frame::NONE)
-                .show_separator_line(false)
-                .resizable(true)
-                .default_width(space / 2.0)
-                .width_range(200.0..=(space - 200.0).max(200.0))
-                .show_inside(ui, |ui| {
-                    own(ui);
-                    self.tab_contents(ui, path.clone(), beside, true, false)
-                })
+        let id = beside.panel;
+        // A keyboard tab switch can change the left side during a drag.
+        // Cancel only this divider's gesture before egui applies the pointer.
+        let pair = egui::Id::new(&beside.keys);
+        let changed = ui.data_mut(|data| {
+            let shown = data.get_temp_mut_or_insert_with(id.with("visible-pair"), || pair);
+            std::mem::replace(shown, pair) != pair
         });
+        if changed && controls::panel_handle(ui.ctx(), id).is_some_and(|h| h.dragged()) {
+            ui.ctx().stop_dragging();
+        }
+        let mut ratio = beside.ratio;
+        Divider::beside(id).show(ui, Frame::NONE, &mut ratio, |ui| {
+            self.tab_contents(ui, path.clone(), beside.index, true, false)
+        });
+        if ratio != beside.ratio
+            && let Some(tabs) = self.benches.get_mut(&path)
+            && tabs
+                .beside_layout(&path)
+                .is_some_and(|current| current.keys == beside.keys)
+        {
+            tabs.remember_beside_ratio(ratio);
+        }
         let front = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show_inside(ui, |ui| {
@@ -1737,14 +1752,18 @@ impl Desktop {
     }
 
     /// Each half owns its strip, popup and content. Pressing a body activates that group.
-    fn split_contents(&mut self, ui: &mut Ui, path: PathBuf, down: bool, before: bool) {
+    fn split_contents(
+        &mut self,
+        ui: &mut Ui,
+        path: PathBuf,
+        down: bool,
+        before: bool,
+        mut ratio: Ratio,
+    ) {
         let p = theme::palette(ui.ctx());
-        let id = egui::Id::new("tab-group");
-        let mut second_half = |ui: &mut Ui| {
+        let divider = Divider::group(&path, down, before);
+        let other = divider.show(ui, Frame::NONE, &mut ratio, |ui| {
             let rect = ui.max_rect();
-            // A nested CentralPanel does not allocate space in its parent. The
-            // resizable panel must measure its body as well as its header.
-            ui.set_min_size(ui.available_size());
             egui::TopBottomPanel::top("tab-group-strip")
                 .frame(controls::surface(p.frame()))
                 .show_separator_line(false)
@@ -1754,47 +1773,13 @@ impl Desktop {
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| self.group_body(ui, &path, true, down && before));
             rect
-        };
-        // Orca's gutter between groups draws its own handle: egui's line stays off.
-        let other = controls::panel_edge(ui, Stroke::NONE, Stroke::NONE, |ui, own| {
-            if down {
-                let space = ui.available_height();
-                let panel = if before {
-                    egui::TopBottomPanel::top(id)
-                } else {
-                    egui::TopBottomPanel::bottom(id)
-                };
-                panel
-                    .frame(egui::Frame::NONE)
-                    .show_separator_line(false)
-                    .resizable(true)
-                    .default_height(space / 2.0)
-                    .height_range(120.0..=(space - 120.0).max(120.0))
-                    .show_inside(ui, |ui| {
-                        own(ui);
-                        second_half(ui)
-                    })
-                    .inner
-            } else {
-                let space = ui.available_width();
-                let panel = if before {
-                    egui::SidePanel::left(id)
-                } else {
-                    egui::SidePanel::right(id)
-                };
-                panel
-                    .frame(egui::Frame::NONE)
-                    .show_separator_line(false)
-                    .resizable(true)
-                    .default_width(space / 2.0)
-                    .width_range(200.0..=(space - 200.0).max(200.0))
-                    .show_inside(ui, |ui| {
-                        own(ui);
-                        second_half(ui)
-                    })
-                    .inner
-            }
         });
+        if let Some(group) = self.benches.get_mut(&path).and_then(|t| t.group.as_mut())
+            && group.down == down
+            && group.before == before
+        {
+            group.ratio = ratio;
+        }
         let main = ui.available_rect_before_wrap();
         egui::TopBottomPanel::top("main-group-strip")
             .frame(controls::surface(p.frame()))
@@ -1813,7 +1798,7 @@ impl Desktop {
         } else {
             earlier.with_min_x(earlier.right() - theme::GUTTER)
         };
-        if let Some(handle) = controls::panel_handle(ui.ctx(), id) {
+        if let Some(handle) = controls::panel_handle(ui.ctx(), divider.id) {
             controls::gutter_handle(ui, &handle, gutter, down);
         }
     }
@@ -1978,6 +1963,7 @@ impl Desktop {
                 root: &explorer.root,
             });
         let chat_workspace = crate::chat::Workspace {
+            active: focused && self.return_input.is_none(),
             drafts: self.chat_text.host(match front.as_deref() {
                 Some(Tab::Draft(id)) => Some(*id),
                 _ => None,
@@ -3242,6 +3228,7 @@ impl Desktop {
 
     /// Runs the keyboard command pressed this frame.
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        let queued = self.queued_tab_switch.take();
         // Keys are waited for only while the shortcuts page is in front: leaving it by any
         // way gives up the change, so the app's keys never stay off.
         if self.page != Page::Settings || self.settings_pane != crate::settings::Pane::Shortcuts {
@@ -3266,6 +3253,11 @@ impl Desktop {
         {
             return;
         }
+        if let Some(switch) = queued
+            && switch.resume(self, ctx)
+        {
+            return;
+        }
         self.zoom_keys(ctx);
         let terminal = self.terminal_has_keyboard();
         // A terminal on another page is not drawn and does not have the keys.
@@ -3279,7 +3271,7 @@ impl Desktop {
         let chords = &self.settings.shortcuts;
         let changes_available = chords.contains_key(&shortcuts::name(Command::ToggleChangesView))
             && self.changes_shortcut_available(ctx);
-        let Some(command) = shortcuts::pressed(
+        let Some((command, at)) = shortcuts::pressed_at(
             ctx,
             chords,
             terminal_first,
@@ -3288,6 +3280,9 @@ impl Desktop {
         ) else {
             return;
         };
+        if self.finish_input_first(ctx, command, at) {
+            return;
+        }
         // Explain only key presses that the terminal could have received.
         // Pane navigation, modifier double taps and menu actions never compete
         // with the shell. Check the current widget as well as the last frame.
@@ -3303,7 +3298,7 @@ impl Desktop {
                 .terminal_shortcut_notices
                 .insert(shortcuts::name(command))
         {
-            let bindings = shortcuts::current(chords, command)
+            let bindings = shortcuts::current(&self.settings.shortcuts, command)
                 .iter()
                 .map(|chord| shortcuts::said(ctx, chord))
                 .filter(|keys| !keys.is_empty())
@@ -3647,6 +3642,18 @@ impl Desktop {
             self.quick_open = Some(crate::search::QuickOpen::start(ctx, workspace, recent));
             return;
         }
+        let switch_from = matches!(
+            command,
+            Command::SelectTab(_)
+                | Command::NextTab
+                | Command::PreviousTab
+                | Command::NextTerminal
+                | Command::PreviousTerminal
+                | Command::NextSameType
+                | Command::PreviousSameType
+                | Command::ReopenClosedTab
+        )
+        .then(|| (self.front_tab().map(Tab::key), self.departing_input()));
         let tabs = self.benches.entry(workspace.clone()).or_default();
         let front = tabs.front;
         let pane = match tabs.front() {
@@ -3716,7 +3723,7 @@ impl Desktop {
             (Command::PreviousTab, _) => tabs.step(false),
             (Command::RecentTab, _) => {
                 let backward = ctx.input(|i| i.modifiers.shift);
-                self.mark_switch_tab(backward);
+                self.mark_switch_tab(ctx, backward);
             }
             (Command::SelectTab(number), _) => {
                 if let Some(at) = number
@@ -3785,6 +3792,11 @@ impl Desktop {
             }
             // Only a terminal pane splits or passes the keyboard on; the rest ran above.
             _ => {}
+        }
+        if let Some((origin, previous)) = switch_from
+            && self.front_tab().map(Tab::key) != origin
+        {
+            self.selected_chat_input(ctx, previous);
         }
     }
 
@@ -3901,11 +3913,15 @@ impl Desktop {
 
     /// Brings the tab that shows the session to the front, or attaches it in a new tab.
     fn attach_session(&mut self, workspace: PathBuf, id: Uuid, second: bool) {
-        let tabs = self.benches.entry(workspace).or_default();
-        if let Some(open) = tabs.list.iter().position(|tab| tab.has_session(id)) {
-            tabs.focus(open);
+        if self
+            .benches
+            .get(&workspace)
+            .is_some_and(|tabs| tabs.list.iter().any(|tab| tab.has_session(id)))
+        {
+            self.focus_agent_pane(&workspace, id);
             return;
         }
+        let tabs = self.benches.entry(workspace).or_default();
         match self.sessions.open(id).and_then(|session| {
             Terminal::attach_with_scrollback(session, self.settings.scrollback_rows)
         }) {
@@ -3967,7 +3983,13 @@ impl Desktop {
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| {
-                        match self.history.show(ui, &self.sessions, &path) {
+                        match self.history.show(ui, &self.sessions, &path, || {
+                            crate::terminal_owners::Owners::from_layout(
+                                &self.benches,
+                                &self.saved,
+                                &self.legacy_pane_owners,
+                            )
+                        }) {
                             Ok(Some(id)) => {
                                 self.attach_session(path.clone(), id, second);
                                 self.history_open = None;

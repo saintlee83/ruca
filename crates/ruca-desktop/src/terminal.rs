@@ -207,12 +207,13 @@ pub fn background(ctx: &egui::Context) -> egui::Color32 {
 impl Terminal {
     pub fn open(
         sessions: &ruca_sessions::Store,
+        workspace: &Path,
         cwd: &Path,
         argv: &[OsString],
         scrollback: usize,
     ) -> io::Result<Self> {
         let mut terminal = Self::attach_with_scrollback(
-            sessions.start(cwd, argv, &std::env::current_exe()?)?,
+            sessions.start_for_desktop(workspace, cwd, argv, &std::env::current_exe()?)?,
             scrollback,
         )?;
         terminal.argv = Some(argv.to_vec());
@@ -567,9 +568,12 @@ impl Terminal {
             }
         };
         self.ended = !running;
+        // A notice may wrap onto more lines, but cannot widen the PTY.
+        let pane_size = ui.available_size();
         if let Some(err) = self.error.clone() {
-            ui.horizontal(|ui| {
-                ui.colored_label(ui.visuals().error_fg_color, &err);
+            ui.horizontal_wrapped(|ui| {
+                let message = egui::RichText::new(&err).color(ui.visuals().error_fg_color);
+                ui.add(egui::Label::new(message).truncate());
                 // Orca's terminal error: run it again, close the pane, or take the details. Only
                 // an ended session runs again: a live one would be left behind.
                 if !running && ui.small_button("Retry").clicked() {
@@ -600,7 +604,8 @@ impl Terminal {
                 panel.show(ui, screen, revision, cols, self.argv.as_deref());
             });
         }
-        let (_, rect) = ui.allocate_space(ui.available_size());
+        let available = ui.available_size().min(pane_size);
+        let (_, rect) = ui.allocate_space(available);
         let response = ui.interact(rect, self.input_id(), egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, colors.background);
@@ -762,6 +767,7 @@ impl Terminal {
         self.focused = focused;
         if !focused {
             self.keyboard.clear();
+            self.preedit.clear();
         }
         let dropped = ui.input(|i| i.raw.dropped_files.clone());
         // The pointer stands still during a drop from another app, so the last known place decides.
@@ -804,6 +810,7 @@ impl Terminal {
             }
         }
         if focused {
+            keyboard::ime::before_input(ui.ctx(), Some(response.id));
             self.keyboard.input_frame = ui.ctx().cumulative_frame_nr();
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -860,7 +867,16 @@ impl Terminal {
                         self.preedit.clear();
                         mode.text(&s)
                     }
-                    Event::Ime(egui::ImeEvent::Disabled) => {
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } if !response.interact_rect.contains(pos) => {
+                        self.preedit.clear();
+                        continue;
+                    }
+                    Event::WindowFocused(false) | Event::Ime(egui::ImeEvent::Disabled) => {
                         self.preedit.clear();
                         continue;
                     }

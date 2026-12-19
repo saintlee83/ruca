@@ -59,6 +59,7 @@ mod status_bar;
 mod storage_notice;
 mod tabs;
 mod terminal;
+mod terminal_owners;
 mod terminal_session;
 mod terminal_themes;
 mod theme;
@@ -678,9 +679,9 @@ struct Creation {
     result: job::Job<(Workspace, Option<ruca_workspace::local_base::Report>)>,
 }
 
-/// The running sessions of `cwd`, oldest first: the tabs a workspace reopens with.
-fn running_in(mut sessions: Vec<ruca_sessions::Info>, cwd: &Path) -> Vec<ruca_sessions::Uuid> {
-    sessions.retain(|s| s.cwd == cwd && s.state == ruca_sessions::State::Running);
+/// Unplaced running sessions reopen in launch order within their own workspace.
+fn running_sessions(mut sessions: Vec<ruca_sessions::Info>) -> Vec<ruca_sessions::Uuid> {
+    sessions.retain(|s| s.state == ruca_sessions::State::Running);
     sessions.sort_by_key(|s| s.created_ms);
     sessions.iter().map(|s| s.id).collect()
 }
@@ -719,6 +720,7 @@ struct Desktop {
     explorer: Option<Explorer>,
     /// The tab strip of each workspace opened in this window.
     benches: HashMap<PathBuf, tabs::Tabs>,
+    legacy_pane_owners: BTreeMap<ruca_sessions::Uuid, String>,
     sidebar_open: bool,
     right_sidebar_open: bool,
     /// The front tab the strip last showed, to scroll to it when it changes.
@@ -845,6 +847,8 @@ struct Desktop {
     /// Stable targets while a close waits for a pin, busy terminal or dirty editor.
     closing: Option<workbench::ClosingTabs>,
     return_input: Option<workbench::ReturnInput>,
+    tab_ime_owner: Option<egui::Id>,
+    queued_tab_switch: Option<workbench::QueuedSwitch>,
     /// A tab dragged out of the strip, and whether it was let go this frame.
     tab_dragging: Option<(usize, bool)>,
     /// Orca's link actions, open at the place a link was clicked; and a link waiting for the
@@ -970,7 +974,8 @@ struct Desktop {
     /// Orca's onboarding, while it is open.
     onboarding: Option<onboarding::Onboarding>,
     /// When chats were last looked at for turns that finished, and the time of the last one.
-    chat_watch: Option<(std::time::Instant, u64)>,
+    chat_watch: (Option<std::time::Instant>, u64),
+    chat_completions: ruca_sessions::chat::CompletionReader,
     /// Orca's Activity in the sidebar's place for the projects, how it groups the threads,
     /// and whether it shows only the unread ones.
     activity_view: bool,
@@ -987,6 +992,9 @@ struct Desktop {
 
 impl Desktop {
     fn new(store: Store) -> io::Result<Self> {
+        let opened_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
         let (saved, save_locked, window_writes) = state::WindowWrites::load(store.profile_dir());
         let browser_url = saved.browser_url.clone();
         // The review notes written before the window closed come back with it.
@@ -1016,6 +1024,7 @@ impl Desktop {
             workspace: None,
             explorer: None,
             benches: HashMap::new(),
+            legacy_pane_owners: saved.legacy_pane_owners.clone(),
             sidebar_open: !saved.sidebar_hidden,
             right_sidebar_open: !saved.right_sidebar_hidden,
             revealed: None,
@@ -1120,6 +1129,8 @@ impl Desktop {
             create_status: None,
             closing: None,
             return_input: None,
+            tab_ime_owner: None,
+            queued_tab_switch: None,
             tab_dragging: None,
             link_actions: None,
             link_asking: None,
@@ -1179,7 +1190,8 @@ impl Desktop {
             git_warning_dismissed: false,
             agent_list: Default::default(),
             activity_view: false,
-            chat_watch: None,
+            chat_watch: (None, opened_ms),
+            chat_completions: Default::default(),
             bot_list: None,
             skills: Default::default(),
             plugins: Default::default(),
@@ -1360,29 +1372,21 @@ impl Desktop {
             }
             return Ok(());
         }
-        let known = self.sessions.list()?;
+        let owners = self.terminal_owners();
+        let known = owners.restore(&self.sessions, workspace, &mut self.legacy_pane_owners)?;
         let here = workspace.canonicalize()?;
-        // A pane the saved tabs name is the workspace's wherever it started: a split opens
-        // where the pane beside it last said it was, which may be a folder inside.
-        let ended: Vec<ruca_sessions::Uuid> = known
+        let mut ended: std::collections::HashSet<_> = known
             .iter()
             .filter(|s| s.state != ruca_sessions::State::Running)
             .map(|s| s.id)
             .collect();
-        let live: Vec<ruca_sessions::Uuid> = known
-            .iter()
-            .filter(|s| s.state == ruca_sessions::State::Running)
-            .map(|s| s.id)
-            .collect();
-        let mut running = running_in(known, &here);
-        let saved = workspace
-            .to_str()
-            .and_then(|key| self.saved.workspaces.get(key))
-            .cloned();
+        let mut running = running_sessions(known);
+        let saved = self.saved.workspace_tabs(workspace).cloned();
         let first_visit = saved.is_none();
         let saved = saved.unwrap_or_default();
         let mut list = Vec::new();
         let mut front = 0;
+        let mut front_restored = false;
         let mut side = None;
         // The pinned tabs that came back, which stay at the strip's start.
         let mut pinned = 0;
@@ -1410,8 +1414,7 @@ impl Desktop {
                                 running.remove(at);
                                 true
                             }
-                            None if live.contains(&id) => true,
-                            None if ended.contains(&id) => false,
+                            None if ended.remove(&id) => false,
                             None => return None,
                         };
                         let mut terminal = Terminal::attach_with_scrollback(
@@ -1490,6 +1493,7 @@ impl Desktop {
                 SavedTab::Graph => list.push(Tab::Graph),
                 SavedTab::Conflicts => list.push(Tab::Conflicts),
             }
+            front_restored |= index == saved.front && list.len() > before;
             // Only a tab that came back can be the one beside the front.
             if Some(index) == saved.side && list.len() > before {
                 side = Some(before);
@@ -1532,6 +1536,9 @@ impl Desktop {
             && !self.opening_terminal(workspace);
         // A tab that did not come back leaves the side empty; `beside` checks the rest.
         strip.side = side;
+        if front_restored && !saved.side_ratio.is_auto() {
+            strip.remember_beside_ratio(saved.side_ratio);
+        }
         strip.pinned = pinned;
         strip.colors = colors;
         if !saved_group.is_empty() {
@@ -1540,6 +1547,7 @@ impl Desktop {
                 shown: saved.group_shown,
                 down: saved_group_down,
                 before: saved_group_before,
+                ratio: saved.group_ratio,
             });
         }
         // Restore the same key handoff used by closing a live pane.
@@ -1734,6 +1742,14 @@ impl Desktop {
         let mut workspaces = self.saved.workspaces.clone();
         for (path, tabs) in &self.benches {
             let Some(key) = path.to_str() else { continue };
+            // If we used an alternate spelling, keep writing that strip.
+            // An independent saved strip under the other name must survive.
+            #[cfg(windows)]
+            let key = self
+                .saved
+                .workspace_key(path)
+                .filter(|name| !self.benches.contains_key(Path::new(name)))
+                .unwrap_or(key);
             // Preserve a pending first visit across restarts until its terminal arrives.
             if tabs.list.iter().all(|tab| matches!(tab, Tab::Starting(_)))
                 && !workspaces.contains_key(key)
@@ -1752,17 +1768,17 @@ impl Desktop {
                 group_shown: tabs.group.as_ref().and_then(|g| g.shown.clone()),
                 group_down: tabs.group.as_ref().is_some_and(|g| g.down),
                 group_before: tabs.group.as_ref().is_some_and(|g| g.before),
+                group_ratio: tabs.group.as_ref().map(|g| g.ratio).unwrap_or_default(),
                 ..Default::default()
             };
+            let mut front_saved = false;
             for (index, tab) in tabs.list.iter().enumerate() {
+                let slot = saved.tabs.len();
                 if index == tabs.front {
                     saved.front = saved.tabs.len();
                 }
                 if index == tabs.pinned {
                     saved.pinned = saved.tabs.len();
-                }
-                if tabs.beside() == Some(index) {
-                    saved.side = Some(saved.tabs.len());
                 }
                 saved.tabs.extend(match tab {
                     Tab::Terminal(split) => {
@@ -1801,6 +1817,20 @@ impl Desktop {
                     }),
                     Tab::Image(path) => path.to_str().map(|p| SavedTab::Image(p.to_owned())),
                 });
+                // Placeholder tabs have no saved slot. Neither their side nor
+                // their width may transfer to the following tab.
+                if saved.tabs.len() > slot {
+                    front_saved |= index == tabs.front;
+                    if tabs.beside() == Some(index) {
+                        saved.side = Some(slot);
+                    }
+                }
+            }
+            if front_saved
+                && saved.side.is_some()
+                && let Some(layout) = tabs.beside_layout(path)
+            {
+                saved.side_ratio = layout.ratio;
             }
             if tabs.pinned >= tabs.list.len() {
                 saved.pinned = saved.tabs.len();
@@ -1841,6 +1871,7 @@ impl Desktop {
                 .collect(),
             settings: self.settings.clone(),
             workspaces,
+            legacy_pane_owners: self.legacy_pane_owners.clone(),
             pane_names,
             review_comparisons: self
                 .review
@@ -2148,28 +2179,21 @@ impl Desktop {
         }
         // Orca's notice for chats too: a turn that completed or failed since the last look.
         let every = std::time::Duration::from_secs(3);
-        if self.chat_watch.is_none_or(|(at, _)| at.elapsed() >= every) {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            let since = self.chat_watch.map_or(now_ms, |(_, ms)| ms);
-            let mut latest = since;
-            if let Ok(chats) = self.sessions.chats()
-                && let Ok(done) = chats.finished_since(since)
-            {
-                for (chat, state, at) in done {
-                    latest = latest.max(at);
-                    let said = match state.as_str() {
+        if self.chat_watch.0.is_none_or(|at| at.elapsed() >= every) {
+            let since = self.chat_watch.1;
+            let latest = self
+                .chat_completions
+                .poll(&self.sessions, since, |info, state| {
+                    let said = match state {
                         "completed" => "finished.",
                         "failed" => "failed.",
-                        _ => continue,
+                        _ => return,
                     };
-                    let Ok(info) = chats.info(chat) else { continue };
                     let key = info.cwd.to_str();
                     let muted =
                         key.is_some_and(|k| self.settings.muted_workspaces.iter().any(|m| m == k));
                     if muted || !self.settings.notify_complete {
-                        continue;
+                        return;
                     }
                     let title = info.title.as_deref().map_or_else(
                         || "Chat".to_owned(),
@@ -2181,9 +2205,9 @@ impl Desktop {
                         .unwrap_or(info.cwd.as_os_str())
                         .to_owned();
                     quiet.push((format!("{title} {said}"), place, info.cwd.clone()));
-                }
-            }
-            self.chat_watch = Some((std::time::Instant::now(), latest));
+                })
+                .unwrap_or(since);
+            self.chat_watch = (Some(std::time::Instant::now()), latest);
         }
         self.sessions_live = live;
         if live {
@@ -3264,6 +3288,8 @@ impl Desktop {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        self.observe_tab_traversal(ctx);
+        self.observe_tab_ime(ctx);
         self.sync_chat_drafts(ctx);
         if github_refresh::observe(ctx) {
             self.refresh_stale_pull_badges();
@@ -4528,8 +4554,9 @@ mod tests {
             .unwrap();
         tabs.move_to_group(todo, true, false, false);
         harness.run_steps(3);
-        let panel = |harness: &egui_kittest::Harness<'_, Desktop>, id: &str| {
-            egui::containers::panel::PanelState::load(&harness.ctx, egui::Id::new(id))
+        let group_id = split::Divider::group(&workspace, false, false).id;
+        let panel = |harness: &egui_kittest::Harness<'_, Desktop>, id: egui::Id| {
+            egui::containers::panel::PanelState::load(&harness.ctx, id)
                 .unwrap()
                 .rect
         };
@@ -4566,7 +4593,7 @@ mod tests {
         };
         // The gutter is the 6pt left of the group on the right. A pointer crossing it does
         // not light it: the band waits for a 200ms rest.
-        let group = panel(&harness, "tab-group");
+        let group = panel(&harness, group_id);
         let gutter = egui::pos2(group.left() - 3.0, group.center().y);
         point(&mut harness, gutter);
         harness.run_steps(3);
@@ -4593,10 +4620,10 @@ mod tests {
         point(&mut harness, dragged);
         harness.run_steps(1);
         assert!(band(&harness));
-        assert!(!line_at(&harness, panel(&harness, "tab-group").left()));
+        assert!(!line_at(&harness, panel(&harness, group_id).left()));
         press(&mut harness, dragged, false);
         harness.run_steps(2);
-        assert!(panel(&harness, "tab-group").left() < group.left());
+        assert!(panel(&harness, group_id).left() < group.left());
 
         // The sidebars' edges resize with the cursor alone.
         let resizing = |harness: &egui_kittest::Harness<'_, Desktop>| {
@@ -4608,7 +4635,7 @@ mod tests {
             )
         };
         for (id, inside) in [("project-navigation", -2.0), ("right-sidebar", 2.0)] {
-            let rect = panel(&harness, id);
+            let rect = panel(&harness, egui::Id::new(id));
             let edge = if inside < 0.0 {
                 rect.right()
             } else {
@@ -8832,7 +8859,13 @@ mod tests {
             session("/w", Running, 20),
         ];
         let expected = vec![list[3].id, list[0].id];
-        assert_eq!(running_in(list, Path::new("/w")), expected);
+        let owners = terminal_owners::Owners::default();
+        let here = Path::new("/w");
+        let here_only = list
+            .into_iter()
+            .filter(|info| owners.includes(info, None, here, here))
+            .collect();
+        assert_eq!(running_sessions(here_only), expected);
     }
 
     #[test]

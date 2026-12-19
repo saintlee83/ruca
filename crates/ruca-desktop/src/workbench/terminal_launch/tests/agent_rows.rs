@@ -17,6 +17,7 @@ fn agent_row_menu_marks_only_its_pane_and_open_focuses_it_after_a_reorder() -> i
     let inputs = [left.input_id(), right.input_id()];
     let selected = left.id();
     let split = Split::Branch {
+        ratio: Default::default(),
         down: false,
         first: Box::new(Split::Leaf(left)),
         second: Box::new(Split::Leaf(right)),

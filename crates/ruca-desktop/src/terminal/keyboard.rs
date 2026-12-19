@@ -1,7 +1,8 @@
 //! Encode the keyboard events supplied by egui for the negotiated kitty mode.
 //! See the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/).
+pub(super) mod ime;
 use super::{key_char, key_input};
-use eframe::egui::{Event, Key, Modifiers};
+use eframe::egui::{Event, Id, Key, Modifiers};
 use ruca_terminal::KeyboardModes as Flags;
 use std::fmt::Write as _;
 
@@ -63,22 +64,27 @@ impl crate::Desktop {
     /// Forget releases they missed, without sending input to a hidden PTY.
     pub(crate) fn finish_terminal_keys(&mut self, ctx: &eframe::egui::Context) {
         let frame = ctx.cumulative_frame_nr();
+        let switched = ime::finish(ctx);
+        let focused = ctx.memory(|m| m.focused());
         ctx.input(|input| {
             let events = &input.raw.events;
-            if !events.iter().any(|e| {
-                matches!(
-                    e,
-                    Event::Key { pressed: false, .. } | Event::WindowFocused(false)
-                )
-            }) {
+            if !switched
+                && !events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::Key { pressed: false, .. } | Event::WindowFocused(false)
+                    )
+                })
+            {
                 return;
             }
+            let focused = focused.filter(|_| input.focused);
             for split in self
                 .benches
                 .values_mut()
                 .flat_map(|tabs| tabs.terminals_mut())
             {
-                split.release_hidden_keys(frame, events);
+                split.release_hidden_keys(frame, events, focused);
             }
         });
     }
@@ -86,13 +92,18 @@ impl crate::Desktop {
 
 impl crate::split::Split<super::Terminal> {
     // Visit in place so releasing a key never allocates a list of terminal panes.
-    fn release_hidden_keys(&mut self, frame: u64, events: &[Event]) {
+    fn release_hidden_keys(&mut self, frame: u64, events: &[Event], focused: Option<Id>) {
         match self {
             Self::Branch { first, second, .. } => {
-                first.release_hidden_keys(frame, events);
-                second.release_hidden_keys(frame, events);
+                first.release_hidden_keys(frame, events, focused);
+                second.release_hidden_keys(frame, events, focused);
             }
             Self::Leaf(pane) => {
+                // The first side of a split can lose focus after it drew.
+                // A hidden tab does not draw at all.
+                if pane.keyboard.input_frame != frame || focused != Some(pane.input_id()) {
+                    pane.preedit.clear();
+                }
                 let keyboard = &mut pane.keyboard;
                 // A focused pane may already have pressed the key again after
                 // its release in this same frame. Its final state is authoritative.

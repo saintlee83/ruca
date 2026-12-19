@@ -1,6 +1,8 @@
 //! Desktop notifications, through the tool each platform already has.
 
 pub(crate) mod sound;
+#[cfg(all(test, unix))]
+mod tests;
 
 /// Shows a notification. Best effort: on a machine without the platform's tool nothing
 /// is shown, and the dot on the tab still says what happened.
