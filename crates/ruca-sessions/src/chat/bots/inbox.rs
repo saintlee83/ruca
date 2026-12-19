@@ -54,6 +54,38 @@ WITH entry(chat,kind,title,created,initial) AS (
       )
 )";
 impl Chats {
+    // A previously seen turn can become unseen when its worker exits.
+    // Check only this bot's active turns before applying the unseen filter
+    // or pagination. Release the read statement before reconciling writes.
+    fn reconcile_bot_activity(&self, bot: Uuid, selected: Option<Uuid>) -> io::Result<()> {
+        let chats = {
+            let mut stmt = self
+                .db
+                .prepare_cached(
+                    "SELECT t.chat FROM turns t
+                 WHERE t.state IN ('queued','running') AND (?2 IS NULL OR t.chat=?2)
+                   AND (EXISTS(SELECT 1 FROM bot_threads WHERE bot=?1 AND chat=t.chat)
+                     OR EXISTS(SELECT 1 FROM bot_work WHERE bot=?1 AND chat=t.chat))",
+                )
+                .map_err(db_err)?;
+            stmt.query_map(
+                params![bot.to_string(), selected.map(|c| c.to_string())],
+                |row| {
+                    row.get::<_, String>(0)?
+                        .parse::<Uuid>()
+                        .map_err(|_| rusqlite::Error::InvalidQuery)
+                },
+            )
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?
+        };
+        for chat in chats {
+            self.reconcile(chat)?;
+        }
+        Ok(())
+    }
+
     pub fn bot_activity(
         &self,
         bot: Uuid,
@@ -74,6 +106,7 @@ impl Chats {
         } else {
             None
         };
+        self.reconcile_bot_activity(bot, None)?;
         let seen = if has(&self.db, "bot_chat_seen")? {
             "SELECT chat,version FROM bot_chat_seen WHERE bot=?1"
         } else {
@@ -138,6 +171,7 @@ impl Chats {
         if version.is_empty() || version.len() > 128 {
             return Err(invalid("Specify the observed chat version"));
         }
+        self.reconcile_bot_activity(bot, Some(chat))?;
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         self.bot(bot)?;
@@ -163,5 +197,107 @@ impl Chats {
             ));
         }
         tx.commit().map_err(db_err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn vanished_workers_restore_unseen_state_without_touching_another_bot() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let chats = crate::Store::at(&root.path().join("profile"))?.chats()?;
+        let register = |name: &str| {
+            chats.register_bot(
+                root.path(),
+                Provider::Codex,
+                Role {
+                    name: name.into(),
+                    purpose: "fixture".into(),
+                    watches: None,
+                    does: None,
+                    reports: None,
+                },
+            )
+        };
+        let bot = register("selected")?;
+        let other = register("other")?;
+        let thread = chats.open_bot_thread(bot, "thread")?;
+        let task = chats.insert_task(&chats.bot(bot)?, "task")?;
+        let foreign = chats.open_bot_thread(other, "private")?;
+        for (chat, state) in [(thread, "running"), (task, "queued"), (foreign, "running")] {
+            chats.db.execute("INSERT INTO turns(chat,session,state,prompt,created) VALUES(?,?,?,'private',?)",
+                params![chat.to_string(),Uuid::new_v4().to_string(),state,now()]).map_err(db_err)?;
+        }
+        let foreign_version = chats
+            .bot_activity(other, Filter::All, None, 10)?
+            .entries
+            .remove(0)
+            .version;
+        let prior = chats.bot_activity(bot, Filter::All, None, 10)?.entries;
+        assert_eq!(prior.len(), 2);
+        for row in &prior {
+            assert!(matches!(row.state.as_str(), "running" | "queued"));
+            chats.mark_bot_chat_seen(bot, row.session_id, &row.version)?;
+        }
+        assert!(
+            chats
+                .bot_activity(bot, Filter::Unseen, None, 10)?
+                .entries
+                .is_empty()
+        );
+        // Simulate both workers disappearing past their startup grace period.
+        chats
+            .db
+            .execute("UPDATE turns SET created=0", [])
+            .map_err(db_err)?;
+        let late = prior.iter().find(|r| r.session_id == thread).unwrap();
+        assert!(
+            chats
+                .mark_bot_chat_seen(bot, thread, &late.version)
+                .is_err()
+        );
+        let page = chats.bot_activity(bot, Filter::Unseen, None, 1)?;
+        assert_eq!(page.entries.len(), 1);
+        let next = chats.bot_activity(bot, Filter::Unseen, page.next_after, 1)?;
+        assert_eq!(next.entries.len(), 1);
+        assert_ne!(page.entries[0].session_id, next.entries[0].session_id);
+        assert!(next.next_after.is_none());
+        for entry in page.entries.into_iter().chain(next.entries) {
+            assert_eq!(entry.state, "interrupted");
+            assert!(entry.unseen);
+            let old = prior
+                .iter()
+                .find(|r| r.session_id == entry.session_id)
+                .unwrap();
+            assert_ne!(old.version, entry.version);
+            assert!(
+                chats
+                    .mark_bot_chat_seen(bot, entry.session_id, &old.version)
+                    .is_err()
+            );
+            chats.mark_bot_chat_seen(bot, entry.session_id, &entry.version)?;
+        }
+        assert!(
+            chats
+                .bot_activity(bot, Filter::Unseen, None, 10)?
+                .entries
+                .is_empty()
+        );
+        assert!(
+            chats
+                .mark_bot_chat_seen(bot, foreign, &foreign_version)
+                .is_err()
+        );
+        let state: String = chats
+            .db
+            .query_row(
+                "SELECT state FROM turns WHERE chat=?",
+                [foreign.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        assert_eq!(state, "running");
+        Ok(())
     }
 }
