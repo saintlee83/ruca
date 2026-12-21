@@ -14,6 +14,7 @@ pub(super) struct Releases {
 struct Cached {
     version: Option<Version>,
     checked: Option<Instant>,
+    fresh: bool,
 }
 impl Releases {
     pub(super) fn new() -> anyhow::Result<Self> {
@@ -30,6 +31,12 @@ impl Releases {
         })
     }
     pub(super) async fn latest(&self, source: Source) -> Option<Version> {
+        self.lookup(source, false).await
+    }
+    pub(super) async fn fresh(&self, source: Source) -> Option<Version> {
+        self.lookup(source, true).await
+    }
+    async fn lookup(&self, source: Source, require_fresh: bool) -> Option<Version> {
         let entry = self
             .entries
             .lock()
@@ -42,12 +49,18 @@ impl Releases {
             .checked
             .is_none_or(|i| i.elapsed() >= Duration::from_secs(3600))
         {
-            if let Some(version) = self.fetch(source).await {
-                cached.version = Some(version)
+            let latest = self.fetch(source).await;
+            cached.fresh = latest.is_some();
+            if let Some(version) = latest {
+                cached.version = Some(version);
             }
             cached.checked = Some(Instant::now());
         }
-        cached.version.clone()
+        if require_fresh && !cached.fresh {
+            None
+        } else {
+            cached.version.clone()
+        }
     }
     #[cfg(all(test, unix))]
     pub(super) fn seed(&self, source: Source, version: Version) {
@@ -56,10 +69,20 @@ impl Releases {
             std::sync::Arc::new(Mutex::new(Cached {
                 version: Some(version),
                 checked: Some(Instant::now()),
+                fresh: true,
             })),
         );
     }
+    #[cfg(all(test, unix))]
+    pub(super) async fn expire(&self, source: Source) {
+        let entry = self.entries.lock().unwrap()[&source].clone();
+        entry.lock().await.checked = None;
+    }
     async fn fetch(&self, source: Source) -> Option<Version> {
+        // Unit tests can only use explicitly seeded release fixtures.
+        if cfg!(test) {
+            return None;
+        }
         let mut response = self.client.get(source.url()).send().await.ok()?;
         if !response.status().is_success() {
             return None;

@@ -1,7 +1,9 @@
 //! Updates for host-selected installations. RPC arguments select a provider, never a program or arguments.
+mod policy;
 mod process;
 mod providers;
 mod releases;
+pub(super) use policy::{PolicyOptions, handles_policy};
 
 use crate::shares::{DENIED, Fault, INVALID};
 use anyhow::{Context, Result, ensure};
@@ -84,6 +86,8 @@ pub(super) struct Service {
     channel: &'static str,
     finished: broadcast::Sender<&'static str>,
     operations: tokio::sync::RwLock<()>,
+    profile: PathBuf,
+    policy: Option<policy::Policy>,
 }
 impl Service {
     pub(super) fn open<const N: usize>(
@@ -91,8 +95,24 @@ impl Service {
         write: &[String],
         profile: &Path,
         writes: [&Vec<PathBuf>; N],
+        policy: PolicyOptions,
+    ) -> Result<Option<Arc<Self>>> {
+        Self::open_with(read, write, profile, writes, policy, None)
+    }
+
+    fn open_with<const N: usize>(
+        read: &[String],
+        write: &[String],
+        profile: &Path,
+        writes: [&Vec<PathBuf>; N],
+        options: PolicyOptions,
+        environment: Option<policy::Environment>,
     ) -> Result<Option<Arc<Self>>> {
         if read.is_empty() && write.is_empty() {
+            ensure!(
+                !options.enabled(),
+                "Select a Claude installation before approving update policy"
+            );
             return Ok(None);
         }
         ensure!(
@@ -160,7 +180,12 @@ impl Service {
             }
             if let Some(existing) = installs.get_mut(agent) {
                 ensure!(
-                    existing.path == path && allow && !existing.write,
+                    existing.path == path
+                        && allow
+                        && !existing.write
+                        && (agent != "claude"
+                            || options.allow_agent_cli_auto_update.is_none()
+                            || existing.supplied == supplied),
                     "Choose one installation per provider"
                 );
                 existing.write = true;
@@ -179,17 +204,22 @@ impl Service {
             *install.state.get_mut() = Some(install.current()?);
             installs.insert(agent, install);
         }
-        let channel = if installs.contains_key("claude") {
+        let channel = if environment.is_some() {
+            "latest"
+        } else if installs.contains_key("claude") {
             releases::claude_channel()
         } else {
             "latest"
         };
+        let policy = policy::Policy::open(profile, &installs, channel, options, environment)?;
         Ok(Some(Arc::new(Self {
             installs,
             releases: releases::Releases::new()?,
             channel,
             finished: broadcast::channel(64).0,
             operations: Default::default(),
+            profile: profile.to_owned(),
+            policy,
         })))
     }
     pub(super) fn subscribe(&self) -> broadcast::Receiver<&'static str> {
@@ -258,6 +288,9 @@ impl Service {
         let i = self.installs.get(name).filter(|i| i.write).ok_or(DENIED)?;
         let mut receiver = {
             let mut flight = i.flight.lock().unwrap();
+            if i.agent == "claude" && self.policy.as_ref().is_some_and(policy::Policy::busy) {
+                return Err(("agent_update_busy", "A supervised update is in progress"));
+            }
             if let Some(existing) = flight.as_ref() {
                 existing.clone()
             } else {
@@ -287,6 +320,16 @@ impl Service {
     }
     async fn update(&self, i: &Installation) -> Value {
         let fail = |message: &str| json!({"ok":false,"output":message});
+        // A separate host with the same profile must not update this tool
+        // while a supervised attempt is running.
+        let _lease = if i.agent == "claude" {
+            match policy::operation_lock(&self.profile) {
+                Ok(lease) => Some(lease),
+                Err(_) => return fail("Another update is running or its lock is unavailable."),
+            }
+        } else {
+            None
+        };
         let mut state = i.state.lock().await;
         i.last_probe.lock().unwrap().take();
         if !i.verified(&state) {
@@ -378,6 +421,7 @@ esac
             &[format!("codex={}", exe.display())],
             profile.path(),
             [&empty; 8],
+            PolicyOptions::default(),
         )?
         .unwrap();
         service.releases.seed(

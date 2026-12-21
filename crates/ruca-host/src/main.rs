@@ -158,6 +158,8 @@ struct Args {
     /// Also permit the provider's fixed update command on this installation.
     #[arg(long, value_name = "AGENT=PATH")]
     allow_agent_cli_update: Vec<String>,
+    #[command(flatten)]
+    agent_update_policy: agent_updates::PolicyOptions,
     /// Let runtime clients declare a control connection and read other connected desktop names.
     #[arg(long)]
     share_peer_desktops: bool,
@@ -1293,11 +1295,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         } else if matches!(
             method.as_str(),
             "agentCliUpdate.check" | "agentCliUpdate.run" | "agentCliUpdate.subscribe"
-        ) {
+        ) || agent_updates::handles_policy(&method)
+        {
             match (&host.agent_updates, caller.is_none()) {
                 (Some(service), true) => match method.as_str() {
                     "agentCliUpdate.check" => service.check(&params).await,
                     "agentCliUpdate.run" => service.run(&params).await,
+                    _ if agent_updates::handles_policy(&method) => {
+                        service.policy_query(&method, &params).await
+                    }
                     _ if !(params.is_null()
                         || params.as_object().is_some_and(|o| o.is_empty())) =>
                     {
@@ -3549,11 +3555,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         result["pairedDeviceId"] = json!(id);
                         result["capabilities"] = json!(["pairing.ticket-exchange.v1"]);
                     }
-                    if worker.agent_updates.is_some() && result["deviceScope"] == "runtime" {
-                        result["capabilities"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!("agent-cli-update.v1"));
+                    if let Some(updates) = &worker.agent_updates
+                        && result["deviceScope"] == "runtime"
+                    {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.push(json!("agent-cli-update.v1"));
+                        caps.extend(updates.policy_capabilities());
                     }
                     #[cfg(unix)]
                     if worker.agent_teams.is_some() && result["deviceScope"] == "runtime" {
@@ -4665,6 +4672,7 @@ async fn serve_with_token(
         &args.allow_agent_cli_update,
         store.profile_dir(),
         writable_roots,
+        args.agent_update_policy,
     )?;
     let binary_files = shares::Shares::open(&store, &args.share_binary_files)?;
     let mut credentials = output_paths.to_vec();
