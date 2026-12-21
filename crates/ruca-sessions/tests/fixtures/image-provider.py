@@ -77,11 +77,34 @@ if provider == "gemini":
                 assert time.monotonic() < deadline, "Approval starved by progress"
                 emit(method="session/update", params={"sessionId":native, "update":{
                     "sessionUpdate":"tool_call_update","toolCallId":"fixture-1","status":"pending"}})
-        if prompt in ("approval:withdraw", "approval:disconnect"):
+        if prompt == "approval:flood":
+            import select
+            # Keep the reader's single slot full during selection and its
+            # SQLite checks. Real text updates must survive alongside progress.
+            progress = json.dumps({"jsonrpc":"2.0","method":"session/update",
+                "params":{"sessionId":native,"update":{"sessionUpdate":"tool_call_update",
+                "toolCallId":"fixture-1","status":"pending"}}}) + "\n"
+            batch = progress * 128
+            deadline = time.monotonic() + 8
+            count = 0
+            while not select.select([sys.stdin], [], [], 0)[0]:
+                assert time.monotonic() < deadline, "Approval starved by queued progress"
+                sys.stdout.write(batch)
+                update(native, "+")
+                count += 1
+                if count == 1:
+                    Path("progress-ready").touch()
+            Path("progress-count").write_text(str(count))
+        if prompt in ("approval:withdraw", "approval:disconnect", "approval:final"):
             deadline = time.monotonic() + 20
             while not Path("release-approval").exists() and time.monotonic() < deadline:
                 time.sleep(.01)
+            update(native, "last update")
             if prompt == "approval:disconnect":
+                sys.exit(0)
+            if prompt == "approval:final":
+                emit(id=request["id"], result={"stopReason":"end_turn"})
+                assert sys.stdin.read() == "", "Permission sent after final result"
                 sys.exit(0)
             emit(method="$/cancel_request", params={"requestId":99})
         decision = answer(99)

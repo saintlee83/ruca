@@ -8,7 +8,7 @@ use std::{
     process::ChildStdin,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
     },
     thread,
@@ -32,7 +32,7 @@ struct Pending {
 struct Peer<'a> {
     input: BufWriter<ChildStdin>,
     frames: Receiver<io::Result<Value>>,
-    ended: Arc<AtomicBool>,
+    priority_frames: Arc<AtomicUsize>,
     chats: &'a Chats,
     chat: Uuid,
     sid: Uuid,
@@ -40,6 +40,12 @@ struct Peer<'a> {
     pending: Vec<Pending>,
     next_poll: Instant,
     seen: BTreeSet<String>,
+}
+
+// Count replies, server requests and withdrawals before the reader blocks
+// on the one-frame channel. A progress update may be in front of them.
+fn priority(frame: &Value) -> bool {
+    frame.get("id").is_some() || matches!(frame["method"].as_str(), None | Some("$/cancel_request"))
 }
 
 fn read_frame(output: &mut impl BufRead) -> io::Result<Value> {
@@ -122,7 +128,7 @@ impl Peer<'_> {
 
     // Wait for a provider frame or a user decision. Continue draining ACP
     // while a card is visible so client requests can be withdrawn promptly.
-    fn receive(&mut self) -> io::Result<Value> {
+    fn receive(&mut self, notify: &mut impl FnMut(&Value) -> io::Result<()>) -> io::Result<Value> {
         let closed = || invalid("Gemini ACP connection ended");
         loop {
             if self.pending.is_empty() {
@@ -157,6 +163,21 @@ impl Peer<'_> {
                         approvals::Action::Select(option) => pending.selected = Some(option),
                     }
                 }
+                // Consume at most one queued notification before rechecking
+                // ownership. Preserve text chunks and native session checks.
+                match self.frames.try_recv() {
+                    Ok(Ok(frame)) if !priority(&frame) => {
+                        if frame["method"] == "session/update" {
+                            notify(&frame["params"])?;
+                        }
+                    }
+                    Ok(frame) => {
+                        self.next_poll = Instant::now();
+                        return frame;
+                    }
+                    Err(TryRecvError::Disconnected) => return Err(closed()),
+                    Err(TryRecvError::Empty) => {}
+                }
                 if !self.chats.may_write_approval(
                     &pending.offer,
                     native,
@@ -166,15 +187,12 @@ impl Peer<'_> {
                     self.cancel(&id)?;
                     continue;
                 }
-                // A withdrawal, EOF or final result may have arrived while
-                // the worker was waiting for the SQLite writer.
-                match self.frames.try_recv() {
-                    Ok(frame) => return frame,
-                    Err(TryRecvError::Disconnected) => return Err(closed()),
-                    Err(TryRecvError::Empty) => {}
-                }
-                if self.ended.load(Ordering::Acquire) {
-                    return Err(closed());
+                // A withdrawal, EOF or final result may have arrived during
+                // SQLite work. Handle it in wire order and retry immediately
+                // if this selection survives. Updates alone never defer it.
+                if self.priority_frames.load(Ordering::Acquire) != 0 {
+                    self.next_poll = Instant::now();
+                    return self.frames.recv().map_err(|_| closed())?;
                 }
                 let request = self.pending.remove(index);
                 let item = request.offer.item_id;
@@ -203,7 +221,10 @@ impl Peer<'_> {
         self.send(&request)?;
         drop(request);
         loop {
-            let frame = self.receive()?;
+            let frame = self.receive(&mut notify)?;
+            if priority(&frame) {
+                self.priority_frames.fetch_sub(1, Ordering::AcqRel);
+            }
             if let Some(method) = frame["method"].as_str() {
                 if let Some(server_id) = frame.get("id") {
                     if method == "session/request_permission" {
@@ -249,16 +270,16 @@ impl Chats {
         mut output: impl BufRead + Send + 'static,
     ) -> io::Result<()> {
         let (send, frames) = mpsc::sync_channel(1);
-        let ended = Arc::new(AtomicBool::new(false));
-        let closed = ended.clone();
+        let priority_frames = Arc::new(AtomicUsize::new(0));
+        let queued = priority_frames.clone();
         thread::Builder::new()
             .name("gemini-acp".into())
             .spawn(move || {
                 loop {
                     let frame = read_frame(&mut output);
                     let failed = frame.is_err();
-                    if failed {
-                        closed.store(true, Ordering::Release);
+                    if failed || frame.as_ref().is_ok_and(priority) {
+                        queued.fetch_add(1, Ordering::Release);
                     }
                     if send.send(frame).is_err() || failed {
                         break;
@@ -268,7 +289,7 @@ impl Chats {
         let mut peer = Peer {
             input: BufWriter::new(input),
             frames,
-            ended,
+            priority_frames,
             chats: self,
             chat: chat.id,
             sid,
