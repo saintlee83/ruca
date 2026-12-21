@@ -69,6 +69,18 @@ impl Devices {
         environment: &str,
         request: &Request,
     ) -> std::result::Result<Value, Fault> {
+        self.receive_mail(peer, environment, request, false)
+    }
+
+    /// The decision to accept a reply is part of the original delivery.
+    /// A retry can never turn a plain message into a question.
+    pub(crate) fn receive_mail(
+        &mut self,
+        peer: &str,
+        environment: &str,
+        request: &Request,
+        question: bool,
+    ) -> std::result::Result<Value, Fault> {
         let address = request.address();
         let bot = address.bot.to_string();
         let conversation = address.conversation.to_string();
@@ -100,9 +112,10 @@ impl Devices {
         };
         let existing = tx
             .query_row(
-                "SELECT sequence,bot=?3 AND conversation=?4,?5 IS NULL OR (subject=?5 AND body=?6)
+                "SELECT sequence,bot=?3 AND conversation=?4,?5 IS NULL OR (subject=?5 AND body=?6
+                 AND EXISTS(SELECT 1 FROM server_mail_questions WHERE peer=?1 AND message=?2)=?7)
              FROM server_mail WHERE peer=?1 AND message=?2",
-                params![peer, message, bot, conversation, subject, body],
+                params![peer, message, bot, conversation, subject, body, question],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
@@ -145,6 +158,13 @@ impl Devices {
                  VALUES(?,?,?,?,?,?,?,?,?)",
                 params![peer,bot,conversation,message,sequence,environment,subject,body,now().map_err(|_|FAILED)?],
             ).map_err(|_|FAILED)?;
+            if question {
+                tx.execute(
+                    "INSERT INTO server_mail_questions(peer,message) VALUES(?,?)",
+                    params![peer, message],
+                )
+                .map_err(|_| FAILED)?;
+            }
             sequence
         };
         tx.commit().map_err(|_| FAILED)?;
@@ -160,17 +180,23 @@ impl Devices {
         before: Option<i64>,
         limit: u16,
     ) -> Result<Value> {
-        let mut q=self.0.prepare("SELECT m.rowid,m.peer,m.environment,m.conversation,m.message,m.sequence,m.subject,m.body,m.created,COALESCE(a.through,0)
+        let mut q=self.0.prepare("SELECT m.rowid,m.peer,m.environment,m.conversation,m.message,m.sequence,m.subject,m.body,m.created,COALESCE(a.through,0),
+            CASE WHEN q.message IS NULL THEN NULL WHEN q.reply IS NULL THEN 'pending' WHEN q.acknowledged=1 THEN 'acknowledged' ELSE 'ready' END
             FROM server_mail m LEFT JOIN server_mail_ack a USING(peer,bot,conversation)
+            LEFT JOIN server_mail_questions q ON q.peer=m.peer AND q.message=m.message
             WHERE m.bot=?1 AND (?2 IS NULL OR m.peer=?2) AND (?3 IS NULL OR m.conversation=?3)
             AND (NOT ?4 OR m.sequence>COALESCE(a.through,0)) AND (?5 IS NULL OR m.rowid<?5) ORDER BY m.rowid DESC LIMIT ?6")?;
         let rows=q.query_map(params![bot.to_string(),peer,conversation.map(|c|c.to_string()),unacknowledged,before,limit],|r|{
             let sequence=r.get::<_,i64>(5)?;
             let through=r.get::<_,i64>(9)?;
-            Ok(json!({"cursor":r.get::<_,i64>(0)?,"serverKey":r.get::<_,String>(1)?,"environment":r.get::<_,String>(2)?,
+            let mut row=json!({"cursor":r.get::<_,i64>(0)?,"serverKey":r.get::<_,String>(1)?,"environment":r.get::<_,String>(2)?,
                 "bot":bot,"conversationId":r.get::<_,String>(3)?,"messageId":r.get::<_,String>(4)?,"sequence":sequence,
                 "subject":r.get::<_,String>(6)?,"body":r.get::<_,String>(7)?,"createdAtUnix":r.get::<_,i64>(8)?,
-                "acknowledgedThrough":through,"status":if sequence<=through {"acknowledged"} else {"delivered"}}))
+                "acknowledgedThrough":through,"status":if sequence<=through {"acknowledged"} else {"delivered"}});
+            if let Some(status)=r.get::<_,Option<String>>(10)? {
+                row["replyStatus"]=status.into();
+            }
+            Ok(row)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(Value::Array(rows))
     }

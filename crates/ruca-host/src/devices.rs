@@ -15,6 +15,7 @@ mod accounts;
 mod hosted;
 mod introductions;
 mod mail;
+mod mail_replies;
 
 pub struct Devices(Connection);
 
@@ -92,6 +93,7 @@ impl Devices {
             tx.execute("ALTER TABLE server_allowances ADD COLUMN environment TEXT", [])?;
         }
         tx.execute_batch(mail::SCHEMA)?;
+        tx.execute_batch(mail_replies::SCHEMA)?;
         tx.execute_batch(hosted::SCHEMA)?;
         let mut seed = [0; 32];
         random::fill_bytes(&mut seed);

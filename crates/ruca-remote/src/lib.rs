@@ -162,6 +162,29 @@ pub struct PeerEnvelope {
     pub ciphertext: String,
 }
 
+/// Host-to-host operations. Only the owner CLI builds and opens their
+/// authenticated envelopes. Runtime clients cannot submit a plain-text reply.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PeerMailAction {
+    Deliver,
+    Pull,
+    Ack,
+    Return,
+}
+
+impl PeerMailAction {
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Deliver => "orchestration.peerMailDeliver",
+            Self::Pull => "orchestration.peerMailPull",
+            Self::Ack => "orchestration.peerMailAck",
+            Self::Return => "orchestration.peerMailReturn",
+        }
+    }
+}
+
+pub const PEER_MAIL_REPLIES: &str = "ruca.peerMail.replies.v1";
+
 /// Select the registered workspace whose execution host owns agent discovery.
 #[derive(Default, clap::Args, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -625,6 +648,7 @@ pub enum RuntimeRequest {
         operation: ArtifactQuery,
     },
     PeerMail(PeerEnvelope),
+    PeerMailExchange(PeerMailAction, PeerEnvelope),
     IntroduceChat {
         bot: uuid::Uuid,
         environment: String,
@@ -1937,6 +1961,9 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"messageId":message,"decision":decision})),
             ),
             Self::PeerMail(envelope) => ("ruca.peerMail", Some(serde_json::json!(envelope))),
+            Self::PeerMailExchange(action, envelope) => {
+                (action.method(), Some(serde_json::json!(envelope)))
+            }
             Self::ServerIntroduction {
                 sender_key,
                 nonce,
@@ -3731,6 +3758,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::FolderShow(_) => {
                 Some((FOLDER_SHOW, "Host does not share folder records by ID"))
             }
+            RuntimeRequest::PeerMailExchange(..) => Some((
+                PEER_MAIL_REPLIES,
+                "This host does not support peer mailbox replies",
+            )),
             RuntimeRequest::AutoName(_) => Some((
                 auto_name::CAPABILITY,
                 "Host does not grant automatic workspace naming",
