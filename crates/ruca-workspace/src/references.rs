@@ -212,7 +212,7 @@ impl crate::Catalog {
         if project.kind == ProjectKind::Folder && expected.is_none() {
             return Ok(());
         }
-        let checkout = Checkout::read(&project.path, workspace)?;
+        let checkout = Checkout::for_references(&project.path, workspace)?;
         if expected.is_some_and(|old| old != &checkout) {
             return Err(invalid(
                 "The checkout changed before the task could be linked.",
@@ -241,7 +241,7 @@ impl crate::Catalog {
     ) -> Cow<'_, [Reference]> {
         let checkout = self
             .reference_checkout(repo, workspace)
-            .and_then(|_| Checkout::read(repo, workspace).ok());
+            .and_then(|_| Checkout::for_references(repo, workspace).ok());
         self.references_at(repo, workspace, checkout.as_ref())
     }
 
