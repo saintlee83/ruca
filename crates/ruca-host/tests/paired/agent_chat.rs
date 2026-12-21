@@ -1,3 +1,5 @@
+#[path = "agent_chat/find.rs"]
+mod find;
 use super::{bots::result, peer::Peer, *};
 use ruca_remote::{
     RuntimeRequest,

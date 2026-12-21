@@ -168,6 +168,12 @@ enum Action {
 
 #[derive(Subcommand)]
 enum ChatAction {
+    /// Search messages in the current context of one native conversation.
+    Find {
+        id: Uuid,
+        #[command(flatten)]
+        search: ruca_sessions::chat::find::Request,
+    },
     /// Inspect or change a personal chat title at a reviewed revision.
     Title {
         id: Uuid,
@@ -385,6 +391,7 @@ enum ChatAction {
 fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
     let chats = store.chats()?;
     match action {
+        ChatAction::Find { id, search } => println!("{:#}", chats.find_messages(id, &search)?),
         ChatAction::Import {
             file,
             provider,

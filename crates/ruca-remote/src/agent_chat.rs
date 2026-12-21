@@ -10,6 +10,43 @@ pub const CONTINUE: &str = "ruca.agentChat.continue.v1";
 pub const CREATE: &str = "ruca.agentChat.create.v1";
 pub const CAPABILITY: &str = "ruca.agentChat.v1";
 pub const APPROVALS: &str = "ruca.agentChat.approvals.v1";
+pub const FIND: &str = "ruca.agentChat.find.v1";
+pub const FIND_VARIANTS: &str = "agent-session.find-search-variants.v1";
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindRange {
+    pub from: u64,
+    pub to: u64,
+}
+
+impl std::str::FromStr for FindRange {
+    type Err = &'static str;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = "Use an inclusive FROM:TO range of turn numbers";
+        let (from, to) = text.split_once(':').ok_or(invalid)?;
+        let (from, to) = (
+            from.parse().map_err(|_| invalid)?,
+            to.parse().map_err(|_| invalid)?,
+        );
+        if from > to {
+            return Err(invalid);
+        }
+        Ok(Self { from, to })
+    }
+}
+
+fn omit_false(value: &bool) -> bool {
+    !*value
+}
+
+fn only_true<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    if <bool as serde::Deserialize>::deserialize(input)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom("Omit a disabled Find flag"))
+    }
+}
 
 #[derive(clap::Args)]
 pub struct Request {
@@ -83,6 +120,24 @@ crate::rpc_commands::rpc_commands! {
     History => "agentSession.history" {
         #[arg(long)] before:Option<u64>,
         #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
+    /// Find text in settled native messages since the last context clear.
+    Find => "agentSession.find" {
+        query:String,
+        /// Include counts for these visible turns, in transcript order.
+        #[arg(long,value_name="FROM:TO")] #[serde(skip_serializing_if="Option::is_none")] range:Option<FindRange>,
+        /// Start at or after this turn and wrap to the beginning.
+        #[arg(long)] #[serde(skip_serializing_if="Option::is_none")] anchor:Option<u64>,
+        /// Select a zero-based occurrence in the whole conversation.
+        #[arg(long)] #[serde(skip_serializing_if="Option::is_none")] index:Option<u64>,
+        /// Return the first hit immediately without counting the transcript.
+        #[arg(long)] #[serde(default,skip_serializing_if="omit_false",deserialize_with="only_true")] first_only:bool,
+        /// Match quote variants and both lowercase forms of Greek sigma.
+        #[arg(long)] #[serde(default,skip_serializing_if="omit_false",deserialize_with="only_true")] fold_search_variants:bool,
+        /// Page backwards through covered turns using nextBefore.
+        #[arg(long)] #[serde(skip_serializing_if="Option::is_none")] before:Option<u64>,
+        /// Return counts for up to 1–100 turns. The match count stays global.
+        #[arg(long)] #[serde(skip_serializing_if="Option::is_none")] limit:Option<u16>,
     }
     /// Read a particular turn's prompt or answer by UTF-8 byte offset.
     Item => "agentSession.item" {
@@ -177,4 +232,64 @@ crate::rpc_commands::rpc_commands! {
 }
 fn queue_page() -> u16 {
     3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use serde_json::json;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        chat: Request,
+    }
+    #[test]
+    fn chat_find_wire_omits_unset_fields_and_requires_true_flags() {
+        let id = Uuid::new_v4().to_string();
+        let args = ["chat", &id, "find", "한글 🙂"];
+        let request = Cli::try_parse_from(args).unwrap().chat;
+        assert_eq!(
+            request.into_rpc(),
+            (
+                "agentSession.find",
+                Some(json!({"sessionId":id,"query":"한글 🙂"}))
+            )
+        );
+        let request = Cli::try_parse_from(args.into_iter().chain([
+            "--range",
+            "2:16",
+            "--before",
+            "14",
+            "--limit",
+            "4",
+            "--anchor",
+            "7",
+            "--index",
+            "1",
+            "--first-only",
+            "--fold-search-variants",
+        ]))
+        .unwrap()
+        .chat;
+        let (method, params) = request.into_rpc();
+        assert_eq!(method, "agentSession.find");
+        assert_eq!(
+            params,
+            Some(
+                json!({"sessionId":id,"query":"한글 🙂","range":{"from":2,"to":16},
+            "before":14,"limit":4,"anchor":7,"index":1,"firstOnly":true,"foldSearchVariants":true})
+            )
+        );
+        for bad in [
+            json!({"query":"x","firstOnly":false}),
+            json!({"query":"x","foldSearchVariants":false}),
+            json!({"query":"x","range":{"from":1,"to":3,"chat":"foreign"}}),
+            json!({"query":"x","account":"another"}),
+        ] {
+            assert!(serde_json::from_value::<Command>(json!({(method):bad})).is_err());
+        }
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--range", "10:3"])).is_err());
+    }
 }

@@ -1,6 +1,7 @@
 //! Exact conversation grants. An open desktop can dispatch pending prompts, so
 //! even edits to a queue require full send permission.
 mod accounts;
+mod find;
 mod recovery;
 use crate::{
     chat_store::Pinned,
@@ -53,6 +54,7 @@ struct Slot {
     cwd: PathBuf,
     provider: Provider,
     opened: OnceLock<Uuid>,
+    search: OnceLock<Option<find::Target>>,
 }
 
 #[derive(PartialEq)]
@@ -80,6 +82,7 @@ pub(super) struct Grants {
     db: Pinned,
     scopes: Vec<Grant>,
     ids: BTreeSet<Uuid>,
+    searches: BTreeMap<Uuid, find::Target>,
     control: Vec<Uuid>,
     clears: BTreeMap<Uuid, String>,
     approvals: BTreeMap<Uuid, ApprovalTarget>,
@@ -121,6 +124,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.restartContinue"
             | "ruca.agentSession.setEffort"
             | "agentSession.history"
+            | "agentSession.find"
             | "ruca.agentSession.approvals"
             | "agentSession.respondToApproval"
             | "agentSession.conversationOutline"
@@ -198,7 +202,8 @@ impl Grants {
                             Slot {
                                 cwd,
                                 provider,
-                                opened: OnceLock::new()
+                                opened: OnceLock::new(),
+                                search: OnceLock::new()
                             }
                         )
                         .is_none(),
@@ -211,6 +216,7 @@ impl Grants {
             ruca_sessions::Store::at(store.profile_dir())?.chats()?;
         }
         let mut db = Pinned::open(store.profile_dir())?;
+        let mut searches = BTreeMap::new();
         for chat in &ids {
             let info = db.initial().info(*chat)?;
             ensure!(
@@ -218,6 +224,11 @@ impl Grants {
                 "Imported conversations are read-only"
             );
             paths.insert(info.cwd);
+            // Existing grants can read imported transcripts. Only native,
+            // account-verified conversations support structured Find.
+            if let Ok(target) = find::Target::capture(db.initial(), *chat) {
+                searches.insert(*chat, target);
+            }
         }
         let mut approvals = BTreeMap::new();
         for id in o.answer_agent_approval {
@@ -256,6 +267,7 @@ impl Grants {
             db,
             scopes,
             ids,
+            searches,
             control: o.control_agent_chat,
             clears,
             approvals,
@@ -366,6 +378,10 @@ impl Grants {
         if self.has_chats() {
             caps.push(json!(CAPABILITY));
             caps.push(json!(ruca_remote::agent_chat::CONTEXT));
+        }
+        if !self.searches.is_empty() || !self.slots.is_empty() {
+            caps.push(json!(ruca_remote::agent_chat::FIND));
+            caps.push(json!(ruca_remote::agent_chat::FIND_VARIANTS));
         }
         if self.accounts.enabled() {
             caps.push(json!(ruca_remote::agent_accounts::CAPABILITY));
@@ -503,6 +519,8 @@ impl Grants {
         if *slot.opened.get_or_init(|| id) != id {
             return Err(DENIED);
         }
+        slot.search
+            .get_or_init(|| find::Target::capture(&chats, id).ok());
         Ok(json!({"sessionId":id,"provider":slot.provider,"writable":true,"replayed":replayed}))
     }
 
@@ -643,6 +661,13 @@ impl Grants {
             return Err(DENIED);
         }
         let surface = matches!(method, "agentSession.hold" | "agentSession.release");
+        if method == "agentSession.find"
+            && params
+                .as_object()
+                .is_some_and(|fields| fields.values().any(Value::is_null))
+        {
+            return Err(INVALID);
+        }
         let cmd: Command = if surface {
             let holder = params["holderId"].as_str().ok_or(INVALID)?;
             if params.as_object().is_none_or(|p| p.len() != 1)
@@ -661,6 +686,7 @@ impl Grants {
             cmd,
             Info {}
                 | History { .. }
+                | Find { .. }
                 | Outline { .. }
                 | Item { .. }
                 | Options {}
@@ -711,28 +737,40 @@ impl Grants {
         } else {
             None
         };
-        let mut response = execute(&chats, store, id, cmd, worker, control, &self.offers).map_err(
-            |err| match err.kind() {
-                _ if ruca_sessions::chat::queued::is_delivery_paused(&err) => (
-                    "chat_queue_paused",
-                    "Review and resume the queue before submitting a saved message",
-                ),
-                _ if ruca_sessions::chat::queued::is_edit_held(&err) => (
-                    "chat_edit_held",
-                    "Wait for this edit hold to end before retrying",
-                ),
-                io::ErrorKind::InvalidInput => (
-                    "chat_changed",
-                    "Check the chat, queue revision, request UUID and turn state",
-                ),
-                io::ErrorKind::WouldBlock => (
-                    "chat_busy",
-                    "Read the queue and active turn before retrying",
-                ),
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => DENIED,
-                _ => UNAVAILABLE,
-            },
-        )?;
+        let mut response =
+            execute(&chats, store, id, cmd, worker, control, self).map_err(|err| {
+                match err.kind() {
+                    _ if ruca_sessions::chat::queued::is_delivery_paused(&err) => (
+                        "chat_queue_paused",
+                        "Review and resume the queue before submitting a saved message",
+                    ),
+                    _ if ruca_sessions::chat::queued::is_edit_held(&err) => (
+                        "chat_edit_held",
+                        "Wait for this edit hold to end before retrying",
+                    ),
+                    io::ErrorKind::InvalidInput if method == "agentSession.find" => INVALID,
+                    io::ErrorKind::InvalidInput => (
+                        "chat_changed",
+                        "Check the chat, queue revision, request UUID and turn state",
+                    ),
+                    io::ErrorKind::WouldBlock => (
+                        "chat_busy",
+                        "Read the queue and active turn before retrying",
+                    ),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => DENIED,
+                    _ => UNAVAILABLE,
+                }
+            })?;
+        if method == "agentSession.find" {
+            // A long scan can overlap replacement of the profile path.
+            // Reacquire in the usual database -> registration order.
+            drop(_guard);
+            drop(chats);
+            let chats = self.db.lock(UNAVAILABLE)?;
+            self.require_account(&chats, id)?;
+            let _guard = grant.hold_registration(store).map_err(|_| DENIED)?;
+            grant.active(store)?;
+        }
         if method == "agentSession.commands" {
             let enabled = self
                 .clears
@@ -750,6 +788,8 @@ fn preview(s: &str) -> &str {
 
 fn summary(turn: Turn, outline: bool) -> Value {
     let mut row = json!({"turn":turn.number,"state":turn.state,"createdMs":turn.created_ms,"finishedMs":turn.finished_ms});
+    row["promptItemId"] = json!(ruca_sessions::chat::find::item_id(turn.number, false));
+    row["answerItemId"] = json!(ruca_sessions::chat::find::item_id(turn.number, true));
     if outline {
         row["title"] = json!(
             turn.prompt
@@ -777,9 +817,11 @@ fn execute(
     cmd: Command,
     worker: Option<&Path>,
     control: bool,
-    offers: &recovery::Offers,
+    grants: &Grants,
 ) -> io::Result<Value> {
+    let offers = &grants.offers;
     Ok(match cmd {
+        Find { .. } => grants.find(chats, id, cmd)?,
         Approvals {} => json!({"sessionId":id, "approvals":chats.pending_approvals(id)?}),
         RespondToApproval {
             turn_id,

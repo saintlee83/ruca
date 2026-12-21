@@ -13,6 +13,7 @@ pub use continuation::InterruptedTurn;
 pub mod delegation;
 pub mod events;
 pub mod external;
+pub mod find;
 pub mod gates;
 mod gemini_acp;
 pub mod groups;
