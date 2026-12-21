@@ -269,6 +269,9 @@ enum Action {
     /// Recheck current evidence before returning a recent full scan.
     /// Verification can cost as much as a new scan.
     CleanupCached,
+    /// Report total bytes in the shared chat database and WAL, including
+    /// bot, run and imported history. This does not estimate reclaimable space.
+    CleanupChatHistoryUsage,
     /// Inspect approved Git members of a registered folder workspace.
     TaskFolderStatus(ruca_remote::task_folder::Status),
     /// Preview one approved changed file in an attached Git checkout.
@@ -2868,6 +2871,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::CleanupReport => RuntimeRequest::CleanupReport,
         Action::CleanupScan(s) => RuntimeRequest::CleanupScan(s.params()),
         Action::CleanupCached => RuntimeRequest::CleanupCached,
+        Action::CleanupChatHistoryUsage => RuntimeRequest::CleanupChatHistoryUsage,
         Action::TaskFolderStatus(request) => RuntimeRequest::TaskFolderStatus(request),
         Action::TaskFolderMemberDiff(request) => RuntimeRequest::TaskFolderMemberDiff(request),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

@@ -546,6 +546,7 @@ pub enum RuntimeRequest {
     },
     CleanupScan(Value),
     CleanupCached,
+    CleanupChatHistoryUsage,
     TaskFolderStatus(task_folder::Status),
     TaskFolderMemberDiff(task_folder::MemberDiff),
     WorkspaceSpace(workspace_space::Command),
@@ -3028,6 +3029,7 @@ impl RuntimeRequest {
             Self::CleanupReport => ("workspaceCleanup.report", None),
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::CleanupCached => ("workspaceCleanup.getCachedScan", None),
+            Self::CleanupChatHistoryUsage => ("workspaceCleanup.orcaChatHistoryDiskUsage", None),
             Self::TaskFolderStatus(request) => request.into_rpc(),
             Self::TaskFolderMemberDiff(request) => request.into_rpc(),
             Self::WorkspaceSpace(command) => command.into_rpc(),
@@ -3762,6 +3764,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TaskFolderMemberDiff(_) => {
                 Some((TASK_FOLDER_DIFF, "Host does not share task folder changes"))
             }
+            RuntimeRequest::CleanupChatHistoryUsage => Some((
+                cleanup::CHAT_HISTORY_USAGE,
+                "Host does not share chat history disk usage",
+            )),
             RuntimeRequest::CleanupCached => {
                 Some((cleanup::SCANS, "Host does not offer cached cleanup reviews"))
             }
