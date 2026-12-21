@@ -184,7 +184,10 @@ fn source_span(body: &str, visible: Range<usize>) -> (Range<usize>, Range<usize>
             start.get_or_insert(span.start + mapped.start);
             end = span.start + mapped.end;
         }
-        cursor += run.encode_utf16().count() + extra;
+        // An empty source span separates search runs without drawing text.
+        if !span.is_empty() {
+            cursor += run.encode_utf16().count() + extra;
+        }
         at = next;
     });
     (
