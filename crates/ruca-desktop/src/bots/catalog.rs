@@ -5,21 +5,21 @@ use crate::{job::Job, state::Settings};
 use eframe::egui;
 use ruca_sessions::{
     Store, Uuid,
-    chat::bots::{
-        Bot,
-        inbox::{Entry, Filter},
+    chat::{
+        Chats,
+        bots::{Bot, inbox::Entry},
     },
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io,
     path::Path,
     time::{Duration, Instant},
 };
 
 const POLL: Duration = Duration::from_secs(5);
-const PAGE: u16 = 100;
+const PREVIEW_LIMIT: usize = 100;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -82,11 +82,55 @@ fn activity(entry: &Entry) -> u64 {
     entry.finished_ms.unwrap_or(entry.created_ms)
 }
 
+// Keep flags only for omitted rows: a visible revision can be marked seen
+// immediately without leaving a stale badge until the next background poll.
+#[derive(Default)]
+struct Older {
+    working: bool,
+    unread: bool,
+    attention: bool,
+}
+
+fn preview(chats: &Chats, bot: Uuid) -> io::Result<(Vec<Entry>, bool, Older)> {
+    let mut recent = BTreeMap::new();
+    let mut home = None;
+    let mut older = Older::default();
+    let mut more = false;
+    chats.visit_bot_activity(bot, |mut row, latest| {
+        let key = (latest, row.created_ms, row.session_id);
+        // This local preview displays the age of a live turn. The creation
+        // cursor remains unchanged in the separately paged history.
+        if row.finished_ms.is_none() {
+            row.created_ms = latest;
+        }
+        // Home is also opened directly. Keep its observed revision for the
+        // read acknowledgement even if it falls outside the recent window.
+        if row.kind == "thread" && row.title == HOME {
+            home = Some((key, row));
+        } else {
+            recent.insert(key, row);
+        }
+        if recent.len() + usize::from(home.is_some()) > PREVIEW_LIMIT
+            && let Some((_, hidden)) = recent.pop_first()
+        {
+            more = true;
+            older.working |= working(&hidden);
+            older.unread |= unread(&hidden);
+            older.attention |= requires_attention(&hidden);
+        }
+    })?;
+    if let Some((key, row)) = home {
+        recent.insert(key, row);
+    }
+    Ok((recent.into_values().rev().collect(), more, older))
+}
+
 pub(crate) struct Listed {
     pub bot: Bot,
     pub(super) entries: Vec<Entry>,
     pub(super) error: Option<String>,
     pub(super) more: bool,
+    older: Older,
     pub(super) needs: u64,
 }
 
@@ -101,9 +145,13 @@ impl Listed {
             Show::Awake => {
                 self.needs > 0 || self.matches(Show::Working) || self.matches(Show::Unread)
             }
-            Show::Working => self.entries.iter().any(working),
-            Show::Unread => self.entries.iter().any(unread),
-            Show::Attention => self.needs > 0 || self.entries.iter().any(requires_attention),
+            Show::Working => self.older.working || self.entries.iter().any(working),
+            Show::Unread => self.older.unread || self.entries.iter().any(unread),
+            Show::Attention => {
+                self.needs > 0
+                    || self.older.attention
+                    || self.entries.iter().any(requires_attention)
+            }
         }
     }
 
@@ -143,19 +191,17 @@ impl Listed {
     }
 }
 
-fn read(store: &Store) -> io::Result<Vec<Listed>> {
+pub(super) fn read(store: &Store) -> io::Result<Vec<Listed>> {
     let chats = store.chats()?;
     let mut rows = Vec::new();
     for bot in chats.bots()? {
         if bot.role.name == AUTOMATIONS {
             continue;
         }
-        let (mut entries, more, mut error) =
-            match chats.bot_activity(bot.id, Filter::All, None, PAGE) {
-                Ok(page) => (page.entries, page.next_after.is_some(), None),
-                Err(error) => (Vec::new(), false, Some(error.to_string())),
-            };
-        entries.sort_by_key(|row| std::cmp::Reverse(activity(row)));
+        let (entries, more, older, mut error) = match preview(&chats, bot.id) {
+            Ok((entries, more, older)) => (entries, more, older, None),
+            Err(error) => (Vec::new(), false, Older::default(), Some(error.to_string())),
+        };
         // The aggregate excludes snoozed items and keeps their descriptions out
         // of a UI snapshot containing every bot in the profile.
         let needs = match chats.owner_board(bot.id, &[], false, None, 1) {
@@ -170,6 +216,7 @@ fn read(store: &Store) -> io::Result<Vec<Listed>> {
             needs,
             entries,
             more,
+            older,
             error,
         });
     }
