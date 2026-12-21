@@ -192,6 +192,9 @@ pub const STAGED_TEXT: &str = "files.write.staged.v1";
 /// Connection-scoped creation of a new binary file with an end-to-end digest.
 pub const CHAT_ATTACHMENT_READ: &str = "ruca.chatAttachmentRead.v1";
 pub const CHAT_UPLOAD: &str = "ruca.chatAttachmentUpload.v1";
+pub const CHAT_UPLOAD_STREAM: &str = "agent-session.attachment-upload-stream.v1";
+pub const CHAT_STREAM_BYTES: usize = 256 * 1024;
+pub const CHAT_STREAM_FRAMES: usize = 8;
 pub const CHAT_UPLOAD_CHUNK: usize = UPLOAD_CHUNK_BYTES;
 pub const CHAT_UPLOAD_MAX: u64 = UPLOAD_MAX_BYTES;
 pub const BINARY_REPLACE: &str = "files.replace-with-upload.v1";

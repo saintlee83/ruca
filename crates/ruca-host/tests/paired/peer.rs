@@ -35,6 +35,12 @@ impl Peer {
             token: offer.token,
         })
     }
+    pub(super) async fn raw_binary(&mut self, data: &[u8]) -> Result<()> {
+        self.socket
+            .send(Message::Binary(self.channel.seal_binary(data)?.into()))
+            .await?;
+        Ok(())
+    }
     pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         // Directory pages may enumerate and sort over 10,000 entries. Durable
         // mutations wait for disk sync. Use the one-shot client's 15-second
