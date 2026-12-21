@@ -949,6 +949,8 @@ mod branch_create;
 
 #[path = "git/index_edit.rs"]
 mod index_edit;
+#[path = "git/local_base_sync.rs"]
+mod local_base_sync;
 #[path = "git/resolve_conflict.rs"]
 mod resolve_conflict;
 #[path = "git/sequence.rs"]

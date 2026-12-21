@@ -364,6 +364,9 @@ pub(super) struct GitOptions {
     /// Complete only a reviewed merge or a single resolved cherry-pick or revert.
     #[arg(long,num_args=5,value_names=["WORKTREE","BRANCH","HEAD","ACTION","SOURCE_OID"],action=clap::ArgAction::Append)]
     pub(super) recover_git_operation: Vec<String>,
+    /// Approve one local base ref update with a backup and one matching undo.
+    #[arg(long,num_args=6,value_names=["WORKTREE","BRANCH","LOCAL_OID","REMOTE_OID","REF","OPERATION_ID"],requires="identity_file")]
+    pub(super) allow_local_base_sync: Vec<String>,
     /// Advance this checked-out branch from a specific full commit ID to a matching origin tip.
     #[arg(long,num_args=4,value_names=["WORKTREE","BRANCH","FROM_OID","TO_OID"],action=clap::ArgAction::Append)]
     pub(super) allow_git_fast_forward: Vec<String>,

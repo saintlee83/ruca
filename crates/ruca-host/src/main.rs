@@ -668,6 +668,7 @@ struct Host {
     branch_advances: git_inspection::BranchAdvances,
     commit_action: Option<git_inspection::CommitAction>,
     git_sequence: git_inspection::sequence::Grants,
+    local_base_sync: git_inspection::local_base_sync::Grants,
     git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
     edit_permissions: files::EditPermissions,
@@ -2690,6 +2691,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.git_sequence.apply(&worker.store, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "git.localBaseBranchSyncStatus"
+                        | "git.syncLocalBaseBranch"
+                        | "git.undoLocalBaseBranchSync"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker
+                        .local_base_sync
+                        .query(&worker.store, &method, &params);
+                }
                 if method == "git.commit" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3503,6 +3517,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if !worker.git_sequence.is_empty() {
                             caps.push(json!(ruca_transport::catalog::GIT_SEQUENCE));
+                        }
+                        if worker.local_base_sync.enabled() {
+                            caps.push(json!(ruca_remote::local_base_sync::CAPABILITY));
                         }
                         if worker.commit_action.is_some() {
                             caps.push(json!(ruca_transport::catalog::APPROVED_COMMIT_ACTION));
@@ -4426,6 +4443,7 @@ async fn serve_with_token(
             .allow_git_commit_action
             .chunks_exact(5)
             .chain(args.repository.recover_git_operation.chunks_exact(5))
+            .chain(args.repository.allow_local_base_sync.chunks_exact(6))
             .map(|v| PathBuf::from(&v[0])),
     );
     let writable_roots = [
@@ -4867,6 +4885,12 @@ async fn serve_with_token(
         &args.repository.allow_git_fast_forward,
         credentials,
     )?;
+    let local_base_sync = git_inspection::local_base_sync::Grants::open(
+        &store,
+        &args.repository.allow_local_base_sync,
+        credentials,
+        &id,
+    )?;
     let git_sequence = git_inspection::sequence::Grants::open(
         &store,
         &args.repository.recover_git_operation,
@@ -5218,6 +5242,7 @@ async fn serve_with_token(
         branch_advances,
         commit_action,
         git_sequence,
+        local_base_sync,
         git_index_protected,
         edits,
         edit_permissions,
