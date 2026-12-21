@@ -19,6 +19,7 @@ pub(crate) mod images;
 pub mod import;
 pub mod items;
 pub mod mailbox;
+pub mod marks;
 pub mod memory;
 mod opencode;
 pub mod options;

@@ -22,6 +22,8 @@ pub mod local_base_sync;
 pub mod peer_desktops;
 pub use hook_source::{HookSource, HookSourceArgs};
 pub mod agent_accounts;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod agent_activity;
 pub mod agent_chat;
 pub mod agents;
 pub mod auto_name;
@@ -603,6 +605,8 @@ pub enum RuntimeRequest {
     Run(Box<orchestration::Request>),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     RunMail(Box<run_mail::Request>),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    AgentActivity(Box<agent_activity::Request>),
     Schedule(Box<schedules::Command>),
     BotAdmin(Box<bot_admin::Command>),
     BotTools(Box<bot_tools::Request>),
@@ -2518,6 +2522,8 @@ impl RuntimeRequest {
             Self::Run(request) => request.into_rpc(),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Self::RunMail(request) => request.into_rpc(),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::AgentActivity(request) => request.into_rpc(),
             Self::Schedule(command) => command.rpc(),
             Self::Google(command) => command.rpc(),
             Self::Managed(command) => command.rpc(),
@@ -3925,6 +3931,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::RunMail(request) => Some((
                 request.capability(),
                 "Host did not enable this run mailbox operation",
+            )),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            RuntimeRequest::AgentActivity(request) => Some((
+                request.capability(),
+                "Host did not share this activity operation",
             )),
             RuntimeRequest::Run(request) => {
                 use orchestration::Command::*;

@@ -15,6 +15,8 @@ pub struct Activity {
 }
 pub struct Agent {
     pub chat: Uuid,
+    /// Exact turn that produced this row. It stays on the host.
+    pub session: Uuid,
     pub provider: String,
     pub working: bool,
     pub interrupted: bool,
@@ -96,6 +98,7 @@ pub fn workspaces(profile: &Path, dirs: &[(&Path, &File)]) -> io::Result<Vec<Act
                     if working || turn == "completed" || interrupted {
                         row.agents.push(Agent {
                             chat: chat.parse().map_err(io::Error::other)?,
+                            session: id,
                             provider,
                             working,
                             interrupted,
