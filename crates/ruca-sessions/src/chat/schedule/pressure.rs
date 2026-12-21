@@ -124,6 +124,8 @@ impl Default for Monitor {
 impl Monitor {
     pub(crate) fn started(&mut self, sid: Uuid, worker: crate::WorkerProcess) {
         self.last_work = self.start.elapsed().as_millis() as u64;
+        // A dispatcher can resume from an idle interval between retries.
+        self.next = self.next.min(self.last_work.saturating_add(ACTIVE));
         self.workers.insert(sid, worker);
     }
     fn sample(&mut self, observe: bool) -> Option<Level> {
@@ -185,6 +187,24 @@ impl Chats {
     pub fn observe_scheduler_pressure(&mut self, observe: bool) {
         self.observe_pressure = observe;
     }
+    /// For an event-driven host with no scheduler loop. Poll the same Chats
+    /// that admitted the worker. None means wait for another launch. A
+    /// critical lease still needs the final sample after the last child exits.
+    pub fn poll_scheduler_pressure(&self) -> io::Result<Option<std::time::Duration>> {
+        self.sample_scheduler_pressure()?;
+        let run = self.scheduler_run.borrow();
+        let Some(lease) = run.as_ref() else {
+            return Ok(None);
+        };
+        let monitor = &lease.monitor;
+        if monitor.workers.is_empty() && !monitor.last_critical && monitor.pending.is_none() {
+            return Ok(None);
+        }
+        let elapsed = monitor.start.elapsed().as_millis() as u64;
+        Ok(Some(std::time::Duration::from_millis(
+            monitor.next.saturating_sub(elapsed).max(1),
+        )))
+    }
     pub(in crate::chat) fn sample_scheduler_pressure(&self) -> io::Result<()> {
         let mut run = self.scheduler_run.borrow_mut();
         if let Some(lease) = run.as_mut() {
@@ -234,6 +254,42 @@ pub(crate) fn schema(db: &Connection) -> io::Result<()> {
         BEGIN DELETE FROM scheduler_pressure WHERE token=OLD.token; END;
         CREATE VIEW IF NOT EXISTS scheduler_blocked AS SELECT id FROM scheduler_pause
         UNION ALL SELECT 1 FROM scheduler_pressure WHERE critical OR since_ms IS NOT NULL;").map_err(db_err)
+}
+
+#[cfg(test)]
+#[test]
+fn scheduler_pressure_host_poll_finishes_a_pending_transition_before_parking() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = crate::Store::at(&home.path().join("profile"))?;
+    let chats = store.chats()?;
+    let other = store.chats()?;
+    assert!(chats.poll_scheduler_pressure()?.is_none());
+    let tx = rusqlite::Transaction::new_unchecked(&chats.db, TransactionBehavior::Immediate)
+        .map_err(db_err)?;
+    let mut lease = chats.prepare_scheduler_lease(&tx)?.unwrap();
+    tx.commit().map_err(db_err)?;
+    // Simulate a pending SQLite write from a critical sample just as the
+    // last worker exits. Another connection has no ownership of this lease.
+    lease.monitor.pending = Some(Level::Critical);
+    lease.monitor.next = 60_000;
+    *chats.scheduler_run.borrow_mut() = Some(lease);
+    assert!(chats.poll_scheduler_pressure()?.is_some());
+    let (pause, critical) = other.scheduler_snapshot(false)?;
+    assert!(critical && pause.is_some());
+    assert!(other.poll_scheduler_pressure()?.is_none());
+    assert_eq!(other.scheduler_snapshot(false)?, (pause, true));
+    chats
+        .scheduler_run
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .monitor
+        .next = 0;
+    assert!(chats.poll_scheduler_pressure()?.is_none());
+    assert_eq!(other.scheduler_snapshot(false)?, (pause, false));
+    assert_eq!(other.scheduler_snapshot(true)?, (pause, false));
+    assert_eq!(other.scheduler_snapshot(false)?, (None, false));
+    Ok(())
 }
 
 #[cfg(test)]
