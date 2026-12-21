@@ -170,7 +170,7 @@ impl Store {
             .iter()
             .map(|w| {
                 let checkout = (owner.kind == ProjectKind::Git)
-                    .then(|| Checkout::read(&owner.path, &w.path).ok())
+                    .then(|| Checkout::for_references(&owner.path, &w.path).ok())
                     .flatten();
                 let creation = records
                     .and_then(|r| r.origins.get(&w.path))
