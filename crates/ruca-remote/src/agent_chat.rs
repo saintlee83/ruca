@@ -9,6 +9,7 @@ pub const QUEUE_HOLD: &str = "ruca.agentChat.editHold.v1";
 pub const CONTINUE: &str = "ruca.agentChat.continue.v1";
 pub const CREATE: &str = "ruca.agentChat.create.v1";
 pub const CAPABILITY: &str = "ruca.agentChat.v1";
+pub const APPROVALS: &str = "ruca.agentChat.approvals.v1";
 
 #[derive(clap::Args)]
 pub struct Request {
@@ -48,6 +49,16 @@ fn page() -> u16 {
 }
 
 crate::rpc_commands::rpc_commands! {
+    /// List currently offered one-time decisions for this chat.
+    Approvals => "ruca.agentSession.approvals" {}
+    /// Record one displayed option for one interactive turn. Retry with the same request UUID.
+    RespondToApproval => "agentSession.respondToApproval" {
+        #[arg(long)] turn_id:Uuid,
+        #[arg(long)] item_id:Uuid,
+        #[arg(long)] expected_revision:u32,
+        #[arg(long)] option_id:String,
+        #[arg(long)] request_id:Uuid,
+    }
     /// Inspect context boundaries and any approved context command.
     Commands => "agentSession.commands" {}
     /// Apply the owner's exact context reset. The local journal is retained.

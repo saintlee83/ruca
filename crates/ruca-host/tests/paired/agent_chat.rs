@@ -1040,3 +1040,91 @@ async fn clearing_context_needs_a_distinct_review_and_legacy_surfaces_never_star
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn approval_authority_never_implies_history_access_or_goes_to_a_viewer() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let root = tmp.path().join("work");
+    fs::create_dir(&root)?;
+    let catalog = Store::new(profile.clone());
+    catalog.add_as(&root, ProjectKind::Folder)?;
+    let sessions = ruca_sessions::Store::at(&profile)?;
+    let chats = sessions.chats()?;
+    let responder = chats.create(&root, Provider::Gemini)?;
+    let reader = chats.create(&root, Provider::Gemini)?;
+    let link = profile.join("runtime");
+    let mobile = profile.join("mobile");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &link,
+        Some(&mobile),
+        false,
+        &[
+            ("--answer-agent-approval", Path::new(&responder.to_string())),
+            ("--share-agent-chat", Path::new(&reader.to_string())),
+        ],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let mut phone = Peer::authenticate(
+        ruca_transport::offer::ParsedOffer::read_for(fs::File::open(&mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    let pending = "ruca.agentSession.approvals";
+    let decide = "agentSession.respondToApproval";
+    let ask = json!({"sessionId":responder});
+    let answer = json!({"sessionId":responder, "turnId":Uuid::new_v4(), "itemId":Uuid::new_v4(),
+        "expectedRevision":1,"optionId":"once","requestId":Uuid::new_v4()});
+    let page = inspect(
+        Offer::read_file(&link)?,
+        RuntimeRequest::Chat(Box::new(Request {
+            chat: responder,
+            command: Chat::Approvals {},
+        })),
+    )
+    .await?;
+    assert_eq!(
+        page["result"],
+        json!({"sessionId":responder,"approvals":[]})
+    );
+    let mut wrong = answer.clone();
+    wrong["sessionId"] = json!(reader);
+    for (method, params) in [
+        (pending, json!({"sessionId":reader})),
+        ("agentSession.history", ask.clone()),
+        ("agentSession.ensure", ask.clone()),
+        ("agentSession.cancel", ask.clone()),
+        (decide, wrong),
+        (decide, answer.clone()),
+    ] {
+        assert_eq!(
+            peer.call(method, params).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        phone.call(pending, ask.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        phone.call(decide, answer.clone()).await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut malformed = answer;
+    malformed["always"] = true.into();
+    assert_eq!(
+        peer.call(decide, malformed).await?["error"]["code"],
+        "invalid_params"
+    );
+    assert!(sessions.list()?.is_empty());
+    assert!(chats.history(responder, None, 10)?.is_empty());
+    catalog.remove(&root)?;
+    catalog.add_as(&root, ProjectKind::Folder)?;
+    assert_eq!(
+        peer.call(pending, ask).await?["error"]["code"],
+        "permission_denied"
+    );
+    Ok(())
+}

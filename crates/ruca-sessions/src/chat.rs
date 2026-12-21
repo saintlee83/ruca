@@ -1,6 +1,7 @@
 //! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
 pub mod accounts;
 pub mod activity;
+pub mod approvals;
 pub mod attachments;
 pub mod bots;
 pub mod codex;
@@ -132,6 +133,7 @@ pub struct Turn {
 enum Admission {
     Queued(Uuid, u32),
     Manual,
+    InteractiveApprovals,
     Schedule(Uuid),
     Event,
 }
@@ -670,6 +672,27 @@ impl Chats {
         self.check_manual(id)?;
         self.admit_turn(id, prompt, worker_exe, Admission::Manual, images)
     }
+    /// Opt in for a single local Gemini image turn. No session-wide flag
+    /// survives this admission or transfers to another queued message.
+    pub fn send_with_interactive_approvals(
+        &self,
+        id: Uuid,
+        prompt: &str,
+        worker_exe: &Path,
+        images: &[Uuid],
+    ) -> io::Result<u64> {
+        if images.is_empty() || self.info(id)?.provider != Provider::Gemini {
+            return Err(invalid("Interactive approvals require a Gemini image turn"));
+        }
+        self.check_manual(id)?;
+        self.admit_turn(
+            id,
+            prompt,
+            worker_exe,
+            Admission::InteractiveApprovals,
+            images,
+        )
+    }
     fn send_turn(
         &self,
         id: Uuid,
@@ -725,7 +748,8 @@ impl Chats {
         };
         // A suspended scheduler must not submit a stale reservation after a later slot has started.
         let automatic = matches!(admission, Admission::Schedule(_) | Admission::Event);
-        let tx = (automatic || interrupted.is_some())
+        let interactive = matches!(admission, Admission::InteractiveApprovals);
+        let tx = (automatic || interactive || interrupted.is_some())
             .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
             .transpose()
             .map_err(db_err)?;
@@ -762,7 +786,10 @@ impl Chats {
             }
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                if !matches!(admission, Admission::Manual) {
+                if !matches!(
+                    admission,
+                    Admission::Manual | Admission::InteractiveApprovals
+                ) {
                     "triggered work is no longer eligible"
                 } else {
                     "conversation already has a running turn"
@@ -770,6 +797,9 @@ impl Chats {
             ));
         }
         let n = db.last_insert_rowid() as u64;
+        if interactive {
+            self.enable_turn_approvals(id, sid)?;
+        }
         if let Some(tx) = tx {
             let lease = if automatic {
                 self.prepare_scheduler_lease(&tx)?
@@ -986,11 +1016,14 @@ impl Chats {
             }
             Provider::Gemini => {
                 cmd.env("NO_BROWSER", "true");
-                let approval =
+                let approval = if self.turn_approvals_enabled(sid)? {
+                    "default"
+                } else {
                     match options::permission_args(provider, options.permission.as_deref()) {
                         [_, mode] => *mode,
                         _ => "default",
-                    };
+                    }
+                };
                 if matches!(prompt, images::Message::Gemini(_)) {
                     cmd.args(["--acp", "--approval-mode", approval]);
                 } else {
@@ -1035,14 +1068,8 @@ impl Chats {
         let prompt = match prompt {
             images::Message::Stdin(text) => text,
             images::Message::Gemini(blocks) => {
-                let result = self.gemini_image_turn(
-                    &info,
-                    sid,
-                    previous.as_deref(),
-                    blocks,
-                    input,
-                    &mut events,
-                );
+                let result =
+                    self.gemini_image_turn(&info, sid, previous.as_deref(), blocks, input, events);
                 if result.is_err() {
                     let _ = child.kill();
                 }

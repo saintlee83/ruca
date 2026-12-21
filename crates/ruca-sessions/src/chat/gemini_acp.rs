@@ -1,26 +1,196 @@
 //! Gemini accepts inline images via Agent Client Protocol over its own stdio.
-use super::{Chats, Conversation, Provider, RESULT_LIMIT, Uuid, db_err, invalid};
+use super::{Chats, Conversation, Provider, RESULT_LIMIT, Uuid, approvals, db_err, invalid};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     io::{self, BufRead, BufWriter, Read, Write},
     process::ChildStdin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
 // A reloaded user-message notification can carry a previous 8 MiB image in base64.
 const FRAME_LIMIT: usize = 12 * 1024 * 1024;
 
-struct Peer<'a, R> {
-    input: BufWriter<ChildStdin>,
-    output: &'a mut R,
+const POLL: Duration = Duration::from_millis(50);
+const MAX_PENDING: usize = 8;
+const MAX_REQUESTS: usize = 64;
+
+struct Pending {
+    id: Value,
+    offer: approvals::Offer,
+    deadline: Instant,
+    selected: Option<String>,
 }
-impl<R: BufRead> Peer<'_, R> {
+
+struct Peer<'a> {
+    input: BufWriter<ChildStdin>,
+    frames: Receiver<io::Result<Value>>,
+    ended: Arc<AtomicBool>,
+    chats: &'a Chats,
+    chat: Uuid,
+    sid: Uuid,
+    native: Option<String>,
+    pending: Vec<Pending>,
+    next_poll: Instant,
+    seen: BTreeSet<String>,
+}
+
+fn read_frame(output: &mut impl BufRead) -> io::Result<Value> {
+    let mut line = Vec::new();
+    output
+        .by_ref()
+        .take((FRAME_LIMIT + 1) as u64)
+        .read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Err(invalid(
+            "Gemini CLI ended before its ACP response. An image-capable Gemini CLI is required",
+        ));
+    }
+    if line.len() > FRAME_LIMIT {
+        return Err(invalid("Gemini ACP frame exceeds 12 MiB"));
+    }
+    let frame: Value = serde_json::from_slice(&line)?;
+    if frame["jsonrpc"] != "2.0" {
+        return Err(invalid("Invalid Gemini ACP frame"));
+    }
+    Ok(frame)
+}
+
+impl Drop for Peer<'_> {
+    fn drop(&mut self) {
+        for request in &self.pending {
+            let _ = self.chats.finish_approval(request.offer.item_id, false);
+        }
+    }
+}
+
+impl Peer<'_> {
     fn send(&mut self, value: &Value) -> io::Result<()> {
         serde_json::to_writer(&mut self.input, value)?;
         self.input.write_all(b"\n")?;
         self.input.flush()
     }
+
+    fn cancel(&mut self, id: &Value) -> io::Result<()> {
+        if let Some(index) = self.pending.iter().position(|p| p.id == *id) {
+            let request = self.pending.remove(index);
+            self.chats.finish_approval(request.offer.item_id, false)?;
+        }
+        self.send(&json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}))
+    }
+
+    fn permission(&mut self, id: &Value, params: &Value) -> io::Result<()> {
+        let Some(native) = self.native.as_deref() else {
+            return self.cancel(id);
+        };
+        let valid = id.is_i64()
+            || id.is_u64()
+            || id.as_str().is_some_and(|s| {
+                !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
+            });
+        if !valid
+            || self.seen.len() >= MAX_REQUESTS
+            || !self.seen.insert(id.to_string())
+            || self.pending.len() >= MAX_PENDING
+        {
+            return self.cancel(id);
+        }
+        let deadline = Instant::now() + approvals::LIFETIME;
+        match self
+            .chats
+            .offer_approval(self.chat, self.sid, native, params)?
+        {
+            Some(offer) => {
+                self.pending.push(Pending {
+                    id: id.clone(),
+                    offer,
+                    deadline,
+                    selected: None,
+                });
+                Ok(())
+            }
+            None => self.cancel(id),
+        }
+    }
+
+    // Wait for a provider frame or a user decision. Continue draining ACP
+    // while a card is visible so client requests can be withdrawn promptly.
+    fn receive(&mut self) -> io::Result<Value> {
+        let closed = || invalid("Gemini ACP connection ended");
+        loop {
+            if self.pending.is_empty() {
+                return self.frames.recv().map_err(|_| closed())?;
+            }
+            if let Some(expired) = self.pending.iter().find(|p| Instant::now() >= p.deadline) {
+                let id = expired.id.clone();
+                self.cancel(&id)?;
+                continue;
+            }
+            // Progress notifications must not restart the decision timer.
+            let wait = self.next_poll.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                match self.frames.recv_timeout(wait) {
+                    Ok(frame) => return frame,
+                    Err(RecvTimeoutError::Disconnected) => return Err(closed()),
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
+            self.next_poll = Instant::now() + POLL;
+            for index in (0..self.pending.len()).rev() {
+                let pending = &mut self.pending[index];
+                let native = self.native.as_deref().ok_or_else(closed)?;
+                if pending.selected.is_none() {
+                    match self.chats.poll_approval(&pending.offer, native)? {
+                        approvals::Action::Wait => continue,
+                        approvals::Action::Cancel => {
+                            let id = pending.id.clone();
+                            self.cancel(&id)?;
+                            continue;
+                        }
+                        approvals::Action::Select(option) => pending.selected = Some(option),
+                    }
+                }
+                if !self.chats.may_write_approval(
+                    &pending.offer,
+                    native,
+                    pending.selected.as_deref().unwrap_or_default(),
+                ) {
+                    let id = pending.id.clone();
+                    self.cancel(&id)?;
+                    continue;
+                }
+                // A withdrawal, EOF or final result may have arrived while
+                // the worker was waiting for the SQLite writer.
+                match self.frames.try_recv() {
+                    Ok(frame) => return frame,
+                    Err(TryRecvError::Disconnected) => return Err(closed()),
+                    Err(TryRecvError::Empty) => {}
+                }
+                if self.ended.load(Ordering::Acquire) {
+                    return Err(closed());
+                }
+                let request = self.pending.remove(index);
+                let item = request.offer.item_id;
+                if Instant::now() >= request.deadline {
+                    self.chats.finish_approval(item, false)?;
+                    self.cancel(&request.id)?;
+                    continue;
+                }
+                let result = self.send(&json!({"jsonrpc":"2.0","id":request.id,
+                    "result":{"outcome":{"outcome":"selected","optionId":request.selected}}}));
+                self.chats.finish_approval(item, result.is_ok())?;
+                result?;
+            }
+        }
+    }
+
     fn request(
         &mut self,
         id: u8,
@@ -32,34 +202,20 @@ impl<R: BufRead> Peer<'_, R> {
         request["params"] = params;
         self.send(&request)?;
         drop(request);
-        let mut line = Vec::new();
         loop {
-            line.clear();
-            self.output
-                .by_ref()
-                .take((FRAME_LIMIT + 1) as u64)
-                .read_until(b'\n', &mut line)?;
-            if line.is_empty() {
-                return Err(invalid(
-                    "Gemini CLI ended before its ACP response. An image-capable Gemini CLI is required",
-                ));
-            }
-            if line.len() > FRAME_LIMIT {
-                return Err(invalid("Gemini ACP frame exceeds 12 MiB"));
-            }
-            let frame: Value = serde_json::from_slice(&line)?;
-            if frame["jsonrpc"] != "2.0" {
-                return Err(invalid("Invalid Gemini ACP frame"));
-            }
+            let frame = self.receive()?;
             if let Some(method) = frame["method"].as_str() {
                 if let Some(server_id) = frame.get("id") {
-                    // A headless image turn cannot grant a new interactive permission or expose client tools.
-                    let reply = if method == "session/request_permission" {
-                        json!({"jsonrpc":"2.0","id":server_id,"result":{"outcome":{"outcome":"cancelled"}}})
+                    if method == "session/request_permission" {
+                        self.permission(server_id, &frame["params"])?;
                     } else {
-                        json!({"jsonrpc":"2.0","id":server_id,"error":{"code":-32601,"message":"Unsupported client method"}})
-                    };
-                    self.send(&reply)?;
+                        self.send(&json!({"jsonrpc":"2.0","id":server_id,"error":{"code":-32601,"message":"Unsupported client method"}}))?;
+                    }
+                } else if method == "$/cancel_request" {
+                    let withdrawn = &frame["params"]["requestId"];
+                    if self.pending.iter().any(|p| p.id == *withdrawn) {
+                        self.cancel(withdrawn)?;
+                    }
                 } else if method == "session/update" {
                     notify(&frame["params"])?;
                 }
@@ -90,11 +246,36 @@ impl Chats {
         previous: Option<&str>,
         blocks: Vec<Value>,
         input: ChildStdin,
-        output: &mut impl BufRead,
+        mut output: impl BufRead + Send + 'static,
     ) -> io::Result<()> {
+        let (send, frames) = mpsc::sync_channel(1);
+        let ended = Arc::new(AtomicBool::new(false));
+        let closed = ended.clone();
+        thread::Builder::new()
+            .name("gemini-acp".into())
+            .spawn(move || {
+                loop {
+                    let frame = read_frame(&mut output);
+                    let failed = frame.is_err();
+                    if failed {
+                        closed.store(true, Ordering::Release);
+                    }
+                    if send.send(frame).is_err() || failed {
+                        break;
+                    }
+                }
+            })?;
         let mut peer = Peer {
             input: BufWriter::new(input),
-            output,
+            frames,
+            ended,
+            chats: self,
+            chat: chat.id,
+            sid,
+            native: None,
+            pending: vec![],
+            next_poll: Instant::now(),
+            seen: BTreeSet::new(),
         };
         let init = peer.request(
             1,
@@ -151,6 +332,9 @@ impl Chats {
         };
         let mut prompt = json!({"sessionId":thread});
         prompt["prompt"] = Value::Array(blocks);
+        if self.turn_approvals_enabled(sid)? {
+            peer.native = Some(thread.clone());
+        }
         let outcome = peer.request(3, "session/prompt", prompt, |event| {
             check_session(event, &thread)?;
             let update = &event["update"];
