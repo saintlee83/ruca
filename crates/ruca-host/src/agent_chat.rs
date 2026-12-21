@@ -3,6 +3,7 @@
 mod accounts;
 mod delivery;
 mod find;
+mod questions;
 mod recovery;
 use crate::{
     chat_store::Pinned,
@@ -37,6 +38,9 @@ pub(super) struct ChatOptions {
     /// Inspect and answer one-time decisions only on locally opted-in Gemini image turns.
     #[arg(long, value_name = "CHAT_UUID")]
     answer_agent_approval: Vec<Uuid>,
+    /// Read and answer single-choice questions only on opted-in personal Claude turns.
+    #[arg(long, value_name = "CHAT_UUID")]
+    answer_agent_question: Vec<Uuid>,
     /// Permit one context reset on a separately shared chat at its approved version.
     #[arg(long,num_args=2,value_names=["CHAT_UUID","VERSION"],action=clap::ArgAction::Append)]
     allow_chat_clear: Vec<String>,
@@ -87,6 +91,7 @@ pub(super) struct Grants {
     control: Vec<Uuid>,
     clears: BTreeMap<Uuid, String>,
     approvals: BTreeMap<Uuid, ApprovalTarget>,
+    questions: BTreeMap<Uuid, Vec<u8>>,
     worker: Option<Executable>,
 }
 
@@ -128,6 +133,8 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.find"
             | "ruca.agentSession.approvals"
             | "agentSession.respondToApproval"
+            | "ruca.agentSession.questions"
+            | "agentSession.respondToQuestion"
             | "agentSession.conversationOutline"
             | "agentSession.item"
             | "agentSession.modelCatalog"
@@ -177,13 +184,18 @@ impl Grants {
         );
         if ids.is_empty()
             && o.answer_agent_approval.is_empty()
+            && o.answer_agent_question.is_empty()
             && o.create_agent_chat.is_empty()
             && !o.accounts.enabled()
         {
             return Ok(None);
         }
         ensure!(
-            ids.len() + o.answer_agent_approval.len() + o.create_agent_chat.len() / 3 <= 128,
+            ids.len()
+                + o.answer_agent_approval.len()
+                + o.answer_agent_question.len()
+                + o.create_agent_chat.len() / 3
+                <= 128,
             "Select at most 128 agent conversations and slots"
         );
         let mut slots = BTreeMap::new();
@@ -214,7 +226,10 @@ impl Grants {
         }
         // A first creation grant may initialize the local store. Read grants
         // still require an existing database and conversation.
-        if ids.is_empty() && o.answer_agent_approval.is_empty() {
+        if ids.is_empty()
+            && o.answer_agent_approval.is_empty()
+            && o.answer_agent_question.is_empty()
+        {
             ruca_sessions::Store::at(store.profile_dir())?.chats()?;
         }
         let mut db = Pinned::open(store.profile_dir())?;
@@ -233,6 +248,15 @@ impl Grants {
             }
         }
         let mut approvals = BTreeMap::new();
+        let mut questions = BTreeMap::new();
+        for id in o.answer_agent_question {
+            let target = db.initial().question_target(id)?;
+            ensure!(
+                questions.insert(id, target).is_none(),
+                "Choose each question chat only once"
+            );
+            paths.insert(db.initial().info(id)?.cwd);
+        }
         for id in o.answer_agent_approval {
             let entry = ApprovalTarget::capture(&db.initial().info(id)?)
                 .context("Choose a local Gemini conversation for interactive approvals")?;
@@ -273,6 +297,7 @@ impl Grants {
             control: o.control_agent_chat,
             clears,
             approvals,
+            questions,
             worker,
         }))
     }
@@ -392,6 +417,9 @@ impl Grants {
         }
         if !self.approvals.is_empty() {
             caps.push(json!(ruca_remote::agent_chat::APPROVALS));
+        }
+        if !self.questions.is_empty() {
+            caps.push(json!(ruca_remote::agent_chat::QUESTIONS));
         }
         if !self.slots.is_empty() {
             caps.push(json!(ruca_remote::agent_chat::CREATE));
@@ -652,6 +680,12 @@ impl Grants {
                 .ok_or(INVALID)?,
         )
         .map_err(|_| INVALID)?;
+        if matches!(
+            method,
+            "ruca.agentSession.questions" | "agentSession.respondToQuestion"
+        ) {
+            return self.question_request(store, id, method, params);
+        }
         // Control of the prompt and queue grants no right to answer an
         // approval. The approval grant alone cannot inspect history either.
         let approval = matches!(
@@ -826,6 +860,7 @@ fn execute(
 ) -> io::Result<Value> {
     let offers = &grants.offers;
     Ok(match cmd {
+        Questions {} | RespondToQuestion { .. } => return Err(invalid()),
         Find { .. } => grants.find(chats, id, cmd)?,
         Approvals {} => json!({"sessionId":id, "approvals":chats.pending_approvals(id)?}),
         RespondToApproval {

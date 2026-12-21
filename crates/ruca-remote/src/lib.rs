@@ -3921,6 +3921,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Chat(request)
                 if matches!(
                     request.command,
+                    agent_chat::Command::Questions {}
+                        | agent_chat::Command::RespondToQuestion { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::QUESTIONS,
+                    "Host has not shared interactive questions",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
                     agent_chat::Command::Approvals {}
                         | agent_chat::Command::RespondToApproval { .. }
                 ) =>

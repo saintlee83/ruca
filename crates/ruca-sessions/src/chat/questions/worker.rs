@@ -1,0 +1,389 @@
+//! Only this turn's stdio owns Claude's control request. A database decision
+//! cannot reopen a callback after a restart, cancellation or session change.
+use super::{
+    Chats, Instant, LIFETIME, Offer, POLL, Provider, Uuid, current, db_err, denied, invalid, io,
+    params, protocol, thread,
+};
+use crate::chat::{Conversation, RESULT_LIMIT, steps, usage};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    io::{BufRead, BufReader, Read, Write},
+    process::{ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
+};
+
+struct Pending {
+    id: String,
+    tool: String,
+    input: Value,
+    offer: Offer,
+    deadline: Instant,
+    next_poll: Instant,
+    choice: Option<String>,
+    sent: Option<Value>,
+}
+
+struct Turn<'a> {
+    chats: &'a Chats,
+    chat: Uuid,
+    sid: Uuid,
+    native: Option<String>,
+    input: ChildStdin,
+    frames: Receiver<io::Result<Value>>,
+    requests: BTreeSet<String>,
+    calls: BTreeSet<String>,
+    candidate: Option<(String, Value)>,
+    pending: Option<Pending>,
+}
+
+fn disconnected() -> io::Error {
+    invalid("Claude ended before confirming the interactive turn")
+}
+
+fn read_frame(reader: &mut impl BufRead) -> io::Result<Value> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        reader
+            .by_ref()
+            .take(4 * RESULT_LIMIT as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if line.is_empty() {
+            return Err(disconnected());
+        }
+        if line.len() > 4 * RESULT_LIMIT {
+            return Err(invalid("Claude frame exceeds 4 MiB"));
+        }
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(serde_json::from_slice(&line)?);
+        }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        if let Some(p) = self.pending.take() {
+            let _ = self.chats.finish_question(&p.offer, false);
+        }
+    }
+}
+
+impl Turn<'_> {
+    fn send(&mut self, frame: &Value) -> io::Result<()> {
+        serde_json::to_writer(&mut self.input, frame)?;
+        self.input.write_all(b"\n")?;
+        self.input.flush()
+    }
+
+    fn observe(&mut self, frame: &Value) -> io::Result<()> {
+        if !frame["parent_tool_use_id"].is_null() || !frame["agent_id"].is_null() {
+            return Ok(());
+        }
+        if frame["message"]["role"] != "assistant" {
+            return Ok(());
+        }
+        for block in frame["message"]["content"].as_array().into_iter().flatten() {
+            if block["type"] != "tool_use" {
+                continue;
+            }
+            let id = protocol::identifier(&block["id"]).ok_or_else(denied)?;
+            if self.calls.len() >= 64 || !self.calls.insert(id.to_owned()) {
+                return Err(invalid("Ambiguous Claude tool call"));
+            }
+            self.candidate = None;
+            if self.pending.is_none()
+                && block["name"] == "AskUserQuestion"
+                && protocol::card(&block["input"]).is_some()
+            {
+                self.candidate = Some((id.to_owned(), block["input"].clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn request(&mut self, frame: &Value) -> io::Result<()> {
+        let id = protocol::identifier(&frame["request_id"]).ok_or_else(denied)?;
+        if self.requests.len() >= 64 || !self.requests.insert(id.to_owned()) {
+            return Err(invalid("Ambiguous Claude request"));
+        }
+        let request = &frame["request"];
+        let Some(tool) = protocol::identifier(&request["tool_use_id"]) else {
+            return self.send(&protocol::deny(id, None));
+        };
+        if self.pending.is_none()
+            && self.native.is_some()
+            && protocol::allowed_request(frame)
+            && let Some((call, input)) = self.candidate.take()
+            && call == tool
+            && input == request["input"]
+            && let Some(card) = protocol::card(&input)
+        {
+            let deadline = Instant::now() + LIFETIME;
+            let offer = self.chats.offer_question(self.chat, self.sid, card)?;
+            self.pending = Some(Pending {
+                id: id.to_owned(),
+                tool: call,
+                input,
+                offer,
+                deadline,
+                next_poll: Instant::now() + POLL,
+                choice: None,
+                sent: None,
+            });
+            return Ok(());
+        }
+        self.send(&protocol::deny(id, Some(tool)))
+    }
+
+    // Keep reading withdrawals, tool results and final messages while a card
+    // is visible. A selection is not written over a queued withdrawal or EOF.
+    fn next(&mut self) -> io::Result<Value> {
+        loop {
+            let Some(pending) = &mut self.pending else {
+                return self.frames.recv().map_err(|_| disconnected())?;
+            };
+            let now = Instant::now();
+            if now >= pending.deadline || !current(pending.offer.expires_ms) {
+                let old = self.pending.take().unwrap();
+                self.chats.finish_question(&old.offer, false)?;
+                if old.sent.is_none() {
+                    self.send(&protocol::deny(&old.id, Some(&old.tool)))?;
+                }
+                continue;
+            }
+            // Progress can arrive more often than POLL. Only checking the
+            // decision advances this clock. Once sent, wait for Claude's
+            // result, cancellation or expiry without polling the database.
+            let wake = if pending.sent.is_some() {
+                pending.deadline
+            } else {
+                pending.next_poll.min(pending.deadline)
+            };
+            if wake > now {
+                match self.frames.recv_timeout(wake - now) {
+                    Ok(frame) => return frame,
+                    Err(RecvTimeoutError::Disconnected) => return Err(disconnected()),
+                    Err(RecvTimeoutError::Timeout) => continue,
+                }
+            }
+            if pending.choice.is_none() {
+                pending.next_poll = now + POLL;
+                pending.choice = self.chats.claim_question(&pending.offer)?;
+            }
+            let Some(choice) = pending.choice.as_ref() else {
+                continue;
+            };
+            let reply = protocol::reply(
+                &pending.id,
+                &pending.tool,
+                pending.input.clone(),
+                &pending.offer,
+                choice,
+            )
+            .ok_or_else(denied)?;
+            let number = self.chats.check_question_owner(self.chat, self.sid)?;
+            loop {
+                match self.frames.try_recv() {
+                    // A progress update can arrive during every ownership
+                    // check. Drain these no-op frames without another DB read.
+                    Ok(Ok(frame))
+                        if frame["type"] == "system"
+                            && frame["subtype"] == "task_progress"
+                            && frame["compact_result"].is_null()
+                            && frame["session_id"].as_str() == self.native.as_deref()
+                            && Instant::now() < pending.deadline =>
+                    {
+                        continue;
+                    }
+                    Ok(frame) => {
+                        pending.next_poll = now;
+                        return frame;
+                    }
+                    Err(TryRecvError::Disconnected) => return Err(disconnected()),
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            if pending.offer.turn != number
+                || Instant::now() >= pending.deadline
+                || !current(pending.offer.expires_ms)
+            {
+                return Err(denied());
+            }
+            self.send(&reply)?;
+            self.pending.as_mut().unwrap().sent =
+                Some(reply["response"]["response"]["updatedInput"]["answers"].clone());
+        }
+    }
+
+    fn result(&mut self, frame: &Value) -> io::Result<()> {
+        if let Some(p) = &self.pending {
+            let result =
+                protocol::confirmation(frame, &p.tool, p.sent.as_ref().unwrap_or(&Value::Null));
+            if let Some(success) = result {
+                let confirmed = p.sent.is_some() && success && Instant::now() < p.deadline;
+                self.chats.finish_question(&p.offer, confirmed)?;
+                self.pending = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, previous: Option<&str>, prompt: String) -> io::Result<usage::Capture> {
+        self.send(&json!({"type":"user","parent_tool_use_id":null,
+            "message":{"role":"user","content":[{"type":"text","text":prompt}]}}))?;
+        let mut capture = usage::Capture::default();
+        let mut taken = Vec::new();
+        loop {
+            let frame = self.next()?;
+            let kind = frame["type"].as_str().ok_or_else(disconnected)?;
+            if kind == "system" && frame["subtype"] == "init" {
+                let session = frame["session_id"].as_str().ok_or_else(denied)?;
+                if self.native.is_some()
+                    || previous.is_some_and(|id| id != session)
+                    || !session.parse::<Uuid>().is_ok_and(|id| !id.is_nil())
+                {
+                    return Err(invalid("Claude returned a different session"));
+                }
+                self.native = Some(session.to_owned());
+                continue;
+            }
+            if (matches!(kind, "assistant" | "user" | "result")
+                || frame.get("session_id").is_some())
+                && (self.native.is_none() || frame["session_id"].as_str() != self.native.as_deref())
+            {
+                return Err(invalid("Claude frame belongs to another session"));
+            }
+            match kind {
+                "control_request" => self.request(&frame)?,
+                "control_cancel_request"
+                    if self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| frame["request_id"] == p.id) =>
+                {
+                    let p = self.pending.take().unwrap();
+                    self.chats.finish_question(&p.offer, false)?;
+                }
+                "assistant" => self.observe(&frame)?,
+                "user" => self.result(&frame)?,
+                "result" => {
+                    if frame["is_error"] != false || frame["subtype"] != "success" {
+                        return Err(io::Error::other(
+                            "Claude did not complete the interactive turn",
+                        ));
+                    }
+                    let answer = frame["result"]
+                        .as_str()
+                        .filter(|s| s.len() <= RESULT_LIMIT)
+                        .ok_or_else(|| invalid("Invalid Claude answer"))?;
+                    capture.observe(Provider::Claude, &frame);
+                    let tx = self.chats.db.unchecked_transaction().map_err(db_err)?;
+                    self.chats.check_question_owner(self.chat, self.sid)?;
+                    tx.execute(
+                        "UPDATE chats SET thread=? WHERE id=?",
+                        params![self.native, self.chat.to_string()],
+                    )
+                    .map_err(db_err)?;
+                    tx.execute(
+                        "UPDATE turns SET answer=? WHERE session=?",
+                        params![answer, self.sid.to_string()],
+                    )
+                    .map_err(db_err)?;
+                    tx.commit().map_err(db_err)?;
+                    return Ok(capture);
+                }
+                _ => {}
+            }
+            let changed = steps::merge(&mut taken, steps::of(Provider::Claude, &frame));
+            if steps::answer(&mut taken, steps::results(Provider::Claude, &frame)) || changed {
+                self.chats
+                    .db
+                    .execute(
+                        "UPDATE turns SET steps=? WHERE session=?",
+                        params![serde_json::to_string(&taken)?, self.sid.to_string()],
+                    )
+                    .map_err(db_err)?;
+            }
+        }
+    }
+}
+
+impl Chats {
+    pub(in crate::chat) fn claude_question_turn(
+        &self,
+        chat: &Conversation,
+        sid: Uuid,
+        previous: Option<&str>,
+        prompt: String,
+        mut cmd: Command,
+    ) -> io::Result<()> {
+        self.check_question_owner(chat.id, sid)?;
+        if chat.provider != Provider::Claude
+            || chat.account.is_some()
+            || self.thread(chat.id)?.as_deref() != previous
+        {
+            return Err(denied());
+        }
+        cmd.args([
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-mode",
+            "default",
+            "--permission-prompt-tool",
+            "stdio",
+            "--tools",
+            "AskUserQuestion",
+        ]);
+        if let Some(model) = self.stored_options(chat.id)?.model {
+            cmd.arg("--model").arg(model);
+        }
+        if let Some(session) = previous {
+            cmd.arg("--resume").arg(session);
+        }
+        let mut child = cmd.stderr(Stdio::null()).spawn()?;
+        let outcome = (|| {
+            let input = child.stdin.take().ok_or_else(disconnected)?;
+            let mut output = BufReader::new(child.stdout.take().ok_or_else(disconnected)?);
+            let (sender, frames) = mpsc::sync_channel(1);
+            thread::Builder::new()
+                .name("claude-questions".into())
+                .spawn(move || {
+                    loop {
+                        let frame = read_frame(&mut output);
+                        let failed = frame.is_err();
+                        if sender.send(frame).is_err() || failed {
+                            break;
+                        }
+                    }
+                })?;
+            let mut turn = Turn {
+                chats: self,
+                chat: chat.id,
+                sid,
+                native: None,
+                input,
+                frames,
+                requests: BTreeSet::new(),
+                calls: BTreeSet::new(),
+                candidate: None,
+                pending: None,
+            };
+            turn.run(previous, prompt)
+        })();
+        if outcome.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        let usage = outcome?;
+        if !status.success() {
+            return Err(io::Error::other("Claude exited before the turn finished"));
+        }
+        let _ = usage.save(&self.db, sid);
+        Ok(())
+    }
+}

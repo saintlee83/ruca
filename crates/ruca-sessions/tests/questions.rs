@@ -1,0 +1,263 @@
+//! Exercise the one-turn CLI and its real duplex pipes against a local fixture.
+#![cfg(unix)]
+
+use ruca_sessions::{
+    Store, Uuid,
+    chat::{Chats, Provider, questions::Offer},
+};
+use serde_json::Value;
+use std::{
+    fs, io,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Fixture {
+    chats: Chats,
+    chat: Uuid,
+    work: PathBuf,
+    profile: PathBuf,
+    temp: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> io::Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let profile = temp.path().join("profile");
+        let work = temp.path().join("work");
+        let bin = temp.path().join("bin");
+        fs::create_dir(&work)?;
+        fs::create_dir(&bin)?;
+        let file = bin.join("claude");
+        fs::write(&file, include_bytes!("fixtures/question-provider.py"))?;
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
+        let chats = Store::at(&profile)?.chats()?;
+        let chat = chats.create(&work, Provider::Claude)?;
+        Ok(Self {
+            chats,
+            chat,
+            work,
+            profile,
+            temp,
+        })
+    }
+    fn cli(&self, args: &[&str]) -> io::Result<String> {
+        let path = std::env::join_paths([
+            self.temp.path().join("bin").as_path(),
+            Path::new("/usr/bin"),
+            Path::new("/bin"),
+        ])
+        .unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_ruca-session"))
+            .env("RUCA_HOME", &self.profile)
+            .env("HOME", self.temp.path())
+            .env("PATH", path)
+            .current_dir(&self.work)
+            .arg("chat")
+            .args(args)
+            .output()?;
+        assert!(result.status.success(), "{args:?} {result:?}");
+        Ok(String::from_utf8(result.stdout).unwrap())
+    }
+    fn send(&self, mode: &str) -> io::Result<()> {
+        self.cli(&[
+            "send",
+            &self.chat.to_string(),
+            "--interactive-questions",
+            "--prompt",
+            mode,
+        ])?;
+        Ok(())
+    }
+    fn offer(&self, mode: &str) -> io::Result<Offer> {
+        self.send(mode)?;
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(offer) = self.chats.pending_questions(self.chat)?.pop() {
+                return Ok(offer);
+            }
+            let turn = self.chats.history(self.chat, None, 1)?.pop().unwrap();
+            assert!(
+                Instant::now() < until && matches!(turn.state.as_str(), "queued" | "running"),
+                "missing {mode} card: {turn:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn settled(&self) -> io::Result<ruca_sessions::chat::Turn> {
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            let t = self.chats.history(self.chat, None, 1)?.pop().unwrap();
+            if !matches!(t.state.as_str(), "queued" | "running") {
+                return Ok(t);
+            }
+            assert!(Instant::now() < until, "fixture did not finish: {t:?}");
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    fn choices(&self) -> Vec<Value> {
+        fs::read_to_string(self.work.join("choices.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+#[test]
+fn questions_require_a_current_offered_choice_and_one_matching_provider_result() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let q = f.offer("single")?;
+    let list = f.cli(&["questions", &f.chat.to_string()])?;
+    assert!(list.contains("한국어"));
+    assert!(!list.contains("provider-private-sentinel") && !list.contains("toolu_123"));
+    assert!(f.chats.pending_approvals(f.chat)?.is_empty());
+    let request = Uuid::new_v4();
+    let other = f.chats.create(&f.work, Provider::Claude)?;
+    for (chat, turn, item, rev, option) in [
+        (other, q.turn_id, q.item_id, 1, "q1:choice-2"),
+        (f.chat, Uuid::new_v4(), q.item_id, 1, "q1:choice-2"),
+        (f.chat, q.turn_id, Uuid::new_v4(), 1, "q1:choice-2"),
+        (f.chat, q.turn_id, q.item_id, 2, "q1:choice-2"),
+        (f.chat, q.turn_id, q.item_id, 1, "q1:choice-3"),
+        (f.chat, q.turn_id, q.item_id, 1, "allow_always"),
+    ] {
+        assert!(
+            f.chats
+                .respond_to_question(chat, turn, item, rev, option, request)
+                .is_err()
+        );
+    }
+    assert!(f.choices().is_empty());
+    let result: Value = serde_json::from_str(&f.cli(&[
+        "respond-to-question",
+        &f.chat.to_string(),
+        "--turn-id",
+        &q.turn_id.to_string(),
+        "--item-id",
+        &q.item_id.to_string(),
+        "--expected-revision",
+        "1",
+        "--option-id",
+        "q1:choice-2",
+        "--request-id",
+        &request.to_string(),
+    ])?)?;
+    assert_eq!(result["status"], "confirmed");
+    assert_eq!(result["replayed"], false);
+    assert_eq!(result["revision"], 2);
+    let done = f.settled()?;
+    assert_eq!(done.state, "completed", "{done:?}");
+    assert_eq!(done.answer, "provider reply");
+    let again = Store::at(&f.profile)?.chats()?;
+    let choose =
+        |option, id| again.respond_to_question(f.chat, q.turn_id, q.item_id, 1, option, id);
+    assert!(choose("q1:choice-2", request)?.replayed);
+    assert!(choose("q1:choice-2", Uuid::new_v4()).is_err());
+    assert!(choose("q1:choice-1", request).is_err());
+    let q2 = f.offer("again")?;
+    assert!(
+        f.chats
+            .respond_to_question(f.chat, q2.turn_id, q2.item_id, 1, "q1:choice-2", request)
+            .is_err()
+    );
+    f.chats.respond_to_question(
+        f.chat,
+        q2.turn_id,
+        q2.item_id,
+        1,
+        "q1:choice-2",
+        Uuid::new_v4(),
+    )?;
+    assert_eq!(f.settled()?.state, "completed");
+    f.cli(&["send", &f.chat.to_string(), "--prompt", "ordinary"])?;
+    assert_eq!(f.settled()?.answer, "ordinary reply");
+    assert_eq!(f.choices().len(), 2);
+    assert!(f.chats.pending_questions(f.chat)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn continuous_provider_progress_cannot_postpone_a_selected_answer() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let q = f.offer("progress")?;
+    let until = Instant::now() + Duration::from_secs(5);
+    while !f.work.join("progress-ready").exists() {
+        assert!(Instant::now() < until, "No provider progress");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let receipt = f.chats.respond_to_question(
+        f.chat,
+        q.turn_id,
+        q.item_id,
+        q.revision,
+        "q1:choice-2",
+        Uuid::new_v4(),
+    )?;
+    assert_eq!(receipt.status, "confirmed");
+    assert!(!receipt.replayed);
+    let turn = f.settled()?;
+    assert_eq!(turn.state, "completed", "{turn:?}");
+    assert_eq!(turn.answer, "provider reply");
+    assert_eq!(f.choices().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn missing_wrong_failed_or_disconnected_tool_results_never_report_success() -> io::Result<()> {
+    for mode in ["missing", "wrong", "failed", "disconnect"] {
+        let f = Fixture::new()?;
+        let q = f.offer(mode)?;
+        let id = Uuid::new_v4();
+        let respond = || {
+            f.chats
+                .respond_to_question(f.chat, q.turn_id, q.item_id, 1, "q1:choice-2", id)
+        };
+        assert_eq!(
+            respond().unwrap_err().kind(),
+            io::ErrorKind::TimedOut,
+            "{mode}"
+        );
+        let _ = f.settled()?;
+        assert!(respond().is_err());
+        assert_eq!(f.choices().len(), 1);
+        assert!(f.chats.pending_questions(f.chat)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn provider_withdrawal_mismatch_and_other_tools_never_receive_permission() -> io::Result<()> {
+    let f = Fixture::new()?;
+    for mode in ["mismatch", "subagent", "unrelated"] {
+        f.send(mode)?;
+        assert_eq!(f.settled()?.answer, "refused");
+        assert!(f.chats.pending_questions(f.chat)?.is_empty());
+    }
+    let q = f.offer("withdraw")?;
+    fs::write(f.work.join("withdraw"), "")?;
+    assert_eq!(f.settled()?.answer, "withdrawn");
+    assert!(
+        f.chats
+            .respond_to_question(
+                f.chat,
+                q.turn_id,
+                q.item_id,
+                1,
+                "q1:choice-2",
+                Uuid::new_v4()
+            )
+            .is_err()
+    );
+    let choices = f.choices();
+    assert_eq!(choices.len(), 3);
+    assert!(
+        choices
+            .iter()
+            .all(|v| v["behavior"] == "deny" && v.get("updatedInput").is_none())
+    );
+    Ok(())
+}

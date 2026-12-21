@@ -11,6 +11,7 @@ pub const CONTINUE: &str = "ruca.agentChat.continue.v1";
 pub const CREATE: &str = "ruca.agentChat.create.v1";
 pub const CAPABILITY: &str = "ruca.agentChat.v1";
 pub const APPROVALS: &str = "ruca.agentChat.approvals.v1";
+pub const QUESTIONS: &str = "ruca.agentChat.questions.v1";
 pub const FIND: &str = "ruca.agentChat.find.v1";
 pub const FIND_VARIANTS: &str = "agent-session.find-search-variants.v1";
 
@@ -110,6 +111,16 @@ fn page() -> u16 {
 }
 
 crate::rpc_commands::rpc_commands! {
+    /// List pending single-choice Claude questions on an opted-in turn.
+    Questions => "ruca.agentSession.questions" {}
+    /// Choose one displayed answer. Retry with the same UUID if confirmation is missing.
+    RespondToQuestion => "agentSession.respondToQuestion" {
+        #[arg(long)] turn_id:Uuid,
+        #[arg(long)] item_id:Uuid,
+        #[arg(long)] expected_revision:u32,
+        #[arg(long)] option_id:String,
+        #[arg(long)] request_id:Uuid,
+    }
     /// List currently offered one-time decisions for this chat.
     Approvals => "ruca.agentSession.approvals" {}
     /// Record one displayed option for one interactive turn. Retry with the same request UUID.

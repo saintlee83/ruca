@@ -27,6 +27,7 @@ pub mod memory;
 mod opencode;
 pub mod options;
 mod paired;
+pub mod questions;
 pub mod queued;
 pub mod quick;
 mod references;
@@ -144,6 +145,7 @@ enum Admission {
     Queued(Uuid, u32),
     Manual,
     InteractiveApprovals,
+    InteractiveQuestions,
     Schedule(Uuid),
     Event,
 }
@@ -759,7 +761,8 @@ impl Chats {
         // A suspended scheduler must not submit a stale reservation after a later slot has started.
         let automatic = matches!(admission, Admission::Schedule(_) | Admission::Event);
         let interactive = matches!(admission, Admission::InteractiveApprovals);
-        let tx = (automatic || interactive || interrupted.is_some())
+        let questions = matches!(admission, Admission::InteractiveQuestions);
+        let tx = (automatic || interactive || questions || interrupted.is_some())
             .then(|| rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate))
             .transpose()
             .map_err(db_err)?;
@@ -798,7 +801,9 @@ impl Chats {
                 io::ErrorKind::WouldBlock,
                 if !matches!(
                     admission,
-                    Admission::Manual | Admission::InteractiveApprovals
+                    Admission::Manual
+                        | Admission::InteractiveApprovals
+                        | Admission::InteractiveQuestions
                 ) {
                     "triggered work is no longer eligible"
                 } else {
@@ -809,6 +814,9 @@ impl Chats {
         let n = db.last_insert_rowid() as u64;
         if interactive {
             self.enable_turn_approvals(id, sid)?;
+        }
+        if questions {
+            self.enable_turn_questions(id, sid)?;
         }
         if let Some(tx) = tx {
             let lease = if automatic {
@@ -980,6 +988,9 @@ impl Chats {
             return Err(invalid("invalid saved provider session ID"));
         }
         let image_ids: Vec<Uuid> = serde_json::from_str(&image_ids)?;
+        if self.turn_questions_enabled(sid)? {
+            return self.claude_question_turn(&info, sid, previous.as_deref(), prompt, cmd);
+        }
         let (prompt, files) = images::input(
             &self.db,
             info.id,
