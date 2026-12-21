@@ -3,6 +3,7 @@ pub mod accounts;
 pub mod activity_stats;
 pub mod agent_preferences;
 mod api;
+pub mod auto_name;
 mod changes;
 pub mod cleanup_policy;
 pub mod comparison;
@@ -165,6 +166,12 @@ struct Catalog {
 impl Catalog {
     fn remove_project(&mut self, index: usize) -> Project {
         let project = self.projects.remove(index);
+        if project.kind == ProjectKind::Folder {
+            let id = self.folder_id(&project);
+            for registry in self.worktree_lineage.values_mut() {
+                registry.folders.retain(|_, record| record.folder_id != id);
+            }
+        }
         self.folder_removal_ids.remove(&project.path);
         self.folder_ids.remove(&project.path);
         self.folder_creations.remove(&project.path);

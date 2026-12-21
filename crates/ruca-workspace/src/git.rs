@@ -248,16 +248,6 @@ pub(super) fn add_worktree(
     check_branch(&project.path, branch)?;
     // Orca's Existing branch: one the repository has, checked out as it is.
     let existing = matches!(start, Start::Existing);
-    if existing {
-        let found = git(&project.path)
-            .args(["rev-parse", "--verify", "--quiet"])
-            .arg(format!("refs/heads/{branch}"))
-            .output()?;
-        if !found.status.success() {
-            return Err(invalid(format!("No local branch is named {branch}")));
-        }
-    }
-
     let dest = std::path::absolute(destination)?;
     let parent = directory(
         dest.parent()
@@ -283,7 +273,16 @@ pub(super) fn add_worktree(
         return Err(invalid("A worktree cannot be placed inside Git metadata"));
     }
     let resolved = match start {
-        Start::Existing => branch.to_owned(),
+        Start::Existing => {
+            let found = git(&project.path)
+                .args(["rev-parse", "--verify", "--quiet"])
+                .arg(format!("refs/heads/{branch}"))
+                .output()?;
+            if !found.status.success() {
+                return Err(invalid(format!("No local branch is named {branch}")));
+            }
+            git_line(&found.stdout)?.trim_end_matches('\r').to_owned()
+        }
         Start::New(base) => super::repo_settings::resolve_base(project, base)?,
         Start::Fork(source, _) => source
             .head

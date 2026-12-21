@@ -50,6 +50,8 @@ fn reclaims_clean_checkout_and_restores_current_branch_without_overwriting_an_oc
     store.workspace_metadata(&p, &w, patch)?;
     store.set_parent(&p, &w.path, Some(&p.path))?;
     let original = ruca_workspace::lineage::Checkout::read(&p.path, &w.path)?;
+    let task = "https://github.com/acme/repo/issues/19";
+    store.link_created_task(&p, &w, task, &original)?;
     let before = store.publish_caller_parent(&p, &w.path, &original)?;
     assert!(store.archive_checkout(&p, &w.path, "incorrect").is_err());
     fs::write(w.path.join("ignored"), "preserve")?;
@@ -86,6 +88,9 @@ fn reclaims_clean_checkout_and_restores_current_branch_without_overwriting_an_oc
     drop(store);
     let store = Store::new(base.join("profile"));
     let restored = store.restore_checkout(&p, &w.path)?;
+    let links = store.references(&p.path, &restored.path)?;
+    assert_eq!(links.len(), 1);
+    assert!(links[0].selected && links[0].url == task);
     assert_eq!(restored.head.as_deref(), Some(advanced.as_str()));
     assert_eq!(fs::read(w.path.join("payload"))?, b"new committed bytes");
     assert!(store.workspaces(&p, true)?.is_empty());
@@ -132,6 +137,11 @@ fn a_worktree_checks_out_an_existing_branch_as_it_is() -> io::Result<()> {
     let p = store.add(&repo)?;
     let w = store.create_worktree_on_branch(&p, "topic", None, None)?;
     assert_eq!(w.branch.as_deref(), Some("topic"));
+    assert_eq!(
+        w.head.as_deref(),
+        Some(git(&w.path, &["rev-parse", "HEAD"]).as_str())
+    );
+    assert!(store.workspaces(&p, false)?.contains(&w));
     assert_eq!(fs::read_to_string(w.path.join("file"))?, "topic\n");
     assert_eq!(git(&w.path, &["log", "-1", "--format=%s"]), "on topic");
     // A branch the repository does not have is refused, and nothing is made for it.

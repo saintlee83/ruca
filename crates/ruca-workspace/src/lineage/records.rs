@@ -131,6 +131,12 @@ struct Edge {
 }
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Registry {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) folders: BTreeMap<PathBuf, crate::folders::worktrees::Attachment>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) origins: BTreeMap<PathBuf, super::origins::Origin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) reference_checkouts: BTreeMap<PathBuf, Checkout>,
     nodes: BTreeMap<PathBuf, Instance>,
     edges: BTreeMap<PathBuf, Edge>,
 }
@@ -138,6 +144,21 @@ pub(crate) struct Registry {
 impl Registry {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn restore_node(&mut self, path: &Path, original: &Checkout, restored: Checkout) {
+        if let Some(owner) = self.reference_checkouts.get_mut(path)
+            && owner == original
+        {
+            *owner = restored.clone();
+        }
+        if let Some(attachment) = self.folders.get_mut(path)
+            && &attachment.checkout == original
+        {
+            attachment.checkout = restored.clone();
+        }
+        if let Some(origin) = self.origins.get_mut(path)
+            && &origin.checkout == original
+        {
+            origin.checkout = restored.clone();
+        }
         let Some(node) = self.nodes.get(path) else {
             return;
         };
@@ -284,6 +305,9 @@ impl Registry {
         }
     }
     pub(super) fn forget(&mut self, path: &Path) {
+        self.reference_checkouts.remove(path);
+        self.folders.remove(path);
+        self.origins.remove(path);
         self.nodes.remove(path);
         self.edges.remove(path);
     }

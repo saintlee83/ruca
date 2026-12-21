@@ -400,6 +400,17 @@ impl Grant {
             let identity = store
                 .publish_caller_parent(project, &child.path, &current)
                 .map_err(|_| PARTIAL)?;
+            if store
+                .record_workspace_creation(
+                    project,
+                    &child,
+                    &current,
+                    ruca_workspace::lineage::CreationSource::Paired,
+                )
+                .is_err()
+            {
+                warnings.push(json!({"code":"WORKTREE_SOURCE_UNAVAILABLE","message":"The workspace was created but its source was not saved."}));
+            }
             let mut row = worktree_row(&project.runtime_id(), project, &child);
             row["instanceId"] = identity.instance_id.into();
             row["lineage"] = lineage.clone();

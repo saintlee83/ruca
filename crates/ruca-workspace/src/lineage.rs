@@ -1,5 +1,7 @@
 pub mod archive;
+mod origins;
 mod records;
+pub use origins::{Creation, CreationSource, WorkspaceDetails, WorkspaceIdentity};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod recovery;
 use crate::{

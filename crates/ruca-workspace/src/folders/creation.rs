@@ -42,6 +42,22 @@ pub struct Create {
     setup_decision: Option<String>,
 }
 
+impl Create {
+    /// Register an existing local directory without running hooks.
+    pub fn local(group: String, path: Option<PathBuf>, name: Option<String>) -> Self {
+        Self {
+            project_group_id: group,
+            folder_path: path,
+            name,
+            connection_id: None,
+            linked_task: None,
+            linked_items: None,
+            run_hooks: false,
+            setup_decision: None,
+        }
+    }
+}
+
 fn selected_path<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<PathBuf>, D::Error> {
     Ok(Option::<PathBuf>::deserialize(input)?
         .filter(|p| !p.to_str().is_some_and(|s| s.trim().is_empty())))
