@@ -10,6 +10,30 @@ use std::{
 
 type Window = Harness<'static, Desktop>;
 
+fn git(root: &Path, args: &[&str]) -> io::Result<()> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join("missing-fixture-config"))
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
 fn fixture(temp: &Path) -> io::Result<(Desktop, PathBuf)> {
     let root = ruca_workspace::canonical_path(temp)?;
     let store = Store::new(root.join("state"));
@@ -24,21 +48,8 @@ fn fixture(temp: &Path) -> io::Result<(Desktop, PathBuf)> {
     for name in ["api", "web"] {
         let repo = group.join(name);
         fs::create_dir(&repo)?;
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["commit", "-q", "--allow-empty", "-m", "initial"],
-        ] {
-            let output = Command::new("git")
-                .current_dir(&repo)
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-                .args(args)
-                .output()?;
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
+        git(&repo, &["init", "-q", "-b", "main", "--template="])?;
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"])?;
         let p = store.add(&repo)?;
         store.move_group_project(&p.path, Some(&group_record.id), None)?;
         fs::write(repo.join(format!("{name}-only.txt")), name)?;
@@ -58,6 +69,7 @@ fn fixture(temp: &Path) -> io::Result<(Desktop, PathBuf)> {
 fn pane(app: Desktop) -> Window {
     let mut h = Harness::builder().with_size(vec2(1280., 870.)).build_state(
         |ctx, app: &mut Desktop| {
+            app.follow_disk(ctx);
             app.right_sidebar(ctx);
             app.dialog(ctx);
             app.finish_navigation(ctx);
@@ -82,6 +94,171 @@ fn wait(h: &mut Window, label: &str) {
         std::thread::sleep(Duration::from_millis(10));
     }
     h.run_steps(2);
+}
+
+#[test]
+fn refreshing_a_folder_preserves_its_second_selection_until_navigation_or_replacement()
+-> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut app, folder) = fixture(tmp.path())?;
+    let owner = app.store.get(&folder)?;
+    let reg = app.store.folder_registration(&folder)?;
+    let mut rows = app.store.folder_worktrees(&reg)?.available;
+    rows.sort_by_key(|item| item.project.name.clone());
+    for row in &rows {
+        app.store.set_folder_attachment(&reg, row, true)?;
+    }
+    app.activity = Activity::SourceControl;
+    let mut h = pane(app);
+    let select_web = |h: &mut Window| {
+        wait(h, "api-only.txt");
+        h.get_by_label("Attached repository").click();
+        h.run_steps(4);
+        h.get_by_label("web · main").click();
+        h.run_steps(4);
+        wait(h, "web-only.txt");
+    };
+    select_web(&mut h);
+    h.state_mut().refresh(None);
+    assert_eq!(
+        h.state().folder_tools.selected.as_deref(),
+        Some(rows[1].workspace.path.as_path())
+    );
+    h.run_steps(3);
+    wait(&mut h, "web-only.txt");
+    assert!(h.query_by_label_contains("api-only.txt").is_none());
+    h.state_mut()
+        .select_project(Some(rows[0].project.clone()), None);
+    assert!(h.state().folder_tools.selected.is_none());
+    h.state_mut()
+        .select_project(Some(owner), Some(folder.clone()));
+    select_web(&mut h);
+    // Replacing the outer directory must clear even a same-spelling choice.
+    fs::rename(&folder, tmp.path().join("previous"))?;
+    fs::create_dir(&folder)?;
+    h.state_mut().refresh(Some(&folder));
+    assert!(h.state().folder_tools.selected.is_none());
+    assert!(h.state().folder_tools.snapshot.is_none());
+    Ok(())
+}
+
+fn outside(temp: &Path) -> io::Result<(Desktop, PathBuf, PathBuf)> {
+    let root = ruca_workspace::canonical_path(temp)?;
+    let store = Store::new(root.join("profile"));
+    let folder = root.join("folder");
+    let primary = root.join("sibling");
+    let checkout = root.join("linked");
+    fs::create_dir(&folder)?;
+    fs::create_dir(&primary)?;
+    git(&primary, &["init", "-q", "-b", "main", "--template="])?;
+    git(
+        &primary,
+        &["commit", "-q", "--allow-empty", "-m", "initial"],
+    )?;
+    let group = store.create_group("Team", None, None)?;
+    let owner = store.add_as(&folder, ruca_workspace::ProjectKind::Folder)?;
+    let project = store.add(&primary)?;
+    store.move_group_project(&folder, Some(&group.id), None)?;
+    store.move_group_project(&primary, Some(&group.id), None)?;
+    store.create_worktree(&project, "topic", Some(&checkout))?;
+    let reg = store.folder_registration(&folder)?;
+    let chosen = store
+        .folder_worktrees(&reg)?
+        .available
+        .into_iter()
+        .find(|row| row.workspace.path == checkout)
+        .unwrap();
+    store.set_folder_attachment(&reg, &chosen, true)?;
+    store.delete_group(&group.id)?;
+    assert!(store.folder_has_attachments(&reg)?);
+    let mut app = Desktop::new(store)?;
+    app.select_project(Some(owner), Some(folder.clone()));
+    assert!(app.groups.is_empty() && app.has_folder_tools());
+    app.right_sidebar_open = true;
+    app.listings_stale = false;
+    app.settings.activity_hidden.clear();
+    app.settings.activity_order.clear();
+    app.settings.activity_bar_side = false;
+    app.agents.clear();
+    Ok((app, folder, checkout))
+}
+
+#[test]
+fn an_ungrouped_folder_keeps_its_external_checkout_until_detached() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut app, folder, checkout) = outside(tmp.path())?;
+    app.activity = Activity::Attached;
+    let mut h = pane(app);
+    wait(&mut h, "1 attached worktree");
+    h.get_by_label("Detach worktree").click();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while h.state().has_folder_tools() {
+        h.run_steps(3);
+        assert!(
+            Instant::now() < deadline,
+            "{:?}",
+            h.state().folder_tools.error
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.run_steps(3);
+    assert!(h.state().activity == Activity::Explorer);
+    assert!(checkout.is_dir());
+    let store = &h.state().store;
+    assert!(!store.folder_has_attachments(&store.folder_registration(&folder)?)?);
+    Ok(())
+}
+
+#[test]
+fn an_external_attachment_follows_working_files_index_and_commits_alongside_the_folder()
+-> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (mut app, folder, checkout) = outside(tmp.path())?;
+    app.activity = Activity::SourceControl;
+    app.follows_disk = true;
+    let mut h = pane(app);
+    wait(&mut h, "No uncommitted changes.");
+    assert!(h.state().watch.is_some());
+    assert!(h.state().folder_tools.watch(Some(&folder)).is_some());
+    fs::write(checkout.join("outside-only.txt"), "edit\n")?;
+    wait(&mut h, "outside-only.txt");
+    assert!(
+        h.query_by_label_contains("Staged changes, 1 files")
+            .is_none()
+    );
+    git(&checkout, &["add", "outside-only.txt"])?;
+    wait(&mut h, "Staged changes, 1 files");
+    git(&checkout, &["commit", "-q", "-m", "Saved outside"])?;
+    wait(&mut h, "No uncommitted changes.");
+    fs::write(folder.join("outer.txt"), "workspace\n")?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !h
+        .state()
+        .explorer
+        .as_ref()
+        .unwrap()
+        .rows()
+        .iter()
+        .any(|r| r.path == Path::new("outer.txt"))
+    {
+        h.run_steps(2);
+        assert!(Instant::now() < deadline, "outer folder stopped refreshing");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(h.state().workspace.as_ref(), Some(&folder));
+    assert_eq!(h.state().folder_tools.selected.as_ref(), Some(&checkout));
+    // Another window detaches the last sibling. The closed panel must not
+    // leave a watcher on it, and the outer folder stays open.
+    let store = h.state().store.clone();
+    let reg = store.folder_registration(&folder)?;
+    let item = store.folder_worktrees(&reg)?.attached.remove(0);
+    store.set_folder_attachment(&reg, &item, false)?;
+    h.state_mut().refresh(Some(&folder));
+    assert!(h.state().folder_tools.watching.is_none());
+    assert!(h.state().folder_tools.selected.is_none());
+    assert!(h.state().watch.is_some());
+    assert!(!h.state().has_folder_tools());
+    Ok(())
 }
 
 #[test]
