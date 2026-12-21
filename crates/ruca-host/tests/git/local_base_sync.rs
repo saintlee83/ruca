@@ -46,6 +46,18 @@ impl Fixture {
     fn current(&self, name: &str) -> Result<String> {
         self.git(&["rev-parse", "--verify", name])
     }
+    fn pack_tracking(&self) -> Result<()> {
+        self.git(&["pack-refs", "--all"])?;
+        // Some Git versions retain empty directories after pruning loose refs.
+        for path in ["refs/remotes/origin", "refs/remotes"] {
+            let dir = self.project.join(".git").join(path);
+            if dir.try_exists()? {
+                fs::remove_dir(dir)?;
+            }
+        }
+        assert!(!self.project.join(".git/refs/remotes").exists());
+        Ok(())
+    }
     fn new(format: &str) -> Result<Self> {
         let root = tempdir()?;
         let mut f = Self {
@@ -217,6 +229,10 @@ async fn sync_backs_up_only_the_approved_ref_and_reconciles_lost_receipts() -> R
             json!({"status":"restored","backupBranch":backup}),
             "{undo}"
         );
+        assert_eq!(
+            f.call(&link, Action::Status).await?["result"],
+            undo["result"]
+        );
         assert_eq!(f.current("main")?, f.local);
         assert_eq!(f.current(backup)?, f.local);
         assert_eq!(f.current(TRACKING)?, f.remote);
@@ -225,6 +241,10 @@ async fn sync_backs_up_only_the_approved_ref_and_reconciles_lost_receipts() -> R
         saved["phase"] = "Restoring".into();
         fs::write(&receipt, serde_json::to_vec(&saved)?)?;
         let (_host, link) = f.start("identity", "after-undo")?;
+        assert_eq!(
+            f.call(&link, Action::Status).await?["result"],
+            undo["result"]
+        );
         for action in [Action::Undo, f.sync()] {
             assert_eq!(
                 f.call(&link, action).await?["result"]["reason"],
@@ -248,6 +268,118 @@ async fn sync_backs_up_only_the_approved_ref_and_reconciles_lost_receipts() -> R
         f.check_cleanup()?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn restoring_without_a_matching_reflog_is_uncertain_and_never_retried() -> Result<()> {
+    let f = Fixture::new("sha1")?;
+    let (host, link) = f.start("identity", "before-undo")?;
+    assert_eq!(f.call(&link, f.sync()).await?["result"]["status"], "synced");
+    drop(host);
+    let path = f.receipt()?;
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    // The undo was reserved, but neither the local ref nor its log proves it ran.
+    saved["phase"] = "Restoring".into();
+    saved["checked_out_after"] = true.into();
+    fs::write(&path, serde_json::to_vec(&saved)?)?;
+    let (_host, link) = f.start("identity", "interrupted")?;
+    assert_eq!(
+        f.call(&link, Action::Status).await?["result"],
+        json!({"status":"uncertain","backupBranch":"main-backup"})
+    );
+    for action in [Action::Undo, f.sync()] {
+        assert_eq!(
+            f.call(&link, action).await?["result"]["reason"],
+            "not_eligible"
+        );
+    }
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path)?)?, saved);
+    assert_eq!(f.current("main")?, f.remote);
+    assert_eq!(f.current("main-backup")?, f.local);
+    f.check_cleanup()
+}
+
+#[tokio::test]
+async fn packed_tracking_without_loose_directories_can_sync_and_undo() -> Result<()> {
+    for format in ["sha1", "sha256"] {
+        let f = Fixture::new(format)?;
+        f.pack_tracking()?;
+        let git = f.project.join(".git");
+        let packed = fs::read(git.join("packed-refs"))?;
+        assert_eq!(f.current(TRACKING)?, f.remote);
+        let (host, link) = f.start("identity", "packed")?;
+        assert_eq!(
+            f.call(&link, Action::Status).await?["result"]["status"],
+            "unknown"
+        );
+        assert!(!git.join("refs/remotes").exists());
+        let synced = f.call(&link, f.sync()).await?;
+        assert_eq!(
+            synced["result"],
+            json!({"status":"synced","backupBranch":"main-backup"}),
+            "{synced}"
+        );
+        assert_eq!(f.current("main")?, f.remote);
+        assert_eq!(f.current("main-backup")?, f.local);
+        assert_eq!(f.current(TRACKING)?, f.remote);
+        assert!(!git.join(TRACKING).exists());
+        assert_eq!(fs::read(git.join("packed-refs"))?, packed);
+        f.check_cleanup()?;
+        drop(host);
+        f.pack_tracking()?;
+        let packed = fs::read(git.join("packed-refs"))?;
+        let (_host, link) = f.start("identity", "undo-packed")?;
+        assert_eq!(
+            f.call(&link, Action::Status).await?["result"],
+            synced["result"]
+        );
+        assert!(!git.join("refs/remotes").exists());
+        let undo = f.call(&link, Action::Undo).await?;
+        assert_eq!(
+            undo["result"],
+            json!({"status":"restored","backupBranch":"main-backup"}),
+            "{undo}"
+        );
+        assert_eq!(f.current("main")?, f.local);
+        assert_eq!(f.current("main-backup")?, f.local);
+        assert_eq!(f.current(TRACKING)?, f.remote);
+        assert!(!git.join(TRACKING).exists());
+        assert_eq!(fs::read(git.join("packed-refs"))?, packed);
+        f.check_cleanup()?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn packed_tracking_requires_the_original_tip_and_a_safe_lock_directory() -> Result<()> {
+    let f = Fixture::new("sha1")?;
+    f.pack_tracking()?;
+    let (_host, link) = f.start("identity", "guard-packed")?;
+    let git = f.project.join(".git");
+    let remotes = git.join("refs/remotes");
+    let lock = git.join("refs/remotes.lock");
+    fs::write(&lock, b"other writer")?;
+    assert_eq!(f.call(&link, f.sync()).await?["result"]["reason"], "busy");
+    assert!(!remotes.exists());
+    assert_eq!(fs::read(&lock)?, b"other writer");
+    fs::remove_file(&lock)?;
+    let elsewhere = f.root.path().join("outside");
+    fs::create_dir(&elsewhere)?;
+    std::os::unix::fs::symlink(&elsewhere, &remotes)?;
+    assert_eq!(
+        f.call(&link, f.sync()).await?["error"]["code"],
+        "permission_denied"
+    );
+    assert!(fs::read_dir(&elsewhere)?.next().is_none());
+    fs::remove_file(&remotes)?;
+    f.git(&["update-ref", TRACKING, &f.local])?;
+    f.pack_tracking()?;
+    let reply = f.call(&link, f.sync()).await?;
+    assert_eq!(reply["result"]["reason"], "not_eligible", "{reply}");
+    assert!(!remotes.exists());
+    assert_eq!(f.current("main")?, f.local);
+    assert!(!git.join("refs/heads/main-backup").exists());
+    f.check_cleanup()
 }
 
 #[tokio::test]
