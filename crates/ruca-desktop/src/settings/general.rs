@@ -16,6 +16,8 @@ pub(super) const ENTRIES: &[&str] = &[
     "Workspace directory",
     "Folder per project",
     "Default search engine",
+    #[cfg(target_os = "macos")]
+    crate::browser::idle::LABEL,
     "Open in apps",
     "Confirmations",
     "Desktop recovery",
@@ -33,6 +35,8 @@ pub(super) fn matches(setting: &str, wanted: &str) -> bool {
         "Workspace directory" => "workspace path worktree location worktree directory",
         "Folder per project" => "per project folders project subfolder",
         "Default search engine" => "browser address bar google bing duckduckgo kagi",
+        #[cfg(target_os = "macos")]
+        crate::browser::idle::LABEL => "browser memory saver sleep release idle inactive tabs",
         "Open in apps" => "custom editor application add app terminal command",
         "Confirmations" => "ask again",
         "Desktop recovery" => "repair profile restore backup recovery copy desktop state",
@@ -120,6 +124,8 @@ impl Desktop {
                     .size(12.5)
                     .weak(),
             );
+            #[cfg(target_os = "macos")]
+            crate::browser::idle::settings(ui, &mut self.settings.browser_idle_hours);
         });
         group(ui, "Open in apps", |ui| {
             for (name, _) in crate::sidebar::editors() {

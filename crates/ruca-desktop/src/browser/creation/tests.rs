@@ -6,7 +6,7 @@ use crate::{
 };
 use eframe::egui::{Event, Key, Modifiers, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
-use std::{io, path::PathBuf};
+use std::io;
 
 type Window = Harness<'static, Desktop>;
 
@@ -216,7 +216,7 @@ fn a_copy_cannot_inherit_credentials_or_local_file_grants_or_follow_an_expired_s
     ] {
         let links = Browser {
             committed: Some(url::Url::parse(address).unwrap()),
-            local_root: Some(PathBuf::from("private")),
+            local_root: Some(crate::browser::preview::Root::open(&std::env::temp_dir()).unwrap()),
             ..Default::default()
         };
         tabs.duplicate_browser(&key, &links);

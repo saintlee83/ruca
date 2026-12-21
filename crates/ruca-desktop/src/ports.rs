@@ -91,6 +91,24 @@ impl Ports {
         }
     }
 
+    /// Share the bounded Ports scan between the browser landing page and
+    /// the panel. Only a completed, successful scan may trigger a reconnect.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn watch_browser(
+        &mut self,
+        ctx: &egui::Context,
+        store: &ruca_workspace::Store,
+        workspace: &Path,
+    ) -> Option<Instant> {
+        self.select_root(workspace);
+        self.refresh(ctx, store, false, true);
+        if self.job.is_none() && self.error.is_none() {
+            self.read
+        } else {
+            None
+        }
+    }
+
     /// What was last read listening from inside `workspace`.
     pub(crate) fn live(&self, workspace: &Path) -> Vec<&Listener> {
         self.listed

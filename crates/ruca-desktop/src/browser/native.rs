@@ -1,0 +1,394 @@
+//! Hooks for the embedded macOS web view. WebKit does the actual searching
+//! and history navigation. No typed query or shortcut is sent to page scripts.
+use super::{
+    Told,
+    commands::{Action, Overrides},
+    egui,
+};
+use block2::RcBlock;
+use objc2::{
+    DefinedClass, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject, Sel},
+    sel,
+};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSView};
+use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString};
+use objc2_web_kit::{
+    WKFindConfiguration, WKFindResult, WKNavigation, WKNavigationDelegate, WKWebView,
+};
+use std::{
+    cell::Cell,
+    ptr::NonNull,
+    rc::Rc,
+    sync::mpsc::Sender,
+    time::{Duration, Instant},
+};
+use wry::WebViewExtMacOS;
+
+#[derive(Default)]
+struct Input {
+    interacted: Cell<bool>,
+    // Coalesce high-frequency motion without recording coordinates or
+    // keeping a hidden web view active.
+    over_page: Cell<bool>,
+    hover_changed: Cell<bool>,
+    // A page script cannot manufacture an AppKit click. Permit a single
+    // new tab shortly after a real primary click or keyboard activation.
+    gesture: Cell<Option<Instant>>,
+    overrides: Cell<Overrides>,
+}
+
+impl Input {
+    fn claim(&self, now: Instant) -> bool {
+        self.gesture
+            .take()
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(2))
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Sink {
+    ctx: egui::Context,
+    send: Sender<Told>,
+    input: Rc<Input>,
+}
+
+impl Sink {
+    pub fn new(ctx: egui::Context, send: Sender<Told>) -> Self {
+        Self {
+            ctx,
+            send,
+            input: Default::default(),
+        }
+    }
+
+    pub fn window(&self, url: String) {
+        if self.input.claim(Instant::now()) {
+            self.tell(Told::Window(url));
+        }
+    }
+
+    pub fn tell(&self, event: Told) {
+        if self.send.send(event).is_ok() {
+            self.ctx.request_repaint();
+        }
+    }
+}
+
+struct Observer {
+    original: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
+    sink: Sink,
+    // Identity only. A failure belonging to a superseded navigation must
+    // never overwrite the state of its successor.
+    current: Cell<*const WKNavigation>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no additional subclass requirements. WebKit
+    // invokes this per-view delegate on the main thread.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Observer]
+    struct RucaBrowserNavigation;
+
+    unsafe impl NSObjectProtocol for RucaBrowserNavigation {}
+
+    impl RucaBrowserNavigation {
+        // Forward everything except the three extra callbacks below to
+        // wry. In particular it still decides all navigation and downloads.
+        #[unsafe(method(respondsToSelector:))]
+        fn responds(&self, selector: Sel) -> bool {
+            let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
+            own || self.ivars().original.respondsToSelector(selector)
+        }
+
+        #[unsafe(method_id(forwardingTargetForSelector:))]
+        fn forward(&self, selector: Sel) -> Option<Retained<ProtocolObject<dyn WKNavigationDelegate>>> {
+            let original = &self.ivars().original;
+            original.respondsToSelector(selector).then(|| original.clone())
+        }
+    }
+
+    unsafe impl WKNavigationDelegate for RucaBrowserNavigation {
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn starting(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+            self.ivars().current.set(navigation.map_or(std::ptr::null(),std::ptr::from_ref));
+            let url = unsafe { view.URL() }.and_then(|url| url.absoluteString()).map(|s| s.to_string());
+            self.ivars().sink.tell(Told::Provisional(url));
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn provisional_failed(&self, _view: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
+            self.failed(navigation, error);
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn navigation_failed(&self, _view: &WKWebView, navigation: Option<&WKNavigation>, error: &NSError) {
+            self.failed(navigation, error);
+        }
+    }
+);
+
+impl RucaBrowserNavigation {
+    fn failed(&self, navigation: Option<&WKNavigation>, error: &NSError) {
+        if self.ivars().current.get() != navigation.map_or(std::ptr::null(), std::ptr::from_ref) {
+            return;
+        }
+        let info = error.userInfo();
+        let url = info
+            .objectForKey(&NSString::from_str("NSErrorFailingURLStringKey"))
+            .and_then(|v| v.downcast::<NSString>().ok())
+            .map(|value| value.to_string());
+        self.ivars().sink.tell(Told::Failed {
+            url,
+            domain: error.domain().to_string(),
+            code: error.code(),
+        });
+    }
+}
+
+/// Retain the forwarding delegate for WebKit's weak property and keep the
+/// local keyboard monitor alive only while the native surface is visible.
+pub(super) struct Native {
+    _observer: Retained<RucaBrowserNavigation>,
+    keys: Option<Monitor>,
+    sink: Sink,
+}
+
+impl Native {
+    pub fn install(view: &wry::WebView, sink: Sink) -> Option<Self> {
+        let web = view.webview();
+        // SAFETY: These are the original weak delegate and its replacement
+        // for this exact WKWebView. Both have strong owners until teardown.
+        let original = unsafe { web.navigationDelegate()? };
+        let this = RucaBrowserNavigation::alloc(web.mtm()).set_ivars(Observer {
+            original,
+            sink: sink.clone(),
+            current: Cell::new(std::ptr::null()),
+        });
+        let observer: Retained<RucaBrowserNavigation> = unsafe { msg_send![super(this), init] };
+        unsafe { web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*observer))) };
+        Some(Self {
+            _observer: observer,
+            keys: None,
+            sink,
+        })
+    }
+
+    pub fn keys(&mut self, view: &wry::WebView, visible: bool, find_open: bool) {
+        if !visible {
+            self.keys = None;
+            self.sink.input.gesture.set(None);
+            self.sink.input.over_page.set(false);
+            self.sink.input.hover_changed.set(false);
+        } else if let Some(keys) = &self.keys {
+            keys.find_open.set(find_open);
+        } else {
+            self.keys = Monitor::new(view, self.sink.clone(), find_open);
+            if self.keys.is_none() {
+                self.sink.input.interacted.set(true);
+            }
+        }
+    }
+
+    pub fn take_motion(&self) -> bool {
+        self.sink.input.hover_changed.take()
+    }
+
+    pub fn interacted(&self) -> bool {
+        self.sink.input.interacted.get()
+    }
+
+    pub fn preferences(&self, overrides: Overrides) {
+        self.sink.input.overrides.set(overrides);
+    }
+
+    pub fn find(
+        &self,
+        view: &wry::WebView,
+        query: &str,
+        backwards: bool,
+        case_sensitive: bool,
+        request: u64,
+    ) {
+        let web = view.webview();
+        if !web.respondsToSelector(sel!(findString:withConfiguration:completionHandler:)) {
+            self.sink.tell(Told::Found(request, None));
+            return;
+        }
+        let sink = self.sink.clone();
+        let completion = RcBlock::new(move |result: NonNull<WKFindResult>| {
+            // SAFETY: WebKit supplies the valid result for this callback.
+            sink.tell(Told::Found(
+                request,
+                Some(unsafe { result.as_ref().matchFound() }),
+            ));
+        });
+        // SAFETY: WebKit implements the checked selector and retains the
+        // completion while the search runs. An empty query clears the mark.
+        unsafe {
+            let config = WKFindConfiguration::new(web.mtm());
+            config.setWraps(true);
+            config.setBackwards(backwards);
+            config.setCaseSensitive(case_sensitive);
+            web.findString_withConfiguration_completionHandler(
+                &NSString::from_str(query),
+                Some(&config),
+                &completion,
+            );
+        }
+    }
+}
+
+struct Monitor {
+    handle: Retained<AnyObject>,
+    find_open: Rc<Cell<bool>>,
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        // SAFETY: Exactly the handle returned by AppKit, removed once.
+        unsafe { NSEvent::removeMonitor(&self.handle) };
+    }
+}
+
+impl Monitor {
+    fn new(view: &wry::WebView, sink: Sink, find: bool) -> Option<Self> {
+        let web = view.webview();
+        let find_open = Rc::new(Cell::new(find));
+        let escape = find_open.clone();
+        let monitor = RcBlock::new(move |input: NonNull<NSEvent>| {
+            // SAFETY: AppKit invokes this block with its live input event.
+            let event = unsafe { input.as_ref() };
+            let untouched = input.as_ptr();
+            let Some(window) = event.window(web.mtm()) else {
+                return untouched;
+            };
+            if web.window().as_deref() != Some(&window) {
+                return untouched;
+            }
+            if event.r#type() != objc2_app_kit::NSEventType::KeyDown {
+                let at = web.convertPoint_fromView(event.locationInWindow(), None);
+                let rect = web.bounds();
+                let inside = (rect.origin.x..rect.origin.x + rect.size.width).contains(&at.x)
+                    && (rect.origin.y..rect.origin.y + rect.size.height).contains(&at.y);
+                use objc2_app_kit::NSEventType;
+                if matches!(
+                    event.r#type(),
+                    NSEventType::MouseMoved
+                        | NSEventType::MouseEntered
+                        | NSEventType::MouseExited
+                        | NSEventType::ScrollWheel
+                ) {
+                    let previous = sink.input.over_page.replace(inside);
+                    if (inside || previous) && !sink.input.hover_changed.replace(true) {
+                        sink.ctx.request_repaint_after(Duration::from_millis(16));
+                    }
+                    return untouched;
+                }
+                if inside {
+                    sink.input.interacted.set(true);
+                    if event.r#type() == objc2_app_kit::NSEventType::LeftMouseDown {
+                        sink.input.gesture.set(Some(Instant::now()));
+                        sink.tell(Told::Focused);
+                    }
+                }
+                return untouched;
+            }
+            if !window.firstResponder().is_some_and(|r| {
+                r.downcast_ref::<NSView>()
+                    .is_some_and(|v| v.isDescendantOf(&web))
+            }) {
+                return untouched;
+            }
+            sink.input.interacted.set(true);
+            if matches!(event.keyCode(), 36 | 49 | 76) && !event.isARepeat() {
+                sink.input.gesture.set(Some(Instant::now()));
+            }
+            let flags = event.modifierFlags();
+            if flags.intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Option) {
+                return untouched;
+            }
+            let shift = flags.contains(NSEventModifierFlags::Shift);
+            let action = if flags.contains(NSEventModifierFlags::Command) {
+                let chars = event
+                    .charactersIgnoringModifiers()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                Action::native(&chars, event.keyCode(), shift)
+                    .and_then(|command| sink.input.overrides.get().resolve(command))
+            } else if event.keyCode() == 53 && !shift && escape.get() {
+                Some(Action::CloseFind)
+            } else {
+                None
+            };
+            if let Some(action) = action {
+                if !event.isARepeat() || action.repeats() {
+                    sink.tell(Told::Shortcut(action));
+                }
+                std::ptr::null_mut()
+            } else {
+                untouched
+            }
+        });
+        // SAFETY: This is an application-local monitor. Its only
+        // return values are the original event and null for handled chords.
+        let handle = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                NSEventMask::KeyDown
+                    | NSEventMask::MouseMoved
+                    | NSEventMask::MouseEntered
+                    | NSEventMask::MouseExited
+                    | NSEventMask::ScrollWheel
+                    | NSEventMask::LeftMouseDown
+                    | NSEventMask::RightMouseDown
+                    | NSEventMask::OtherMouseDown,
+                &monitor,
+            )
+        }?;
+        Some(Self { handle, find_open })
+    }
+}
+
+pub(super) fn navigate(view: &wry::WebView, action: Action) {
+    let web = view.webview();
+    // SAFETY: WebKit handles history, cancellation and cache revalidation
+    // directly. A page cannot replace them by redefining JavaScript globals.
+    unsafe {
+        match action {
+            Action::Back => {
+                web.goBack();
+            }
+            Action::Forward => {
+                web.goForward();
+            }
+            Action::Stop => web.stopLoading(),
+            Action::Reload => {
+                web.reload();
+            }
+            Action::HardReload => {
+                web.reloadFromOrigin();
+            }
+            _ => (),
+        }
+    }
+}
+
+pub(super) fn history(view: &wry::WebView) -> (bool, bool) {
+    let web = view.webview();
+    // SAFETY: Public, side-effect-free getters on the main-thread WKWebView.
+    unsafe { (web.canGoBack(), web.canGoForward()) }
+}
+
+#[test]
+fn a_page_can_create_only_one_new_tab_per_recent_user_gesture() {
+    let input = Input::default();
+    let now = Instant::now();
+    assert!(!input.claim(now));
+    input.gesture.set(Some(now));
+    assert!(input.claim(now + Duration::from_millis(80)));
+    assert!(!input.claim(now + Duration::from_millis(90)));
+    input.gesture.set(Some(now));
+    assert!(!input.claim(now + Duration::from_secs(3)));
+}

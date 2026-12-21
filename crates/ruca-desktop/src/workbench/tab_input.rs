@@ -89,14 +89,16 @@ impl Desktop {
             return true;
         }
         match self.front_tab() {
-            Some(Tab::Browser) => self.browser.address_input == Some(id),
-            Some(Tab::BrowserPage(page)) => {
-                self.workspace
-                    .as_ref()
-                    .and_then(|path| self.benches.get(path))
-                    .and_then(|tabs| tabs.browser_pages.address_input(*page))
-                    == Some(id)
-            }
+            Some(Tab::Browser) => self
+                .browser
+                .address_input
+                .is_some_and(|field| field == id || field.with("page-find") == id),
+            Some(Tab::BrowserPage(page)) => self
+                .workspace
+                .as_ref()
+                .and_then(|path| self.benches.get(path))
+                .and_then(|tabs| tabs.browser_pages.address_input(*page))
+                .is_some_and(|field| field == id || field.with("page-find") == id),
             Some(tab) if tab.kind() == Tab::Chat.kind() => {
                 input.is_some_and(|composer| composer.with("chat-find") == id)
             }
