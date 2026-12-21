@@ -131,6 +131,19 @@ fn command(worker: &Path, tasks: &[&Run]) -> Result<Command> {
 }
 
 #[cfg(unix)]
+fn scheduler_owners(profile: &Path) -> Result<Vec<String>> {
+    let db = rusqlite::Connection::open_with_flags(
+        profile.join("sessions/chats.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut query = db.prepare("SELECT token FROM scheduler_runs ORDER BY token")?;
+    let tokens = query
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(tokens)
+}
+
+#[cfg(unix)]
 async fn settled(chats: &Chats, chat: Uuid) -> Result<ruca_sessions::chat::Turn> {
     let until = Instant::now() + Duration::from_secs(15);
     loop {
@@ -215,8 +228,12 @@ async fn approved_send_rechecks_the_run_and_starting_twice_never_replays_work() 
         assert!(chats.history(task.chat, None, 1)?.is_empty());
         assert!(!work.join("count").exists());
 
+        let existing = scheduler_owners(&profile)?;
         let sent = inspect(Offer::read_file(&link)?, task.request()).await?;
         assert_eq!(sent["result"], json!({"sessionId":task.chat}));
+        let owners = scheduler_owners(&profile)?;
+        assert_eq!(owners.len(), existing.len() + 1);
+        assert!(existing.iter().all(|token| owners.contains(token)));
         assert_eq!(
             peer.call(SEND, task.params()).await?["error"]["code"],
             "bot_run_already_sent"
@@ -236,6 +253,15 @@ async fn approved_send_rechecks_the_run_and_starting_twice_never_replays_work() 
             anyhow::ensure!(Instant::now() < until, "Second worker did not start");
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
+        // Both one-shot callers disconnected. The same host lease still
+        // owns the long-running retry across its first monitoring deadline.
+        // Sampling neither creates a second scheduler nor resumes a pause.
+        let paused = chats.pause_scheduler()?;
+        tokio::time::sleep(Duration::from_millis(5250)).await;
+        assert_eq!(scheduler_owners(&profile)?, owners);
+        assert_eq!(chats.scheduler_snapshot(false)?, (Some(paused), false));
+        assert_eq!(chats.history(cancel.chat, None, 1)?[0].state, "running");
+        chats.resume_scheduler()?;
         chats.cancel(cancel.chat)?;
         let stopped = settled(&chats, cancel.chat).await?;
         assert!(matches!(stopped.state.as_str(), "interrupted" | "failed"));
