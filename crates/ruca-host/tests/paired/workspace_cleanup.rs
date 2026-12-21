@@ -424,6 +424,12 @@ async fn cleanup_runs_only_the_saved_archive_policy_and_never_rehides_a_restored
             },
         )
     };
+    // A recently cached clean review is never an archive authorization.
+    let warm = peer
+        .call(SCAN, json!({"includeAllWorkspaces":true}))
+        .await?;
+    assert_eq!(warm["ok"], true, "{warm}");
+    assert_eq!(peer.call(CACHE, json!({})).await?["result"], warm["result"]);
     patch(true)?;
     let blocked = inspect(
         Offer::read_file(&key)?,
@@ -439,6 +445,8 @@ async fn cleanup_runs_only_the_saved_archive_policy_and_never_rehides_a_restored
         "unsaved-editor-changes"
     );
     assert_eq!(row(&blocked, "rows", &id(&second))["cause"], "pinned");
+    assert!(archived()?.is_empty());
+    assert!(peer.call(CACHE, json!({})).await?["result"].is_null());
     patch(false)?;
     let request_id = Uuid::new_v4();
     let send = || {
@@ -496,6 +504,338 @@ async fn cleanup_runs_only_the_saved_archive_policy_and_never_rehides_a_restored
     assert_eq!(
         peer.call(report, json!({})).await?["error"]["code"],
         "permission_denied"
+    );
+    Ok(())
+}
+
+const CACHE: &str = "workspaceCleanup.getCachedScan";
+const STREAM: &str = "workspaceCleanup.scanStream";
+const SCAN: &str = "workspaceCleanup.scan";
+
+#[tokio::test]
+async fn cleanup_stream_and_cache_share_only_a_completed_full_review() -> Result<()> {
+    use ruca_remote::{RuntimeRequest, cleanup, terminal_follow::Route};
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let work = tmp.path().join("approved");
+    let excluded = tmp.path().join("private-workspace");
+    fs::create_dir(&work)?;
+    fs::create_dir(&excluded)?;
+    let store = Store::new(home.clone());
+    let project = store.add_as(&work, ProjectKind::Folder)?;
+    store.add_as(&excluded, ProjectKind::Folder)?;
+    let link = home.join("runtime");
+    let invite = home.join("mobile");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        Some(&invite),
+        false,
+        &[("--share-cleanup-worktree", &work)],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let mut device = Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(invite)?, "mobile")?,
+        false,
+    )
+    .await?;
+    for method in [CACHE, STREAM] {
+        assert_eq!(
+            device.call(method, json!({})).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        peer.call(STREAM, json!({"worktreeIds":["unknown"]}))
+            .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(CACHE, json!({"scanId":"x"})).await?["error"]["code"],
+        "invalid_params"
+    );
+    assert_eq!(
+        peer.call(STREAM, json!({"scanId":"😀".repeat(65)})).await?["error"]["code"],
+        "invalid_params"
+    );
+    assert!(peer.call(CACHE, json!({})).await?["result"].is_null());
+    let mut frames = Vec::new();
+    cleanup::stream(
+        Offer::read_file(&link)?,
+        Route::Direct,
+        cleanup::Scan {
+            ids: vec![],
+            skip_git: vec![],
+            all: true,
+            refresh_activity: true,
+        },
+        Some("one".into()),
+        |frame| {
+            frames.push(frame);
+            Ok(())
+        },
+    )
+    .await?;
+    let final_frame = frames.pop().unwrap();
+    assert_eq!(final_frame["kind"], "result");
+    let scan = &final_frame["result"];
+    assert_eq!(scan["candidates"].as_array().unwrap().len(), 1);
+    assert!(!scan.to_string().contains("private-workspace"));
+    let id = scan["candidates"][0]["worktreeId"].clone();
+    assert_eq!(
+        frames.first().unwrap()["progress"]["scannedWorktreeCount"],
+        0
+    );
+    let mut append = vec![];
+    for frame in frames {
+        assert_eq!(frame["kind"], "progress");
+        let progress = &frame["progress"];
+        assert_eq!(progress["scanId"], "one");
+        assert_eq!(progress["totalWorktreeCount"], 1);
+        assert_eq!(progress["scannedAt"], scan["scannedAt"]);
+        assert_eq!(progress["candidateMode"], "append");
+        append.extend(progress["candidates"].as_array().unwrap().iter().cloned());
+        assert_eq!(progress["scannedWorktreeCount"], append.len());
+    }
+    assert_eq!(Value::Array(append), scan["candidates"]);
+    for params in [
+        json!({"worktreeIds":[],"includeAllWorkspaces":true}),
+        json!({"worktreeIds":[id]}),
+        json!({}),
+    ] {
+        let review = peer.call(SCAN, params).await?;
+        assert_eq!(review["ok"], true, "{review}");
+        let cached = inspect(Offer::read_file(&link)?, RuntimeRequest::CleanupCached).await?;
+        assert_eq!(cached["result"], *scan, "{cached}");
+    }
+    let preview = peer.call("workspaceCleanup.preview", json!({})).await?;
+    assert_eq!(preview["result"]["rows"][0]["worktreeId"], id);
+    assert_eq!(
+        peer.call(
+            "workspaceCleanup.runNow",
+            json!({"requestId":uuid::Uuid::new_v4()})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    let mut editor = Peer::open(&link).await?;
+    editor
+        .call(
+            "workspaceCleanup.reportUnsavedEditors",
+            json!({"worktreeIds":[id]}),
+        )
+        .await?;
+    assert!(peer.call(CACHE, json!({})).await?["result"].is_null());
+    let current = peer
+        .call(SCAN, json!({"includeAllWorkspaces":true}))
+        .await?;
+    assert!(
+        current["result"]["candidates"][0]["blockers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("dirty-editor-buffer"))
+    );
+    assert_eq!(
+        peer.call(CACHE, json!({})).await?["result"],
+        current["result"]
+    );
+    drop(editor);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let cached = peer.call(CACHE, json!({})).await?;
+        if cached["ok"] == true && cached["result"].is_null() {
+            break;
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "The completed editor report remained cached: {cached}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    store.remove(&project.path)?;
+    store.add_as(&work, ProjectKind::Folder)?;
+    for method in [CACHE, STREAM, SCAN] {
+        assert_eq!(
+            peer.call(method, json!({})).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_cache_rechecks_in_place_edits_and_live_terminal_evidence() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let project = tmp.path().join("main");
+    let child = tmp.path().join("child");
+    fs::create_dir(&project)?;
+    fs::create_dir(&home)?;
+    git(&project, &["init", "--template=", "-qb", "main"], &home)?;
+    git(&project, &["config", "user.name", "Fixture"], &home)?;
+    git(
+        &project,
+        &["config", "user.email", "fixture@example.invalid"],
+        &home,
+    )?;
+    fs::write(project.join("tracked"), "original\n")?;
+    git(&project, &["add", "tracked"], &home)?;
+    git(&project, &["commit", "-qm", "base"], &home)?;
+    git(
+        &project,
+        &["worktree", "add", "-qb", "child", child.to_str().unwrap()],
+        &home,
+    )?;
+    let store = Store::new(home.clone());
+    store.add(&project)?;
+    let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    fs::File::open(&child)?.set_modified(old)?;
+    let link = home.join("runtime");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--share-cleanup-worktree", &child)],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let full = json!({"includeAllWorkspaces":true});
+    let baseline = peer.call(SCAN, full.clone()).await?;
+    assert_eq!(
+        baseline["result"]["candidates"][0]["git"]["clean"], true,
+        "{baseline}"
+    );
+    assert_eq!(
+        peer.call(CACHE, json!({})).await?["result"],
+        baseline["result"]
+    );
+    fs::write(child.join("tracked"), "modified in place\n")?;
+    fs::File::open(&child)?.set_modified(old)?;
+    let stale = peer.call(CACHE, json!({})).await?;
+    assert!(stale["ok"] == true && stale["result"].is_null(), "{stale}");
+    let dirty = peer.call(SCAN, full.clone()).await?;
+    assert_eq!(dirty["result"]["candidates"][0]["git"]["clean"], false);
+    assert_eq!(
+        peer.call(CACHE, json!({})).await?["result"],
+        dirty["result"]
+    );
+    // Model a live interactive terminal using its actual directory identity
+    // and worker lease. This fixture launches no PTY command.
+    ruca_sessions::Store::at(&home)?;
+    let session = ruca_sessions::owner_directory(
+        &home.join("sessions").join(uuid::Uuid::new_v4().to_string()),
+    )?;
+    let owner = fs::File::create_new(session.join("owner.lock"))?;
+    owner.try_lock()?;
+    let db = rusqlite::Connection::open(session.join("session.sqlite3"))?;
+    db.execute_batch("CREATE TABLE session(cwd BLOB,title TEXT,created INTEGER,state TEXT,code INTEGER,error TEXT);
+        CREATE TABLE workspace_activity(root BLOB,interactive INTEGER,last_output_at INTEGER);")?;
+    let meta = child.metadata()?;
+    let key = [meta.dev().to_le_bytes(), meta.ino().to_le_bytes()].concat();
+    db.execute("INSERT INTO workspace_activity VALUES(?,1,NULL)", [key])?;
+    db.execute(
+        "INSERT INTO session VALUES(?,'hidden terminal',1,'running',NULL,NULL)",
+        [serde_json::to_vec(child.canonicalize()?.as_os_str())?],
+    )?;
+    let stale = peer.call(CACHE, json!({})).await?;
+    assert!(stale["ok"] == true && stale["result"].is_null(), "{stale}");
+    let live = peer.call(SCAN, full).await?;
+    assert!(
+        live["result"]["candidates"][0]["blockers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("running-terminal"))
+    );
+    assert!(!live.to_string().contains("hidden terminal"));
+    assert_eq!(fs::read(child.join("tracked"))?, b"modified in place\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_disconnect_does_not_cancel_other_readers_and_nonmatching_reviews_are_busy()
+-> Result<()> {
+    let temp = tempdir()?;
+    let home = temp.path().join("profile");
+    let root = temp.path().join("work");
+    fs::create_dir(&root)?;
+    Store::new(home.clone()).add_as(&root, ProjectKind::Folder)?;
+    let link = home.join("runtime");
+    let _host = start(
+        &home,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[("--share-cleanup-worktree", &root)],
+    )?;
+    let mut first = Peer::open(&link).await?;
+    let mut other = Peer::open(&link).await?;
+    let gate = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(home.join("projects.lock"))?;
+    gate.lock()?;
+    first
+        .send(
+            "read",
+            STREAM,
+            json!({"scanId":"first","includeAllWorkspaces":true}),
+        )
+        .await?;
+    first.send("busy", SCAN, json!({"worktreeIds":[]})).await?;
+    let busy = first.recv().await?;
+    assert_eq!(busy["id"], "busy");
+    assert_eq!(busy["error"]["code"], "cleanup_busy");
+    other
+        .send(
+            "observe",
+            STREAM,
+            json!({"scanId":"other","includeAllWorkspaces":true}),
+        )
+        .await?;
+    other
+        .send(
+            "unary",
+            SCAN,
+            json!({"scanId":"one-shot","includeAllWorkspaces":true}),
+        )
+        .await?;
+    other
+        .send("busy", SCAN, json!({"includeAllWorkspaces":false}))
+        .await?;
+    let busy = other.recv().await?;
+    assert_eq!(busy["id"], "busy");
+    assert_eq!(busy["error"]["code"], "cleanup_busy");
+    drop(first);
+    drop(gate);
+    let (mut stream, mut unary) = (None, None);
+    let mut progress = false;
+    while stream.is_none() || unary.is_none() {
+        let frame = other.recv().await?;
+        assert_eq!(frame["ok"], true, "{frame}");
+        if frame["id"] == "unary" {
+            assert_ne!(frame["streaming"], true);
+            unary = Some(frame["result"].clone());
+            continue;
+        }
+        assert_eq!(frame["id"], "observe");
+        assert_eq!(frame["streaming"], true);
+        if frame["result"]["kind"] == "progress" {
+            progress = true;
+            assert_eq!(frame["result"]["progress"]["scanId"], "other");
+        } else {
+            assert_eq!(frame["result"]["kind"], "result");
+            stream = Some(frame["result"]["result"].clone());
+        }
+    }
+    assert!(progress);
+    assert_eq!(unary, stream);
+    assert_eq!(
+        other.call(CACHE, json!({})).await?["result"],
+        stream.unwrap()
     );
     Ok(())
 }

@@ -266,10 +266,21 @@ enum Action {
     },
     /// Inspect cleanup evidence for the registered checkouts shared by this host.
     CleanupScan(ruca_remote::cleanup::Scan),
+    /// Recheck current evidence before returning a recent full scan.
+    /// Verification can cost as much as a new scan.
+    CleanupCached,
     /// Inspect approved Git members of a registered folder workspace.
     TaskFolderStatus(ruca_remote::task_folder::Status),
     /// Preview one approved changed file in an attached Git checkout.
     TaskFolderMemberDiff(ruca_remote::task_folder::MemberDiff),
+    /// Stream read-only cleanup candidates as JSON lines.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    CleanupScanStream {
+        #[command(flatten)]
+        scan: ruca_remote::cleanup::Scan,
+        #[arg(long)]
+        scan_id: Option<String>,
+    },
     /// Evaluate read-only cleanup rules across the selected host grants.
     CleanupPreview(ruca_remote::cleanup::Preview),
     /// Apply the host's saved inactive archive policy to approved checkouts, retaining all files.
@@ -2856,8 +2867,22 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::CleanupReport => RuntimeRequest::CleanupReport,
         Action::CleanupScan(s) => RuntimeRequest::CleanupScan(s.params()),
+        Action::CleanupCached => RuntimeRequest::CleanupCached,
         Action::TaskFolderStatus(request) => RuntimeRequest::TaskFolderStatus(request),
         Action::TaskFolderMemberDiff(request) => RuntimeRequest::TaskFolderMemberDiff(request),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::CleanupScanStream { scan, scan_id } => {
+            use std::io::Write;
+            anyhow::ensure!(!cli.relay_mobile, "Cleanup scans require a runtime pairing");
+            let mut output = io::stdout().lock();
+            ruca_remote::cleanup::stream(runtime_offer()?, route(), scan, scan_id, |event| {
+                writeln!(output, "{event}")?;
+                output.flush()?;
+                Ok(())
+            })
+            .await?;
+            return Ok(true);
+        }
         Action::CleanupPreview(p) => RuntimeRequest::CleanupPreview {
             params: p.params()?,
             unsaved: p.unsaved,

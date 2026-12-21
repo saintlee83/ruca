@@ -1,6 +1,11 @@
 //! Inputs accepted by both the local owner and paired cleanup review commands.
 use anyhow::{Result, ensure};
 use clap::Args;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod stream;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use stream::stream;
+pub const SCANS: &str = "ruca.cleanup.scans.v1";
 pub const ARCHIVE: &str = "ruca.cleanup.archive.v1";
 use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::PathBuf};
