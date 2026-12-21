@@ -158,6 +158,21 @@ async fn task_folder_status_groups_index_and_work_changes_and_detects_a_second_e
     }
     let tracked = root.join("tracked");
     let timestamp = fs::metadata(&tracked)?.modified()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // The contents and the porcelain status are already modified.
+        // A chmod changes the diff without changing the mtime or file size.
+        let original = fs::metadata(&tracked)?.permissions();
+        let toggled = fs::Permissions::from_mode(original.mode() ^ 0o100);
+        fs::set_permissions(&tracked, toggled)?;
+        assert_eq!(fs::metadata(&tracked)?.modified()?, timestamp);
+        let stale = call().await?;
+        assert_eq!(stale["error"]["code"], "task_folder_changed");
+        fs::set_permissions(&tracked, original)?;
+        assert_eq!(call().await?["result"]["diff"], patch);
+    }
     fs::write(&tracked, "version2\n")?;
     fs::File::options()
         .write(true)
