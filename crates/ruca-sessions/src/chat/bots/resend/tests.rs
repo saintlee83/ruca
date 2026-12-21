@@ -4,6 +4,8 @@ use super::*;
 use crate::chat::schedule::local::{BotTarget, Save, Target, Timing};
 use std::{fs, sync::Barrier};
 
+mod checkout;
+
 fn register(chats: &Chats, dir: &Path) -> io::Result<Uuid> {
     chats.register_bot(
         dir,

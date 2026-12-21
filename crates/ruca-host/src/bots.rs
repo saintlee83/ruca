@@ -60,7 +60,7 @@ pub(super) struct BotOptions {
 }
 
 pub(super) struct Grants {
-    store: Pinned,
+    store: std::sync::Arc<Pinned>,
     options: BotOptions,
     bots: BTreeSet<Uuid>,
     groups: BTreeSet<Uuid>,
@@ -159,7 +159,7 @@ impl Grants {
         }
         let resends = resend::Access::open(catalog, chats, &options, credentials, writes)?;
         Ok(Some(Self {
-            store,
+            store: std::sync::Arc::new(store),
             options,
             bots,
             groups,
@@ -405,7 +405,7 @@ impl Grants {
                 run_id,
             } => {
                 let access = self.resends.as_ref().ok_or_else(invalid)?;
-                let id = access.send(chats, (bot_id, session_id, run_id))?;
+                let id = access.send(chats, &self.store, (bot_id, session_id, run_id))?;
                 json!({"sessionId": id})
             }
             Work { bot_id, limit } => {
