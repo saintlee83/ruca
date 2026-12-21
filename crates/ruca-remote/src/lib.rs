@@ -41,6 +41,7 @@ pub mod jira_tasks;
 pub mod managed;
 pub mod orchestration;
 pub mod plugins;
+pub mod preflight;
 mod rpc_commands;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod run_mail;
@@ -801,6 +802,7 @@ pub enum RuntimeRequest {
         repo: String,
         preference: Option<String>,
     },
+    AgentModels(preflight::AgentModels),
     AutoName(auto_name::Request),
     RefreshWorkspaceAgents {
         scope: AgentScope,
@@ -2273,6 +2275,7 @@ impl RuntimeRequest {
                 }),
             ),
             Self::HostPlatform => ("host.platform", None),
+            Self::AgentModels(request) => request.into_rpc(),
             Self::AutoName(request) => request.into_rpc(),
             Self::Preflight { force } => {
                 ("preflight.check", Some(serde_json::json!({"force":force})))
@@ -3829,6 +3832,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::GithubRepoIssueSource { .. } => Some((
                 GITHUB_ISSUE_SOURCE,
                 "Host does not share the GitHub issue source",
+            )),
+            RuntimeRequest::AgentModels(_) => Some((
+                preflight::CAPABILITY,
+                "Host does not share workspace agent models",
             )),
             RuntimeRequest::Agent(command) => Some((
                 command.capability(),

@@ -44,6 +44,14 @@ use ruca_terminal::agents::installed;
 use std::io::{BufRead, BufReader, Write};
 
 const TURN_WORKER: &str = "__orca_chat_turn_v1";
+
+/// Native Claude choices shared by the desktop and host model selectors.
+pub const CLAUDE_MODELS: &[(&str, &str)] = &[
+    ("fable", "Fable"),
+    ("opus", "Opus"),
+    ("sonnet", "Sonnet"),
+    ("haiku", "Haiku"),
+];
 const PROMPT_LIMIT: usize = 128 * 1024;
 const RESULT_LIMIT: usize = 1024 * 1024;
 

@@ -188,6 +188,16 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     let info = result(&mut peer, "agentSession.ensure", base.clone()).await?;
     assert_eq!(info["titleRevision"], 0);
     assert_eq!(info["canRename"], true);
+    let models = result(&mut peer, "agentSession.modelCatalog", base.clone()).await?;
+    assert_eq!(
+        models["models"],
+        json!(
+            ruca_sessions::chat::CLAUDE_MODELS
+                .iter()
+                .map(|(id, name)| json!({"id":id,"name":name,"efforts":[]}))
+                .collect::<Vec<_>>()
+        )
+    );
     let rename = RuntimeRequest::Chat(Box::new(Request {
         chat,
         command: Chat::Rename {

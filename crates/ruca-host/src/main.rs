@@ -3591,10 +3591,20 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
-                    "preflight.installedAgents" | "preflight.detectAgents"
+                    "preflight.installedAgents"
+                        | "preflight.detectAgents"
+                        | "preflight.agentModels"
                 ) {
                     if caller.is_some() || !worker.share_host_diagnostics {
                         return Err(shares::DENIED);
+                    }
+                    if method == "preflight.agentModels" {
+                        return worker.preflight.agent_models(
+                            &worker.store,
+                            &worker.diagnostics,
+                            &worker.agent_path,
+                            params,
+                        );
                     }
                     return if method == "preflight.detectAgents" && params.get("project").is_some()
                     {
@@ -3828,6 +3838,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.share_host_diagnostics {
                             caps.push(json!("preflight.installedAgents.v1"));
                             caps.push(json!("preflight.check.v1"));
+                            if worker.preflight.has_models() {
+                                caps.push(json!(ruca_remote::preflight::CAPABILITY));
+                            }
                             if worker.preflight.gitlab_enabled() {
                                 caps.push(json!("gitlab.diagnoseAuth.v1"));
                             }
@@ -5426,7 +5439,8 @@ async fn serve_with_token(
         args.check_github_auth.as_deref(),
         args.check_gitlab_auth.as_deref(),
         [&edits, &uploads, &creates, &transfers],
-    )?;
+    )?
+    .with_models(&store, &diagnostics, args.share_host_diagnostics)?;
     let schedules = schedules::Grants::open(
         &store,
         args.schedules,

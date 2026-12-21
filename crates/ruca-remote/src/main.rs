@@ -828,6 +828,8 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// List the built-in model choices for an installed workspace agent.
+    AgentModels(ruca_remote::preflight::AgentModels),
     /// Identify a registered repository's review provider from its approved Git remotes.
     DetectReviewProvider {
         #[arg(allow_hyphen_values = true)]
@@ -3446,6 +3448,7 @@ async fn run(cli: Cli) -> Result<bool> {
         } => RuntimeRequest::DetectWorkspaceAgents(scope),
         Action::ProjectLaunchContext { repo } => RuntimeRequest::ProjectLaunchContext { repo },
         Action::Preflight { force } => RuntimeRequest::Preflight { force },
+        Action::AgentModels(request) => RuntimeRequest::AgentModels(request),
         Action::DetectReviewProvider { repo } => RuntimeRequest::DetectReviewProvider { repo },
         Action::GithubRepoIssueSource { repo, preference } => {
             RuntimeRequest::GithubRepoIssueSource { repo, preference }

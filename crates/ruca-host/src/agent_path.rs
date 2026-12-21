@@ -54,6 +54,14 @@ fn path_key(p: &Path) -> OsString {
 }
 
 impl Inventory {
+    pub(super) fn current_path(&self) -> OsString {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .path
+            .clone()
+    }
+
     pub fn open(file: Option<&Path>) -> anyhow::Result<Self> {
         let shell = file
             .map(|file| -> anyhow::Result<_> {
