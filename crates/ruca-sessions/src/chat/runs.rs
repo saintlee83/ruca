@@ -3,6 +3,7 @@ pub mod coordinator;
 mod dock;
 mod lifecycle;
 mod location;
+pub mod peer;
 use super::*;
 pub use lifecycle::is_worker_kept_open;
 use rusqlite::Transaction;

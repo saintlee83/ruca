@@ -1,6 +1,7 @@
 //! Scoped access to local run plans. Only existing, individually selected tasks
 //! and gate choices may start provider workers.
 mod coordinator;
+pub(crate) mod federation;
 mod handoffs;
 use crate::{
     chat_store::Pinned,
@@ -29,6 +30,8 @@ use uuid::Uuid;
 
 #[derive(clap::Args)]
 pub(super) struct RunOptions {
+    #[command(flatten)]
+    peers: Box<federation::Options>,
     #[command(flatten)]
     handoffs: Box<handoffs::Options>,
     /// Share the saved brief, prompt and answer of this exact launched run task.
@@ -92,6 +95,7 @@ pub(super) struct Grants {
     worker: Option<Executable>,
     starts: BTreeSet<(Uuid, Uuid)>,
     coordinators: BTreeMap<Uuid, coordinator::Approval>,
+    peers: BTreeMap<Uuid, federation::Grant>,
     gates: BTreeSet<(Uuid, Uuid)>,
 }
 
@@ -177,6 +181,7 @@ impl Grants {
         if paths.is_empty() {
             ensure!(
                 o.handoffs.empty()
+                    && o.peers.empty()
                     && o.share_run_transcript.is_empty()
                     && o.start_run_task.is_empty()
                     && o.coordinate_run.is_empty()
@@ -216,6 +221,7 @@ impl Grants {
         let mut pinned = Pinned::open(store.profile_dir())?;
         let chats = pinned.initial();
         let coordinators = coordinator::open(&scopes, chats, &o.coordinate_run)?;
+        let peers = federation::open(store, &scopes, chats, *o.peers)?;
         let handoffs = handoffs::Access::open(chats, &scopes, *o.handoffs)?;
         let mut transcripts = BTreeMap::new();
         for &(run, task) in &o.share_run_transcript {
@@ -281,6 +287,7 @@ impl Grants {
             worker,
             starts: o.start_run_task.into_iter().collect(),
             coordinators,
+            peers,
             gates: o.decide_run_gate.into_iter().collect(),
         }))
     }
@@ -296,6 +303,9 @@ impl Grants {
         }
         if !self.coordinators.is_empty() {
             caps.push(json!(ruca_remote::orchestration::COORDINATE));
+        }
+        if !self.peers.is_empty() {
+            caps.push(json!(ruca_remote::federation::CAPABILITY));
         }
         caps.push(json!(ruca_remote::orchestration::COORDINATOR_STATUS));
         if !self.transcripts.is_empty() {
