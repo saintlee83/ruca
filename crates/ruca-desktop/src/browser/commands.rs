@@ -289,7 +289,7 @@ impl Desktop {
             Tab::Browser => Some(&mut self.browser),
             Tab::BrowserPage(id) => {
                 let page = tabs.browser_pages.open(*id);
-                Some(page)
+                page.artifact.is_none().then_some(page)
             }
             _ => None,
         }

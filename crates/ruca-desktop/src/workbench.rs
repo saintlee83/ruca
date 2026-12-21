@@ -899,6 +899,9 @@ impl Desktop {
         }
         self.settle_tabs();
         self.restore_tab_input(ctx);
+        if self.page != Page::Artifacts {
+            self.artifacts.leave();
+        }
         // A page other than the workbench fills the column without the tab strip.
         if self.page != Page::Workbench {
             if self.page != Page::Settings {
@@ -1109,7 +1112,9 @@ impl Desktop {
         };
         // Escape leaves the page unless a field or a menu is taking the keys.
         let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
-        let escape = free && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let escape = free
+            && !(self.page == Page::Artifacts && self.artifacts.owns_escape())
+            && ui.input(|i| i.key_pressed(egui::Key::Escape));
         ui.horizontal_centered(|ui| {
             // The window buttons reach over the start of the bar when the list is hidden.
             let list = self.sidebar_open && !self.settings.app_rail;

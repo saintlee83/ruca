@@ -1,415 +1,535 @@
-//! Orca's Artifacts page: the HTML and Markdown documents agents published from the open
-//! workspace, kept by the local artifacts store.
+//! Published HTML and Markdown snapshots for one physical workspace.
+mod preview;
+mod reader;
+mod rows;
 
-use crate::Desktop;
-use crate::controls;
-use crate::theme;
+use crate::{Desktop, controls, icons::Icon, job::Job, theme, toast};
 use base64::Engine;
 use eframe::egui::{self, RichText, Ui};
-use ruca_artifacts::{Artifacts, Metadata};
-use std::collections::BTreeSet;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use preview::Document;
+pub(crate) use reader::Reader;
+use ruca_artifacts::{Artifacts, MAX_BYTES, MAX_CHUNK, Metadata};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-/// Orca's Updated filter: any time, or within so many days.
 const SINCE: [(Option<u64>, &str); 4] = [
     (None, "Any time"),
     (Some(1), "Today"),
     (Some(7), "Past 7 days"),
     (Some(30), "Past 30 days"),
 ];
+const DELETE_KEY: &str = "delete-artifact";
+const REFRESH: Duration = Duration::from_secs(10);
 
-/// The page's state.
-#[derive(Default)]
-pub(crate) struct ArtifactsPage {
-    listed: Option<(Instant, PathBuf, Vec<Metadata>)>,
-    error: Option<String>,
-    search: String,
-    /// Orca's Type filter: none, or `text/html` or `text/markdown`.
-    kind: Option<&'static str>,
-    since: Option<u64>,
-    /// The artifacts picked for a bulk delete, and the one open in the drawer with its text.
-    picked: BTreeSet<String>,
-    open: Option<(String, String)>,
-    /// The artifacts waiting for Delete to be confirmed.
-    deleting: Vec<String>,
-    markdown: egui_commonmark::CommonMarkCache,
+type Row = Arc<Metadata>;
+type Revisions = BTreeMap<String, u64>;
+
+enum Destination {
+    Drawer,
+    Browser,
+    Clipboard,
+}
+enum Action {
+    Read(Row, Destination),
+    Delete(Row),
 }
 
-/// Every artifact of the workspace, page by page.
-fn read_all(store: &Artifacts) -> io::Result<Vec<Metadata>> {
-    let mut all = vec![];
+struct Pending {
+    row: Row,
+    destination: Destination,
+    job: Job<Arc<Document>>,
+}
+
+#[derive(Default)]
+pub(crate) struct ArtifactsPage {
+    store: Option<Arc<Artifacts>>,
+    listed: Vec<Row>,
+    loaded: Option<Instant>,
+    error: Option<String>,
+    search: String,
+    kind: Option<&'static str>,
+    since: Option<u64>,
+    picked: Revisions,
+    open: Option<Reader>,
+    pending: Option<Pending>,
+    deleting: Revisions,
+}
+
+fn title(row: &Metadata) -> &str {
+    row.title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(&row.file_name)
+}
+
+fn read_all(store: &Artifacts) -> io::Result<Vec<Row>> {
+    let mut all = Vec::new();
     let mut cursor = None;
     loop {
         let page = store.list(cursor.as_deref(), 100)?;
-        all.extend(page.artifacts);
+        all.extend(page.artifacts.into_iter().map(Arc::new));
         match page.next_cursor {
             Some(next) if all.len() < 2000 => cursor = Some(next),
             _ => break,
         }
     }
-    all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    all.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.slug.cmp(&b.slug))
+    });
     Ok(all)
 }
 
-/// An artifact's text.
-fn content(store: &Artifacts, artifact: &Metadata) -> io::Result<String> {
-    let mut bytes = vec![];
+/// Every chunk must belong to the same revision. Decode UTF-8 only once,
+/// since a multibyte character can cross the 64 KiB boundary.
+fn content(store: &Artifacts, row: &Metadata) -> io::Result<Arc<Document>> {
+    let invalid = || io::Error::other("The published snapshot is incomplete. Refresh Artifacts.");
+    if row.byte_size > MAX_BYTES as u64 {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::with_capacity(row.byte_size as usize);
     let mut offset = 0;
     loop {
-        // The store gives at most 64 KiB at a time.
-        let chunk = store.read(&artifact.slug, artifact.revision, offset, 64 * 1024)?;
+        let chunk = store.read(&row.slug, row.revision, offset, MAX_CHUNK)?;
         let data = base64::engine::general_purpose::STANDARD
             .decode(chunk.data_base64)
             .map_err(io::Error::other)?;
+        if chunk.byte_size != row.byte_size
+            || chunk.offset != offset
+            || data.is_empty()
+            || bytes.len() + data.len() > row.byte_size as usize
+        {
+            return Err(invalid());
+        }
         bytes.extend(data);
         match chunk.next_offset {
-            Some(next) => offset = next,
-            None => break,
+            Some(next) if next == bytes.len() as u64 => offset = next,
+            None if bytes.len() == row.byte_size as usize => break,
+            _ => return Err(invalid()),
         }
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let source = String::from_utf8(bytes).map_err(io::Error::other)?;
+    Ok(Arc::new(Document::parse(
+        source,
+        row.content_type == "text/markdown",
+    )))
 }
 
 fn kind_name(content_type: &str) -> &'static str {
-    if content_type == "text/html" {
-        "HTML"
-    } else {
-        "Markdown"
+    match content_type {
+        "text/html" => "HTML",
+        "text/markdown" => "Markdown",
+        _ => "Text",
     }
 }
 
 fn size(bytes: u64) -> String {
     match bytes {
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / f64::from(1 << 20)),
-        b if b >= 1 << 10 => format!("{:.1} KB", b as f64 / 1024.0),
+        b if b >= 1 << 10 => format!("{:.1} KB", b as f64 / 1024.),
         b => format!("{b} B"),
+    }
+}
+
+impl ArtifactsPage {
+    pub(crate) fn owns_escape(&self) -> bool {
+        self.open.is_some() || !self.deleting.is_empty()
+    }
+
+    pub(crate) fn leave(&mut self) {
+        // Do not copy to the clipboard or open a tab on a later visit.
+        self.pending = None;
+        self.deleting.clear();
+        self.loaded = None;
+    }
+
+    fn owner(&mut self, profile: &Path, workspace: &Path) -> io::Result<Arc<Artifacts>> {
+        if let Some(store) = &self.store
+            && store.directory_is_current(workspace).unwrap_or(false)
+        {
+            return Ok(store.clone());
+        }
+        *self = Self::default();
+        let store = Arc::new(Artifacts::at(profile, workspace)?);
+        self.store = Some(store.clone());
+        Ok(store)
+    }
+
+    fn refresh(&mut self, ctx: &egui::Context, store: &Artifacts) {
+        self.loaded = Some(Instant::now());
+        match read_all(store) {
+            Ok(rows) => {
+                let current = |row: &Metadata| {
+                    rows.iter()
+                        .any(|a| a.slug == row.slug && a.revision == row.revision)
+                };
+                if self
+                    .open
+                    .as_ref()
+                    .is_some_and(|reader| !current(&reader.row))
+                {
+                    self.open = None;
+                    toast::info(
+                        ctx,
+                        "The artifact changed. Reopen it to see the latest revision.",
+                    );
+                }
+                if self.pending.as_ref().is_some_and(|p| !current(&p.row)) {
+                    self.pending = None;
+                    toast::info(ctx, "The artifact changed before it finished loading.");
+                }
+                self.listed = rows;
+            }
+            Err(error) => {
+                self.pending = None;
+                self.open = None;
+                self.listed.clear();
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn filters(&mut self, ui: &mut Ui) {
+        let narrow = ui.available_width() < 660.;
+        let search = |ui: &mut Ui, text: &mut String| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .hint_text("Search artifacts")
+                    .desired_width(if narrow { f32::INFINITY } else { 198. }),
+            );
+        };
+        if narrow {
+            search(ui, &mut self.search);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if !narrow {
+                search(ui, &mut self.search);
+            }
+            ui.weak("Type");
+            for (kind, label) in [
+                (None, "Any"),
+                (Some("text/html"), "HTML"),
+                (Some("text/markdown"), "Markdown"),
+            ] {
+                ui.selectable_value(&mut self.kind, kind, label);
+            }
+            if ui.available_width() < 178. {
+                ui.end_row();
+            }
+            ui.weak("Updated");
+            egui::ComboBox::from_id_salt("artifact-since")
+                .width(106.)
+                .selected_text(
+                    SINCE
+                        .iter()
+                        .find(|(days, _)| *days == self.since)
+                        .map_or("", |(_, label)| *label),
+                )
+                .show_ui(ui, |ui| {
+                    for (days, label) in SINCE {
+                        ui.selectable_value(&mut self.since, days, label);
+                    }
+                });
+            if (self.kind.is_some() || self.since.is_some() || !self.search.is_empty())
+                && ui.small_button("Clear filters").clicked()
+            {
+                (self.kind, self.since) = (None, None);
+                self.search.clear();
+            }
+        });
+    }
+
+    fn collection(&mut self, ui: &mut Ui) -> Option<Action> {
+        self.filters(ui);
+        let now = crate::sidebar::now_ms();
+        let wanted = self.search.trim().to_lowercase();
+        let shown: Vec<_> = self
+            .listed
+            .iter()
+            .filter(|row| {
+                self.kind.is_none_or(|kind| row.content_type == kind)
+                    && self.since.is_none_or(|days| {
+                        crate::agent_list::iso_ms(&row.updated_at)
+                            .is_some_and(|at| now.saturating_sub(at) <= days * 86_400_000)
+                    })
+                    && (wanted.is_empty()
+                        || title(row).to_lowercase().contains(&wanted)
+                        || row.file_name.to_lowercase().contains(&wanted))
+            })
+            .collect();
+        // A filtered-out or newly republished row cannot remain in a batch.
+        self.picked.retain(|id, revision| {
+            shown
+                .iter()
+                .any(|row| row.slug == *id && row.revision == *revision)
+        });
+        if !self.picked.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{} selected", self.picked.len())).size(12.5));
+                if ui.small_button("Delete selected").clicked() {
+                    self.deleting = self.picked.clone();
+                }
+                if ui.small_button("Clear").clicked() {
+                    self.picked.clear();
+                }
+            });
+        }
+        ui.add_space(8.);
+        if shown.is_empty() {
+            controls::empty_state(
+                ui,
+                if self.listed.is_empty() {
+                    "No shared artifacts"
+                } else {
+                    "No artifacts match."
+                },
+            );
+            return None;
+        }
+        let selected = self.open.as_ref().map(|reader| reader.row.slug.as_str());
+        rows::list(ui, &shown, selected, &mut self.picked, now)
+    }
+
+    fn body(&mut self, ui: &mut Ui) -> Option<Action> {
+        let mut chosen = None;
+        let mut close = false;
+        let width = ui.available_width();
+        let narrow = width < 760.;
+        if let Some(reader) = &mut self.open {
+            let draw = |ui: &mut Ui| reader.show(ui, false);
+            (close, chosen) = if narrow {
+                egui::Frame::new().inner_margin(16).show(ui, draw).inner
+            } else {
+                egui::SidePanel::right("artifact-detail")
+                    .width_range(310.0..=width * 0.6)
+                    .default_width((width * 0.46).min(620.))
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme::palette(ui.ctx()).card)
+                            .inner_margin(16),
+                    )
+                    .show_inside(ui, draw)
+                    .inner
+            };
+            if self.deleting.is_empty()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none())
+            {
+                close |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            }
+        }
+        let drawer_only = narrow && self.open.is_some();
+        if close {
+            self.open = None;
+            ui.ctx().request_repaint();
+        }
+        if !drawer_only {
+            chosen = egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(16, 10))
+                .show(ui, |ui| self.collection(ui))
+                .inner
+                .or(chosen);
+        }
+        chosen
+    }
+
+    fn deliver(&mut self, ctx: &egui::Context, reader: Reader, to: Destination) -> Option<Reader> {
+        self.error = None;
+        match to {
+            Destination::Drawer => {
+                self.open = Some(reader);
+                ctx.request_repaint();
+            }
+            Destination::Clipboard => toast::copy(ctx, reader.document.source.clone(), "artifact"),
+            Destination::Browser => {
+                self.open = Some(reader.clone());
+                return Some(reader);
+            }
+        }
+        None
+    }
+
+    fn request(
+        &mut self,
+        ctx: &egui::Context,
+        store: Arc<Artifacts>,
+        action: Action,
+    ) -> Option<Reader> {
+        self.pending = None;
+        match action {
+            Action::Delete(row) => {
+                self.deleting = Revisions::from([(row.slug.clone(), row.revision)])
+            }
+            Action::Read(row, destination) => {
+                if let Some(open) = &self.open
+                    && open.row.slug == row.slug
+                    && open.row.revision == row.revision
+                {
+                    return self.deliver(ctx, open.clone(), destination);
+                }
+                if row.byte_size > u64::from(MAX_CHUNK) {
+                    let requested = row.clone();
+                    self.pending = Some(Pending {
+                        row,
+                        destination,
+                        job: Job::start(ctx, move || content(&store, &requested)),
+                    });
+                } else {
+                    match content(&store, &row) {
+                        Ok(document) => {
+                            return self.deliver(
+                                ctx,
+                                Reader::new(store, row, document),
+                                destination,
+                            );
+                        }
+                        Err(e) => self.error = Some(e.to_string()),
+                    }
+                }
+            }
+        }
+        ctx.request_repaint();
+        None
+    }
+
+    fn remove(&mut self, ctx: &egui::Context, store: &Artifacts, skipped: &mut Vec<String>) {
+        if self.deleting.is_empty() {
+            return;
+        }
+        self.pending = None;
+        let count = self.deleting.len();
+        let title = if count == 1 {
+            "Delete artifact?"
+        } else {
+            "Delete artifacts?"
+        };
+        let body = if count == 1 {
+            "Remove this published snapshot and any public link. The original file stays on disk."
+                .to_owned()
+        } else {
+            format!(
+                "Remove {count} published snapshots and their public links. The original files stay on disk."
+            )
+        };
+        if !skipped.iter().any(|k| k == DELETE_KEY) {
+            match controls::confirm(ctx, DELETE_KEY, title, &body, "Delete") {
+                Some(controls::Answer::Confirm { remember }) => {
+                    if remember {
+                        skipped.push(DELETE_KEY.to_owned());
+                    }
+                }
+                Some(controls::Answer::Cancel) => {
+                    self.deleting.clear();
+                    return;
+                }
+                None => return,
+            }
+        }
+        let mut gone = 0;
+        self.error = None;
+        for (slug, revision) in std::mem::take(&mut self.deleting) {
+            match store.unpublish(&slug, revision) {
+                Ok(()) => {
+                    gone += 1;
+                    self.picked.remove(&slug);
+                    if self.open.as_ref().is_some_and(|r| r.row.slug == slug) {
+                        self.open = None;
+                    }
+                }
+                Err(error) => {
+                    self.error = Some(format!("Deleted {gone} of {count}. {error}"));
+                    break;
+                }
+            }
+        }
+        self.loaded = None;
+        if gone > 0 {
+            toast::info(
+                ctx,
+                if gone == 1 {
+                    "Artifact deleted".into()
+                } else {
+                    format!("{gone} artifacts deleted")
+                },
+            );
+        }
+        ctx.request_repaint();
     }
 }
 
 impl Desktop {
     pub(crate) fn artifacts_page(&mut self, ui: &mut Ui, workspace: &Path) {
-        let p = theme::palette(ui.ctx());
-        let profile = self.store.profile_dir().to_owned();
-        let skip_confirm = self
-            .settings
-            .skipped_confirmations
-            .iter()
-            .any(|k| k == DELETE_KEY);
         let page = &mut self.artifacts;
-        let store = match Artifacts::at(&profile, workspace) {
+        let store = match page.owner(self.store.profile_dir(), workspace) {
             Ok(store) => store,
             Err(e) => {
                 controls::empty_state(ui, &e.to_string());
                 return;
             }
         };
+        let p = theme::palette(ui.ctx());
         let mut refresh = false;
         controls::toolbar(ui, p.card, |ui| {
-            ui.label(RichText::new("Artifacts").size(14.0).color(p.foreground));
+            ui.label(RichText::new("Artifacts").size(14.).color(p.foreground));
+            if page.pending.is_some() {
+                ui.spinner();
+                if ui.small_button("Cancel loading").clicked() {
+                    page.pending = None;
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                refresh = controls::small_icon_button(ui, crate::icons::Icon::Refresh, "Refresh")
-                    .clicked();
+                refresh = controls::small_icon_button(ui, Icon::Refresh, "Refresh").clicked();
             });
         });
-        let stale = page.listed.as_ref().is_none_or(|(at, place, _)| {
-            at.elapsed() >= Duration::from_secs(10) || place != workspace
-        });
-        if refresh || stale {
-            match read_all(&store) {
-                Ok(list) => page.listed = Some((Instant::now(), workspace.to_owned(), list)),
-                Err(e) => page.error = Some(e.to_string()),
-            }
+        if refresh {
+            page.error = None;
+        }
+        if refresh || page.loaded.is_none_or(|at| at.elapsed() >= REFRESH) {
+            page.refresh(ui.ctx(), &store);
+        }
+        if let Some(at) = page.loaded {
+            ui.ctx()
+                .request_repaint_after(REFRESH.saturating_sub(at.elapsed()));
         }
         if let Some(error) = &page.error {
             ui.colored_label(p.destructive, error);
         }
-        let list = page.listed.as_ref().map_or(&[][..], |(.., l)| &l[..]);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        let wanted = page.search.trim().to_lowercase();
-        let shown: Vec<&Metadata> = list
-            .iter()
-            .filter(|a| page.kind.is_none_or(|k| a.content_type == k))
-            .filter(|a| {
-                page.since.is_none_or(|days| {
-                    crate::agent_list::iso_ms(&a.updated_at)
-                        .is_some_and(|at| now.saturating_sub(at) <= days * 86_400_000)
-                })
-            })
-            .filter(|a| {
-                wanted.is_empty()
-                    || a.title
-                        .as_deref()
-                        .unwrap_or(&a.file_name)
-                        .to_lowercase()
-                        .contains(&wanted)
-                    || a.file_name.to_lowercase().contains(&wanted)
-            })
-            .collect();
         let mut open = None;
-        let mut delete_picked = false;
-        // Orca's detail drawer.
-        if let Some((slug, text)) = &page.open
-            && let Some(artifact) = list.iter().find(|a| &a.slug == slug)
-        {
-            let mut close = false;
-            egui::SidePanel::right("artifact-detail")
-                .default_width(420.0)
-                .frame(egui::Frame::new().fill(p.card).inner_margin(16))
-                .show_inside(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let title = artifact.title.as_deref().unwrap_or(&artifact.file_name);
-                        ui.label(RichText::new(title).size(15.0).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close =
-                                controls::small_icon_button(ui, crate::icons::Icon::Close, "Close")
-                                    .clicked();
-                        });
-                    });
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {} · {} · revision {}",
-                            artifact.file_name,
-                            kind_name(&artifact.content_type),
-                            size(artifact.byte_size),
-                            artifact.revision
-                        ))
-                        .size(12.0)
-                        .color(p.muted_foreground),
-                    );
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Copy").clicked() {
-                            crate::toast::copy(ui.ctx(), text.clone(), "artifact");
-                        }
-                        if ui.small_button("Delete artifact").clicked() {
-                            page.deleting = vec![artifact.slug.clone()];
-                        }
-                    });
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .id_salt("artifact-preview")
-                        .show(ui, |ui| {
-                            if artifact.content_type == "text/markdown" {
-                                egui_commonmark::CommonMarkViewer::new().show(
-                                    ui,
-                                    &mut page.markdown,
-                                    text,
-                                );
-                            } else {
-                                // HTML shows as its source: the page itself is not drawn here.
-                                ui.label(RichText::new(text).monospace().size(11.5));
-                            }
-                        });
-                });
-            if close {
-                page.open = None;
-            }
-        }
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(24, 12))
-            .show(ui, |ui| {
-                // Orca's search and filters.
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut page.search)
-                            .hint_text("Search artifacts")
-                            .desired_width(220.0),
-                    );
-                    ui.label(RichText::new("Type").size(12.0).color(p.muted_foreground));
-                    for (kind, label) in [
-                        (None, "Any"),
-                        (Some("text/html"), "HTML"),
-                        (Some("text/markdown"), "Markdown"),
-                    ] {
-                        if ui.selectable_label(page.kind == kind, label).clicked() {
-                            page.kind = kind;
-                        }
-                    }
-                    ui.label(
-                        RichText::new("Updated")
-                            .size(12.0)
-                            .color(p.muted_foreground),
-                    );
-                    egui::ComboBox::from_id_salt("artifact-since")
-                        .selected_text(
-                            SINCE
-                                .iter()
-                                .find(|(d, _)| *d == page.since)
-                                .map_or("", |(_, l)| l),
-                        )
-                        .show_ui(ui, |ui| {
-                            for (days, label) in SINCE {
-                                ui.selectable_value(&mut page.since, days, label);
-                            }
-                        });
-                    let filtering =
-                        page.kind.is_some() || page.since.is_some() || !wanted.is_empty();
-                    if filtering && ui.small_button("Clear filters").clicked() {
-                        (page.kind, page.since) = (None, None);
-                        page.search.clear();
-                    }
-                });
-                // Orca's bulk bar.
-                if !page.picked.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("{} selected", page.picked.len())).size(12.5),
-                        );
-                        if ui.small_button("Delete").clicked() {
-                            delete_picked = true;
-                        }
-                        if ui.small_button("Clear").clicked() {
-                            page.picked.clear();
-                        }
-                    });
-                }
-                ui.add_space(8.0);
-                if shown.is_empty() {
-                    let said = if list.is_empty() {
-                        "No shared artifacts"
-                    } else {
-                        "No artifacts match."
-                    };
-                    controls::empty_state(ui, said);
-                    return;
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("artifacts")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        egui::Grid::new("artifact-table")
-                            .num_columns(5)
-                            .spacing([20.0, 8.0])
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.label("");
-                                for label in ["Title", "Type", "Updated", "Size"] {
-                                    ui.label(
-                                        RichText::new(label).size(12.0).color(p.muted_foreground),
-                                    );
-                                }
-                                ui.end_row();
-                                for artifact in shown {
-                                    let mut on = page.picked.contains(&artifact.slug);
-                                    if ui.checkbox(&mut on, "").changed() {
-                                        if on {
-                                            page.picked.insert(artifact.slug.clone());
-                                        } else {
-                                            page.picked.remove(&artifact.slug);
-                                        }
-                                    }
-                                    let title =
-                                        artifact.title.as_deref().unwrap_or(&artifact.file_name);
-                                    if ui.link(title).on_hover_text(&artifact.file_name).clicked() {
-                                        open = Some(artifact.slug.clone());
-                                    }
-                                    ui.label(
-                                        RichText::new(kind_name(&artifact.content_type)).size(12.5),
-                                    );
-                                    let updated = crate::agent_list::iso_ms(&artifact.updated_at)
-                                        .map_or_else(
-                                            || artifact.updated_at.clone(),
-                                            |at| crate::chat::ago(at, now),
-                                        );
-                                    ui.label(
-                                        RichText::new(updated).size(12.5).color(p.muted_foreground),
-                                    );
-                                    ui.label(
-                                        RichText::new(size(artifact.byte_size))
-                                            .size(12.5)
-                                            .color(p.muted_foreground),
-                                    );
-                                    ui.end_row();
-                                }
-                            });
-                    });
-            });
-        if let Some(slug) = open
-            && let Some(artifact) = list.iter().find(|a| a.slug == slug)
-        {
-            match content(&store, artifact) {
-                Ok(text) => page.open = Some((slug, text)),
-                Err(e) => page.error = Some(e.to_string()),
-            }
-        }
-        if delete_picked {
-            page.deleting = page.picked.iter().cloned().collect();
-        }
-        // Orca asks before artifacts go, unless told not to.
-        let mut confirmed = false;
-        if !page.deleting.is_empty() {
-            if skip_confirm {
-                confirmed = true;
-            } else {
-                let count = page.deleting.len();
-                let (title, body) = if count == 1 {
-                    (
-                        "Delete artifact?",
-                        "It is removed from this workspace's artifacts.".to_owned(),
+        if let Some(result) = page.pending.as_ref().and_then(|pending| pending.job.poll()) {
+            let pending = page.pending.take().unwrap();
+            match result {
+                Ok(document) => {
+                    open = page.deliver(
+                        ui.ctx(),
+                        Reader::new(store.clone(), pending.row, document),
+                        pending.destination,
                     )
-                } else {
-                    (
-                        "Delete artifacts?",
-                        format!("{count} artifacts are removed from this workspace's artifacts."),
-                    )
-                };
-                match controls::confirm(ui.ctx(), DELETE_KEY, title, &body, "Delete") {
-                    Some(controls::Answer::Confirm { remember }) => {
-                        if remember {
-                            self.settings
-                                .skipped_confirmations
-                                .push(DELETE_KEY.to_owned());
-                        }
-                        confirmed = true;
-                    }
-                    Some(controls::Answer::Cancel) => page.deleting.clear(),
-                    None => {}
                 }
+                Err(error) => page.error = Some(error.to_string()),
             }
         }
-        if confirmed {
-            let page = &mut self.artifacts;
-            let mut gone = 0;
-            for slug in std::mem::take(&mut page.deleting) {
-                let revision = list_revision(page, &slug);
-                match revision.map(|r| store.unpublish(&slug, r)) {
-                    Some(Ok(())) => gone += 1,
-                    Some(Err(e)) => page.error = Some(e.to_string()),
-                    None => {}
-                }
-                page.picked.remove(&slug);
-                if page.open.as_ref().is_some_and(|(s, _)| *s == slug) {
-                    page.open = None;
-                }
-            }
-            page.listed = None;
-            if gone > 1 {
-                crate::toast::info(ui.ctx(), format!("{gone} artifacts deleted"));
-            }
+        if open.is_none()
+            && let Some(action) = page.body(ui)
+        {
+            open = page.request(ui.ctx(), store.clone(), action);
+        }
+        page.remove(ui.ctx(), &store, &mut self.settings.skipped_confirmations);
+        if let Some(reader) = open {
+            self.benches
+                .entry(workspace.to_owned())
+                .or_default()
+                .open_artifact(reader);
+            self.page = crate::Page::Workbench;
+            ui.ctx().request_repaint();
         }
     }
 }
-
-/// The revision an artifact was listed at, which its deletion must name.
-fn list_revision(page: &ArtifactsPage, slug: &str) -> Option<u64> {
-    let (.., list) = page.listed.as_ref()?;
-    list.iter().find(|a| a.slug == slug).map(|a| a.revision)
-}
-
-/// The confirmation a Don't ask again skips, as kept in the settings.
-const DELETE_KEY: &str = "delete-artifact";
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_artifact_s_size_reads_in_its_unit() {
-        assert_eq!(size(512), "512 B");
-        assert_eq!(size(2048), "2.0 KB");
-        assert_eq!(size(3 << 20), "3.0 MB");
-    }
-}
+mod tests;
