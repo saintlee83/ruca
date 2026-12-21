@@ -1,0 +1,454 @@
+use super::*;
+use crate::{Form, Store, Tab, configure_style};
+use egui_kittest::{Harness, kittest::Queryable};
+use ruca_sessions::chat::Provider;
+use ruca_workspace::lineage::CreationSource;
+use std::{
+    fs, io,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+fn git(path: &Path, args: &[&str]) -> io::Result<String> {
+    let out = Command::new("git")
+        .current_dir(path)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=local@example.invalid",
+        ])
+        .args(args)
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+pub(super) fn fixture(root: &Path) -> io::Result<Desktop> {
+    let path = root.join("repo");
+    fs::create_dir(&path)?;
+    git(&path, &["init", "-q", "-b", "main"])?;
+    fs::write(path.join("notes"), "local content")?;
+    git(&path, &["add", "notes"])?;
+    git(&path, &["commit", "-qm", "Initial"])?;
+    let store = Store::new(root.join("state"));
+    store.add(&path)?;
+    let mut app = Desktop::new(store)?;
+    app.agents.clear();
+    app.listings_stale = false;
+    Ok(app)
+}
+
+fn asked(app: &Desktop, name: &str) -> NewWorktree {
+    let task = crate::issues::workspaces::Task {
+        url: "https://github.com/acme/app/issues/7".into(),
+        review: None,
+    };
+    let chat = Composer::new(Provider::Codex, false, "Review before sending".into());
+    let (opening, argv, title) = Opening::prepare(Some(chat), None, Some("codex"), vec![]);
+    NewWorktree {
+        opening,
+        project: app.project.clone().unwrap(),
+        source: Source {
+            task: Some(task),
+            ..Default::default()
+        },
+        branch: name.into(),
+        path: None,
+        base: None,
+        argv,
+        title,
+        parent: None,
+        sparse: None,
+        note: "Task note".into(),
+        name: "Review 7".into(),
+        existing: false,
+    }
+}
+
+fn finish(app: &mut Desktop, ctx: &egui::Context) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.creation.is_some() {
+        app.finish_creation(ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn creation_saves_task_identity_notes_origin_and_board_lane_before_opening_a_chat() -> io::Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let project = app.project.clone().unwrap();
+    app.create_status = Some("in-progress".into());
+    let request = asked(&app, "issue-7");
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    assert!(app.session_starts.is_empty());
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("{:?}", app.creation_error)
+    };
+    let w = made.workspace.clone();
+    let details = app
+        .store
+        .workspace_details(&project, std::slice::from_ref(&w))?;
+    assert_eq!(
+        details[&w.path].creation.unwrap().source,
+        CreationSource::Desktop
+    );
+    assert_eq!(details[&w.path].links.len(), 1);
+    assert!(details[&w.path].links[0].selected);
+    assert_eq!(details[&w.path].links[0].number, 7);
+    let meta = &app.metadata[&w.path];
+    assert_eq!(meta.status.as_deref(), Some("in-progress"));
+    assert_eq!(meta.comment, "Task note");
+    assert_eq!(meta.name.as_deref(), Some("Review 7"));
+    app.open_created(&ctx, *made);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert_eq!(app.workspace.as_ref(), Some(&w.path));
+    let tabs = &app.benches[&w.path];
+    let Some(Tab::Draft(id)) = tabs.front() else {
+        panic!("no draft")
+    };
+    assert_eq!(tabs.chat_drafts[id].composer(), "Review before sending");
+    assert!(app.sessions.list()?.is_empty());
+    assert!(app.sessions.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_changed_checkout_refuses_to_launch_or_submit_queued_messages() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let original = app.workspace.clone();
+    let mut request = asked(&app, "issue-7");
+    request
+        .opening
+        .chat
+        .as_mut()
+        .unwrap()
+        .queued
+        .push("queued".into());
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("no launch")
+    };
+    git(
+        &made.workspace.path,
+        &["commit", "--allow-empty", "-qm", "New HEAD"],
+    )?;
+    app.open_created(&ctx, *made);
+    assert!(app.error.as_deref().unwrap().contains("checkout changed"));
+    assert_eq!(app.workspace, original);
+    assert!(app.sessions.list()?.is_empty());
+    assert!(app.sessions.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn refresh_uses_the_fetched_commit_and_no_remote_for_a_local_branch() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let project = app.project.clone().unwrap();
+    let upstream = temp.path().join("upstream");
+    git(
+        &project.path,
+        &["clone", "-q", ".", upstream.to_str().unwrap()],
+    )?;
+    git(
+        &project.path,
+        &["remote", "add", "origin", upstream.to_str().unwrap()],
+    )?;
+    git(&project.path, &["fetch", "-q", "origin"])?;
+    let old = git(&project.path, &["rev-parse", "origin/main"])?;
+    git(
+        &upstream,
+        &["commit", "-q", "--allow-empty", "-m", "Remote change"],
+    )?;
+    let new = git(&upstream, &["rev-parse", "HEAD"])?;
+    assert_ne!(old, new);
+    let ctx = egui::Context::default();
+    let mut request = asked(&app, "from-upstream");
+    request.source.refresh = true;
+    request.base = Some("refs/remotes/origin/main".into());
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let Some(Navigation::Created(made)) = app.next.take() else {
+        panic!("{:?}", app.creation_error)
+    };
+    assert_eq!(made.workspace.head.as_ref(), Some(&new));
+    assert_eq!(git(&made.workspace.path, &["rev-parse", "HEAD"])?, new);
+    assert_eq!(git(&project.path, &["rev-parse", "HEAD"])?, old);
+    fs::rename(&upstream, temp.path().join("offline"))?;
+    let source = Source {
+        refresh: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        source.resolve(&app.store, &project, Some("origin/main"), &ctx)?,
+        Some(new)
+    );
+    assert_eq!(
+        source.resolve(&app.store, &project, Some("refs/heads/main"), &ctx)?,
+        Some(old)
+    );
+    Ok(())
+}
+
+pub(super) fn preview(app: Desktop) -> Harness<'static, Desktop> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(840., 520.))
+        .build_state(
+            |ctx, app: &mut Desktop| {
+                app.creation_panel(ctx);
+                egui::CentralPanel::default().show(ctx, |_| {});
+                app.dialog(ctx);
+            },
+            app,
+        );
+    configure_style(&h.ctx);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn an_explicit_cancel_during_checkout_keeps_files_and_skips_all_launches() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let ctx = egui::Context::default();
+    let mut request = asked(&app, "kept");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let made = app.store.create_worktree(&request.project, "kept", None)?;
+    let path = made.path.clone();
+    let progress = Progress::default();
+    progress.begin(Phase::CheckingOut, &ctx)?;
+    request.opening.chat.as_mut().unwrap().text = "one".into();
+    app.creation = Some(Creation {
+        project: request.project,
+        branch: "kept".into(),
+        progress,
+        opening: request.opening,
+        argv: vec![],
+        title: None,
+        result: job::Job::start(&ctx, move || {
+            rx.recv().unwrap();
+            Ok((made, None))
+        }),
+    });
+    let mut h = preview(app);
+    h.get_by_label("Queue message").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .creation
+            .as_ref()
+            .unwrap()
+            .opening
+            .chat
+            .as_ref()
+            .unwrap()
+            .queued,
+        ["one"]
+    );
+    h.get_by_label("Cancel launch").click();
+    h.run_steps(3);
+    assert!(h.state().creation.as_ref().unwrap().progress.cancelled());
+    tx.send(()).unwrap();
+    finish(h.state_mut(), &ctx);
+    let app = h.state();
+    assert!(app.next.is_none() && app.session_starts.is_empty());
+    assert!(app.workspaces.iter().any(|w| w.path == path));
+    assert_eq!(fs::read_to_string(path.join("notes"))?, "local content");
+    assert!(app.sessions.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_failed_checkout_reopens_the_draft_on_a_short_screen_without_replaying_it() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    app.open_worktree_form();
+    app.last_draft = app.form.clone();
+    let ctx = egui::Context::default();
+    let mut request = asked(&app, "main");
+    request.opening.chat.as_mut().unwrap().queued = vec!["waiting".into()];
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    assert!(app.creation_error.is_some());
+    let mut h = preview(app);
+    h.get_by_label("Review and retry").click();
+    h.run_steps(4);
+    let Some(Form::Worktree { prompt, .. }) = &h.state().form else {
+        panic!("missing restored draft")
+    };
+    assert_eq!(prompt, "waiting\n\nReview before sending");
+    let create = h.get_by_label("Create").rect();
+    assert!(create.top() > 0. && create.bottom() < 520.);
+    assert!(h.state().creation.is_none() && h.state().session_starts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn opting_out_of_a_link_does_not_discard_the_source_or_create_a_reference() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = fixture(temp.path())?;
+    let mut request = asked(&app, "unlinked");
+    request.source.skip_link = true;
+    let w = app
+        .store
+        .create_worktree(&request.project, &request.branch, None)?;
+    request
+        .source
+        .link(&app.store, &request.project, &w, None)?;
+    assert!(request.source.task.is_some());
+    assert!(
+        app.store
+            .references(&request.project.path, &w.path)?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn cancelling_unsaved_changes_keeps_the_editor_and_a_non_running_chat_draft() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = fixture(temp.path())?;
+    let old = app.workspace.clone();
+    let editor = app.explorer.as_mut().unwrap();
+    editor.preview("notes".into())?;
+    editor.documents[editor.active].text = "unsaved in old workspace".into();
+    let ctx = egui::Context::default();
+    let mut request = asked(&app, "cancel-at-editor");
+    request.opening.chat.as_mut().unwrap().queued = vec!["one".into(), "two".into()];
+    app.open_worktree_form();
+    app.last_draft = app.form.clone();
+    app.start_creation(&ctx, request);
+    finish(&mut app, &ctx);
+    let Some(Navigation::Created(created)) = &app.next else {
+        panic!("missing checkout")
+    };
+    let path = created.workspace.path.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(860., 560.))
+        .build_state(
+            |ctx, app: &mut Desktop| {
+                egui::CentralPanel::default().show(ctx, |_| {});
+                app.finish_navigation(ctx);
+            },
+            app,
+        );
+    configure_style(&h.ctx);
+    h.run_steps(4);
+    h.get_by_label("Unsaved Changes");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert_eq!(app.workspace, old);
+    assert!(app.has_edits());
+    assert!(app.next.is_none() && app.session_starts.is_empty());
+    assert_eq!(fs::read_to_string(path.join("notes"))?, "local content");
+    let editor = app.explorer.as_mut().unwrap();
+    assert_eq!(
+        editor.documents[editor.active].text,
+        "unsaved in old workspace"
+    );
+    editor.documents[editor.active].discard();
+    app.select_workspace(path.clone());
+    let tabs = &app.benches[&path];
+    let Some(Tab::Draft(id)) = tabs.front() else {
+        panic!("missing unsent text")
+    };
+    let chat = &tabs.chat_drafts[id];
+    assert_eq!(chat.composer(), "one\n\ntwo\n\nReview before sending");
+    assert!(!chat.submitting());
+    assert!(app.sessions.list()?.is_empty());
+    assert!(app.sessions.chats()?.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn changing_project_keeps_manual_choices_and_returns_imported_text_only_to_its_owner()
+-> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut app = fixture(tmp.path())?;
+    let first = app.project.clone().unwrap();
+    let other = tmp.path().join("other");
+    fs::create_dir(&other)?;
+    git(&other, &["init", "-q", "-b", "main"])?;
+    let other = app.store.add(&other)?;
+    app.open_worktree_form();
+    app.create_status = Some("in-progress".into());
+    let Some(Form::Worktree {
+        prompt,
+        full_access,
+        source,
+        ..
+    }) = &mut app.form
+    else {
+        panic!("missing form")
+    };
+    *prompt = "My manual prompt".into();
+    *full_access = false;
+    source.chat = Some(true);
+    app.switch_worktree_project(other.clone());
+    assert_eq!(app.create_status.as_deref(), Some("in-progress"));
+    let Some(Form::Worktree {
+        prompt,
+        full_access,
+        from_issue,
+        branch,
+        source,
+        ..
+    }) = &mut app.form
+    else {
+        panic!("missing form")
+    };
+    assert_eq!(prompt, "My manual prompt");
+    assert!(!*full_access && !*from_issue && source.chat == Some(true));
+    *prompt = "Proposal from the other project".into();
+    *branch = "issue-92".into();
+    *from_issue = true;
+    source.task = Some(crate::issues::workspaces::Task {
+        url: "https://github.com/acme/other/issues/92".into(),
+        review: None,
+    });
+    app.switch_worktree_project(first);
+    let Some(Form::Worktree {
+        prompt,
+        full_access,
+        from_issue,
+        source,
+        ..
+    }) = &app.form
+    else {
+        panic!("missing original draft")
+    };
+    assert_eq!(prompt, "My manual prompt");
+    assert!(source.task.is_none() && !*from_issue && !*full_access);
+    app.switch_worktree_project(other);
+    let Some(Form::Worktree {
+        prompt,
+        full_access,
+        from_issue,
+        branch,
+        source,
+        ..
+    }) = &app.form
+    else {
+        panic!("missing task draft")
+    };
+    assert_eq!(prompt, "Proposal from the other project");
+    assert_eq!(branch, "issue-92");
+    assert!(source.task.is_some() && *from_issue && !*full_access);
+    assert!(app.sessions.list()?.is_empty());
+    Ok(())
+}

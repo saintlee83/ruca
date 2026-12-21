@@ -19,6 +19,7 @@ pub enum Navigation {
     Refresh,
     AddProject(PathBuf),
     Workspace(PathBuf),
+    Created(Box<crate::creation::Created>),
     /// Resume only after any edits in the originating workspace have been settled.
     ResumeConversation(
         PathBuf,
@@ -384,7 +385,9 @@ impl Desktop {
                     ctx.request_repaint();
                 }
                 self.closing = None;
-                self.next = None;
+                if let Some(Navigation::Created(new)) = self.next.take() {
+                    self.cancel_created(ctx, *new);
+                }
                 return;
             }
             ctx.request_repaint();
@@ -405,6 +408,7 @@ impl Desktop {
             Navigation::ResumeConversation(path, chat, target) => {
                 self.visit_agent_session(path, chat, target)
             }
+            Navigation::Created(new) => self.open_created(ctx, *new),
             Navigation::Workspace(path) => {
                 self.page = crate::Page::Workbench;
                 self.select_workspace(path);

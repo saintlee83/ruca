@@ -960,15 +960,20 @@ impl Desktop {
             self.error = Some(e.to_string());
         }
         if let Some(start) = start {
-            self.start_issue_workspace(start);
+            self.start_task_in(ui.ctx(), self.project.clone(), start);
         }
     }
 
-    fn start_issue_workspace(&mut self, start: crate::issues::Start) {
+    pub(crate) fn start_task_in(
+        &mut self,
+        ctx: &egui::Context,
+        project: Option<crate::Project>,
+        start: crate::issues::Start,
+    ) {
         if self.form.is_some() || self.creation.is_some() {
             return;
         }
-        self.open_worktree_form();
+        self.open_worktree_form_in(project);
         // The form opens only when a worktree can be created now.
         if let Some(Form::Worktree {
             name,
@@ -977,17 +982,23 @@ impl Desktop {
             prompt,
             full_access,
             from_issue,
+            source,
+            setup,
             ..
         }) = &mut self.form
         {
-            *branch = start.branch;
-            if self.tasks.source == crate::issues::Source::Jira {
+            (*branch, *prompt) = source.use_task(ctx, start, setup);
+            if self.tasks.source == crate::issues::Source::Jira
+                && source
+                    .task
+                    .as_ref()
+                    .is_none_or(|task| task.review.is_none())
+            {
                 if self.settings.jira_uppercase_key {
                     branch.make_ascii_uppercase();
                 }
                 name.clone_from(branch);
             }
-            *prompt = start.prompt;
             // The issue's author wrote the prompt: Full access waits for a choice.
             (*full_access, *from_issue) = (false, true);
             let prompted = self.agents.iter().find(|a| a.accepts_prompt_argument);
@@ -3380,15 +3391,7 @@ impl Desktop {
     /// of the agent as it is, with no prompt carried, and only for an agent the chat runs.
     pub(crate) fn opens_as_chat(&self, argv: &[OsString]) -> Option<ruca_sessions::chat::Provider> {
         let id = ruca_terminal::agents::agent_id(ruca_terminal::agents::program(argv)?)?;
-        let chat = match self.settings.agents_open_as.as_str() {
-            "chat" => true,
-            "per-agent" => self
-                .settings
-                .agent_surfaces
-                .get(id)
-                .is_some_and(|s| s == "chat"),
-            _ => false,
-        };
+        let chat = crate::creation::chat_by_default(&self.settings, id);
         let agent = self.agents.iter().find(|a| a.id == id).filter(|_| chat)?;
         let plain = crate::agent_argv(agent, &self.settings, None).ok()?;
         (plain == argv).then_some(())?;
@@ -4148,7 +4151,9 @@ mod tests {
         let store = crate::Store::new(root.path().join("state"));
         store.add(&path)?;
         let mut app = Desktop::new(store)?;
+        let ctx = egui::Context::default();
         let make = || Start {
+            task: None,
             branch: "dev_12-456".into(),
             prompt: "Review DEV_12-456. 대화".into(),
         };
@@ -4161,7 +4166,7 @@ mod tests {
         ] {
             app.tasks.source = source;
             app.settings.jira_uppercase_key = upper;
-            app.start_issue_workspace(make());
+            app.start_task_in(&ctx, app.project.clone(), make());
             let Some(Form::Worktree {
                 name,
                 branch,
@@ -4180,7 +4185,7 @@ mod tests {
             *name = "내 업무".into();
             *branch = "MyChoice/Topic".into();
             app.settings.jira_uppercase_key = !upper;
-            app.start_issue_workspace(make());
+            app.start_task_in(&ctx, app.project.clone(), make());
             let Some(Form::Worktree { name, branch, .. }) = app.form.take() else {
                 panic!("missing form")
             };

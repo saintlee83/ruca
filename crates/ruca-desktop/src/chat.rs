@@ -16,6 +16,7 @@ use std::{
 pub(crate) mod appearance;
 mod composer;
 mod continuation;
+mod creation;
 mod documents;
 pub(crate) mod drafts;
 mod find;
@@ -91,6 +92,7 @@ pub(super) struct Chat {
     stalled: bool,
     prompt: String,
     pending: Option<Pending>,
+    creation_queue: Vec<String>,
     continuation: continuation::Continuation,
     replies: reply::Replies,
     /// Only a live reply selection enables the composer on an older page.
@@ -360,6 +362,7 @@ impl Default for Chat {
             stalled: false,
             prompt: String::new(),
             pending: None,
+            creation_queue: Vec::new(),
             continuation: Default::default(),
             replies: Default::default(),
             older_active: None,
@@ -626,6 +629,7 @@ impl Chat {
     fn poll_send(&mut self) {
         if let Some(result) = self.pending.as_ref().and_then(|p| p.request.poll()) {
             let sent = self.pending.take().unwrap();
+            self.settle_workspace_queue(result.is_ok());
             self.updated = None;
             match result {
                 Ok(id) => {

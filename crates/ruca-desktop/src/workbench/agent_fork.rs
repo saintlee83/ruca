@@ -42,6 +42,7 @@ struct Created {
     workspace: Workspace,
     checkout: Checkout,
     metadata: io::Result<workspace_meta::Metadata>,
+    source_error: Option<io::Error>,
 }
 
 fn prompt(text: &str, tab: &str, pane: Uuid, provider: Provider) -> Option<String> {
@@ -333,6 +334,12 @@ impl Origin {
             ));
         }
         let checkout = Checkout::read(&self.project.path, &workspace.path)?;
+        let origin = store.record_workspace_creation(
+            &self.project,
+            &workspace,
+            &checkout,
+            ruca_workspace::lineage::CreationSource::Desktop,
+        );
         let metadata = store.workspace_metadata(
             &self.project,
             &workspace,
@@ -345,6 +352,7 @@ impl Origin {
             workspace,
             checkout,
             metadata,
+            source_error: origin.err(),
         })
     }
 }
@@ -383,6 +391,12 @@ impl Desktop {
 
     fn install_agent_fork(&mut self, ctx: &egui::Context, fork: AgentFork, created: Created) {
         let path = created.workspace.path.clone();
+        if let Some(error) = created.source_error {
+            crate::toast::info(
+                ctx,
+                format!("Fork created. Could not save its source: {error}"),
+            );
+        }
         self.listings_stale = true;
         // Seed the tab before selecting the workspace. Its first visit must
         // never trigger the startup shell, prompt execution or setup scripts.

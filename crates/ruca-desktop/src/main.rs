@@ -13,6 +13,7 @@ mod chat;
 mod checks_panel;
 mod conflicts;
 mod controls;
+mod creation;
 mod diff;
 mod document;
 mod explorer;
@@ -310,6 +311,7 @@ enum Form {
         full_access: bool,
         /// The prompt came from a GitHub issue.
         from_issue: bool,
+        source: creation::Source,
         /// Orca's Existing branch: the worktree checks out a branch the repository has.
         existing_branch: bool,
         /// Orca's More options under Advanced is open, and whether it held a value last frame:
@@ -352,6 +354,15 @@ fn preset_editor(
     project: &Project,
 ) -> Option<(Option<String>, String, Vec<String>)> {
     let (original, name, dirs) = editing.as_mut()?;
+    let id = ui
+        .id()
+        .with(("preset-editor-open", &project.path, &*original));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let opened = ui.data_mut(|d| {
+        let last = d.get_temp::<u64>(id);
+        d.insert_temp(id, pass);
+        last.is_none_or(|previous| previous + 1 < pass)
+    });
     let mut saved = None;
     let mut done = false;
     egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -404,7 +415,11 @@ fn preset_editor(
                 dirs.push_str(&inside.to_string_lossy());
             }
             let ready = problem.is_none() && !name.trim().is_empty();
-            if controls::primary_button(ui, ready, "Save preset").clicked() {
+            let save = controls::primary_button(ui, ready, "Save preset");
+            if opened {
+                save.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+            }
+            if save.clicked() {
                 saved = Some((original.clone(), name.trim().to_owned(), list.clone()));
                 done = true;
             }
@@ -505,7 +520,9 @@ pub(crate) enum AddStep {
 
 /// A worktree the dialog asked for, with the terminal it opens on.
 struct NewWorktree {
+    opening: creation::Opening,
     project: Project,
+    source: creation::Source,
     branch: String,
     /// Where it goes; none leaves the place to the store.
     path: Option<PathBuf>,
@@ -691,7 +708,10 @@ fn env_name(name: &str) -> bool {
 }
 
 struct Creation {
+    opening: creation::Opening,
     project: Project,
+    branch: String,
+    progress: creation::Progress,
     /// What the first terminal of the new worktree runs; empty is a shell.
     argv: Vec<std::ffi::OsString>,
     /// What that terminal is called when its command does not say: a setup script runs
@@ -1006,6 +1026,9 @@ struct Desktop {
     /// Orca's Agents list of the open workspace.
     agent_list: agent_list::AgentList,
     creation: Option<Creation>,
+    creation_error: Option<String>,
+    creation_lookup: creation::Lookup,
+    waiting_setups: Vec<creation::Waiting>,
     /// Orca's card for the local base branch a creation could not update.
     local_base: local_base::LocalBase,
     /// A repository being cloned or created.
@@ -1233,6 +1256,9 @@ impl Desktop {
             dispatching: None,
             dispatched_at: None,
             creation: None,
+            creation_error: None,
+            creation_lookup: Default::default(),
+            waiting_setups: Vec::new(),
             local_base: Default::default(),
             provision: None,
             error: None,
@@ -1967,147 +1993,6 @@ impl Desktop {
         }
     }
 
-    fn start_creation(&mut self, ctx: &egui::Context, asked: NewWorktree) {
-        let NewWorktree {
-            project,
-            branch,
-            path,
-            base,
-            argv,
-            title,
-            parent,
-            sparse,
-            note,
-            name,
-            existing,
-        } = asked;
-        // A board lane's New workspace gives the worktree that lane's status.
-        let status = self.create_status.take();
-        // Orca's Keep local main up to date looks at the base of a new branch only; while it is
-        // off, its suggestion to turn it on counts how far behind that branch is, until closed.
-        let refresh = self.settings.refresh_local_base && !existing;
-        let suggest = !self.settings.refresh_local_base
-            && !self.settings.local_base_suggestion_dismissed
-            && !existing;
-        let store = self.store.clone();
-        let target = project.clone();
-        self.creation = Some(Creation {
-            project,
-            argv,
-            title,
-            result: job::Job::start(ctx, move || {
-                let workspace = if existing {
-                    store.create_worktree_on_branch(
-                        &target,
-                        &branch,
-                        path.as_deref(),
-                        sparse.as_deref(),
-                    )?
-                } else {
-                    store.create_worktree_with(
-                        &target,
-                        &branch,
-                        path.as_deref(),
-                        base.as_deref(),
-                        sparse.as_deref(),
-                    )?
-                };
-                if let Some(parent) = parent {
-                    store.set_parent(&target, &workspace.path, Some(&parent))?;
-                }
-                // A board lane's status and the dialog's note go on the new workspace.
-                let note = Some(note.trim().to_owned()).filter(|n| !n.is_empty());
-                let name = Some(name.trim().to_owned()).filter(|n| !n.is_empty());
-                if status.is_some() || note.is_some() || name.is_some() {
-                    let patch = ruca_workspace::workspace_meta::Patch {
-                        status,
-                        comment: note,
-                        name,
-                        ..Default::default()
-                    };
-                    store.workspace_metadata(&target, &workspace, patch)?;
-                }
-                // It never fails the workspace just made.
-                let report = if refresh {
-                    store.refresh_local_base(&target, base.as_deref(), &branch)
-                } else if suggest {
-                    store.local_base_behind(&target, base.as_deref())
-                } else {
-                    None
-                };
-                Ok((workspace, report))
-            }),
-        });
-        self.error = None;
-        self.form = None;
-    }
-
-    fn finish_creation(&mut self, ctx: &egui::Context) {
-        if crate::toast::acted(ctx, REOPEN_DRAFT) {
-            self.form = self.last_draft.take();
-        }
-        let Some(job) = &self.creation else { return };
-        // Keep the explicit worktree launch behind a pending startup. Leave its
-        // result queued while a previous workspace's terminal is still starting.
-        if !self.session_starts.is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-            return;
-        }
-        let Some(result) = job.result.poll() else {
-            return;
-        };
-        match result {
-            Ok((workspace, report)) => {
-                self.last_draft = None;
-                if let Some(report) = report {
-                    self.local_base
-                        .report(ctx, job.project.path.clone(), report);
-                }
-                if self.project.as_ref() != Some(&job.project) {
-                    // Made in another project: it opens there, on its first terminal.
-                    let (argv, title) = (job.argv.clone(), job.title.clone());
-                    let project = job.project.clone();
-                    self.listings_stale = true;
-                    self.next = Some(Navigation::Open(project, workspace.path.clone()));
-                    self.start_session(ctx, workspace.path, argv, None);
-                    if let Some(launch) = self.session_starts.last_mut() {
-                        launch.title = title;
-                    }
-                } else {
-                    match self.store.workspaces(&job.project, false) {
-                        Ok(list) => {
-                            self.workspaces = list;
-                            if !self.has_edits() && self.next.is_none() {
-                                // A new worktree opens on its first terminal.
-                                let (argv, title) = (job.argv.clone(), job.title.clone());
-                                self.select_workspace(workspace.path.clone());
-                                self.start_session(ctx, workspace.path, argv, None);
-                                if let Some(launch) = self.session_starts.last_mut() {
-                                    launch.title = title;
-                                }
-                            }
-                        }
-                        Err(e) => self.error = Some(e.to_string()),
-                    }
-                }
-            }
-            // Orca's error card: what went wrong, with the draft to reopen.
-            Err(e) => crate::toast::action(
-                ctx,
-                "Couldn't create the workspace",
-                e.to_string(),
-                "Reopen draft",
-                REOPEN_DRAFT,
-                12.0,
-            ),
-        }
-        self.creation = None;
-        // Orca's Create more: the dialog comes back for the next one, one made at a time.
-        if self.create_more && self.form.is_none() && self.last_draft.is_none() {
-            self.open_worktree_form();
-        }
-    }
-
     /// Reads the theme selection once, and again after a pack is installed.
     fn load_appearance(&mut self) {
         if self.appearance.is_some() {
@@ -2346,9 +2231,18 @@ impl Desktop {
                     ui.disable();
                 }
                 // Orca's dialog width, less the frame's margins.
-                ui.set_width(512.0 - 40.0);
+                ui.set_width((ctx.screen_rect().width()-72.).clamp(280.,472.));
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let (submittable, submitted_field) = match form {
+                // Keep the actions reachable on a short screen or with
+                // large text, setup, review information and Advanced open.
+                let room = (ctx.screen_rect().height() - 124.0).max(140.0);
+                let body = egui::ScrollArea::vertical()
+                    .id_salt(("new-workspace-fields", matches!(form, Form::Worktree { .. })))
+                    // Grow beyond the modal's previous collapsed height.
+                    .min_scrolled_height(room)
+                    .max_height(room)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| match form {
                     Form::Project {
                         step,
                         path,
@@ -2467,10 +2361,16 @@ impl Desktop {
                         note,
                         full_access,
                         from_issue,
+                        source,
                         existing_branch,
                         more,
                     } => {
-                        ui.label(egui::RichText::new("Create workspace").size(16.0).strong());
+                        if let Some(task) = self.creation_lookup.show(ui, form_project) {
+                            (*branch, *prompt) = source.use_task(ctx, task, setup);
+                            *from_issue = true;
+                            *full_access = false;
+                            *existing_branch = false;
+                        }
                         ui.add_space(8.0);
                         // Orca's Project: recent ones first, every Git project, or a new one.
                         let label = field_label(ui, "Project");
@@ -2519,6 +2419,7 @@ impl Desktop {
                                 let field = ui
                                     .add(
                                         egui::TextEdit::singleline(name)
+                                            .id_salt(("workspace-name", &form_project.path))
                                             .hint_text("Automatic name")
                                             .desired_width(ui.available_width() - 28.0),
                                     )
@@ -2530,21 +2431,23 @@ impl Desktop {
                         if let Some(converted) = controls::shortcodes(name) {
                             *name = converted;
                         }
-                        if ui.memory(|m| m.focused().is_none()) {
+                        if !self.creation_lookup.active && ui.memory(|m| m.focused().is_none()) {
                             field.request_focus();
                         }
                         ui.add_space(8.0);
+                        source.controls(ui, existing_branch, setup);
                         let label = field_label(ui, "Create From");
                         let project = Some(form_project.clone());
                         let default = project
                             .as_ref()
                             .and_then(|p| self.store.repo_settings(&p.path).ok())
                             .and_then(|s| s.base_ref);
-                        let start = ui
+                        let start = ui.add_enabled_ui(!source.review_head && !*existing_branch, |ui| ui
                             .horizontal(|ui| {
                                 let start = ui
                                     .add(
                                         egui::TextEdit::singleline(base)
+                                            .id_salt(("new-worktree-base", &form_project.path))
                                             .hint_text(
                                                 default
                                                     .clone()
@@ -2569,11 +2472,15 @@ impl Desktop {
                                 }
                                 start
                             })
-                            .inner;
+                            .inner).inner;
+                        if !source.review_head && !*existing_branch {
+                            ui.checkbox(&mut source.refresh, "Fetch remote base before creating")
+                                .on_hover_text("Fetch a remote branch before checkout. If the fetch fails, Ruca reports any cached commit it uses. A local branch stays local.");
+                        }
                         // Orca's branch search: the branches that match what is typed, to pick.
                         // The matches show while the text is not yet one of them.
                         let query = base.trim().to_owned();
-                        if !query.is_empty()
+                        if !source.review_head && !*existing_branch && !query.is_empty()
                             && let Some(project) = &project
                         {
                             // Two repositories can match the same search text
@@ -2674,15 +2581,22 @@ impl Desktop {
                                 configure_agents = true;
                             }
                         });
+                        if let Some(id) = agent.filter(|id| chat::provider_of(id).is_some()) {
+                            let mut native = source.chat.unwrap_or_else(||creation::chat_by_default(&self.settings,id));
+                            if ui.checkbox(&mut native, "Open in Chat").on_hover_text("Review the first message in Chat or queue it during checkout.").changed() {
+                                source.chat=Some(native);
+                            }
+                        }
                         // Only an agent that takes its prompt as an argument can be given one.
                         let prompted = self
                             .agents
                             .iter()
                             .any(|a| Some(a.id) == *agent && a.accepts_prompt_argument);
-                        if prompted {
+                        if prompted || source.chat_provider(*agent,&self.settings).is_some() {
                             ui.add_space(4.0);
                             ui.add(
                                 egui::TextEdit::multiline(prompt)
+                                    .id_salt(("new-worktree-prompt", &form_project.path))
                                     .hint_text("What should the agent do first?")
                                     .desired_rows(3)
                                     .desired_width(f32::INFINITY),
@@ -2696,7 +2610,7 @@ impl Desktop {
                             if *from_issue {
                                 ui.label(
                                     egui::RichText::new(
-                                        "The prompt comes from a GitHub issue, which anyone who can write it wrote: the agent asks before edits and commands unless Full access is on.",
+                                        "This prompt includes task content written by others. Review it before starting the agent or enabling Full access.",
                                     )
                                     .size(12.0)
                                     .weak(),
@@ -2711,7 +2625,7 @@ impl Desktop {
                                 // Orca's Branch for this worktree: a new one, or one there is.
                                 ui.label(egui::RichText::new("Branch for this worktree").size(12.5));
                                 let choices = [(false, "New branch"), (true, "Existing branch")];
-                                if let Some(existing) = controls::segmented(ui, *existing_branch, &choices) {
+                                if !source.review_head && let Some(existing) = controls::segmented(ui, *existing_branch, &choices) {
                                     *existing_branch = existing;
                                 }
                                 if *existing_branch {
@@ -2738,6 +2652,7 @@ impl Desktop {
                                 property_row(ui, "Branch", |ui, key| {
                                     ui.add(
                                         egui::TextEdit::singleline(branch)
+                                            .id_salt(("new-worktree-branch", &form_project.path))
                                             .hint_text("Auto")
                                             .font(theme::sans(12.5))
                                             .desired_width(f32::INFINITY),
@@ -2829,6 +2744,7 @@ impl Desktop {
                                     destination = Some(property_row(ui, "Destination", |ui, key| {
                                         ui.add(
                                             egui::TextEdit::singleline(path)
+                                                .id_salt(("new-worktree-destination", &form_project.path))
                                                 .hint_text("Ruca's data directory")
                                                 .font(theme::sans(12.5))
                                                 .desired_width(f32::INFINITY),
@@ -2939,7 +2855,7 @@ impl Desktop {
                         let destination = destination.is_some_and(|d| d.lost_focus());
                         if let Some(SetupChoice {
                             script,
-                            source,
+                            source: origin,
                             run,
                             trust,
                             wait,
@@ -2949,7 +2865,7 @@ impl Desktop {
                             // Orca's Setup script, with where it comes from.
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new("Setup script").size(13.0));
-                                let badge = if *source == "orca.yaml" {
+                                let badge = if *origin == "orca.yaml" {
                                     "orca.yaml"
                                 } else {
                                     "local settings"
@@ -2959,9 +2875,13 @@ impl Desktop {
                             ui.horizontal(|ui| {
                                 ui.selectable_value(run, true, "Run setup");
                                 ui.selectable_value(run, false, "Skip setup");
-                                ui.checkbox(trust, "Always trust").on_hover_text(
-                                    "Make the same choice for this script next time.",
-                                );
+                                if source.review_head {
+                                    ui.weak("Only for this review");
+                                } else {
+                                    ui.checkbox(trust, "Always trust").on_hover_text(
+                                        "Trust this exact setup script for future workspaces.",
+                                    );
+                                }
                             });
                             if *run && agent.is_some() {
                                 ui.checkbox(wait,"Wait for setup").on_hover_text("When off, setup runs in its own terminal alongside the agent.");
@@ -2982,11 +2902,23 @@ impl Desktop {
                                 });
                         }
                         (
-                            true,
+                            !self.creation_lookup.active,
                             field.lost_focus() || destination || start.lost_focus(),
                         )
                     }
-                };
+                });
+                let (submittable, submitted_field) = body.inner;
+                // The scroll area measures its content on the first pass.
+                // Recenter before publishing the new pointer targets.
+                let height_key = body.id.with("last-height");
+                let height = body.content_size.y;
+                if ui.data_mut(|d| {
+                    let before = d.get_temp::<f32>(height_key);
+                    d.insert_temp(height_key, height);
+                    before.is_none_or(|old| (old - height).abs() >= 1.)
+                }) {
+                    ctx.request_discard("workspace form height changed");
+                }
                 if let Some(error) = &self.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
@@ -3063,6 +2995,7 @@ impl Desktop {
                                     sparse,
                                     note,
                                     full_access,
+                                    source,
                                     existing_branch,
                                     ..
                                 } => {
@@ -3079,8 +3012,11 @@ impl Desktop {
                                     );
                                     // The first terminal's command, refused here while the
                                     // dialog can still say why.
+                                    let chat = source.chat_provider(*agent, &self.settings)
+                                        .map(|provider|creation::Composer::new(provider,*full_access,prompt.clone()));
                                     let argv =
                                         match self.agents.iter().find(|a| Some(a.id) == *agent) {
+                                            Some(_) if chat.is_some() => Ok(vec![]),
                                             Some(agent) => agent_argv_with(
                                                 agent,
                                                 &self.settings,
@@ -3091,11 +3027,10 @@ impl Desktop {
                                         };
                                     match argv {
                                         Ok(argv) => {
-                                            // The choice is kept for the project's next worktree.
-                                            // A trusted choice is kept for the project's
-                                            // next worktree; another applies once.
+                                            // Changes made for a PR head apply only to that review.
                                             let key = project.path.to_str();
-                                            if let (Some(key), Some(choice)) = (key, &setup) {
+                                            if let (Some(key), Some(choice)) = (key, &setup)
+                                                && !source.review_head {
                                                 let kept = &mut self.settings.setup_scripts;
                                                 kept.remove(key);
                                                 if choice.trust && choice.run {
@@ -3105,16 +3040,10 @@ impl Desktop {
                                                     );
                                                 }
                                             }
-                                            let (argv, title) = match setup {
-                                                Some(SetupChoice {
-                                                    script, run: true, ..
-                                                }) => (
-                                                    after_setup(script, argv),
-                                                    Some(agent.unwrap_or("Shell").to_owned()),
-                                                ),
-                                                _ => (argv, None),
-                                            };
+                                            let (opening, argv, title) = creation::Opening::prepare(chat, setup.as_ref(), *agent, argv);
                                             create = Some(NewWorktree {
+                                                opening,
+                                                source: source.clone(),
                                                 project: project.clone(),
                                                 branch: branch.clone(),
                                                 path: (!path.is_empty())
@@ -3169,22 +3098,8 @@ impl Desktop {
             self.form = None;
             self.open_settings(ctx, Some(settings::Pane::Agents));
         }
-        // Another project: the dialog is made again for it, keeping what was typed.
-        if let Some(project) = switch_project
-            && let Some(Form::Worktree {
-                name, note, agent, ..
-            }) = self.form.take()
-        {
-            self.open_worktree_form_in(Some(project));
-            if let Some(Form::Worktree {
-                name: n,
-                note: o,
-                agent: a,
-                ..
-            }) = &mut self.form
-            {
-                (*n, *o, *a) = (name, note, agent);
-            }
+        if let Some(project) = switch_project {
+            self.switch_worktree_project(project);
         }
         if add_project_form {
             self.open_project_step(AddStep::Start);
@@ -3501,6 +3416,7 @@ impl Desktop {
             self.right_sidebar(ctx);
         }
         terminal::claude_panel::begin_frame(ctx, self.settings.claude_diff_panel_notice_seen);
+        self.creation_panel(ctx);
         self.workbench(ctx);
         crate::diff::finish_frame(ctx, &mut self.settings);
         self.settings.claude_diff_panel_notice_seen |= terminal::claude_panel::seen(ctx);
