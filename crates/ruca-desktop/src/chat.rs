@@ -24,6 +24,7 @@ mod message;
 pub(crate) use message::{FileAction, links::resolve as file_link};
 pub(crate) mod model_choice;
 mod pictures;
+mod queue;
 mod reply;
 mod tabs;
 mod transcript;
@@ -85,6 +86,7 @@ pub(super) struct Chat {
     turns: Vec<Turn>,
     /// The prompts written while a turn ran, oldest first: each is sent when its turn comes.
     queued: Vec<Queued>,
+    queue_state: queue::State,
     /// A queued prompt could not be sent, so the rest wait for the user.
     stalled: bool,
     prompt: String,
@@ -354,6 +356,7 @@ impl Default for Chat {
             list: vec![],
             turns: vec![],
             queued: vec![],
+            queue_state: Default::default(),
             stalled: false,
             prompt: String::new(),
             pending: None,
@@ -441,6 +444,8 @@ impl Chat {
         self.replies.leave();
         self.dismissed_picker = None;
         self.older_active = None;
+        self.queued.clear();
+        self.queue_state = Default::default();
         self.editing = None;
         self.hidden = None;
     }
@@ -496,23 +501,18 @@ impl Chat {
             };
             let latest = recent.as_deref().unwrap_or(&fresh);
             self.find.refresh(&chats, id, latest.last())?;
-            self.older_active = Some(latest.last().is_some_and(is_active));
+            let active = latest.last().filter(|t| is_active(t)).map(|t| t.session);
+            self.older_active = Some(active.is_some());
             self.transcript.observe(id, latest);
             self.transcript
                 .refresh(id, self.before, &mut self.turns, fresh);
-            self.queued = chats.queue_list(id)?;
+            self.queued = self.queue_state.update(chats.queue_review(id)?, active);
             self.pictures.check_open_attachment(&chats, id);
         } else {
             self.turns.clear();
             self.queued.clear();
+            self.queue_state = Default::default();
             self.transcript.reset();
-        }
-        if self
-            .editing
-            .as_ref()
-            .is_some_and(|edit| !self.queued.iter().any(|q| q.id == edit.id))
-        {
-            self.editing = None;
         }
         if let Some(id) = self.current {
             let options = chats.options(id, None, None)?;
@@ -572,6 +572,7 @@ impl Chat {
         let (prompt, token) = self.outgoing();
         let queued = sessions.chats()?.queue_add(chat, prompt)?;
         self.queued.push(queued);
+        self.updated = None;
         self.replies.sent(token);
         self.recovery.clear();
         self.prompt.clear();
@@ -587,13 +588,18 @@ impl Chat {
         let chat = self
             .current
             .ok_or_else(|| io::Error::other("no conversation is open"))?;
-        let queued = self.queued.remove(index);
+        let queued = self
+            .queued
+            .get(index)
+            .ok_or_else(|| io::Error::other("Queue changed."))?;
         self.stalled = false;
         // The list is read again either way: a prompt already sent is no longer in it.
         self.updated = None;
         sessions
             .chats()?
-            .queue_edit(chat, queued.id, queued.revision, None)
+            .queue_edit(chat, queued.id, queued.revision, None)?;
+        self.queued.remove(index);
+        Ok(())
     }
 
     fn attach_paths(
@@ -723,6 +729,7 @@ impl Chat {
         {
             self.updated = Some(Instant::now());
             if let Err(e) = self.load(sessions, cwd) {
+                self.queue_state = Default::default();
                 self.error = Some(e.to_string());
             }
         }
@@ -965,16 +972,13 @@ impl Chat {
         let mut reply_to = None;
         let mut jump_to_reply = None;
         let scroll_target = self.scroll_target;
-        let mut removed = None;
+        let mut queue_action = None;
         let field_id = self
             .composer_scope
             .with(("chat-prompt", cwd, self.pinned, self.current));
         self.composer_input = editable.then_some(field_id);
-        let (mut stop, mut retry, mut send_now, mut clear_queue, mut cancel_edit) =
-            (false, false, false, false, false);
+        let (mut stop, mut retry) = (false, false);
         let mut exit_goal = false;
-        let mut edit = None;
-        let mut save_edit = false;
         // A drop belongs to the visible destination under the pointer.
         if editable && supports_images && ui.rect_contains_pointer(ui.max_rect()) {
             let paths: Vec<_> = ui.input(|i| {
@@ -1072,75 +1076,18 @@ impl Chat {
                             self.hidden = None;
                         }
                     }
-                    // Orca's queue: what waits for the running turn, each sent now, edited in
-                    // place or deleted, and all cleared at once.
-                    if !self.queued.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("Queued ({})", self.queued.len()))
-                                    .size(12.0)
-                                    .weak(),
+                    queue_action = self.queue_state.show(
+                        ui,
+                        &self.queued,
+                        &mut self.editing,
+                        replyable && !submitting,
+                        |ui, queued| {
+                            self.pictures.saved_row(
+                                ui, sessions, assets.map(|s| s.owner), &queued.image_attachments,
+                                &queued.prompt, None,
                             );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("Clear all").clicked() {
-                                    clear_queue = true;
-                                }
-                            });
-                        });
-                    }
-                    for (index, queued) in self.queued.iter().enumerate() {
-                        self.pictures.saved_row(
-                            ui,
-                            sessions,
-                            assets.map(|s| s.owner),
-                            &queued.image_attachments,
-                            &queued.prompt,
-                            None,
-                        );
-                        if let Some(editing) = &mut self.editing && editing.id == queued.id {
-                            (save_edit, cancel_edit) = editing.show(ui);
-                            continue;
-                        }
-                        let (quote, body) = Quote::split(&queued.prompt);
-                        if let Some(quote) = quote {
-                            reply::summary(ui, &quote);
-                        }
-                        ui.horizontal(|ui| {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if controls::small_icon_button(ui, Icon::Trash2, "Delete").clicked()
-                                {
-                                    removed = Some(index);
-                                }
-                                if controls::small_icon_button(ui, Icon::Pencil, "Edit message")
-                                    .clicked()
-                                {
-                                    edit = Some(reply::Edit::new(queued));
-                                }
-                                // The first waits for the running turn: stopping it sends this one.
-                                if index == 0
-                                    && active
-                                    && controls::small_icon_button_tip(
-                                        ui,
-                                        Icon::ArrowUp,
-                                        "Send now",
-                                        "Send this message now",
-                                    )
-                                    .clicked()
-                                {
-                                    send_now = true;
-                                }
-                                let line = body.split_whitespace().collect::<Vec<_>>();
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(line.join(" ")).size(13.0).weak(),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
-                            });
-                        });
-                    }
+                        },
+                    );
                     // Orca's goal banner: what the conversation works toward, until left.
                     if let Some(goal) = &self.goal {
                         Frame::new()
@@ -2073,14 +2020,12 @@ impl Chat {
         {
             self.error = Some(e.to_string());
         }
-        // Send now stops the live turn. Return from a reply on an earlier page
-        // so the refreshed queue can send its first prompt.
-        if send_now && let Some(id) = self.current {
-            match sessions.chats().and_then(|c| c.cancel(id)) {
-                Ok(()) if self.before.is_some() || !self.transcript.follows() => self.go_latest(),
-                Ok(()) => {}
-                Err(e) => self.error = Some(e.to_string()),
+        if let Some(action) = queue_action {
+            if let Err(error) = self.queue_action(ui.ctx(), sessions, action) {
+                self.error = Some(error.to_string());
             }
+            ui.ctx().request_repaint();
+            return;
         }
         if retry {
             self.stalled = false;
@@ -2091,34 +2036,9 @@ impl Chat {
                 && !self.prompt.trim().is_empty()
                 && !submitting;
         }
-        if edit.is_some() {
-            self.editing = edit;
-        }
-        if cancel_edit {
-            self.editing = None;
-        }
-        if save_edit && let (Some(chat), Some(edited)) = (self.current, self.editing.as_ref()) {
-            let result = sessions.chats().and_then(|c| {
-                c.queue_edit(chat, edited.id, edited.revision, Some(edited.message()))
-            });
-            self.updated = None;
-            match result {
-                Ok(()) => self.editing = None,
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
         if let Some((number, agent)) = reply_to {
             self.pick_reply(number, agent);
             ui.ctx().request_repaint();
-        }
-        if clear_queue {
-            self.editing = None;
-            while !self.queued.is_empty() {
-                if let Err(e) = self.unqueue(sessions, 0) {
-                    self.error = Some(e.to_string());
-                    break;
-                }
-            }
         }
         if open_find {
             self.open_find();
@@ -2144,11 +2064,6 @@ impl Chat {
             self.error = Some(error.to_string());
             self.updated = None;
             return;
-        }
-        if let Some(index) = removed
-            && let Err(e) = self.unqueue(sessions, index)
-        {
-            self.error = Some(e.to_string());
         }
         // Exercise real shortcut routing in isolated tests without submitting
         // anything to a provider or queue.
@@ -2181,7 +2096,9 @@ impl Chat {
             // Find or Jump to latest can change the cursor after this frame's
             // load. Wait for the live turn and queue before sending.
             && self.updated.is_some()
+            && replyable
             && let (Some(chat), Some(next)) = (self.current, self.queued.first())
+            && self.queue_state.can_dispatch(next)
         {
             // shortcut: the queue moves only while its chat is on screen, send from the store's side once chats run without a window.
             let (id, revision) = (next.id, next.revision);
