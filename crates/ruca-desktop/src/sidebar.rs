@@ -324,6 +324,29 @@ pub(crate) fn pull_for<'a>(
         .find(|pull| pull.head_ref_name == branch && pull.base_ref_name != branch)
 }
 
+fn card_checks(
+    panel: &crate::checks_panel::Checks,
+    workspace: &Workspace,
+    number: u64,
+    badge: Option<&ruca_workspace::github::badges::Badge>,
+) -> Option<crate::checks_panel::Status> {
+    use crate::checks_panel::Status;
+    use ruca_workspace::github::badges::Outcome;
+    panel.for_card(workspace, number).or_else(|| {
+        let badge = badge?;
+        // A branch can advance locally before the sidebar is refreshed.
+        if !badge.head.eq_ignore_ascii_case(workspace.head.as_deref()?) {
+            return None;
+        }
+        match badge.outcome {
+            Outcome::Passing => Some(Status::Passing),
+            Outcome::Failing => Some(Status::Failing),
+            Outcome::Pending => Some(Status::Pending),
+            Outcome::None => None,
+        }
+    })
+}
+
 pub(crate) static NO_METADATA: BTreeMap<PathBuf, Metadata> = BTreeMap::new();
 
 /// Whether a card belongs in a list narrowed to `filter`.
@@ -2726,7 +2749,7 @@ impl Desktop {
                     .get(&project.path)
                     .map(|listing| &listing.pulls);
                 let rollup = pull.and_then(|pr| reviews?.badges.get(&pr.number));
-                let checks = pull.and_then(|pr| self.checks.for_card(w, pr.number));
+                let checks = pull.and_then(|pr| card_checks(&self.checks, w, pr.number, rollup));
                 let conflicting_pull = rollup
                     .filter(|result| preferences.pulls && result.conflicting)
                     .and_then(|_| {
@@ -4710,6 +4733,39 @@ mod tests {
         assert_eq!(found[0].1, bin.path().join("code"));
         assert!(editors_on(std::ffi::OsStr::new("")).is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn background_checks_follow_the_card_commit_without_opening_the_checks_panel() {
+        use crate::checks_panel::{Checks, Status};
+        use ruca_workspace::github::badges::{Badge, Outcome};
+        let panel = Checks::default();
+        let mut workspace = Workspace {
+            path: "/background".into(),
+            branch: Some("topic".into()),
+            head: Some("a".repeat(40)),
+            is_main: false,
+        };
+        let mut badge = Badge {
+            head: "A".repeat(40),
+            outcome: Outcome::Failing,
+            conflicting: false,
+        };
+        assert_eq!(card_checks(&panel, &workspace, 7, None), None);
+        for (outcome, expected) in [
+            (Outcome::Failing, Some(Status::Failing)),
+            (Outcome::Passing, Some(Status::Passing)),
+            (Outcome::Pending, Some(Status::Pending)),
+            (Outcome::None, None),
+        ] {
+            badge.outcome = outcome;
+            assert_eq!(card_checks(&panel, &workspace, 7, Some(&badge)), expected);
+        }
+        badge.outcome = Outcome::Passing;
+        for head in [Some("b".repeat(40)), None] {
+            workspace.head = head;
+            assert_eq!(card_checks(&panel, &workspace, 7, Some(&badge)), None);
+        }
     }
 
     #[test]

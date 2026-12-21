@@ -1,6 +1,6 @@
 //! Only read the selected run's first turn. A chat can have later replies,
 //! and its current automation may now use a different prompt or bot.
-use super::{Ask, BotTarget, Key, Row, Run, Status, controls, destination, stamp, theme};
+use super::{Ask, BotTarget, Key, Refresh, Row, Run, Status, controls, destination, stamp, theme};
 use crate::job::Job;
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::{
@@ -37,10 +37,19 @@ impl Detail {
         }
     }
 
-    fn load(&mut self, ui: &Ui, sessions: &Store, run: &Run, refresh: bool) {
+    fn load(&mut self, ui: &Ui, sessions: &Store, run: &Run, refresh: Refresh) {
         let current = (run.turn, run.state.clone());
-        if self.observed.as_ref() != Some(&current) || refresh {
-            self.content = None;
+        let reload = self.observed.as_ref() != Some(&current) || refresh == Refresh::Manual;
+        // Streaming text can change within one turn. Keep the previous text
+        // visible while the next history sample loads, with one job at a time.
+        let streaming = refresh == Refresh::History
+            && run.turn.is_some()
+            && Status::of(run) == Status::Running
+            && self.pending.is_none();
+        if reload || streaming {
+            if reload {
+                self.content = None;
+            }
             self.observed = Some(current);
             let (store, id, number, folder) =
                 (sessions.clone(), run.chat, run.turn, run.workspace.clone());
@@ -81,7 +90,7 @@ impl Detail {
         rows: &[Row],
         bots: &[BotTarget],
         sessions: &Store,
-        refresh: bool,
+        refresh: Refresh,
     ) -> (bool, Option<Ask>) {
         let p = theme::palette(ui.ctx());
         let Some(row) = rows.iter().find(|r| r.schedule.id == self.key.schedule) else {
