@@ -315,7 +315,7 @@ impl Plan {
             ruca_workspace::index::activity::begin_in(store.profile_dir(), &pin.share.path)
                 .map_err(|_| BUSY)?;
         let packed = GitLock::acquire(common, "packed-refs.lock".into(), BUSY)?;
-        let dirs = Dirs::open(common, &self.writes.protected)?;
+        let mut dirs = Dirs::open(common, &self.writes.protected)?;
         // Keep the initiating workspace on its reviewed tip through commit.
         let mut anchor = vec!["refs", "heads"];
         anchor.extend(self.anchor.0.split('/'));
@@ -328,7 +328,7 @@ impl Plan {
             .iter()
             .map(|d| GitLock::acquire(d, "HEAD.lock".into(), BUSY))
             .collect::<Result<Vec<_>, _>>()?;
-        let ready = || -> Result<Repository, Fault> {
+        let ready = |dirs: &Dirs| -> Result<Repository, Fault> {
             let repo = self.verify(pin)?;
             if !packed.owns_name().unwrap_or(false)
                 || !current.owns_name().unwrap_or(false)
@@ -343,13 +343,19 @@ impl Plan {
             }
             Ok(repo)
         };
-        let repo = ready()?;
+        let mut repo = ready(&dirs)?;
+        // A packed tracking ref may have no loose directory. Only create
+        // its lock location after verifying both tips under the Git locks.
+        if dirs.origin.is_none() {
+            dirs.origin = Some(Dirs::create_origin(common, &self.writes.protected)?);
+            repo = ready(&dirs)?;
+        }
         let mut sent = false;
         let result = transaction::write(store, &repo, self, &dirs, &receipt, undo, || {
-            ready()?;
+            ready(&dirs)?;
             lease.save(&receipt)?;
             sent = true;
-            ready()?;
+            ready(&dirs)?;
             Ok(())
         });
         if !sent {
@@ -361,13 +367,6 @@ impl Plan {
         if self.verify(pin).is_err() || self.reconcile(lease, &repo, common, &mut receipt).is_err()
         {
             return Ok(uncertain(&receipt));
-        }
-        if undo {
-            return Ok(if receipt.phase == Phase::Restored {
-                json!({"status":"restored","backupBranch":receipt.backup})
-            } else {
-                uncertain(&receipt)
-            });
         }
         Ok(sync_result(&receipt))
     }
@@ -445,12 +444,15 @@ fn uncertain(r: &Receipt) -> Value {
     json!({"status":"uncertain","backupBranch":r.backup})
 }
 fn sync_result(r: &Receipt) -> Value {
-    if r.phase == Phase::Prepared {
-        return uncertain(r);
+    match r.phase {
+        Phase::Prepared | Phase::Restoring => uncertain(r),
+        Phase::Restored => json!({"status":"restored","backupBranch":r.backup}),
+        Phase::Synced => {
+            let mut result = json!({"status":"synced","backupBranch":r.backup});
+            if r.checked_out_after {
+                result["checkedOutAfter"] = true.into();
+            }
+            result
+        }
     }
-    let mut result = json!({"status":"synced","backupBranch":r.backup});
-    if r.checked_out_after {
-        result["checkedOutAfter"] = true.into()
-    }
-    result
 }

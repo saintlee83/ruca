@@ -138,7 +138,7 @@ fn free(
 pub(super) struct Dirs {
     pub admins: Vec<Dir>,
     pub heads: Dir,
-    pub origin: Dir,
+    pub origin: Option<Dir>,
     pub logs: Dir,
     pub packed: String,
 }
@@ -170,10 +170,42 @@ fn exact(dir: &Dir, name: &str) -> Result<(), Fault> {
 }
 
 impl Dirs {
+    // Observation is read-only: pack-refs can prune either parent of a
+    // tracking ref. Only a missing directory, never a link or a file,
+    // qualifies for later creation by an approved transaction.
+    fn inspect_origin(common: &Dir, protected: &[Handle]) -> Result<Option<Dir>, Fault> {
+        let mut dir = directory(common, &["refs"], false, protected)?;
+        for name in ["remotes", "origin"] {
+            let Some(child) = refs::subdir(&dir, name).map_err(|_| DENIED)? else {
+                exact(&dir, name)?;
+                return Ok(None);
+            };
+            if protected.contains(&dir_id(&child)?) {
+                return Err(DENIED);
+            }
+            dir = child;
+        }
+        Ok(Some(dir))
+    }
+
+    pub(super) fn create_origin(common: &Dir, protected: &[Handle]) -> Result<Dir, Fault> {
+        directory(common, &["refs", "remotes", "origin"], true, protected).map_err(|e| {
+            if e.0 == "git_ref_locked" {
+                super::BUSY
+            } else {
+                e
+            }
+        })
+    }
+
+    pub(super) fn origin(&self) -> Result<&Dir, Fault> {
+        self.origin.as_ref().ok_or(CHANGED)
+    }
+
     pub(super) fn open(common: &Dir, protected: &[Handle]) -> Result<Self, Fault> {
         Ok(Self {
             heads: directory(common, &["refs", "heads"], false, protected)?,
-            origin: directory(common, &["refs", "remotes", "origin"], false, protected)?,
+            origin: Self::inspect_origin(common, protected)?,
             logs: directory(common, &["logs", "refs", "heads"], false, protected)?,
             admins: admins(common)?,
             packed: refs::ref_file(common, "packed-refs", 4 * 1024 * 1024)
@@ -186,7 +218,8 @@ impl Dirs {
         if now.packed != self.packed
             || now.admins.len() != self.admins.len()
             || dir_id(&now.heads)? != dir_id(&self.heads)?
-            || dir_id(&now.origin)? != dir_id(&self.origin)?
+            || now.origin.as_ref().map(dir_id).transpose()?
+                != self.origin.as_ref().map(dir_id).transpose()?
             || dir_id(&now.logs)? != dir_id(&self.logs)?
         {
             return Err(CHANGED);
@@ -252,7 +285,10 @@ impl Dirs {
                 return Err(INELIGIBLE);
             }
         }
-        for dir in [&self.heads, &self.origin, &self.logs] {
+        for dir in [&self.heads, &self.logs]
+            .into_iter()
+            .chain(self.origin.as_ref())
+        {
             exact(dir, branch)?;
         }
         let refs = Refs::open(repo.object_format(), common.try_clone().map_err(|_| BAD)?)
