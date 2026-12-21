@@ -283,6 +283,12 @@ struct Args {
     reviews: options::ReviewOptions,
     #[command(flatten)]
     gitlab: options::GitlabOptions,
+    /// Share the hosting provider inferred from this registered Git project's fetch URLs.
+    #[arg(long, value_name = "REPO")]
+    share_review_provider: Vec<PathBuf>,
+    /// Share the selected GitHub issue source for this registered local project.
+    #[arg(long, value_name = "REPO")]
+    share_github_issue_source: Vec<PathBuf>,
     /// Share GitHub label and assignable-user suggestions for this registered project.
     #[arg(long, value_name = "PROJECT")]
     share_github_field_options: Vec<PathBuf>,
@@ -571,6 +577,7 @@ struct Host {
     github_project_tables: repo_settings::github_views::Projects,
     github_project_field_edits: repo_settings::github_views::Projects,
     github_project_discovery: repo_settings::github_discovery::Accounts,
+    forge: repo_settings::forge::Access,
     github_field_options: repo_settings::github::CheckGrants,
     github_merge_queue: repo_settings::github::CheckGrants,
     hosted_stacks: hosted_stacks::Grants,
@@ -2241,6 +2248,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     };
                     return grant.query(&worker.store, &params, detail);
                 }
+                if matches!(
+                    method.as_str(),
+                    "hostedReview.detectProvider" | "github.repoIssueSource"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.forge.query(&worker.store, &method, &params);
+                }
                 if method == "github.project.listAccessible" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3687,6 +3703,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!("gitlab.workItemByPath.v1"));
                     }
+                    if result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        if worker.forge.providers_enabled() {
+                            caps.push(json!(ruca_remote::REVIEW_PROVIDER));
+                        }
+                        if worker.forge.issues_enabled() {
+                            caps.push(json!(ruca_remote::GITHUB_ISSUE_SOURCE));
+                        }
+                    }
                     if worker.github_project_discovery.enabled()
                         && result["deviceScope"] == "runtime"
                     {
@@ -4662,6 +4687,12 @@ async fn serve_with_token(
         &args.share_github_field_options,
         credentials,
     )?;
+    let forge = repo_settings::forge::Access::open(
+        &store,
+        &args.share_review_provider,
+        &args.share_github_issue_source,
+        credentials,
+    )?;
     let github_project_discovery = repo_settings::github_discovery::Accounts::open(
         &store,
         &args.reviews.share_github_project_discovery,
@@ -5185,6 +5216,7 @@ async fn serve_with_token(
         github_project_tables,
         github_project_field_edits,
         github_project_discovery,
+        forge,
         gitlab_items,
         gitlab_quota,
         gitlab_item_details,

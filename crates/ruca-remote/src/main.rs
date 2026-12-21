@@ -795,6 +795,18 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// Identify a registered repository's review provider from its approved Git remotes.
+    DetectReviewProvider {
+        #[arg(allow_hyphen_values = true)]
+        repo: String,
+    },
+    /// Select the GitHub issue source for a registered local project.
+    GithubRepoIssueSource {
+        #[arg(allow_hyphen_values = true)]
+        repo: String,
+        #[arg(long,value_parser=["auto","origin","upstream"])]
+        preference: Option<String>,
+    },
     /// Manage a generated branch name on a host-approved linked checkout.
     AutoName(ruca_remote::auto_name::Request),
     /// Check Git, gh and glab availability and any enabled authentication probes.
@@ -3334,6 +3346,10 @@ async fn run(cli: Cli) -> Result<bool> {
         } => RuntimeRequest::DetectWorkspaceAgents(scope),
         Action::ProjectLaunchContext { repo } => RuntimeRequest::ProjectLaunchContext { repo },
         Action::Preflight { force } => RuntimeRequest::Preflight { force },
+        Action::DetectReviewProvider { repo } => RuntimeRequest::DetectReviewProvider { repo },
+        Action::GithubRepoIssueSource { repo, preference } => {
+            RuntimeRequest::GithubRepoIssueSource { repo, preference }
+        }
         Action::AutoName(request) => RuntimeRequest::AutoName(request),
         Action::GitlabDiagnoseAuth => RuntimeRequest::GitlabDiagnoseAuth,
         Action::InstalledAgents { scope } => RuntimeRequest::InstalledAgents {

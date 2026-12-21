@@ -44,6 +44,8 @@ pub mod settings;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod skills;
 pub mod usage;
+pub const REVIEW_PROVIDER: &str = "ruca.hostedReview.detectProvider.v1";
+pub const GITHUB_ISSUE_SOURCE: &str = "ruca.github.repoIssueSource.v1";
 mod worktree_set;
 pub use worktree_set::WorktreeSet;
 pub mod cleanup;
@@ -733,6 +735,13 @@ pub enum RuntimeRequest {
         refresh: bool,
     },
     DetectWorkspaceAgents(AgentScope),
+    DetectReviewProvider {
+        repo: String,
+    },
+    GithubRepoIssueSource {
+        repo: String,
+        preference: Option<String>,
+    },
     AutoName(auto_name::Request),
     RefreshWorkspaceAgents {
         scope: AgentScope,
@@ -2214,6 +2223,17 @@ impl RuntimeRequest {
                 params["userInitiated"] = true.into();
                 ("preflight.refreshAgents", Some(params))
             }
+            Self::DetectReviewProvider { repo } => (
+                "hostedReview.detectProvider",
+                Some(serde_json::json!({"repo":repo})),
+            ),
+            Self::GithubRepoIssueSource { repo, preference } => {
+                let mut p = serde_json::json!({"repo":repo,"repoHostId":"local"});
+                if let Some(value) = preference {
+                    p["preference"] = value.into()
+                }
+                ("github.repoIssueSource", Some(p))
+            }
             Self::DetectWorkspaceAgents(scope) => {
                 ("preflight.detectAgents", Some(serde_json::json!(scope)))
             }
@@ -3666,6 +3686,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::AutoName(_) => Some((
                 auto_name::CAPABILITY,
                 "Host does not grant automatic workspace naming",
+            )),
+            RuntimeRequest::DetectReviewProvider { .. } => Some((
+                REVIEW_PROVIDER,
+                "Host does not share review provider detection",
+            )),
+            RuntimeRequest::GithubRepoIssueSource { .. } => Some((
+                GITHUB_ISSUE_SOURCE,
+                "Host does not share the GitHub issue source",
             )),
             RuntimeRequest::Agent(command) => Some((
                 command.capability(),
