@@ -1896,6 +1896,17 @@ enum Action {
         worktree: String,
         terminal: uuid::Uuid,
     },
+    /// Preview sleep. Repeat with --approval to apply, or add --cancel to discard the preview.
+    WorktreeSleep {
+        worktree: String,
+        #[arg(long)]
+        approval: Option<uuid::Uuid>,
+        #[arg(long, requires = "approval")]
+        cancel: bool,
+        /// Include exactly the idle chats approved at host startup.
+        #[arg(long)]
+        mark_chats_asleep: bool,
+    },
     /// Preview the operator-selected group of live PTYs. Supply --approval to stop the reviewed set.
     TerminalStop {
         worktree: String,
@@ -4263,6 +4274,24 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::TerminalRecovery { worktree, terminal } => {
             RuntimeRequest::TerminalRecovery { worktree, terminal }
+        }
+        Action::WorktreeSleep {
+            worktree,
+            approval,
+            cancel,
+            mark_chats_asleep,
+        } => {
+            use ruca_remote::SleepAction;
+            let action = match approval {
+                None => SleepAction::Preview,
+                Some(id) if cancel => SleepAction::Cancel(id),
+                Some(id) => SleepAction::Apply(id),
+            };
+            RuntimeRequest::WorktreeSleep {
+                worktree,
+                action,
+                mark_chats_asleep,
+            }
         }
         Action::TerminalStop { worktree, approval } => {
             RuntimeRequest::TerminalStop { worktree, approval }

@@ -2,6 +2,7 @@ pub(crate) mod active;
 pub(crate) mod launch;
 pub(crate) mod policy;
 pub(crate) mod recovery;
+pub(crate) mod sleep;
 pub(crate) mod stop_set;
 use crate::shares::{DENIED, Fault, INVALID, Share, Shares};
 use ruca_sessions::{Info, Session, State, Store as Sessions, Uuid};

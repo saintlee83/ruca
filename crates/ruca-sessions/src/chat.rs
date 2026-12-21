@@ -32,6 +32,7 @@ pub mod webhooks;
 pub use references::ReferenceWorkers;
 pub mod runs;
 pub mod schedule;
+pub mod sleep;
 pub mod steps;
 pub mod titles;
 pub mod usage;
@@ -440,6 +441,7 @@ impl Chats {
              FROM chats c LEFT JOIN chat_imports ON chat_imports.chat=c.id
              LEFT JOIN chat_account_homes account ON account.chat=c.id ORDER BY created DESC,id",
         )?;
+        let sql = sleep::awake_list(&self.db, sql)?;
         let mut q = self.db.prepare(&sql).map_err(db_err)?;
         q.query_map([], |r| {
             let mut row = Self::row(r)?;

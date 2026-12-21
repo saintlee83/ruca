@@ -18,11 +18,17 @@ const BUSY: Fault = (
     "The selected terminals could not be verified. Retry the same approval.",
 );
 
-pub(crate) struct Grant {
-    share: Share,
+/// The immutable PTY selection shared by terminal stop and workspace sleep.
+/// Each operation has a separate approval and receipt.
+pub(super) struct Selection {
+    pub(super) share: Share,
     project: Project,
     epoch: String,
     approved: Vec<(Uuid, u64)>,
+}
+
+pub(crate) struct Grant {
+    selection: Selection,
     approval: Uuid,
     receipt: Mutex<Option<Value>>,
 }
@@ -31,7 +37,7 @@ fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
-fn fault(error: io::Error) -> Fault {
+pub(super) fn fault(error: io::Error) -> Fault {
     match error.kind() {
         io::ErrorKind::PermissionDenied => DENIED,
         io::ErrorKind::InvalidInput => CHANGED,
@@ -39,26 +45,25 @@ fn fault(error: io::Error) -> Fault {
     }
 }
 
-impl Grant {
-    pub(crate) fn open(store: &Store, worktree: Option<PathBuf>) -> Result<Option<Self>> {
-        let Some(worktree) = worktree else {
-            return Ok(None);
-        };
+impl Selection {
+    pub(super) fn capture(store: &Store, worktree: PathBuf, allow_empty: bool) -> Result<Self> {
         let share = Shares::open(store, &[worktree])?
             .0
             .pop()
             .context("Select a registered worktree")?;
         let project = store.get(&share.project)?;
-        let epoch = store
-            .repo_settings_registration(&project)?
-            .context("Start an interactive terminal in this registered worktree first")?;
+        let epoch = match store.repo_settings_registration(&project)? {
+            Some(value) => value,
+            None if allow_empty => store.grant_repo_settings(&project)?,
+            None => {
+                anyhow::bail!("Start an interactive terminal in this registered worktree first")
+            }
+        };
         let mut grant = Self {
             share,
             project,
             epoch,
             approved: Vec::new(),
-            approval: Uuid::new_v4(),
-            receipt: Mutex::new(None),
         };
         let sessions = Sessions::at(store.profile_dir())?;
         grant.approved = sessions.with_starts_paused(|| {
@@ -66,21 +71,43 @@ impl Grant {
             grant.live(store, &sessions).map(|(rows, _)| rows)
         })?;
         ensure!(
-            !grant.approved.is_empty(),
+            allow_empty || !grant.approved.is_empty(),
             "Start an interactive terminal in this registered worktree first"
         );
-        Ok(Some(grant))
+        Ok(grant)
     }
 
-    fn hold(&self, store: &Store) -> io::Result<std::fs::File> {
+    pub(super) fn hold(&self, store: &Store) -> io::Result<std::fs::File> {
         let guard = store
             .hold_repo_settings_grant(&self.project, &self.epoch)?
             .ok_or_else(denied)?;
-        self.share.active(store).map_err(|_| denied())?;
+        self.check_path(store)?;
         Ok(guard)
     }
 
-    fn live(&self, store: &Store, sessions: &Sessions) -> io::Result<Inventory> {
+    pub(super) fn check_path(&self, store: &Store) -> io::Result<()> {
+        self.share.active(store).map_err(|_| denied())?;
+        if ruca_workspace::canonical_path(&self.share.supplied_path).map_err(|_| denied())?
+            != self.share.path
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    pub(super) fn ids(&self) -> Vec<Uuid> {
+        self.approved.iter().map(|(id, _)| *id).collect()
+    }
+
+    pub(super) fn reviewed(&self, store: &Store, sessions: &Sessions) -> io::Result<Vec<Session>> {
+        let (current, handles) = self.live(store, sessions)?;
+        if current != self.approved {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(handles)
+    }
+
+    pub(super) fn live(&self, store: &Store, sessions: &Sessions) -> io::Result<Inventory> {
         let mut members = Vec::new();
         for info in sessions
             .list()?
@@ -114,6 +141,19 @@ impl Grant {
         members.sort_unstable_by_key(|(key, _)| *key);
         Ok(members.into_iter().unzip())
     }
+}
+
+impl Grant {
+    pub(crate) fn open(store: &Store, worktree: Option<PathBuf>) -> Result<Option<Self>> {
+        let Some(worktree) = worktree else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            selection: Selection::capture(store, worktree, false)?,
+            approval: Uuid::new_v4(),
+            receipt: Mutex::new(None),
+        }))
+    }
 
     pub(crate) fn call(&self, store: &Store, method: &str, params: Value) -> Result<Value, Fault> {
         let stop = method == "terminal.stop";
@@ -122,14 +162,14 @@ impl Grant {
         if p.len() != if stop { 2 } else { 1 } {
             return Err(INVALID);
         }
-        if !self.share.matches(selector)
+        if !self.selection.share.matches(selector)
             || (stop && params["approval"].as_str() != Some(&self.approval.to_string()))
         {
             return Err(DENIED);
         }
         let mut receipt = self.receipt.try_lock().map_err(|_| BUSY)?;
         if let Some(answer) = receipt.as_ref() {
-            let _guard = self.hold(store).map_err(fault)?;
+            let _guard = self.selection.hold(store).map_err(fault)?;
             let mut answer = answer.clone();
             answer["replayed"] = true.into();
             return Ok(answer);
@@ -139,11 +179,8 @@ impl Grant {
         // checkout retirement does. Release both before waiting for exits.
         let pending = sessions
             .with_starts_paused(|| {
-                let _guard = self.hold(store)?;
-                let (current, handles) = self.live(store, &sessions)?;
-                if current != self.approved {
-                    return Err(io::ErrorKind::InvalidInput.into());
-                }
+                let _guard = self.selection.hold(store)?;
+                let handles = self.selection.reviewed(store, &sessions)?;
                 if stop {
                     set::request(handles).map(Some)
                 } else {
@@ -152,7 +189,7 @@ impl Grant {
             })
             .map_err(fault)?;
         let Some(pending) = pending else {
-            let ids: Vec<_> = self.approved.iter().map(|(id, _)| *id).collect();
+            let ids = self.selection.ids();
             return Ok(
                 json!({"approval":self.approval, "livePtyIds":ids,"keepHistory":true,"applied":false}),
             );
