@@ -3890,6 +3890,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     "The runtime does not share this run operation",
                 ))
             }
+            RuntimeRequest::Schedule(command)
+                if matches!(command.as_ref(), schedules::Command::CancelRun { .. }) =>
+            {
+                Some((
+                    schedules::CANCEL_RUN,
+                    "Host did not authorize cancellation of a scheduled run",
+                ))
+            }
             RuntimeRequest::Schedule(_) => Some((
                 schedules::CAPABILITY,
                 "The host does not share bot schedules",
