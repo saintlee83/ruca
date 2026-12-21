@@ -514,6 +514,8 @@ struct NewWorktree {
     /// The first terminal's command, and the title it is given.
     argv: Vec<std::ffi::OsString>,
     title: Option<String>,
+    /// An approved setup script to run alongside the selected agent.
+    parallel_setup: Option<String>,
     /// The worktree it is a child of, and the sparse checkout preset it uses.
     parent: Option<PathBuf>,
     sparse: Option<String>,
@@ -563,6 +565,26 @@ fn after_setup(script: &str, argv: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsS
         ["/bin/sh", "-c", &script, "sh"].map(Into::into).into();
     command.extend(argv);
     command
+}
+
+/// Capture the choice at submission. Parallel setup never receives the
+/// agent's arguments, and a blank terminal still opens the shell after setup.
+fn worktree_launch(
+    setup: Option<&SetupChoice>,
+    agent: Option<&str>,
+    argv: Vec<std::ffi::OsString>,
+) -> (Vec<std::ffi::OsString>, Option<String>, Option<String>) {
+    let Some(choice) = setup.filter(|choice| choice.run) else {
+        return (argv, None, None);
+    };
+    if !choice.wait && agent.is_some() && !argv.is_empty() {
+        return (argv, None, Some(choice.script.clone()));
+    }
+    (
+        after_setup(&choice.script, argv),
+        Some(agent.unwrap_or("Shell").to_owned()),
+        None,
+    )
 }
 
 /// Address and search syntax use slashes even when the filesystem uses backslashes.
@@ -697,8 +719,30 @@ struct Creation {
     /// What that terminal is called when its command does not say: a setup script runs
     /// under a shell's name.
     title: Option<String>,
+    parallel_setup: Option<String>,
     /// The worktree, and what Orca's Keep local main up to date found to tell.
     result: job::Job<(Workspace, Option<ruca_workspace::local_base::Report>)>,
+}
+
+impl Creation {
+    fn launch(self, app: &mut Desktop, ctx: &egui::Context, path: PathBuf) {
+        let first = app.session_starts.len();
+        if let Some(script) = self.parallel_setup {
+            // Each launch reserves its own tab immediately. Put the agent in
+            // front regardless of which background start finishes first.
+            let setup = vec!["/bin/sh".into(), "-c".into(), script.into()];
+            app.start_terminal(ctx, path.clone(), setup, None);
+            if let Some(launch) = app.session_starts.get_mut(first) {
+                launch.title = Some("Setup".into());
+            }
+            app.start_terminal(ctx, path, self.argv, None);
+        } else {
+            app.start_session(ctx, path, self.argv, None);
+            if let Some(launch) = app.session_starts.get_mut(first) {
+                launch.title = self.title;
+            }
+        }
+    }
 }
 
 /// Unplaced running sessions reopen in launch order within their own workspace.
@@ -1975,6 +2019,7 @@ impl Desktop {
             base,
             argv,
             title,
+            parallel_setup,
             parent,
             sparse,
             note,
@@ -1995,6 +2040,7 @@ impl Desktop {
             project,
             argv,
             title,
+            parallel_setup,
             result: job::Job::start(ctx, move || {
                 let workspace = if existing {
                     store.create_worktree_on_branch(
@@ -2056,6 +2102,7 @@ impl Desktop {
         let Some(result) = job.result.poll() else {
             return;
         };
+        let job = self.creation.take().expect("finished worktree creation");
         match result {
             Ok((workspace, report)) => {
                 self.last_draft = None;
@@ -2065,26 +2112,18 @@ impl Desktop {
                 }
                 if self.project.as_ref() != Some(&job.project) {
                     // Made in another project: it opens there, on its first terminal.
-                    let (argv, title) = (job.argv.clone(), job.title.clone());
                     let project = job.project.clone();
                     self.listings_stale = true;
                     self.next = Some(Navigation::Open(project, workspace.path.clone()));
-                    self.start_session(ctx, workspace.path, argv, None);
-                    if let Some(launch) = self.session_starts.last_mut() {
-                        launch.title = title;
-                    }
+                    job.launch(self, ctx, workspace.path);
                 } else {
                     match self.store.workspaces(&job.project, false) {
                         Ok(list) => {
                             self.workspaces = list;
                             if !self.has_edits() && self.next.is_none() {
                                 // A new worktree opens on its first terminal.
-                                let (argv, title) = (job.argv.clone(), job.title.clone());
                                 self.select_workspace(workspace.path.clone());
-                                self.start_session(ctx, workspace.path, argv, None);
-                                if let Some(launch) = self.session_starts.last_mut() {
-                                    launch.title = title;
-                                }
+                                job.launch(self, ctx, workspace.path);
                             }
                         }
                         Err(e) => self.error = Some(e.to_string()),
@@ -2101,7 +2140,6 @@ impl Desktop {
                 12.0,
             ),
         }
-        self.creation = None;
         // Orca's Create more: the dialog comes back for the next one, one made at a time.
         if self.create_more && self.form.is_none() && self.last_draft.is_none() {
             self.open_worktree_form();
@@ -3105,15 +3143,8 @@ impl Desktop {
                                                     );
                                                 }
                                             }
-                                            let (argv, title) = match setup {
-                                                Some(SetupChoice {
-                                                    script, run: true, ..
-                                                }) => (
-                                                    after_setup(script, argv),
-                                                    Some(agent.unwrap_or("Shell").to_owned()),
-                                                ),
-                                                _ => (argv, None),
-                                            };
+                                            let (argv, title, parallel_setup) =
+                                                worktree_launch(setup.as_ref(), *agent, argv);
                                             create = Some(NewWorktree {
                                                 project: project.clone(),
                                                 branch: branch.clone(),
@@ -3130,6 +3161,7 @@ impl Desktop {
                                                     .then(|| base.trim().to_owned()),
                                                 argv,
                                                 title,
+                                                parallel_setup,
                                                 parent: parent.clone(),
                                                 sparse: sparse.clone(),
                                                 note: note.clone(),
@@ -6003,6 +6035,44 @@ mod tests {
             workspace_destination(&settings, &project, "fix"),
             Some(PathBuf::from("/src/app/.ruca/worktrees/fix"))
         );
+    }
+
+    #[test]
+    fn a_worktree_only_runs_setup_in_parallel_with_an_agent_when_wait_is_off() {
+        let mut setup = SetupChoice {
+            script: "echo ready".into(),
+            source: "local settings",
+            run: true,
+            trust: false,
+            wait: false,
+        };
+        let argv = vec![std::ffi::OsString::from("codex"), "review $HOME".into()];
+        let prepare =
+            |setup: &SetupChoice| worktree_launch(Some(setup), Some("codex"), argv.clone());
+        assert_eq!(
+            prepare(&setup),
+            (argv.clone(), None, Some(setup.script.clone()))
+        );
+        assert_eq!(
+            worktree_launch(Some(&setup), None, vec![]),
+            (
+                after_setup(&setup.script, vec![]),
+                Some("Shell".into()),
+                None
+            )
+        );
+        setup.wait = true;
+        assert_eq!(
+            prepare(&setup),
+            (
+                after_setup(&setup.script, argv.clone()),
+                Some("codex".into()),
+                None
+            )
+        );
+        setup.run = false;
+        setup.wait = false;
+        assert_eq!(prepare(&setup), (argv, None, None));
     }
 
     #[test]
