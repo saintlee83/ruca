@@ -6,6 +6,7 @@ mod jira;
 mod linear;
 mod projects;
 pub(crate) mod search;
+pub(crate) mod table;
 pub(crate) mod workspaces;
 
 use crate::controls::{self, RowFill};
@@ -14,7 +15,10 @@ use crate::job::Job;
 use crate::pulls::Pulls;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
-use ruca_workspace::github::work_items::tasks::{Kind, Page};
+use ruca_workspace::github::{
+    issues::Remote,
+    work_items::tasks::{Kind, Page},
+};
 use search::Search;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -198,13 +202,19 @@ impl Source {
 }
 
 pub(super) struct Tasks {
+    pub links: workspaces::Links,
     pub source: Source,
     gitlab: gitlab::Tasks,
     linear: linear::Tasks,
     jira: jira::Tasks,
     pub view: View,
     path: PathBuf,
+    // Each remote owns its list, jobs, comment editor, and create dialog.
     issues: Option<Issues>,
+    other_issues: Option<Issues>,
+    // Inactive workspaces retain only edits and write receipts, never a
+    // live list reader or a page of search hits.
+    drafts: std::collections::HashMap<PathBuf, WorkspaceDrafts>,
     pulls: Option<Pulls>,
     projects: projects::Projects,
 }
@@ -212,6 +222,7 @@ pub(super) struct Tasks {
 impl Tasks {
     pub fn new(view: View, source: Source) -> Self {
         Self {
+            links: Default::default(),
             source,
             gitlab: Default::default(),
             linear: Default::default(),
@@ -219,8 +230,49 @@ impl Tasks {
             view,
             path: PathBuf::new(),
             issues: None,
+            other_issues: None,
+            drafts: Default::default(),
             pulls: None,
             projects: Default::default(),
+        }
+    }
+
+    fn select_workspace(&mut self, path: &Path) {
+        if self.path == path {
+            return;
+        }
+        let selected = self
+            .issues
+            .as_ref()
+            .map_or(Remote::Origin, |list| list.remote);
+        let active = self.issues.take().and_then(Issues::park).map(Box::new);
+        let other = self
+            .other_issues
+            .take()
+            .and_then(Issues::park)
+            .map(Box::new);
+        if active.is_some() || other.is_some() {
+            self.drafts.insert(
+                std::mem::take(&mut self.path),
+                WorkspaceDrafts {
+                    selected,
+                    active,
+                    other,
+                },
+            );
+        }
+        self.path = path.to_owned();
+        self.gitlab = Default::default();
+        self.linear = Default::default();
+        self.jira = Default::default();
+        self.pulls = None;
+        self.projects = Default::default();
+        if let Some(workspace) = self.drafts.remove(path) {
+            // An inactive upstream draft must not redirect an origin search.
+            self.issues = Some(Issues::restore(workspace.selected, workspace.active));
+            self.other_issues = workspace
+                .other
+                .map(|draft| Issues::restore(draft.remote, Some(draft)));
         }
     }
 
@@ -232,15 +284,7 @@ impl Tasks {
         path: &Path,
         markdown: &mut egui_commonmark::CommonMarkCache,
     ) -> (Option<Start>, Option<String>) {
-        if self.path != path {
-            self.path = path.to_owned();
-            self.gitlab = Default::default();
-            self.linear = Default::default();
-            self.jira = Default::default();
-            self.issues = None;
-            self.pulls = None;
-            self.projects = Default::default();
-        }
+        self.select_workspace(path);
         let p = theme::palette(ui.ctx());
         controls::toolbar(ui, p.card, |ui| {
             self.source.picker(ui);
@@ -275,9 +319,14 @@ impl Tasks {
                 View::Issues => {
                     let issues = self
                         .issues
-                        .get_or_insert_with(|| Issues::open(path, ui.ctx()));
+                        .get_or_insert_with(|| Issues::open(path, ui.ctx(), Remote::Origin));
                     let ready = issues.can_refresh();
-                    let submit = issues.open.is_none() && issues.search.field(ui, path, ready);
+                    let submit = issues.open.is_none()
+                        && ui
+                            .push_id(("issue-search", issues.remote), |ui| {
+                                issues.search.field(ui, path, ready)
+                            })
+                            .inner;
                     if refresh(ui, ready) || submit {
                         issues.reload(path, ui.ctx());
                     }
@@ -292,8 +341,37 @@ impl Tasks {
         }
         match self.view {
             View::Projects => (None, self.projects.show(ui, path)),
-            View::PRs => (None, self.pulls.as_mut().unwrap().show(ui, false)),
-            View::Issues => self.issues.as_mut().unwrap().show(ui, path, markdown),
+            View::PRs => {
+                let url = self
+                    .pulls
+                    .as_mut()
+                    .unwrap()
+                    .show(ui, false, Some(&mut self.links));
+                (self.links.start.take(), url)
+            }
+            View::Issues => {
+                let issues = self.issues.as_mut().unwrap();
+                let (choice, created) = issues.toolbar(ui, path);
+                if let Some(remote) = choice {
+                    // Drop the rest of this frame before accepting any row
+                    // action for the old repository.
+                    let next = self
+                        .other_issues
+                        .take()
+                        .unwrap_or_else(|| Issues::open(path, ui.ctx(), remote));
+                    self.other_issues = self.issues.replace(next);
+                    self.links.start = None;
+                    self.links.open = None;
+                    ui.ctx().request_discard("GitHub issue source changed");
+                    return (None, None);
+                }
+                let (start, page) = ui
+                    .push_id(("issues", path, issues.remote), |ui| {
+                        issues.show(ui, path, markdown, &mut self.links)
+                    })
+                    .inner;
+                (start, created.or(page))
+            }
         }
     }
 }
@@ -325,13 +403,32 @@ pub(super) fn read_error(ui: &mut egui::Ui, error: &std::io::Error) -> bool {
 
 mod create;
 mod details;
+#[cfg(test)]
+mod remote_tests;
+
+struct WorkspaceDrafts {
+    selected: Remote,
+    active: Option<Box<IssueDraft>>,
+    other: Option<Box<IssueDraft>>,
+}
+
+struct IssueDraft {
+    remote: Remote,
+    new_issue: Option<create::Dialog>,
+    conversation: Option<(Issue, details::Details)>,
+}
 
 struct Issues {
+    remote: Remote,
+    repository: Option<String>,
     on_return: crate::github_refresh::OnReturn,
     rows: Vec<Issue>,
+    order: table::Order,
+    quiet: bool,
+    needs_list: bool,
     open: Option<details::Details>,
     creation: create::Dialog,
-    pending: Option<Job<Page>>,
+    pending: Option<Job<(String, Page)>>,
     error: Option<std::io::Error>,
     search: Search,
 }
@@ -339,8 +436,13 @@ struct Issues {
 impl Default for Issues {
     fn default() -> Self {
         Self {
+            remote: Remote::Origin,
+            repository: None,
             on_return: Default::default(),
             rows: vec![],
+            order: Default::default(),
+            quiet: false,
+            needs_list: false,
             open: None,
             creation: create::Dialog::default(),
             pending: None,
@@ -351,10 +453,75 @@ impl Default for Issues {
 }
 
 impl Issues {
-    fn open(path: &Path, ctx: &egui::Context) -> Self {
-        let mut pane = Self::default();
+    fn park(mut self) -> Option<IssueDraft> {
+        let new_issue = self.creation.park();
+        let conversation = self.open.take().and_then(|details| {
+            let index = details.at;
+            let kept = details.park()?;
+            Some((self.rows.swap_remove(index), kept))
+        });
+        (new_issue.is_some() || conversation.is_some()).then_some(IssueDraft {
+            remote: self.remote,
+            new_issue,
+            conversation,
+        })
+    }
+
+    fn restore(remote: Remote, draft: Option<Box<IssueDraft>>) -> Self {
+        let mut view = Self {
+            remote,
+            creation: create::Dialog::for_remote(remote),
+            needs_list: true,
+            ..Default::default()
+        };
+        let Some(draft) = draft else { return view };
+        debug_assert_eq!(remote, draft.remote);
+        if let Some(dialog) = draft.new_issue {
+            view.creation = dialog;
+        }
+        if let Some((row, details)) = draft.conversation {
+            // The row identifies the exact issue to recheck when its draft
+            // becomes visible. It must never be presented as a whole list.
+            view.rows.push(row);
+            view.open = Some(details);
+        }
+        view
+    }
+
+    fn open(path: &Path, ctx: &egui::Context, remote: Remote) -> Self {
+        let mut pane = Self {
+            remote,
+            creation: create::Dialog::for_remote(remote),
+            ..Default::default()
+        };
         pane.reload(path, ctx);
         pane
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui, path: &Path) -> (Option<Remote>, Option<String>) {
+        let p = theme::palette(ui.ctx());
+        let enabled =
+            self.creation.idle() && !self.open.as_ref().is_some_and(details::Details::writing);
+        controls::toolbar(ui, p.card, |ui| {
+            let choice = ui
+                .add_enabled_ui(enabled, |ui| {
+                    controls::segmented(
+                        ui,
+                        self.remote,
+                        &[(Remote::Origin, "Origin"), (Remote::Upstream, "Upstream")],
+                    )
+                })
+                .inner;
+            let mut created = None;
+            if self.open.is_none() && choice.is_none() {
+                created = self.creation.actions(ui, path);
+                if let Some(repo) = &self.repository {
+                    ui.add(egui::Label::new(egui::RichText::new(repo).weak().size(12.)).truncate())
+                        .on_hover_text(repo);
+                }
+            }
+            (choice, created)
+        })
     }
 
     fn can_refresh(&self) -> bool {
@@ -366,15 +533,20 @@ impl Issues {
     }
 
     fn reload(&mut self, path: &Path, ctx: &egui::Context) {
+        self.quiet = false;
         self.on_return.started(ctx);
         if let Some(details) = &mut self.open {
             details.refresh(&self.rows[details.at], path, ctx);
             return;
         }
+        self.needs_list = false;
         self.error = None;
         let path = path.to_owned();
         let (query, page) = self.search.request();
-        self.pending = Some(Job::start(ctx, move || query.read(&path, page)));
+        let remote = self.remote;
+        self.pending = Some(Job::start(ctx, move || {
+            query.read_issues(&path, page, remote)
+        }));
     }
 
     fn show(
@@ -382,8 +554,9 @@ impl Issues {
         ui: &mut egui::Ui,
         path: &Path,
         markdown: &mut egui_commonmark::CommonMarkCache,
+        links: &mut workspaces::Links,
     ) -> (Option<Start>, Option<String>) {
-        if self.on_return.due(ui.ctx())
+        if ((self.needs_list && self.open.is_none()) || self.on_return.due(ui.ctx()))
             && self.can_refresh()
             && self.error.is_none()
             && self.creation.idle()
@@ -393,32 +566,44 @@ impl Issues {
                 .is_none_or(details::Details::can_refresh_automatically)
         {
             self.reload(path, ui.ctx());
+            self.quiet = self.open.is_none() && !self.rows.is_empty();
         }
         if let Some(details) = &mut self.open {
-            let outcome = details.show(ui, path, &mut self.rows[details.at], markdown);
+            let outcome = details.show(ui, path, &mut self.rows[details.at], markdown, links);
             if outcome.back {
                 self.open = None;
+                if self.needs_list {
+                    self.rows.clear();
+                    ui.ctx().request_repaint();
+                }
             }
             return (outcome.start, outcome.url);
         }
-        let url = self.creation.toolbar(ui, path);
-        let start = self.show_list(ui, path);
+        let start = self.show_list(ui, path, links);
         if self.creation.show(ui.ctx(), path, markdown) {
             self.reload(path, ui.ctx());
         }
-        (start, url)
+        (start, None)
     }
 
-    fn show_list(&mut self, ui: &mut egui::Ui, path: &Path) -> Option<Start> {
+    fn show_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &Path,
+        links: &mut workspaces::Links,
+    ) -> Option<Start> {
         let p = theme::palette(ui.ctx());
         if let Some(result) = self.pending.as_ref().and_then(|job| job.poll()) {
             self.pending = None;
+            self.quiet = false;
             match result {
-                Ok(page) => {
+                Ok((repo, page)) => {
+                    self.repository = Some(repo);
                     self.search.loaded(&page);
                     self.rows = parse(&page.rows);
                 }
                 Err(e) => {
+                    self.repository = None;
                     self.rows.clear();
                     self.error = Some(e);
                 }
@@ -433,9 +618,8 @@ impl Issues {
         {
             self.reload(path, ui.ctx());
         }
-        if self.pending.is_some() {
-            ui.add_space(24.0);
-            ui.vertical_centered(|ui| ui.spinner());
+        if self.pending.is_some() && !self.quiet {
+            table::loading(ui, false);
             return None;
         }
         let mut started = None;
@@ -474,10 +658,14 @@ impl Issues {
             .iter()
             .enumerate()
             .filter(|(_, issue)| shown(issue))
-            .peekable();
-        if rows.peek().is_none() {
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
             controls::empty_state(ui, "No matching issues.");
             return None;
+        }
+        let wide = self.order.header(ui, false, 16.);
+        if wide {
+            self.order.arrange(&mut rows);
         }
         egui::ScrollArea::vertical()
             .id_salt(("tasks-issues", path, self.search.list_key()))
@@ -489,23 +677,23 @@ impl Issues {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (at, issue) in rows {
                             let label = format!("#{} {}", issue.number, issue.title);
-                            let (rect, row) = controls::row(ui, 52.0, false, true, fill, &label);
+                            let (rect, row) = controls::row(
+                                ui,
+                                if wide { 46. } else { 52. },
+                                false,
+                                true,
+                                fill,
+                                &label,
+                            );
                             // Orca's row: the number in a pill, the title, its labels, the
                             // author under them, and Start at the trailing edge.
                             let start_rect = egui::Rect::from_center_size(
-                                pos2(rect.right() - 40.0, rect.center().y),
-                                egui::vec2(60.0, 24.0),
+                                pos2(rect.right() - 49., rect.center().y),
+                                egui::vec2(78., 24.),
                             );
-                            let start_button = ui
-                                .interact(start_rect, row.id.with("start"), egui::Sense::click())
-                                .on_hover_text("Start workspace");
-                            start_button.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    format!("Start #{}", issue.number),
-                                )
-                            });
+                            let url = issue.target.as_ref().map(|target| target.url());
+                            let create =
+                                links.row(ui, &row, start_rect, issue.number, url.as_deref());
                             let top = rect.top() + 17.0;
                             let (icon, color) = match issue.state {
                                 "Completed" => (Icon::CircleCheck, p.link),
@@ -523,114 +711,115 @@ impl Issues {
                                 "#{} {} · {}",
                                 issue.number, issue.title, issue.state
                             ));
-                            let galley = controls::truncated(
-                                ui,
-                                &pill_text,
-                                theme::mono(11.0),
-                                p.muted_foreground,
-                                f32::INFINITY,
-                            );
-                            let pill = egui::Rect::from_min_size(
-                                pos2(rect.left() + 10.0, top - 9.0),
-                                egui::vec2(galley.size().x + 26.0, 18.0),
-                            );
-                            ui.painter().rect_stroke(
-                                pill,
-                                6,
-                                (1.0, theme::mix(p.border, 0.4, p.background)),
-                                egui::StrokeKind::Inside,
-                            );
-                            icons::paint(
-                                ui.painter(),
-                                egui::Rect::from_center_size(
-                                    pos2(pill.left() + 10.0, top),
-                                    egui::vec2(12.0, 12.0),
-                                ),
-                                icon,
-                                color,
-                            );
-                            ui.painter().galley(
-                                pos2(pill.left() + 19.0, top - galley.size().y / 2.0),
-                                galley,
-                                p.muted_foreground,
-                            );
-                            let mut x = pill.right() + 10.0;
-                            let end = start_rect.left() - 12.0;
-                            x += controls::text(
-                                ui,
-                                pos2(x, top),
-                                (end - x) * 0.75,
-                                &issue.title,
-                                theme::sans(13.0),
-                                p.foreground,
-                            ) + 8.0;
-                            for name in &issue.labels {
-                                let chip = controls::truncated(
+                            if wide {
+                                use table::Item;
+                                let labels = issue.labels.join(" · ");
+                                table::columns(rect).paint(
                                     ui,
-                                    name,
-                                    theme::sans(10.0),
-                                    p.muted_foreground,
-                                    120.0,
+                                    table::Data {
+                                        detail: &labels,
+                                        ..issue.data()
+                                    },
+                                    Some((issue.state, color)),
                                 );
-                                let size = chip.size() + egui::vec2(12.0, 4.0);
-                                if x + size.x > end {
-                                    break;
-                                }
-                                let frame =
-                                    egui::Rect::from_min_size(pos2(x, top - size.y / 2.0), size);
-                                ui.painter().rect(
-                                    frame,
-                                    9,
-                                    p.wash(0.04),
+                            } else {
+                                let galley = controls::truncated(
+                                    ui,
+                                    &pill_text,
+                                    theme::mono(11.0),
+                                    p.muted_foreground,
+                                    f32::INFINITY,
+                                );
+                                let pill = egui::Rect::from_min_size(
+                                    pos2(rect.left() + 10.0, top - 9.0),
+                                    egui::vec2(galley.size().x + 26.0, 18.0),
+                                );
+                                ui.painter().rect_stroke(
+                                    pill,
+                                    6,
                                     (1.0, theme::mix(p.border, 0.4, p.background)),
                                     egui::StrokeKind::Inside,
                                 );
+                                icons::paint(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        pos2(pill.left() + 10.0, top),
+                                        egui::vec2(12.0, 12.0),
+                                    ),
+                                    icon,
+                                    color,
+                                );
                                 ui.painter().galley(
-                                    frame.center() - chip.size() / 2.0,
-                                    chip,
+                                    pos2(pill.left() + 19.0, top - galley.size().y / 2.0),
+                                    galley,
                                     p.muted_foreground,
                                 );
-                                x += size.x + 6.0;
+                                let mut x = pill.right() + 10.0;
+                                let end = start_rect.left() - 12.0;
+                                x += controls::text(
+                                    ui,
+                                    pos2(x, top),
+                                    (end - x) * 0.75,
+                                    &issue.title,
+                                    theme::sans(13.0),
+                                    p.foreground,
+                                ) + 8.0;
+                                for name in &issue.labels {
+                                    let chip = controls::truncated(
+                                        ui,
+                                        name,
+                                        theme::sans(10.0),
+                                        p.muted_foreground,
+                                        120.0,
+                                    );
+                                    let size = chip.size() + egui::vec2(12.0, 4.0);
+                                    if x + size.x > end {
+                                        break;
+                                    }
+                                    let frame = egui::Rect::from_min_size(
+                                        pos2(x, top - size.y / 2.0),
+                                        size,
+                                    );
+                                    ui.painter().rect(
+                                        frame,
+                                        9,
+                                        p.wash(0.04),
+                                        (1.0, theme::mix(p.border, 0.4, p.background)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    ui.painter().galley(
+                                        frame.center() - chip.size() / 2.0,
+                                        chip,
+                                        p.muted_foreground,
+                                    );
+                                    x += size.x + 6.0;
+                                }
+                                controls::text(
+                                    ui,
+                                    pos2(pill.left(), rect.top() + 37.0),
+                                    end - pill.left(),
+                                    &issue.author,
+                                    theme::sans(12.0),
+                                    p.muted_foreground,
+                                );
                             }
-                            controls::text(
-                                ui,
-                                pos2(pill.left(), rect.top() + 37.0),
-                                end - pill.left(),
-                                &issue.author,
-                                theme::sans(12.0),
-                                p.muted_foreground,
-                            );
-                            let hot = start_button.hovered();
-                            ui.painter().rect(
-                                start_rect,
-                                6,
-                                if hot { p.wash(0.08) } else { p.wash(0.0) },
-                                (1.0, p.border),
-                                egui::StrokeKind::Inside,
-                            );
-                            ui.painter().text(
-                                start_rect.center() - egui::vec2(6.0, 0.0),
-                                egui::Align2::CENTER_CENTER,
-                                "Start",
-                                theme::sans(12.0),
-                                p.foreground,
-                            );
-                            icons::paint(
-                                ui.painter(),
-                                egui::Rect::from_center_size(
-                                    pos2(start_rect.right() - 12.0, start_rect.center().y),
-                                    egui::vec2(12.0, 12.0),
-                                ),
-                                Icon::ArrowRight,
-                                p.foreground,
-                            );
                             ui.painter()
                                 .hline(rect.x_range(), rect.bottom() - 0.5, p.hairline());
-                            if start_button.clicked() {
+                            if create {
                                 started = Some(start(issue));
                             } else if row.clicked() {
+                                // The selected row now owns its own read.
+                                // A late page response must never change its index.
+                                self.pending = None;
+                                self.quiet = false;
                                 self.on_return.started(ui.ctx());
-                                self.open = Some(details::Details::open(at, issue, path, ui.ctx()));
+                                self.open = Some(details::Details::open(
+                                    at,
+                                    issue,
+                                    path,
+                                    ui.ctx(),
+                                    self.remote,
+                                ));
                             }
                         }
                     });

@@ -370,3 +370,19 @@ fn the_checks_tab_announces_its_dot_and_drops_it_after_a_branch_switch() -> io::
     assert!(panel.state().checks.observed.is_none());
     Ok(())
 }
+
+#[test]
+fn only_completed_failures_offer_an_agent_prompt_in_the_checks_panel() {
+    let mut h = fixture();
+    h.state_mut().checks.accept(failed_view(failure()));
+    h.run_steps(3);
+    h.get_by_label("Fix checks with AI").click();
+    h.run_steps(3);
+    assert!(h.state_mut().checks.help.take().is_some());
+    assert!(h.state().opened.is_none());
+    let mut pending = failure();
+    pending.status = "pending";
+    h.state_mut().checks.accept(failed_view(pending));
+    h.run_steps(3);
+    assert!(h.query_by_label("Fix checks with AI").is_none());
+}

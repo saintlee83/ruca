@@ -277,7 +277,13 @@ impl Desktop {
                             match self.activity {
                                 Activity::Explorer => self.explorer_panel(ui),
                                 Activity::Ports => self.ports_panel(ui),
-                                Activity::Checks => self.checks_panel(ui),
+                                Activity::Checks => {
+                                    if let Some(help) = self.checks_panel(ui)
+                                        && let Some(project) = self.project.clone()
+                                    {
+                                        self.offer_review_help(ui.ctx(), project, help);
+                                    }
+                                }
                                 Activity::Agents => self.agents_panel(ui, &path),
                                 Activity::SourceControl => {
                                     let active_file = self.benches.get(&path).and_then(|tabs| {

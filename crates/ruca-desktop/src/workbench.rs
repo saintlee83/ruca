@@ -953,7 +953,20 @@ impl Desktop {
 
     /// The selected task source for the open workspace.
     fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
+        self.tasks.links = self.task_links();
         let (start, page) = self.tasks.show(ui, &path, &mut self.markdown);
+        if let Some(help) = self.tasks.links.help.take()
+            && let Some(project) = self.project.clone()
+        {
+            self.offer_review_help(ui.ctx(), project, help);
+            return;
+        }
+        if let Some(target) = self.tasks.links.open.take()
+            && let Some(project) = self.project.clone()
+        {
+            self.open_task_target(ui.ctx(), project, target);
+            return;
+        }
         if let Some(url) = page
             && let Err(e) = self.browser.open(&url, ui.ctx())
         {

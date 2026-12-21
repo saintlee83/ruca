@@ -1004,8 +1004,18 @@ fn skeleton(ui: &mut Ui) {
         }
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
         whole = whole.union(rect);
-        let room = rect.width() - 20.0;
-        let left = rect.left_center() + vec2(10.0, 0.0);
+        let chip = if rect.width() >= 235. { 52. } else { 0. };
+        let room = (rect.width() - 48. - chip).max(0.);
+        ui.painter()
+            .circle_filled(rect.left_center() + vec2(15., 0.), 5., p.wash(0.08));
+        if chip > 0. {
+            bars.push((
+                Rect::from_min_size(rect.right_center() - vec2(chip + 8., 8.), vec2(chip, 16.)),
+                8,
+                0.85,
+            ));
+        }
+        let left = rect.left_center() + vec2(30.0, 0.0);
         let title = Rect::from_min_size(left - vec2(0.0, 6.0), vec2(room * title, 12.0));
         let detail = Rect::from_min_size(
             title.right_center() + vec2(12.0, -5.0),

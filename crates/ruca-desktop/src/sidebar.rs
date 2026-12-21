@@ -2726,7 +2726,9 @@ impl Desktop {
                     .get(&project.path)
                     .map(|listing| &listing.pulls);
                 let rollup = pull.and_then(|pr| reviews?.badges.get(&pr.number));
-                let checks = pull.and_then(|pr| self.checks.for_card(w, pr.number));
+                let checks = pull
+                    .and_then(|pr| self.checks.for_card(w, pr.number))
+                    .or_else(|| crate::checks_panel::Status::from_rollup(rollup?.outcome));
                 let conflicting_pull = rollup
                     .filter(|result| preferences.pulls && result.conflicting)
                     .and_then(|_| {

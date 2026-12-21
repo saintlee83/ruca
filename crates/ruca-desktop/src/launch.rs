@@ -9,8 +9,11 @@ use std::path::PathBuf;
 
 pub(crate) struct AgentLaunch {
     workspace: PathBuf,
+    prompt_id: egui::Id,
     recovery: bool,
     review_notes: Option<crate::review::Delivery>,
+    pull_request: Option<Box<crate::pulls::actions::Destination>>,
+    stale_checkout: bool,
     second: Option<bool>,
     query: String,
     /// The agent being set up; none while the list of agents shows.
@@ -26,8 +29,11 @@ impl AgentLaunch {
     pub(crate) fn new(workspace: PathBuf) -> Self {
         Self {
             workspace,
+            prompt_id: egui::Id::new(("agent-prompt", ruca_sessions::Uuid::new_v4())),
             recovery: false,
             review_notes: None,
+            pull_request: None,
+            stale_checkout: false,
             second: None,
             query: String::new(),
             chosen: None,
@@ -101,6 +107,20 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn review_agent_action(
+        &mut self,
+        workspace: PathBuf,
+        destination: crate::pulls::actions::Destination,
+        recipe: &str,
+        prompt: &str,
+    ) {
+        self.open_agent_action(workspace, recipe, prompt);
+        if let Some(launch) = &mut self.agent_launch {
+            launch.permission = "ask";
+            launch.pull_request = Some(Box::new(destination));
+        }
+    }
+
     /// The prompt the launch dialog holds, when it is open.
     #[cfg(test)]
     pub(crate) fn agent_launch_prompt(&self) -> Option<&str> {
@@ -114,7 +134,7 @@ impl Desktop {
 
     pub(crate) fn agent_launch_dialog(&mut self, ctx: &egui::Context) {
         if self.agent_launch.as_ref().is_some_and(|launch| {
-            (launch.recovery || launch.review_notes.is_some())
+            (launch.recovery || launch.review_notes.is_some() || launch.pull_request.is_some())
                 && self.workspace.as_ref() != Some(&launch.workspace)
         }) {
             self.agent_launch = None;
@@ -138,10 +158,27 @@ impl Desktop {
             .show(ctx, |ui| {
                 ui.set_width(460.0);
                 let ink = ui.visuals().widgets.inactive.fg_stroke.color;
+                if let Some(target) = &launch.pull_request {
+                    handoff::destination(ui, &launch.workspace);
+                    ui.weak(format!(
+                        "Review the GitHub content from PR #{} before launching.",
+                        target.number
+                    ));
+                    if launch.stale_checkout {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            "The checkout or origin changed. Copy your prompt and reopen the PR.",
+                        );
+                        if ui.small_button("Copy prompt").clicked() {
+                            crate::toast::copy(ctx, &launch.prompt, "prompt");
+                        }
+                    }
+                }
                 if launch.chosen.is_none() && !launch.prompt.is_empty() {
                     ui.label(RichText::new("Prompt").weak());
                     ui.add(
                         egui::TextEdit::multiline(&mut launch.prompt)
+                            .id(launch.prompt_id)
                             .desired_rows(3)
                             .desired_width(f32::INFINITY),
                     );
@@ -194,7 +231,7 @@ impl Desktop {
                             );
                         });
                     }
-                    let blank = "blank terminal".contains(&wanted);
+                    let blank = launch.pull_request.is_none() && "blank terminal".contains(&wanted);
                     if blank {
                         let mark = icons::widget(Icon::Terminal, 14.0, ink);
                         if ui
@@ -261,6 +298,7 @@ impl Desktop {
                 });
                 ui.add(
                     egui::TextEdit::multiline(&mut launch.prompt)
+                        .id(launch.prompt_id)
                         .hint_text("Add a prompt (optional)")
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),
@@ -279,7 +317,7 @@ impl Desktop {
                         } else {
                             "Launch terminal"
                         };
-                        if controls::primary_button(ui, true, label).clicked() {
+                        if controls::primary_button(ui, !launch.stale_checkout, label).clicked() {
                             go = Some(Go::Agent(id));
                         }
                     });
@@ -292,6 +330,16 @@ impl Desktop {
         let Some(mut launch) = self.agent_launch.take() else {
             return;
         };
+        if launch.stale_checkout
+            || launch
+                .pull_request
+                .as_ref()
+                .is_some_and(|target| !target.current(self))
+        {
+            launch.stale_checkout = true;
+            self.agent_launch = Some(launch);
+            return;
+        }
         let workspace = launch.workspace.clone();
         let second = launch
             .second

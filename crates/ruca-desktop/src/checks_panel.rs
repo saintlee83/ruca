@@ -69,6 +69,7 @@ pub struct Checks {
     branch: Option<Branch>,
     job: Option<Job<View>>,
     observed: Option<(Instant, View)>,
+    help: Option<crate::pulls::actions::Request>,
 }
 
 /// Only HTTP(S) links without credentials can be opened. Navigation goes
@@ -463,12 +464,13 @@ impl Desktop {
         self.checks.indicator()
     }
 
-    pub(crate) fn checks_panel(&mut self, ui: &mut Ui) {
+    pub(crate) fn checks_panel(&mut self, ui: &mut Ui) -> Option<crate::pulls::actions::Request> {
         if let Some(url) = self.checks.show(ui)
             && let Err(e) = self.browser.open(&url, ui.ctx())
         {
             self.error = Some(e.to_string());
         }
+        self.checks.help.take()
     }
 }
 
@@ -514,7 +516,26 @@ impl Checks {
                                 pull_header(ui, branch, pull, &mut open);
                                 match result {
                                     Err(error) => refresh |= error_state(ui, error, loading),
-                                    Ok(report) => report.show(ui, branch, pull, &mut open),
+                                    Ok(report) => {
+                                        if let Some(url) = pull.url.as_deref()
+                                            && matches!(pull.state, "Open" | "Draft")
+                                            && report.rows.iter().any(|row| matches!(row.status, "failure" | "timed_out"))
+                                            && controls::ghost_button(ui, !loading, "Fix checks with AI")
+                                                .on_hover_text("Review the failing check names and outcomes before launching an agent.")
+                                                .clicked()
+                                        {
+                                            let prompt = crate::pulls::actions::failure_prompt(
+                                                report.rows.iter().map(|r| (r.name.as_str(), r.status))
+                                            );
+                                            self.help = crate::pulls::actions::Request::sidebar(
+                                                url, pull.number, &pull.sha, &branch.name, &pull.title, prompt
+                                            );
+                                            if self.help.is_none() {
+                                                crate::toast::info(ui.ctx(), "Refresh the pull request to verify its GitHub link.");
+                                            }
+                                        }
+                                        report.show(ui, branch, pull, &mut open);
+                                    }
                                 }
                             }
                         }

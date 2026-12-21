@@ -1,4 +1,4 @@
-//! One in-memory draft per open Tasks workspace. Scope verification and metadata
+//! One in-memory draft per workspace and selected GitHub issue source. Scope verification and metadata
 //! reads are independent of submission. Only Create issue can start a write.
 
 use crate::{controls, job::Job, theme, toast};
@@ -6,12 +6,18 @@ use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use ruca_workspace::github::{
     MAX_REVIEW_BODY,
-    issues::create::{ASSIGNEE_LIMIT, Destination, Draft, Options, Receipt, Submission},
+    issues::{
+        Remote,
+        create::{ASSIGNEE_LIMIT, Destination, Draft, Options, Receipt, Submission},
+    },
 };
 use std::{collections::BTreeSet, io, path::Path};
 
 #[derive(Default)]
 pub(super) struct Dialog {
+    remote: Remote,
+    // A new issue in the same workspace must start with a fresh undo stack.
+    editor_id: Option<ruca_sessions::Uuid>,
     visible: bool,
     focus_title: bool,
     preview: bool,
@@ -121,6 +127,29 @@ impl Picker {
 }
 
 impl Dialog {
+    pub(super) fn park(mut self) -> Option<Self> {
+        if !self.has_draft() && self.pending.is_none() {
+            return None;
+        }
+        // Keep the verified destination for comparison on resume, and keep
+        // an in-flight submission until it reports. Never replay a write.
+        self.visible = self.pending.is_some();
+        self.discarding = false;
+        self.checking = None;
+        self.check_error = None;
+        self.labels = Picker::default();
+        self.assignees = Picker::default();
+        self.receipt = None;
+        Some(self)
+    }
+
+    pub(super) fn for_remote(remote: Remote) -> Self {
+        Self {
+            remote,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn idle(&self) -> bool {
         !self.visible && self.pending.is_none() && self.checking.is_none()
     }
@@ -139,11 +168,25 @@ impl Dialog {
         }
         let path = path.to_owned();
         self.check_error = None;
-        self.checking = Some(Job::start(ctx, move || Destination::read(&path)));
+        let remote = self.remote;
+        self.checking = Some(Job::start(ctx, move || {
+            Destination::read_from(&path, remote)
+        }));
+    }
+
+    fn poll_destination(&mut self) {
+        if let Some(result) = self.checking.as_ref().and_then(Job::poll) {
+            self.checking = None;
+            match result {
+                Ok(dest) => self.accept_destination(dest),
+                Err(error) => self.check_error = Some(error.to_string()),
+            }
+        }
     }
 
     fn accept_destination(&mut self, next: Destination) {
         if self.destination.as_ref().is_some_and(|old| *old != next) {
+            self.editor_id = None;
             self.changed = self.has_draft();
             self.draft.labels.clear();
             self.draft.assignees.clear();
@@ -191,6 +234,7 @@ impl Dialog {
             Submission::Created(receipt) => {
                 toast::info(ctx, format!("Created GitHub issue #{}", receipt.number));
                 *self = Self {
+                    remote: self.remote,
                     receipt: Some(receipt),
                     ..Self::default()
                 };
@@ -212,38 +256,36 @@ impl Dialog {
         }
     }
 
-    pub fn toolbar(&mut self, ui: &mut Ui, path: &Path) -> Option<String> {
+    pub fn actions(&mut self, ui: &mut Ui, path: &Path) -> Option<String> {
         let mut open = None;
-        controls::toolbar(ui, theme::palette(ui.ctx()).card, |ui| {
-            let caption = if self.has_draft() {
-                "Resume issue draft"
-            } else {
-                "New issue"
-            };
-            if controls::ghost_button(ui, true, caption).clicked() {
-                self.visible = true;
-                self.focus_title = true;
-                self.verify(ui.ctx(), path);
+        let caption = if self.has_draft() {
+            "Resume issue draft"
+        } else {
+            "New issue"
+        };
+        if controls::ghost_button(ui, true, caption).clicked() {
+            self.visible = true;
+            self.focus_title = true;
+            self.verify(ui.ctx(), path);
+        }
+        if let Some(receipt) = &self.receipt {
+            if ui
+                .link(format!("Created #{}", receipt.number))
+                .on_hover_text(&receipt.url)
+                .clicked()
+            {
+                open = Some(receipt.url.clone());
             }
-            if let Some(receipt) = &self.receipt {
-                if ui
-                    .link(format!("Created #{}", receipt.number))
-                    .on_hover_text(&receipt.url)
-                    .clicked()
-                {
-                    open = Some(receipt.url.clone());
-                }
-                if !receipt.omitted.is_empty() {
-                    ui.label(
-                        RichText::new(format!(
-                            "GitHub omitted some {}.",
-                            receipt.omitted.join(" and ")
-                        ))
-                        .color(theme::palette(ui.ctx()).status_warning),
-                    );
-                }
+            if !receipt.omitted.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "GitHub omitted some {}.",
+                        receipt.omitted.join(" and ")
+                    ))
+                    .color(theme::palette(ui.ctx()).status_warning),
+                );
             }
-        });
+        }
         open
     }
 
@@ -257,13 +299,7 @@ impl Dialog {
         if !self.visible {
             return false;
         }
-        if let Some(result) = self.checking.as_ref().and_then(Job::poll) {
-            self.checking = None;
-            match result {
-                Ok(dest) => self.accept_destination(dest),
-                Err(error) => self.check_error = Some(error.to_string()),
-            }
-        }
+        self.poll_destination();
         if let Some(result) = self.pending.as_ref().and_then(Job::poll) {
             let result = result.unwrap_or_else(|error| Submission::Unconfirmed(error.to_string()));
             if self.finish(ctx, result) {
@@ -275,7 +311,9 @@ impl Dialog {
         let mut discard = false;
         let mut submit = false;
         let screen = ctx.screen_rect();
-        let modal = egui::Modal::new(egui::Id::new(("new-github-issue", path)))
+        self.editor_id
+            .get_or_insert_with(ruca_sessions::Uuid::new_v4);
+        let modal = egui::Modal::new(egui::Id::new(("new-github-issue", path, self.remote)))
             .frame(controls::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width((screen.width() - 80.0).clamp(280.0, 620.0));
@@ -292,22 +330,41 @@ impl Dialog {
                     });
                     return;
                 }
-                if self.checking.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.weak("Checking GitHub account and repository…");
-                    });
-                } else if let Some(dest) = &self.destination {
-                    ui.label(format!(
-                        "Filing in {} as @{}",
-                        dest.repository(),
-                        dest.login()
-                    ));
-                }
+                // The account lookup can finish between pointer down and up.
+                // Keep the inputs, submission and Cancel in the same positions
+                // while the destination label, error or retry control changes.
+                let width = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, 28.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if self.checking.is_some() {
+                            ui.add(egui::Spinner::new().size(16.));
+                            ui.weak("Checking GitHub account and repository…");
+                        } else if let Some(error) = self.check_error.as_ref() {
+                            let ink = theme::palette(ui.ctx()).destructive;
+                            ui.add_sized(
+                                [(width - 174.).max(72.), 22.],
+                                egui::Label::new(RichText::new(error).color(ink)).truncate(),
+                            )
+                            .on_hover_text(error);
+                            if controls::ghost_button(ui, true, "Recheck destination").clicked() {
+                                self.verify(ui.ctx(), path);
+                            }
+                        } else if let Some(dest) = &self.destination {
+                            let label =
+                                format!("Filing in {} as @{}", dest.repository(), dest.login());
+                            ui.add(egui::Label::new(&label).truncate())
+                                .on_hover_text(label);
+                        }
+                    },
+                );
+                let height = (screen.height() - 215.).clamp(125., 500.);
                 egui::ScrollArea::vertical()
-                    .max_height((screen.height() - 215.0).max(125.0))
-                    .auto_shrink([false, true])
-                    .id_salt("new-issue-form")
+                    .min_scrolled_height(height)
+                    .max_height(height)
+                    .auto_shrink([false, false])
+                    .id_salt(("new-issue-form", path, self.remote))
                     .show(ui, |ui| {
                         ui.add_enabled_ui(!busy, |ui| self.fields(ui, path, markdown));
                     });
@@ -332,6 +389,7 @@ impl Dialog {
             });
         if discard {
             *self = Self {
+                remote: self.remote,
                 receipt: self.receipt.take(),
                 ..Self::default()
             };
@@ -340,18 +398,13 @@ impl Dialog {
         } else if !busy && (cancel || modal.should_close()) {
             self.discarding = false;
             self.visible = false;
+            self.checking = None;
         }
         false
     }
 
     fn fields(&mut self, ui: &mut Ui, path: &Path, markdown: &mut CommonMarkCache) {
         let p = theme::palette(ui.ctx());
-        if let Some(error) = &self.check_error {
-            ui.colored_label(p.destructive, error);
-            if controls::ghost_button(ui, true, "Recheck destination").clicked() {
-                self.verify(ui.ctx(), path);
-            }
-        }
         if self.changed {
             ui.colored_label(
                 p.status_warning,
@@ -395,7 +448,12 @@ impl Dialog {
             let title = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.draft.title)
-                        .id_salt("issue-title")
+                        .id(egui::Id::new((
+                            "issue-title",
+                            path,
+                            self.remote,
+                            self.editor_id,
+                        )))
                         .hint_text("What needs attention?")
                         .desired_width(f32::INFINITY),
                 )
@@ -406,7 +464,12 @@ impl Dialog {
             let label = ui.label("Description (optional, Markdown)");
             ui.add(
                 egui::TextEdit::multiline(&mut self.draft.body)
-                    .id_salt("issue-body")
+                    .id(egui::Id::new((
+                        "issue-body",
+                        path,
+                        self.remote,
+                        self.editor_id,
+                    )))
                     .desired_rows(7)
                     .hint_text("Add context or steps to reproduce")
                     .desired_width(f32::INFINITY),
@@ -495,6 +558,26 @@ mod tests {
             );
         h.run_steps(4);
         h
+    }
+
+    #[test]
+    fn parking_a_new_issue_preserves_draft_fields_but_drops_lookup_state() {
+        let mut state = dialog();
+        state.draft.title = "My issue".into();
+        state.draft.body = "Write offline".into();
+        state.draft.labels.insert("bug".into());
+        state.draft.assignees.insert("lin".into());
+        state.uncertain = Some("https://github.com/owner/repo/issues".into());
+        let mut resumed = state.park().unwrap();
+        assert!(!resumed.visible && resumed.idle());
+        assert!(resumed.uncertain.is_some());
+        assert!(resumed.labels.choices.is_none() && resumed.assignees.choices.is_none());
+        assert!(resumed.draft.labels.contains("bug") && resumed.draft.assignees.contains("lin"));
+        resumed.accept_destination(destination("bob", 4));
+        assert!(resumed.changed && !resumed.ready());
+        assert!(resumed.draft.labels.is_empty() && resumed.draft.assignees.is_empty());
+        assert_eq!(resumed.draft.body, "Write offline");
+        assert!(dialog().park().is_none());
     }
 
     #[test]
@@ -612,5 +695,56 @@ mod tests {
         assert!(dialog.finish(&ctx, Submission::Created(receipt)));
         assert!(!dialog.visible && !dialog.has_draft());
         assert_eq!(dialog.receipt.unwrap().number, 11);
+    }
+    #[test]
+    fn a_late_account_error_between_press_and_release_keeps_cancel_and_the_draft_stable() {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let mut h = window();
+        let (tx, rx) = mpsc::channel();
+        let job = Job::start(&h.ctx, move || {
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+            Err(io::Error::other("Account is unavailable. ".repeat(16)))
+        });
+        h.state_mut().draft.body = "hold this draft".into();
+        h.state_mut().checking = Some(job);
+        h.run_steps(3);
+        let cancel = h.get_by_label("Cancel").rect();
+        let body = h
+            .get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .rect();
+        let point = cancel.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.input_mut()
+            .events
+            .extend([egui::Event::PointerMoved(point), button(true)]);
+        h.run_steps(1);
+        tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // The harness advances 250 ms per frame. Let the real worker
+        // finish without turning a single pointer click into a long press.
+        while h.state().checking.is_some() {
+            h.state_mut().poll_destination();
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        h.run_steps(1);
+        assert_eq!(h.get_by_label("Cancel").rect(), cancel);
+        assert_eq!(
+            h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+                .rect(),
+            body
+        );
+        h.input_mut().events.push(button(false));
+        h.run_steps(3);
+        assert!(h.state().idle());
+        assert_eq!(h.state().draft.body, "hold this draft");
     }
 }
