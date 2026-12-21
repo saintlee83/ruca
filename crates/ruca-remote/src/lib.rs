@@ -47,6 +47,8 @@ pub mod task_folder;
 pub mod usage;
 pub const TASK_FOLDER_STATUS: &str = "ruca.git.taskFolderStatus.v1";
 pub const TASK_FOLDER_DIFF: &str = "ruca.git.taskFolderMemberDiff.v1";
+pub const FOLDER_SHOW: &str = "ruca.folderShow.v1";
+pub const HOST_PATHS: &str = "ruca.files.hostPathsExist.v1";
 pub const REVIEW_PROVIDER: &str = "ruca.hostedReview.detectProvider.v1";
 pub const GITHUB_ISSUE_SOURCE: &str = "ruca.github.repoIssueSource.v1";
 mod worktree_set;
@@ -544,6 +546,11 @@ pub enum RuntimeRequest {
     CleanupScan(Value),
     TaskFolderStatus(task_folder::Status),
     TaskFolderMemberDiff(task_folder::MemberDiff),
+    HostPathsExist {
+        worktree: String,
+        paths: Vec<String>,
+        files_only: bool,
+    },
     CleanupRun {
         request_id: uuid::Uuid,
         unsaved: Vec<String>,
@@ -640,6 +647,7 @@ pub enum RuntimeRequest {
     },
     Catalog(Query),
     FolderWorkspaces,
+    FolderShow(String),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     FolderPathStatus(ruca_workspace::folders::Selector),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -1937,6 +1945,10 @@ impl RuntimeRequest {
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Self::FolderDelete(req) => ("folderWorkspace.delete", Some(serde_json::json!(req))),
             Self::FolderWorkspaces => ("folderWorkspace.list", None),
+            Self::FolderShow(id) => (
+                "folderWorkspace.show",
+                Some(serde_json::json!({"folderWorkspaceId":id})),
+            ),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Self::FolderPathStatus(request) => (
                 "folderWorkspace.getPathStatus",
@@ -3012,6 +3024,14 @@ impl RuntimeRequest {
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::TaskFolderStatus(request) => request.into_rpc(),
             Self::TaskFolderMemberDiff(request) => request.into_rpc(),
+            Self::HostPathsExist {
+                worktree,
+                paths,
+                files_only,
+            } => (
+                "files.hostPathsExist",
+                Some(serde_json::json!({"worktree":worktree,"paths":paths,"filesOnly":files_only})),
+            ),
             Self::CleanupPreview { params, .. } => ("workspaceCleanup.preview", Some(params)),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Self::Quick { repo, mutation } => {
@@ -3690,6 +3710,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "ruca.terminal.scrollback.v1",
                 "Host did not enable shared terminal scrollback",
             )),
+            RuntimeRequest::HostPathsExist { .. } => {
+                Some((HOST_PATHS, "Host has not enabled absolute path checks"))
+            }
+            RuntimeRequest::FolderShow(_) => {
+                Some((FOLDER_SHOW, "Host does not share folder records by ID"))
+            }
             RuntimeRequest::AutoName(_) => Some((
                 auto_name::CAPABILITY,
                 "Host does not grant automatic workspace naming",

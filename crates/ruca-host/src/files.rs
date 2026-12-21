@@ -3,6 +3,7 @@ use crate::shares::{DENIED, Fault, INVALID, Shares};
 pub(crate) mod browse;
 mod create;
 mod inspect;
+pub(crate) use inspect::host_paths;
 pub(crate) use inspect::terminal_links;
 pub(crate) use inspect::{
     IndexFiles, SearchGrants, Snapshot, copy_directory, delete, delete_directory, format, inspect,

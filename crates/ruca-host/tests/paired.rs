@@ -1516,6 +1516,8 @@ mod agent_chat;
 mod auto_name;
 #[path = "paired/catalog_edits.rs"]
 mod catalog_edits;
+#[path = "paired/host_paths.rs"]
+mod host_paths;
 #[path = "paired/orchestration.rs"]
 mod orchestration;
 #[cfg(unix)]
