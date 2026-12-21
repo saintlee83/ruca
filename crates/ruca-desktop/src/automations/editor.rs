@@ -1,6 +1,6 @@
 //! The editor owns the reviewed schedule and bot snapshots. Nothing is
 //! written while typing, changing targets, or previewing a template.
-use super::{BOT, PRESETS, Preset, Row, Schedule, TEMPLATES, WEEKDAYS, controls, place, theme};
+use super::{PRESETS, Preset, Row, Schedule, TEMPLATES, WEEKDAYS, controls, place, theme};
 use crate::{Desktop, sidebar};
 use eframe::egui::{self, RichText, Ui};
 use ruca_sessions::chat::{
@@ -193,7 +193,7 @@ impl Editor {
         bots: &[BotTarget],
     ) {
         let available = |bot: &&BotTarget| {
-            bot.name != BOT
+            !bot.is_workspace_helper()
                 && providers.contains(&bot.provider)
                 && selected(places, &bot.cwd).is_some()
         };
@@ -453,7 +453,9 @@ impl Editor {
                 if let Some(previous) = &self.original
                     && (self.bot.as_ref().is_some_and(|b| b.id != previous.bot)
                         || (self.bot.is_none()
-                            && bots.iter().any(|b| b.id == previous.bot && b.name != BOT)))
+                            && bots
+                                .iter()
+                                .any(|b| b.id == previous.bot && !b.is_workspace_helper())))
                 {
                     ui.weak(
                         "Past chats stay with their original bot. Future runs use the new target.",
@@ -528,6 +530,55 @@ mod tests {
             does: None,
             reports: None,
         }
+    }
+
+    #[test]
+    fn editing_a_personal_bot_named_automations_preserves_its_role_and_memory() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let h = window(root.path())?;
+        let app = h.state();
+        let cwd = app.workspace.as_deref().unwrap();
+        let places = app.automation_places();
+        let chats = app.sessions.chats()?;
+        let provider = Provider::Claude;
+        let helper = chats.save_local_schedule(
+            Save::Create { enabled: false },
+            Target::Workspace { cwd, provider },
+            "Workspace task",
+            "Review the workspace",
+            Timing::Interval(3600),
+        )?;
+        let mut customized = chats.bot(helper.bot)?.role;
+        customized.watches = Some("Track release notes".into());
+        for personal in [role("Automations"), customized] {
+            let bot = chats.register_bot(cwd, provider, personal)?;
+            let target = BotTarget::capture(&chats.bot(bot)?)?;
+            chats.edit_memory(bot, None, Some("Keep the original role"), None)?;
+            let original = chats.save_local_schedule(
+                Save::Create { enabled: false },
+                Target::Bot(&target),
+                "Review",
+                "First prompt",
+                Timing::Interval(3600),
+            )?;
+            let (rows, _) = super::super::read(&chats)?;
+            let workspace = rows.iter().find(|r| r.schedule.id == helper.id).unwrap();
+            assert!(workspace.bot.is_none());
+            let row = rows.iter().find(|r| r.schedule.id == original.id).unwrap();
+            let mut edit = editor_for(row);
+            assert_eq!(edit.bot.as_ref(), Some(&target));
+            edit.prompt = "Updated prompt".into();
+            let saved = edit.save(&chats, &app.store, &places, &[provider])?;
+            assert_eq!(saved.id, original.id);
+            assert_eq!(saved.bot, bot);
+            assert_eq!(BotTarget::capture(&chats.bot(saved.bot)?)?, target);
+            assert_eq!(
+                chats.memory_facts(saved.bot, None, 1)?[0].text,
+                "Keep the original role"
+            );
+            assert_eq!(chats.schedule_by_id(helper.id)?, helper);
+        }
+        Ok(())
     }
 
     #[test]

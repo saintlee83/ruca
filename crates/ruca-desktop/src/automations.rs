@@ -12,10 +12,7 @@ use crate::controls;
 use crate::theme;
 use eframe::egui::{self, Margin, RichText, Ui};
 use ruca_sessions::Uuid;
-use ruca_sessions::chat::schedule::{
-    Run, Schedule,
-    local::{BotTarget, WORKSPACE_BOT as BOT},
-};
+use ruca_sessions::chat::schedule::{Run, Schedule, local::BotTarget};
 use ruca_sessions::chat::{Chats, Provider};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -213,7 +210,7 @@ fn read(chats: &Chats) -> io::Result<(Vec<Row>, Vec<BotTarget>)> {
             schedule,
             workspace: bot.cwd.clone(),
             provider: bot.provider,
-            bot: (bot.name != BOT).then(|| bot.clone()),
+            bot: (!bot.is_workspace_helper()).then(|| bot.clone()),
             runs,
         });
     }
@@ -323,7 +320,7 @@ impl Desktop {
         let providers = self.bot_providers();
         let places = self.automation_places();
         let page = &mut self.automations;
-        let mut refresh = false;
+        let mut refresh = runs::Refresh::None;
         let mut asked = None;
         let mut new_from = None::<Option<usize>>;
         let mut edit = None;
@@ -354,11 +351,13 @@ impl Desktop {
                 if new.clicked() {
                     new_from = Some(None);
                 }
-                refresh = controls::small_icon_button(ui, crate::icons::Icon::Refresh, "Refresh")
-                    .clicked();
+                if controls::small_icon_button(ui, crate::icons::Icon::Refresh, "Refresh").clicked()
+                {
+                    refresh = runs::Refresh::Manual;
+                }
             });
         });
-        if refresh
+        if refresh == runs::Refresh::Manual
             || page
                 .listed
                 .as_ref()
@@ -368,8 +367,10 @@ impl Desktop {
                 Ok((rows, bots)) => {
                     page.listed = Some((Instant::now(), rows));
                     page.bots = bots;
-                    if refresh {
+                    if refresh == runs::Refresh::Manual {
                         page.error = None;
+                    } else {
+                        refresh = runs::Refresh::History;
                     }
                 }
                 Err(e) => page.error = Some(e.to_string()),
@@ -693,7 +694,11 @@ impl Desktop {
         }
         // The dialog, opened new, from a template, or on an automation to change.
         if let Some(id) = page.requested_bot.take() {
-            match page.bots.iter().find(|bot| bot.id == id && bot.name != BOT) {
+            match page
+                .bots
+                .iter()
+                .find(|bot| bot.id == id && !bot.is_workspace_helper())
+            {
                 Some(bot) => {
                     page.editor = Some(Editor::new(
                         workspace,
