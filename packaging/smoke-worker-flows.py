@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -31,7 +32,64 @@ def until(read, description):
         time.sleep(0.1)
 
 
+def track_profile(profiles, root, config, cwd, cli):
+    """Register only directories created here, never an existing installation."""
+    config = config.copy()
+    profile = Path(config["RUCA_HOME"])
+    require(profile in (root / "profile", root / "origin" / "profile")
+            and profile.parent.resolve(strict=True) == profile.parent,
+            "Expected a disposable smoke profile")
+    profile.mkdir(mode=0o700)
+    sessions = profile / "sessions"
+    sessions.mkdir(mode=0o700)
+    original = sessions.stat()
+
+    def session(*args):
+        require(sessions.resolve(strict=True) == sessions
+                and os.path.samestat(original, sessions.stat()),
+                "The disposable session directory changed")
+        return cli("ruca-session", *args, config=config, cwd=cwd)
+
+    profiles.append((profile.relative_to(root), session))
+
+
+def stop_workers(profiles):
+    failures = []
+    for name, session in reversed(profiles):
+        try:
+            rows = json.loads(session("list"))
+            require(isinstance(rows, list), "Expected a session list")
+        except Exception as error:
+            failures.append(f"{name} list: {error}")
+            continue
+        for row in rows:
+            try:
+                if row["state"] in ("starting", "running"):
+                    # The session owner stops its process tree and the CLI
+                    # waits for it. A detached worker is not a host child.
+                    session("stop", str(uuid.UUID(row["id"])))
+            except Exception as error:
+                failures.append(f"{name} stop: {error}")
+    return failures
+
+
 def verify(binaries, root):
+    profiles = []
+    try:
+        exercise(binaries, root, profiles)
+    finally:
+        # All host contexts have unwound. Stop the detached workers before
+        # TemporaryDirectory removes either profile's session databases.
+        original = sys.exc_info()[1]
+        failures = stop_workers(profiles)
+        if failures:
+            message = "Worker cleanup failed:\n" + "\n".join(failures)
+            if original is None:
+                raise RuntimeError(message)
+            print(message, file=sys.stderr)
+
+
+def exercise(binaries, root, profiles):
     workspace = root / "sample"
     home = root / "home"
     providers = root / "fixtures"
@@ -54,6 +112,8 @@ def verify(binaries, root):
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         require(output.returncode == 0, f"{program} failed: {output.stderr.decode(errors='replace')[:700]}")
         return output.stdout.decode().strip()
+
+    track_profile(profiles, root, env, workspace, cli)
 
     def owner(*args):
         return cli("ruca-session", *args)
@@ -359,6 +419,7 @@ def verify(binaries, root):
     origin_work.mkdir(mode=0o700)
     origin_profile = origin / "profile"
     origin_env = {**env, "HOME": str(origin), "RUCA_HOME": str(origin_profile)}
+    track_profile(profiles, root, origin_env, origin_work, cli)
 
     def initiator(program, *args):
         return cli(program, *args, config=origin_env, cwd=origin_work)
