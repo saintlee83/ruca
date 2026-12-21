@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod storage;
+pub(in crate::chat) mod storage;
 #[cfg(test)]
 mod tests;
 

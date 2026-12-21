@@ -3824,6 +3824,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::FolderShow(_) => {
                 Some((FOLDER_SHOW, "Host does not share folder records by ID"))
             }
+            RuntimeRequest::PeerWorker(action, _) if action.is_relay() => {
+                Some((federation::RELAY, "Host does not share peer worker mail"))
+            }
             RuntimeRequest::PeerWorker(..) => Some((
                 federation::CAPABILITY,
                 "Host does not approve remote workers",

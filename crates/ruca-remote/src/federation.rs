@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const CAPABILITY: &str = "ruca.runs.peerWorker.v1";
+pub const RELAY: &str = "ruca.runs.peerWorkerMail.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -14,6 +15,9 @@ pub enum Action {
     Retain,
     Release,
     Stop,
+    Pull,
+    Import,
+    Ack,
 }
 
 impl Action {
@@ -26,7 +30,14 @@ impl Action {
             Self::Retain => "orchestration.federationRetain",
             Self::Release => "orchestration.federationRelease",
             Self::Stop => "orchestration.federationStop",
+            Self::Pull => "orchestration.federationPull",
+            Self::Import => "orchestration.federationImport",
+            Self::Ack => "orchestration.federationAck",
         }
+    }
+
+    pub fn is_relay(self) -> bool {
+        matches!(self, Self::Pull | Self::Import | Self::Ack)
     }
 }
 
@@ -63,6 +74,55 @@ pub enum Command {
     Release { dispatch: Uuid },
     /// Stop only the original worker. Cannot override the user's keep-open protection.
     Stop { dispatch: Uuid },
+    /// Store questions from this worker. Does not mark the operator's inbox read.
+    Pull {
+        dispatch: Uuid,
+        #[arg(long)]
+        run: Uuid,
+        #[arg(long)]
+        session: Uuid,
+        #[arg(long, conflicts_with = "replay_unacknowledged")]
+        after_sequence: Option<u64>,
+        #[arg(long)]
+        replay_unacknowledged: bool,
+        #[arg(long, default_value_t = 16, value_parser=clap::value_parser!(u16).range(1..=16))]
+        limit: u16,
+    },
+    /// Acknowledge a contiguous prefix already stored by this home host.
+    Ack {
+        dispatch: Uuid,
+        #[arg(long)]
+        run: Uuid,
+        #[arg(long)]
+        session: Uuid,
+        #[arg(long, value_parser=clap::value_parser!(u64).range(1..))]
+        through_sequence: u64,
+        // Supplied by the durable home inbox, never by a CLI flag.
+        #[arg(skip)]
+        message_id: Option<Uuid>,
+    },
+    /// Answer a pulled question. On retry, use the original request ID and omit the body.
+    Import {
+        dispatch: Uuid,
+        #[arg(long)]
+        run: Uuid,
+        #[arg(long)]
+        session: Uuid,
+        #[arg(long)]
+        question: Uuid,
+        #[arg(long)]
+        request_id: Uuid,
+        #[arg(long, conflicts_with = "body_file")]
+        #[serde(skip)]
+        body: Option<String>,
+        #[arg(long)]
+        #[serde(skip)]
+        body_file: Option<std::path::PathBuf>,
+        #[arg(skip)]
+        sequence: u64,
+        #[arg(skip)]
+        payload: String,
+    },
 }
 impl Command {
     pub fn action(&self) -> Action {
@@ -74,6 +134,108 @@ impl Command {
             Self::Retain { .. } => Action::Retain,
             Self::Release { .. } => Action::Release,
             Self::Stop { .. } => Action::Stop,
+            Self::Pull { .. } => Action::Pull,
+            Self::Import { .. } => Action::Import,
+            Self::Ack { .. } => Action::Ack,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: Command,
+    }
+
+    #[test]
+    fn relay_requires_an_exact_worker_and_the_cli_cannot_insert_a_cursor_or_proof() {
+        let task = Uuid::new_v4().to_string();
+        let run = Uuid::new_v4().to_string();
+        let session = Uuid::new_v4().to_string();
+        let mut args = [
+            "federation",
+            "pull",
+            &task,
+            "--run",
+            &run,
+            "--session",
+            &session,
+        ];
+        let parsed = Cli::try_parse_from(args).unwrap();
+        assert_eq!(
+            parsed.command.action().method(),
+            "orchestration.federationPull"
+        );
+        assert!(parsed.command.action().is_relay());
+        assert!(Cli::try_parse_from(&args[..5]).is_err());
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--limit", "17"])).is_err());
+        assert!(
+            Cli::try_parse_from(args.into_iter().chain([
+                "--after-sequence",
+                "1",
+                "--replay-unacknowledged"
+            ]))
+            .is_err()
+        );
+        args[1] = "ack";
+        let ack = args.into_iter().chain(["--through-sequence", "2"]);
+        assert_eq!(
+            Cli::try_parse_from(ack.clone()).unwrap().command.action(),
+            Action::Ack
+        );
+        assert!(Cli::try_parse_from(ack.chain(["--message-id", &task])).is_err());
+    }
+
+    #[test]
+    fn reply_source_stays_local_and_execution_flags_are_not_accepted() {
+        let task = Uuid::new_v4().to_string();
+        let run = Uuid::new_v4().to_string();
+        let session = Uuid::new_v4().to_string();
+        let question = Uuid::new_v4().to_string();
+        let request = Uuid::new_v4().to_string();
+        let args = [
+            "federation",
+            "import",
+            &task,
+            "--run",
+            &run,
+            "--session",
+            &session,
+            "--question",
+            &question,
+            "--request-id",
+            &request,
+        ];
+        let parsed =
+            Cli::try_parse_from(args.into_iter().chain(["--body-file", "private-notes"])).unwrap();
+        assert_eq!(
+            parsed.command.action().method(),
+            "orchestration.federationImport"
+        );
+        let mut encoded = serde_json::to_value(parsed.command).unwrap();
+        assert!(!encoded.to_string().contains("private-notes"));
+        encoded["command"] = serde_json::json!("unexpected");
+        assert!(serde_json::from_value::<Command>(encoded).is_err());
+        for extra in [
+            ["--sequence", "3"],
+            ["--payload", "data"],
+            ["--command", "command"],
+        ] {
+            assert!(Cli::try_parse_from(args.into_iter().chain(extra)).is_err());
+        }
+        assert!(
+            Cli::try_parse_from(args.into_iter().chain([
+                "--body",
+                "first",
+                "--body-file",
+                "other"
+            ]))
+            .is_err()
+        );
     }
 }

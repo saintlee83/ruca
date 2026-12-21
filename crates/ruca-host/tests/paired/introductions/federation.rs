@@ -1,5 +1,8 @@
 //! Exercise the owner CLI with pinned loopback hosts and an isolated test provider.
 #![cfg(unix)]
+#[path = "federation/relay.rs"]
+mod relay;
+
 use super::{
     super::{bots::result, peer::Peer as RuntimePeer, start_command},
     *,
@@ -64,6 +67,8 @@ enum Permissions {
     Full,
     AlsoLocal,
     Split,
+    Questions,
+    Replies,
 }
 
 struct Fixture {
@@ -166,7 +171,14 @@ impl Fixture {
             .arg(self.run.to_string())
             .arg(self.task.to_string())
             .arg(&self.version);
-        if !matches!(grants, Permissions::Start) {
+        if matches!(grants, Permissions::Questions | Permissions::Replies) {
+            cmd.arg("--share-peer-worker-mail")
+                .arg(self.task.to_string());
+            if matches!(grants, Permissions::Replies) {
+                cmd.arg("--allow-peer-worker-replies")
+                    .arg(self.task.to_string());
+            }
+        } else if !matches!(grants, Permissions::Start) {
             cmd.arg("--manage-peer-worker").arg(self.task.to_string());
             if matches!(grants, Permissions::Split) {
                 cmd.arg("--allow-peer-worker")

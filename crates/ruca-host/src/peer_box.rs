@@ -58,8 +58,27 @@ pub(super) fn open<T: serde::de::DeserializeOwned>(
     domain: &[u8],
     envelope: &PeerEnvelope,
 ) -> Result<T> {
+    open_bounded(key, domain, envelope, 16_384)
+}
+
+/// Only the owner-side relay reader accepts a larger page of signed replies.
+/// Incoming control requests retain the ordinary per-envelope limit.
+pub(super) fn open_relay<T: serde::de::DeserializeOwned>(
+    key: &KeyPair,
+    domain: &[u8],
+    envelope: &PeerEnvelope,
+) -> Result<T> {
+    open_bounded(key, domain, envelope, 96 * 1024)
+}
+
+fn open_bounded<T: serde::de::DeserializeOwned>(
+    key: &KeyPair,
+    domain: &[u8],
+    envelope: &PeerEnvelope,
+    limit: usize,
+) -> Result<T> {
     ensure!(
-        envelope.nonce.len() == 32 && envelope.ciphertext.len() <= 16_384,
+        envelope.nonce.len() == 32 && envelope.ciphertext.len() <= limit,
         "Invalid envelope"
     );
     let sender = public_key(&envelope.sender_key)?;

@@ -307,6 +307,9 @@ impl Grants {
         if !self.peers.is_empty() {
             caps.push(json!(ruca_remote::federation::CAPABILITY));
         }
+        if self.peers.values().any(federation::Grant::shares_mail) {
+            caps.push(json!(ruca_remote::federation::RELAY));
+        }
         caps.push(json!(ruca_remote::orchestration::COORDINATOR_STATUS));
         if !self.transcripts.is_empty() {
             caps.push(json!(ruca_remote::orchestration::TRANSCRIPT));
