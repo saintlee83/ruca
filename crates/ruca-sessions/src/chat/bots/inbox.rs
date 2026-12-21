@@ -49,12 +49,28 @@ WITH entry(chat,kind,title,created,initial) AS (
     SELECT chat,'task',title,created,CASE WHEN error IS NULL THEN 'pending' ELSE 'failed' END
     FROM bot_work WHERE bot=?1
 ), activity AS (
-    SELECT e.*,t.number,coalesce(t.state,e.initial) AS state,t.finished,
+    SELECT e.*,t.number,coalesce(t.state,e.initial) AS state,t.finished,t.created AS started,
            coalesce(t.number,0)||'/'||coalesce(t.state,e.initial)||'/'||coalesce(t.finished,0) AS version
       FROM entry e LEFT JOIN turns t ON t.number=(
           SELECT max(number) FROM turns WHERE chat=e.chat
       )
 )";
+
+fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    let chat: String = row.get(0)?;
+    Ok(Entry {
+        session_id: chat.parse().map_err(|_| rusqlite::Error::InvalidQuery)?,
+        kind: row.get(1)?,
+        title: row.get(2)?,
+        created_ms: row.get(3)?,
+        turn: row.get(4)?,
+        state: row.get(5)?,
+        finished_ms: row.get(6)?,
+        version: row.get(7)?,
+        unseen: row.get(8)?,
+    })
+}
+
 impl Chats {
     // A previously seen turn can become unseen when its worker exits.
     // Check only this bot's active turns before applying the unseen filter
@@ -88,6 +104,41 @@ impl Chats {
         Ok(())
     }
 
+    fn activity_query(&self) -> io::Result<String> {
+        let seen = if has(&self.db, "bot_chat_seen")? {
+            "SELECT chat,version FROM bot_chat_seen WHERE bot=?1"
+        } else {
+            "SELECT NULL AS chat,NULL AS version WHERE 0"
+        };
+        Ok(format!(
+            "{ACTIVITY}, seen AS ({seen})
+            SELECT a.chat,a.kind,a.title,a.created,a.number,a.state,a.finished,a.version,
+                   s.version IS NOT a.version AS unseen,coalesce(a.finished,a.started,a.created)
+            FROM activity a LEFT JOIN seen s ON s.chat=a.chat"
+        ))
+    }
+
+    /// Stream one metadata snapshot for a local activity summary. The
+    /// second argument is the latest turn's finish or start, falling back
+    /// to conversation creation. No ordering or transcript reads are needed.
+    pub fn visit_bot_activity(
+        &self,
+        bot: Uuid,
+        mut visit: impl FnMut(Entry, u64),
+    ) -> io::Result<()> {
+        self.bot(bot)?;
+        self.reconcile_bot_activity(bot, None)?;
+        let mut statement = self
+            .db
+            .prepare_cached(&self.activity_query()?)
+            .map_err(db_err)?;
+        let mut rows = statement.query([bot.to_string()]).map_err(db_err)?;
+        while let Some(row) = rows.next().map_err(db_err)? {
+            visit(entry(row).map_err(db_err)?, row.get(9).map_err(db_err)?);
+        }
+        Ok(())
+    }
+
     pub fn bot_activity(
         &self,
         bot: Uuid,
@@ -109,18 +160,11 @@ impl Chats {
             None
         };
         self.reconcile_bot_activity(bot, None)?;
-        let seen = if has(&self.db, "bot_chat_seen")? {
-            "SELECT chat,version FROM bot_chat_seen WHERE bot=?1"
-        } else {
-            "SELECT NULL AS chat,NULL AS version WHERE 0"
-        };
+        let activity = self.activity_query()?;
         let mut stmt = self
             .db
             .prepare(&format!(
-                "{ACTIVITY}, seen AS ({seen})
-            SELECT a.chat,a.kind,a.title,a.created,a.number,a.state,a.finished,a.version,
-                   s.version IS NOT a.version AS unseen
-            FROM activity a LEFT JOIN seen s ON s.chat=a.chat
+                "{activity}
             WHERE (?2 IS NULL OR (a.created,a.chat)<(SELECT created,chat FROM entry WHERE chat=?2))
               AND (?3 IS NULL OR instr(lower(a.title),lower(?3))>0)
               AND (NOT ?4 OR a.kind='thread') AND (NOT ?5 OR s.version IS NOT a.version)
@@ -137,20 +181,7 @@ impl Chats {
                     matches!(filter, Filter::Unseen),
                     limit + 1
                 ],
-                |row| {
-                    let chat: String = row.get(0)?;
-                    Ok(Entry {
-                        session_id: chat.parse().map_err(|_| rusqlite::Error::InvalidQuery)?,
-                        kind: row.get(1)?,
-                        title: row.get(2)?,
-                        created_ms: row.get(3)?,
-                        turn: row.get(4)?,
-                        state: row.get(5)?,
-                        finished_ms: row.get(6)?,
-                        version: row.get(7)?,
-                        unseen: row.get(8)?,
-                    })
-                },
+                entry,
             )
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
@@ -205,6 +236,71 @@ impl Chats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activity_visit_includes_old_threads_without_changing_history_cursors_or_seen_state()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let chats = crate::Store::at(&root.path().join("profile"))?.chats()?;
+        let bot = chats.register_bot(
+            root.path(),
+            Provider::Codex,
+            Role {
+                name: "Reviewer".into(),
+                purpose: "Review".into(),
+                watches: None,
+                does: None,
+                reports: None,
+            },
+        )?;
+        let home = chats.open_bot_thread(bot, "home")?;
+        let owner = chats.bot(bot)?;
+        let tx = chats.db.unchecked_transaction().map_err(db_err)?;
+        for n in 0..103 {
+            chats.insert_task(&owner, &format!("Run {n}"))?;
+        }
+        tx.execute(
+            "UPDATE bot_threads SET created=1 WHERE chat=?",
+            [home.to_string()],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO turns(chat,session,prompt,state,created,finished)
+            VALUES(?,?,'private','completed',2,3)",
+            [home.to_string(), Uuid::new_v4().to_string()],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        let first = chats.bot_activity(bot, Filter::All, None, 100)?;
+        assert_eq!(first.entries.len(), 100);
+        assert!(!first.entries.iter().any(|e| e.session_id == home));
+        let mut count = 0;
+        let mut found = None;
+        chats.visit_bot_activity(bot, |entry, at| {
+            count += 1;
+            if entry.session_id == home {
+                found = Some((entry.created_ms, at, entry.version, entry.unseen));
+            }
+        })?;
+        assert_eq!(count, 104);
+        let (created, latest, version, unseen) = found.unwrap();
+        assert_eq!((created, latest, unseen), (1, 3, true));
+        let page = chats.bot_activity(bot, Filter::All, first.next_after, 100)?;
+        assert_eq!(page.entries.len(), 4);
+        let last = page.entries.last().unwrap();
+        assert_eq!(last.session_id, home);
+        assert_eq!(last.created_ms, 1);
+        assert!(last.unseen);
+        chats.mark_bot_chat_seen(bot, home, &version)?;
+        let mut seen = false;
+        chats.visit_bot_activity(bot, |entry, _| {
+            if entry.session_id == home {
+                seen = !entry.unseen;
+            }
+        })?;
+        assert!(seen);
+        Ok(())
+    }
+
     #[test]
     fn vanished_workers_restore_unseen_state_without_touching_another_bot() -> io::Result<()> {
         let root = tempfile::tempdir()?;
