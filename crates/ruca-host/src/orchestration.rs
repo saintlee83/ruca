@@ -1,5 +1,6 @@
 //! Scoped access to local run plans. Only existing, individually selected tasks
 //! and gate choices may start provider workers.
+mod coordinator;
 mod handoffs;
 use crate::{
     chat_store::Pinned,
@@ -8,6 +9,7 @@ use crate::{
     worktree_ps::Grant,
 };
 use anyhow::{Result, ensure};
+pub(super) use coordinator::coordinate;
 use ruca_remote::orchestration::{
     CAPABILITY,
     Command::{self, *},
@@ -53,6 +55,9 @@ pub(super) struct RunOptions {
     /// Allow starting this existing saved task once, subject to its dependencies.
     #[arg(long,value_name="RUN:TASK",value_parser=parse_pair,requires="run_session_worker")]
     start_run_task: Vec<(Uuid, Uuid)>,
+    /// Approve one run's frozen task list and worker limit from ruca-session run review.
+    #[arg(long,num_args=3,value_names=["RUN","VERSION","MAX_CONCURRENT"],action=clap::ArgAction::Append,requires="run_session_worker")]
+    coordinate_run: Vec<String>,
     /// Let clients reject this gate, or select a saved option if --run-session-worker is installed.
     #[arg(long,value_name="BOT:GATE",value_parser=parse_pair)]
     decide_run_gate: Vec<(Uuid, Uuid)>,
@@ -86,6 +91,7 @@ pub(super) struct Grants {
     store: Pinned,
     worker: Option<Executable>,
     starts: BTreeSet<(Uuid, Uuid)>,
+    coordinators: BTreeMap<Uuid, coordinator::Approval>,
     gates: BTreeSet<(Uuid, Uuid)>,
 }
 
@@ -106,6 +112,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "orchestration.runList"
             | "orchestration.runCurrent"
             | "orchestration.runShow"
+            | "ruca.orchestration.coordinatorStatus"
             | "orchestration.runCreate"
             | "orchestration.runUse"
             | "orchestration.runStop"
@@ -172,6 +179,7 @@ impl Grants {
                 o.handoffs.empty()
                     && o.share_run_transcript.is_empty()
                     && o.start_run_task.is_empty()
+                    && o.coordinate_run.is_empty()
                     && o.decide_run_gate.is_empty()
                     && o.run_session_worker.is_none(),
                 "Select a registered run workspace first"
@@ -207,6 +215,7 @@ impl Grants {
         }
         let mut pinned = Pinned::open(store.profile_dir())?;
         let chats = pinned.initial();
+        let coordinators = coordinator::open(&scopes, chats, &o.coordinate_run)?;
         let handoffs = handoffs::Access::open(chats, &scopes, *o.handoffs)?;
         let mut transcripts = BTreeMap::new();
         for &(run, task) in &o.share_run_transcript {
@@ -271,6 +280,7 @@ impl Grants {
             store: pinned,
             worker,
             starts: o.start_run_task.into_iter().collect(),
+            coordinators,
             gates: o.decide_run_gate.into_iter().collect(),
         }))
     }
@@ -284,6 +294,10 @@ impl Grants {
         if self.handoffs.enabled() {
             caps.push(json!(ruca_remote::orchestration::HANDOFF));
         }
+        if !self.coordinators.is_empty() {
+            caps.push(json!(ruca_remote::orchestration::COORDINATE));
+        }
+        caps.push(json!(ruca_remote::orchestration::COORDINATOR_STATUS));
         if !self.transcripts.is_empty() {
             caps.push(json!(ruca_remote::orchestration::TRANSCRIPT));
             caps.push(json!(ruca_remote::orchestration::BRIEF));
@@ -333,6 +347,7 @@ impl Grants {
                 | Outcome { .. }
         );
         let allowed = match &cmd {
+            Coordinate { .. } => false,
             Dispatch { .. }
             | DispatchShow { .. }
             | RequestShow { .. }
@@ -346,6 +361,7 @@ impl Grants {
             | PartyLocation { .. }
             | Current {}
             | Show { .. }
+            | CoordinatorStatus { .. }
             | Tasks { .. }
             | Dock { .. }
             | Pending { .. }
@@ -423,6 +439,14 @@ impl Grants {
                     brief
                 }
             }
+            CoordinatorStatus { run } => {
+                let status = runs.coordinator_status(run).map_err(failure)?;
+                let running = status
+                    .as_ref()
+                    .zip(self.coordinators.get(&run))
+                    .is_some_and(|(s, approval)| approval.driving(s));
+                json!({"coordinator":status,"drivingOnThisHost":running})
+            }
             PartyLocation { run, address } => {
                 let mut result = runs.party_location(run, &address).map_err(failure)?;
                 if let Some(location) = result["location"].as_object_mut() {
@@ -481,6 +505,8 @@ fn execute(chats: &Chats, runs: Runs<'_>, cmd: Command, worker: &Path) -> io::Re
         List { before, limit } => json!({"runs":runs.list(before,limit)?}),
         Current {} => json!({"run":runs.current()?}),
         Show { run } => json!({"run":runs.show(run)?}),
+        Coordinate { .. } => return Err(invalid()),
+        CoordinatorStatus { .. } => return Err(invalid()),
         Create { run, objective } => json!({"run":runs.create(run,&objective)?}),
         Use { run } => json!({"run":runs.use_run(run)?}),
         Stop { run } => json!({"run":runs.stop(run)?}),

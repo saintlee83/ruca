@@ -1,5 +1,8 @@
 #[path = "orchestration/brief.rs"]
 mod brief;
+#[cfg(unix)]
+#[path = "orchestration/coordinator.rs"]
+mod coordinator;
 #[path = "orchestration/lifecycle.rs"]
 mod lifecycle;
 use super::{

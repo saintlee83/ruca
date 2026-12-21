@@ -16,6 +16,8 @@ pub enum Part {
     Answer,
 }
 pub const CAPABILITY: &str = "ruca.runs.v1";
+pub const COORDINATE: &str = "ruca.runs.coordinate.v1";
+pub const COORDINATOR_STATUS: &str = "ruca.runs.coordinatorStatus.v1";
 
 #[derive(clap::Args)]
 pub struct Request {
@@ -38,6 +40,13 @@ impl Request {
 
 fn page() -> u16 {
     25
+}
+
+fn interval() -> u64 {
+    250
+}
+fn parallel() -> u8 {
+    2
 }
 
 crate::rpc_commands::rpc_commands! {
@@ -70,6 +79,17 @@ crate::rpc_commands::rpc_commands! {
     Current => "orchestration.runCurrent" {}
     /// Inspect one run by UUID.
     Show => "orchestration.runShow" { run:Uuid }
+    /// Start or resume one plan approved at host startup. Use the exact saved objective.
+    Coordinate=>"orchestration.run"{
+        run:Uuid,
+        #[arg(long)] spec:String,
+        #[arg(long,default_value_t=parallel(),value_parser=clap::value_parser!(u8).range(1..=8))]
+        #[serde(default="parallel")] max_concurrent:u8,
+        #[arg(long,default_value_t=interval(),value_parser=clap::value_parser!(u64).range(100..=5000))]
+        #[serde(default="interval")] poll_interval_ms:u64,
+    }
+    /// Read a run's coordinator state. No task inputs or answers are included.
+    CoordinatorStatus=>"ruca.orchestration.coordinatorStatus"{run:Uuid}
     /// Create and select a run. Reuse the same UUID on retry.
     Create => "orchestration.runCreate" {
         run:Uuid,
