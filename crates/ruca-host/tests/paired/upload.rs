@@ -1,3 +1,5 @@
+#[path = "upload/staged.rs"]
+mod staged;
 use super::{peer::Peer, *};
 use ruca_remote::{terminal_follow::Route, upload::create};
 use ruca_transport::catalog::{UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES};
