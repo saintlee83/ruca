@@ -171,6 +171,10 @@ impl Review {
     pub fn offered(&self) -> bool {
         self.offer.is_some()
     }
+    /// Only the lifetime of the temporary copy is relevant to a host restart.
+    pub fn has_staged_copy(&self) -> bool {
+        self.staged.is_some()
+    }
     pub fn permits(&self, op: Operation) -> bool {
         self.operation == Some(op)
     }

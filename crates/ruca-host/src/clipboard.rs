@@ -24,6 +24,7 @@ const IO: Fault = (
     "Could not save the temporary image",
 );
 const TTL: Duration = Duration::from_secs(15 * 60);
+const IMAGE_SLOTS: usize = 2;
 const MAX_RETAINED: usize = 128 * 1024 * 1024;
 struct Saved {
     file: NamedTempFile,
@@ -40,11 +41,18 @@ impl Images {
         let root = ruca_sessions::owner_directory(&profile.join("clipboard-images"))?;
         Ok(Self {
             files: Mutex::default(),
-            slots: Arc::new(Semaphore::new(2)),
+            slots: Arc::new(Semaphore::new(IMAGE_SLOTS)),
             folder: tempfile::Builder::new()
                 .prefix("temporary-")
                 .tempdir_in(root)?,
         })
+    }
+    pub(super) fn upload_slots_in_use(&self) -> Option<usize> {
+        IMAGE_SLOTS.checked_sub(self.slots.available_permits())
+    }
+    pub(super) fn retained_images(&self) -> Option<usize> {
+        let files = self.files.try_lock().ok()?;
+        Some(files.iter().filter(|f| f.created.elapsed() < TTL).count())
     }
     pub(super) fn expire(&self) {
         if let Ok(mut files) = self.files.lock() {

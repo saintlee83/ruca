@@ -1,5 +1,6 @@
 mod activity;
 mod chat_history_usage;
+mod restart_impact;
 use crate::git_inspection::auto_name;
 mod agent_chat;
 mod agent_path;
@@ -191,6 +192,9 @@ struct Args {
     /// Includes bot, run and imported history. It does not estimate reclaimable space.
     #[arg(long)]
     share_chat_history_usage: bool,
+    /// Share counts of in-progress host activity which a restart can interrupt.
+    #[arg(long)]
+    share_restart_impact: bool,
     /// Share only catalog metadata and path status for this registered plain folder. May be repeated.
     #[arg(long, value_name = "FOLDER")]
     share_folder: Vec<PathBuf>,
@@ -556,6 +560,7 @@ fn scheduler_state(host: &Host, resume: bool) -> Result<serde_json::Value, share
 }
 
 struct Host {
+    restart_impact: restart_impact::Activity,
     task_folders: git_inspection::task_folder::Grants,
     peer_desktops: Option<peer_desktops::Registry>,
     record_desktop_accounts: bool,
@@ -934,6 +939,7 @@ impl Host {
 }
 
 const SMALL_FRAME: usize = 64 * 1024;
+const UPLOAD_SLOTS: usize = 8;
 // The encrypted, padded base64 representation of a bounded 4 MiB paired JSON document.
 const LARGE_RPC_FRAME: usize = 6 * 1024 * 1024;
 const EDIT_FRAME: usize = 2 * 1024 * 1024;
@@ -1101,6 +1107,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         authenticate(ws, &host, basis.as_ref()),
     )
     .await??;
+    let _connection = host.restart_impact.connected();
     let ordinary_limit = if device.is_none()
         && (!host.edits.is_empty()
             || !host.terminal_controls.is_empty()
@@ -1301,7 +1308,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
         let operation_id = id.to_owned();
         let worker = Arc::clone(&host);
         let caller = device.clone();
-        let answer = if matches!(
+        let _request = host.restart_impact.request(&method);
+        let answer = if method == restart_impact::METHOD {
+            restart_impact::query(&host, caller.is_some(), &params)
+        } else if matches!(
             method.as_str(),
             "agentTeams.prepareLaunch" | "agentTeams.tmuxCompat"
         ) {
@@ -3791,6 +3801,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.cleanup.enabled() {
                             caps.push(json!(ruca_remote::cleanup::SCANS));
                         }
+                        if worker.restart_impact.enabled() {
+                            caps.push(json!(ruca_remote::restart_impact::CAPABILITY));
+                        }
                         if worker.task_folders.status_enabled() {
                             caps.push(json!(ruca_remote::TASK_FOLDER_STATUS));
                         }
@@ -5502,6 +5515,7 @@ async fn serve_with_token(
     let chat_history_usage =
         chat_history_usage::Grant::open(store.profile_dir(), args.share_chat_history_usage)?;
     let host = Arc::new(Host {
+        restart_impact: restart_impact::Activity::new(args.share_restart_impact),
         task_folders,
         clipboard,
         preflight,
@@ -5644,7 +5658,7 @@ async fn serve_with_token(
         upload_protected,
         upload_registrations,
         resumable_uploads,
-        upload_slots: Arc::new(Semaphore::new(8)),
+        upload_slots: Arc::new(Semaphore::new(UPLOAD_SLOTS)),
         transfers,
         directory_copies,
         directory_moves,

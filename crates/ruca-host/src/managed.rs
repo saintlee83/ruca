@@ -137,6 +137,10 @@ impl Grant {
             caps.push(json!(managed::APPLY));
         }
     }
+    pub(super) fn staged_releases(&self) -> Option<usize> {
+        let review = self.review.try_lock().ok()?;
+        Some(usize::from(review.has_staged_copy()))
+    }
     fn verify(&self) -> Result<(), Fault> {
         if Handle::from_path(&self.root).map_err(|_| DENIED)? != self.identity
             || Handle::from_path(self.root.join("runtime.lock")).map_err(|_| DENIED)? != self.lock

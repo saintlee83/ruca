@@ -178,6 +178,24 @@ impl Service {
     pub fn enabled(&self) -> bool {
         !self.roots.is_empty()
     }
+    /// A checked publication leaves a receipt. If the final check failed after
+    /// publication, the client still needs to inspect the destination.
+    pub(crate) fn transfer_counts(&self) -> Option<(usize, usize)> {
+        let stages = self.stages.try_lock().ok()?;
+        let mut unconfirmed = 0;
+        let mut published = 0;
+        for stage in stages.values().filter(|s| s.last.elapsed() < TTL) {
+            if stage.identity.is_some() {
+                published += 1;
+            } else {
+                unconfirmed += 1;
+            }
+        }
+        Some((unconfirmed, published))
+    }
+    pub(crate) fn folder_receipts(&self) -> Option<usize> {
+        self.folders.receipt_count()
+    }
     fn scope<'a>(&'a self, store: &Store, share: &'a Share) -> Result<Scope<'a>, Fault> {
         create::check_root(share)?;
         self.permissions.current(store, share, true)?;

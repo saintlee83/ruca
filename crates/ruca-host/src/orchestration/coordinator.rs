@@ -28,6 +28,15 @@ impl Approval {
     }
 }
 
+impl Grants {
+    pub(crate) fn active_coordinators(&self) -> usize {
+        self.coordinators
+            .values()
+            .filter(|approval| approval.driving.load(Ordering::Acquire))
+            .count()
+    }
+}
+
 pub(super) fn open(
     scopes: &[Scope],
     chats: &Chats,
