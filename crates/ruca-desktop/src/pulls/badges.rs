@@ -1,7 +1,6 @@
 //! Keep one optional batch tied to the page that requested it. A failure
 //! leaves every PR usable through the same explicit Checks action.
 use super::{Job, Row, controls, egui, pos2, theme};
-use crate::checks_panel::Status;
 use ruca_workspace::github::badges::{self, Badges, Outcome};
 use std::path::Path;
 
@@ -87,17 +86,6 @@ impl Page {
             .galley(at.center() - text.size() / 2., text, ink);
         rect.set_right(at.left() - 5.);
         hit.on_hover_text("Open pull request checks").clicked()
-    }
-}
-
-impl Status {
-    pub(crate) fn from_rollup(outcome: Outcome) -> Option<Self> {
-        match outcome {
-            Outcome::Passing => Some(Self::Passing),
-            Outcome::Failing => Some(Self::Failing),
-            Outcome::Pending => Some(Self::Pending),
-            Outcome::None => None,
-        }
     }
 }
 

@@ -264,6 +264,84 @@ fn last_run_uses_actual_launch_order_and_history_shows_the_original_turn_only() 
 }
 
 #[test]
+fn a_running_detail_reads_new_output_on_history_refresh_and_manual_reload() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = app(root.path())?;
+    let chats = app.sessions.chats()?;
+    let id = chats.register_bot(
+        app.workspace.as_deref().unwrap(),
+        Provider::Gemini,
+        Role {
+            name: "Streaming".into(),
+            purpose: "Review this workspace".into(),
+            watches: None,
+            does: None,
+            reports: None,
+        },
+    )?;
+    let bot = BotTarget::capture(&chats.bot(id)?)?;
+    let schedule = rule(&app, &bot, "Live review")?;
+    let now = crate::sidebar::now_ms();
+    let chat = record(&app, &schedule, now, now, None)?;
+    let db = Connection::open(app.store.profile_dir().join("sessions/chats.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE bot_work SET error=NULL WHERE chat=?",
+        [chat.to_string()],
+    )
+    .unwrap();
+    // Hold the synthetic turn inside the launch grace period with no real provider.
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,answer,state,created)
+        VALUES(?,?,'Review','First chunk','running',?)",
+        params![
+            chat.to_string(),
+            Uuid::new_v4().to_string(),
+            now + 3_600_000
+        ],
+    )
+    .unwrap();
+    let number = db.last_insert_rowid();
+    let mut h = view(app, 1060.);
+    click(&mut h, "Runs");
+    click(&mut h, &title("Live review", chat));
+    wait(&mut h, "First chunk");
+    let update = |text: &str| {
+        db.execute(
+            "UPDATE turns SET answer=? WHERE number=?",
+            params![text, number],
+        )
+        .unwrap();
+    };
+    let tick = |h: &mut Window| {
+        h.state_mut().automations.listed.as_mut().unwrap().0 =
+            Instant::now() - Duration::from_secs(5);
+        h.run_steps(2);
+    };
+    update("Second chunk");
+    h.run_steps(6);
+    h.get_by_label("First chunk");
+    assert!(h.query_by_label("Second chunk").is_none());
+    tick(&mut h);
+    wait(&mut h, "Second chunk");
+    let run = &h.state().automations.listed.as_ref().unwrap().1[0].runs[0];
+    assert_eq!(run.turn, Some(number as u64));
+    assert_eq!(run.state, "running");
+    db.execute(
+        "UPDATE turns SET answer='Final answer',state='completed' WHERE number=?",
+        [number],
+    )
+    .unwrap();
+    tick(&mut h);
+    wait(&mut h, "Final answer");
+    update("Manual refresh");
+    tick(&mut h);
+    h.get_by_label("Final answer");
+    click(&mut h, "Refresh");
+    wait(&mut h, "Manual refresh");
+    Ok(())
+}
+
+#[test]
 fn a_moved_schedule_opens_the_original_workspace_only_after_navigation_accepts() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut app = app(root.path())?;
