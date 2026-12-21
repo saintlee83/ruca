@@ -953,6 +953,27 @@ impl Desktop {
 
     /// The selected task source for the open workspace.
     fn tasks_page(&mut self, ui: &mut Ui, path: PathBuf) {
+        if self.project_tasks.active() {
+            use crate::issues::scope::Action;
+            match self.selected_tasks(ui) {
+                Some(Action::Open(project, target)) => {
+                    self.open_task_target(ui.ctx(), project, target)
+                }
+                Some(Action::Help(project, help)) => {
+                    self.offer_review_help(ui.ctx(), project, *help)
+                }
+                Some(Action::Create(project, start)) => {
+                    self.start_task_in(ui.ctx(), Some(project), start)
+                }
+                Some(Action::Browser(url)) => {
+                    if let Err(e) = self.browser.open(&url, ui.ctx()) {
+                        self.error = Some(e.to_string());
+                    }
+                }
+                None => {}
+            }
+            return;
+        }
         self.tasks.links = self.task_links();
         let (start, page) = self.tasks.show(ui, &path, &mut self.markdown);
         if let Some(help) = self.tasks.links.help.take()
@@ -1001,7 +1022,8 @@ impl Desktop {
         }) = &mut self.form
         {
             (*branch, *prompt) = source.use_task(ctx, start, setup);
-            if self.tasks.source == crate::issues::Source::Jira
+            if !self.project_tasks.active()
+                && self.tasks.source == crate::issues::Source::Jira
                 && source
                     .task
                     .as_ref()
@@ -1149,6 +1171,14 @@ impl Desktop {
             };
             ui.add_space(room + 12.0);
             ui.label(RichText::new(title).size(13.0).color(p.foreground).strong());
+            if self.page == Page::Tasks && self.tasks.source == crate::issues::Source::GitHub {
+                self.project_tasks.picker(
+                    ui,
+                    &self.projects,
+                    self.project.as_ref(),
+                    self.tasks.view,
+                );
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 let close = ui

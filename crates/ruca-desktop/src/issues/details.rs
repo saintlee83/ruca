@@ -236,6 +236,51 @@ impl Details {
                 .is_some_and(|edit| edit.original != edit.editor.text)
     }
 
+    /// A removed repository is no longer a valid destination. Allow the
+    /// user to recover their text without performing another request.
+    pub(super) fn detached(&mut self, ui: &mut Ui, issue: &mut Issue) -> bool {
+        if self.writing() {
+            self.poll(issue, ui.ctx());
+        } else {
+            self.pending = None;
+        }
+        if !self.dirty() && !self.writing() {
+            return true;
+        }
+        let mut discard = false;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Project removed");
+            destination(ui, issue);
+            if self.writing() {
+                ui.spinner();
+                ui.label("Waiting for GitHub to confirm the submitted change…");
+                return;
+            }
+            ui.label("Copy your unsent text before discarding these drafts.");
+            if let Some((_, error)) = &self.error {
+                ui.weak(error.to_string());
+            }
+            let mut show = |label: &str, text: &str| {
+                ui.separator();
+                if ui.button(format!("Copy {label}")).clicked() {
+                    toast::copy(ui.ctx(), text, label);
+                }
+                ui.label(text);
+            };
+            if let Some(edit) = &self.edit
+                && edit.original != edit.editor.text
+            {
+                show("description", &edit.editor.text);
+            }
+            if !self.comment.text.is_empty() {
+                show("comment", &self.comment.text);
+            }
+            ui.separator();
+            discard = controls::destructive_button(ui, true, "Discard drafts").clicked();
+        });
+        discard
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,

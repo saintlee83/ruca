@@ -225,6 +225,66 @@ struct List {
 }
 
 impl Tasks {
+    pub(super) fn palette_rows(
+        &self,
+        add: &mut impl FnMut(String, String, super::jump::Destination),
+    ) {
+        for (list, mr) in [(&self.issues, false), (&self.merges, true)] {
+            if list.pending.is_some() || list.search_at.is_some() {
+                continue;
+            }
+            if let Some(Ok(page)) = &list.result {
+                for row in &page.rows {
+                    if let (Some(id), Some(url)) = (row.iid, &row.url) {
+                        add(
+                            format!("{} {}", row.reference, row.title),
+                            if mr {
+                                "GitLab MR".into()
+                            } else {
+                                "GitLab issue".into()
+                            },
+                            super::jump::Destination::GitLab(mr, id, url.clone()),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn jump_to(&mut self, mr: bool, id: u64, url: &str) -> bool {
+        let list = if mr {
+            &mut self.merges
+        } else {
+            &mut self.issues
+        };
+        if list.pending.is_some() || list.search_at.is_some() {
+            return false;
+        }
+        let Some(Ok(page)) = &list.result else {
+            return false;
+        };
+        let Some(at) = page
+            .rows
+            .iter()
+            .position(|row| row.iid == Some(id) && row.url.as_deref() == Some(url))
+        else {
+            return false;
+        };
+        self.kind = if mr {
+            Kind::MergeRequests
+        } else {
+            Kind::Issues
+        };
+        if list
+            .selected
+            .as_ref()
+            .is_none_or(|detail| detail.index != at)
+        {
+            list.selected = Some(detail::Details::new(at));
+        }
+        true
+    }
+
     fn list(&mut self) -> &mut List {
         match self.kind {
             Kind::MergeRequests => &mut self.merges,

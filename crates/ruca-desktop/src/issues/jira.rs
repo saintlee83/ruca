@@ -212,7 +212,7 @@ fn saved(path: &Path) -> io::Result<Saved> {
 pub(super) struct Tasks {
     applied: Query,
     draft: Query,
-    pages: Pages,
+    pub(super) pages: Pages,
     filters: Option<io::Result<Saved>>,
     loading: Option<Job<Saved>>,
     creation: create::Dialog,

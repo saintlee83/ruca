@@ -341,6 +341,27 @@ pub(super) struct Pages {
 }
 
 impl Pages {
+    pub(super) fn palette_rows(&self) -> &[Card] {
+        if self.pending.is_some() {
+            return &[];
+        }
+        self.page
+            .as_ref()
+            .and_then(|p| p.as_ref().ok())
+            .map_or(&[], |p| p.cards.as_slice())
+    }
+
+    pub(super) fn jump_to(&mut self, id: &str) -> bool {
+        if self.editor.saving() || !self.palette_rows().iter().any(|card| card.id == id) {
+            return false;
+        }
+        if self.selected.as_deref() != Some(id) {
+            self.back();
+            self.selected = Some(id.into());
+        }
+        true
+    }
+
     pub fn busy(&self) -> bool {
         self.pending.is_some() || self.reading.is_some() || self.editor.saving()
     }

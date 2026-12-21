@@ -1,0 +1,800 @@
+//! A combined GitHub list reads each selected project with its own local
+//! checkout, credential selection, and page. No credential crosses rows.
+use super::{
+    Issue, Job, Kind, Page, Pulls, Remote, Search, Source, Start, View, controls, details, egui,
+    table, theme,
+    workspaces::{Links, Review},
+};
+use crate::{Desktop, Project, ProjectKind};
+use egui::{Margin, Ui, pos2, vec2};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    io,
+    path::PathBuf,
+};
+
+#[derive(Default)]
+pub(crate) struct Scope {
+    selected: Vec<Project>,
+    draft: Option<BTreeSet<PathBuf>>,
+    batch: Option<Box<Batch>>,
+}
+
+struct Batch {
+    kind: Kind,
+    search: Search,
+    order: table::Order,
+    todo: VecDeque<Project>,
+    jobs: Vec<(Project, Job<Page>)>,
+    results: BTreeMap<PathBuf, io::Result<Page>>,
+    detail: Option<(Project, Detail)>,
+}
+
+enum Detail {
+    Issue(Box<Issue>, Box<details::Details>),
+    Pull(Box<Pulls>),
+}
+
+pub(crate) enum Action {
+    Open(Project, super::workspaces::OpenTarget),
+    Help(Project, Box<crate::pulls::actions::Request>),
+    Browser(String),
+    Create(Project, Start),
+}
+
+impl Scope {
+    pub(crate) fn active(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    pub(crate) fn editing(&self) -> bool {
+        self.batch.as_ref().is_some_and(|b| matches!(&b.detail,Some((_,Detail::Issue(_,panel))) if !panel.can_refresh_automatically()))
+    }
+    pub(crate) fn leave(&mut self) {
+        self.batch = None;
+        self.draft = None;
+    }
+
+    /// Removing one project must not discard another project's open editor.
+    /// Retire only reads and rows that belonged to removed registrations.
+    fn reconcile(&mut self, ui: &mut Ui, projects: &[Project]) -> bool {
+        let Some(batch) = &mut self.batch else {
+            return false;
+        };
+        let before = self.selected.len();
+        self.selected.retain_mut(|project| {
+            let Some(current) = projects
+                .iter()
+                .find(|p| p.path == project.path && p.kind == project.kind)
+            else {
+                return false;
+            };
+            if current.name != project.name {
+                project.name.clone_from(&current.name);
+            }
+            true
+        });
+        let present = |path: &PathBuf| self.selected.iter().any(|p| &p.path == path);
+        if self.selected.len() != before {
+            batch.todo.retain(|project| present(&project.path));
+            batch.jobs.retain(|(project, _)| present(&project.path));
+            batch.results.retain(|path, _| present(path));
+            batch.update_pages();
+            crate::toast::info(ui.ctx(), "Removed unavailable projects from Tasks.");
+            ui.ctx().request_repaint();
+        }
+        if let Some((project, detail)) = &mut batch.detail
+            && !present(&project.path)
+        {
+            if let Detail::Issue(row, panel) = detail
+                && !panel.detached(ui, row)
+            {
+                return false;
+            }
+            batch.detail = None;
+            ui.ctx().request_repaint();
+        }
+        if self.selected.is_empty() {
+            self.leave();
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn picker(
+        &mut self,
+        ui: &mut Ui,
+        projects: &[Project],
+        current: Option<&Project>,
+        view: View,
+    ) {
+        let git = || projects.iter().filter(|p| p.kind == ProjectKind::Git);
+        if !self.active() && git().count() < 2 {
+            return;
+        }
+        let locked = self.batch.as_ref().is_some_and(|b| b.detail.is_some());
+        let label = if self.active() {
+            format!("Selected projects ({})", self.selected.len())
+        } else {
+            "Choose projects".to_owned()
+        };
+        let toggle = ui
+            .add_enabled(!locked, egui::Button::new(label).frame(false))
+            .on_disabled_hover_text("Return to the list before changing projects.");
+        let popup = egui::Popup::menu(&toggle)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        if !popup.is_open() {
+            self.draft = None;
+        }
+        let mut apply = false;
+        let mut leave = false;
+        popup.show(|ui|{
+            ui.set_width(288.);
+            let draft=self.draft.get_or_insert_with(||{
+                if self.selected.is_empty(){current.into_iter().map(|p|p.path.clone()).collect()}
+                else{self.selected.iter().map(|p|p.path.clone()).collect()}
+            });
+            draft.retain(|path|git().any(|p|p.path==*path));
+            if ui.button("Current workspace").clicked(){leave=true;ui.close();}
+            ui.separator();
+            ui.weak("Combine GitHub lists from the selected projects. Each project uses its origin and account.");
+            let mut all=!draft.is_empty() && draft.len()==git().count();
+            if ui.checkbox(&mut all,"All Git projects").changed() {
+                draft.clear();
+                if all {draft.extend(git().map(|p|p.path.clone()));}
+            }
+            egui::ScrollArea::vertical().max_height(310.).show(ui,|ui|{
+                for project in git(){
+                    let mut on=draft.contains(&project.path);
+                    if ui.checkbox(&mut on,&project.name).on_hover_text(project.path.display().to_string()).changed(){
+                        if on {draft.insert(project.path.clone());}else{draft.remove(&project.path);}
+                    }
+                }
+            });
+            if controls::primary_button(ui,!draft.is_empty(),"Show selected").clicked(){apply=true;ui.close();}
+        });
+        if leave {
+            self.leave();
+        }
+        if apply && let Some(draft) = self.draft.take() {
+            self.selected = git().filter(|p| draft.contains(&p.path)).cloned().collect();
+            let kind = if view == View::PRs {
+                Kind::PullRequest
+            } else {
+                Kind::Issue
+            };
+            self.batch = Some(Box::new(Batch::new(&self.selected, kind)));
+        }
+    }
+}
+
+impl Batch {
+    fn new(selected: &[Project], kind: Kind) -> Self {
+        Self {
+            kind,
+            search: Search::new(kind),
+            order: Default::default(),
+            todo: selected.iter().cloned().collect(),
+            jobs: vec![],
+            results: Default::default(),
+            detail: None,
+        }
+    }
+
+    fn reload(&mut self, selected: &[Project]) {
+        self.todo = selected.iter().cloned().collect();
+        self.jobs.clear();
+        self.results.clear();
+    }
+
+    fn poll(&mut self, ui: &Ui, store: &crate::Store) {
+        let mut changed = false;
+        for index in (0..self.jobs.len()).rev() {
+            if let Some(result) = self.jobs[index].1.poll() {
+                let (project, _) = self.jobs.swap_remove(index);
+                self.results.insert(project.path, result);
+                changed = true;
+            }
+        }
+        while self.jobs.len() < 3
+            && let Some(project) = self.todo.pop_front()
+        {
+            let path = project.path.clone();
+            let (query, page) = self.search.request();
+            let store = store.clone();
+            self.jobs.push((
+                project,
+                Job::start(ui.ctx(), move || {
+                    let owner = store.get(&path)?;
+                    if owner.path != path || owner.kind != ProjectKind::Git {
+                        return Err(io::Error::other("Project registration changed."));
+                    }
+                    if query.kind() == Kind::Issue {
+                        query
+                            .read_issues(&path, page, Remote::Origin)
+                            .map(|(_, page)| page)
+                    } else {
+                        query.read(&path, page)
+                    }
+                }),
+            ));
+        }
+        if changed {
+            self.update_pages();
+        }
+    }
+
+    fn update_pages(&mut self) {
+        if self.jobs.is_empty() && self.todo.is_empty() {
+            let pages = self
+                .results
+                .values()
+                .filter_map(|v| v.as_ref().ok())
+                .map(|p| p.pages)
+                .max()
+                .unwrap_or(1);
+            self.search.loaded(&Page {
+                pages,
+                rows: vec![],
+                total: None,
+            });
+        }
+    }
+
+    fn detail(
+        &mut self,
+        ui: &mut Ui,
+        markdown: &mut egui_commonmark::CommonMarkCache,
+        links: &mut Links,
+    ) -> Option<Action> {
+        let (project, detail) = self.detail.as_mut()?;
+        let (back, open, start) = match detail {
+            Detail::Issue(row, panel) => {
+                let reply = panel.show(ui, &project.path, row, markdown, links);
+                (reply.back, reply.url, reply.start)
+            }
+            Detail::Pull(pulls) => {
+                if pulls.unavailable() && ui.button("Back to selected projects").clicked() {
+                    self.detail = None;
+                    return None;
+                }
+                let url = pulls.show(ui, false, Some(links));
+                (pulls.back_to_list(), url, links.start.take())
+            }
+        };
+        let action = links
+            .open
+            .take()
+            .map(|path| Action::Open(project.clone(), path))
+            .or_else(|| {
+                links
+                    .help
+                    .take()
+                    .map(|help| Action::Help(project.clone(), Box::new(help)))
+            })
+            .or_else(|| start.map(|start| Action::Create(project.clone(), start)))
+            .or_else(|| open.map(Action::Browser));
+        if back {
+            self.detail = None;
+            ui.ctx().request_repaint();
+        }
+        action
+    }
+
+    fn rows<'a>(&'a self, selected: &'a [Project]) -> Vec<Row<'a>> {
+        let needle = self.search.local_filter();
+        let mut rows = vec![];
+        for project in selected {
+            let Some(Ok(page)) = self.results.get(&project.path) else {
+                continue;
+            };
+            for item in &page.rows {
+                if let Some(row) = Row::parse(project, item, self.kind)
+                    && (needle.is_empty()
+                        || format!(
+                            "#{} {} {} {}",
+                            row.number, row.title, row.author, project.name
+                        )
+                        .to_lowercase()
+                        .contains(&needle))
+                {
+                    rows.push(row);
+                }
+            }
+        }
+        rows.sort_by(|a, b| b.updated.cmp(a.updated));
+        rows
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        selected: &[Project],
+        store: &crate::Store,
+        markdown: &mut egui_commonmark::CommonMarkCache,
+        links: &mut BTreeMap<PathBuf, Links>,
+    ) -> Option<Action> {
+        if let Some((project, _)) = &self.detail {
+            let owner = links.get_mut(&project.path)?;
+            return self.detail(ui, markdown, owner);
+        }
+        self.poll(ui, store);
+        let loading = !self.jobs.is_empty() || !self.todo.is_empty();
+        let mut reload = false;
+        let mut kind = self.kind;
+        let p = theme::palette(ui.ctx());
+        controls::toolbar(ui, p.card, |ui| {
+            if let Some(choice) = controls::segmented(
+                ui,
+                self.kind,
+                &[(Kind::PullRequest, "PRs"), (Kind::Issue, "Issues")],
+            ) {
+                kind = choice;
+            }
+            reload =
+                self.search.field(ui, &selected[0].path, !loading) || super::refresh(ui, !loading);
+        });
+        if kind != self.kind {
+            *self = Self::new(selected, kind);
+            ui.ctx().request_repaint();
+            return None;
+        }
+        if reload || (!loading && self.search.navigation(ui)) {
+            self.reload(selected);
+            ui.ctx().request_repaint();
+            return None;
+        }
+        if loading {
+            table::loading(ui, self.kind == Kind::PullRequest);
+            return None;
+        }
+        let errors: Vec<_> = selected
+            .iter()
+            .filter_map(|p| Some((p, self.results.get(&p.path)?.as_ref().err()?)))
+            .collect();
+        if !errors.is_empty() {
+            ui.collapsing(format!("Projects with errors · {}", errors.len()), |ui| {
+                for (project, error) in errors {
+                    ui.colored_label(p.destructive, format!("{} · {error}", project.name));
+                }
+            });
+        }
+        let wide = self.order.header(ui, false, 12.);
+        let rows = self.rows(selected);
+        if rows.is_empty() {
+            controls::empty_state(ui, "No matching tasks in these projects.");
+            return None;
+        }
+        let mut sorted = rows.iter().enumerate().collect::<Vec<_>>();
+        self.order.arrange(&mut sorted);
+        let mut action = None;
+        let mut picked = None;
+        egui::ScrollArea::vertical()
+            .id_salt(("combined-task-list", self.search.list_key()))
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        for (i, row) in sorted {
+                            let label =
+                                format!("{} #{} {}", row.project.name, row.number, row.title);
+                            let (rect, response) = controls::row(
+                                ui,
+                                46.,
+                                false,
+                                true,
+                                controls::RowFill {
+                                    hover: p.hover(p.background),
+                                    current: p.accent,
+                                },
+                                &label,
+                            );
+                            let button = egui::Rect::from_center_size(
+                                pos2(rect.right() - 49., rect.center().y),
+                                vec2(78., 24.),
+                            );
+                            if let Some(group) = links.get_mut(&row.project.path) {
+                                if group.row(ui, &response, button, row.number, Some(&row.url)) {
+                                    if let Some(start) = row.start(self.kind) {
+                                        action = Some(Action::Create(row.project.clone(), start));
+                                    }
+                                } else if let Some(path) = group.open.take() {
+                                    action = Some(Action::Open(row.project.clone(), path));
+                                }
+                            }
+                            if wide {
+                                use table::Item;
+                                table::columns(rect).paint(
+                                    ui,
+                                    row.data(),
+                                    Some((row.state, p.muted_foreground)),
+                                );
+                            } else {
+                                let room = button.left() - rect.left() - 18.;
+                                controls::text(
+                                    ui,
+                                    pos2(rect.left() + 6., rect.top() + 14.),
+                                    room,
+                                    row.title,
+                                    theme::sans(13.),
+                                    p.foreground,
+                                );
+                                controls::text(
+                                    ui,
+                                    pos2(rect.left() + 6., rect.top() + 32.),
+                                    room,
+                                    &format!(
+                                        "{} · #{} · {}",
+                                        row.project.name, row.number, row.state
+                                    ),
+                                    theme::sans(11.5),
+                                    p.muted_foreground,
+                                );
+                            }
+                            if response.on_hover_text(&row.url).clicked() {
+                                picked = Some(i);
+                            }
+                        }
+                    });
+            });
+        if let Some(at) = picked {
+            let row = &rows[at];
+            let project = row.project.clone();
+            let detail = if self.kind == Kind::Issue {
+                let issue = Issue::from_item(row.item)?;
+                let panel =
+                    details::Details::open(0, &issue, &project.path, ui.ctx(), Remote::Origin);
+                Detail::Issue(Box::new(issue), Box::new(panel))
+            } else {
+                Detail::Pull(Box::new(Pulls::selected_task(
+                    &project.path,
+                    row.item,
+                    ui.ctx(),
+                )?))
+            };
+            self.detail = Some((project, detail));
+            ui.ctx().request_repaint();
+        }
+        action
+    }
+}
+
+struct Row<'a> {
+    project: &'a Project,
+    item: &'a serde_json::Value,
+    number: u64,
+    title: &'a str,
+    updated: &'a str,
+    author: &'a str,
+    state: &'static str,
+    repo: &'a str,
+    url: String,
+}
+impl<'a> Row<'a> {
+    fn parse(project: &'a Project, item: &'a serde_json::Value, kind: Kind) -> Option<Self> {
+        let number = item["number"].as_u64().filter(|n| *n > 0)?;
+        let repo = item["base"]["repo"]["full_name"].as_str().or_else(|| {
+            item["repository_url"]
+                .as_str()?
+                .strip_prefix("https://api.github.com/repos/")
+        })?;
+        let (part, state) = match kind {
+            Kind::Issue => ("issues", super::issue_state(item)),
+            Kind::PullRequest => (
+                "pull",
+                if item["pull_request"]["merged_at"].is_string() {
+                    "Merged"
+                } else if item["state"] == "closed" {
+                    "Closed"
+                } else if item["draft"] == true {
+                    "Draft"
+                } else {
+                    "Open"
+                },
+            ),
+        };
+        Some(Self {
+            project,
+            item,
+            repo,
+            number,
+            title: item["title"].as_str()?,
+            updated: item["updated_at"].as_str().unwrap_or_default(),
+            author: item["user"]["login"].as_str().unwrap_or_default(),
+            state,
+            url: format!("https://github.com/{repo}/{part}/{number}"),
+        })
+    }
+    fn start(&self, kind: Kind) -> Option<Start> {
+        match kind {
+            Kind::Issue => super::github_start(self.item, self.repo).ok(),
+            Kind::PullRequest => Some(
+                Review {
+                    repo: self.repo.into(),
+                    number: self.number,
+                    head: self.item["head"]["sha"].as_str().map(str::to_owned),
+                    fork: self.item["head"]["repo"]["full_name"]
+                        .as_str()
+                        .is_none_or(|r| !r.eq_ignore_ascii_case(self.repo)),
+                    remote: Some("origin"),
+                }
+                .start(self.title),
+            ),
+        }
+    }
+}
+
+impl table::Item for Row<'_> {
+    fn data(&self) -> table::Data<'_> {
+        table::Data {
+            number: self.number,
+            title: self.title,
+            detail: &self.project.name,
+            author: self.author,
+            updated: self.updated,
+        }
+    }
+}
+
+impl Desktop {
+    pub(crate) fn selected_tasks(&mut self, ui: &mut Ui) -> Option<Action> {
+        if !self.project_tasks.reconcile(ui, &self.projects) {
+            return None;
+        }
+        let projects = &self.project_tasks.selected;
+        let mut links = projects
+            .iter()
+            .map(|p| (p.path.clone(), self.task_links_for(p)))
+            .collect();
+        let batch = self.project_tasks.batch.as_mut()?;
+        let action = batch.show(ui, projects, &self.store, &mut self.markdown, &mut links);
+        self.tasks.source = Source::GitHub;
+        self.tasks.view = if batch.kind == Kind::Issue {
+            View::Issues
+        } else {
+            View::PRs
+        };
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Form, Store, configure_style};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::json;
+    use std::process::Command;
+
+    fn app(root: &std::path::Path) -> io::Result<Desktop> {
+        let store = Store::new(root.join("profile"));
+        for name in ["api", "web"] {
+            let path = root.join(name);
+            std::fs::create_dir(&path)?;
+            assert!(
+                Command::new("git")
+                    .current_dir(&path)
+                    .args(["init", "-q", "-b", "main"])
+                    .status()?
+                    .success()
+            );
+            store.add(&path)?;
+        }
+        let mut app = Desktop::new(store)?;
+        app.page = crate::Page::Tasks;
+        app.tasks.view = View::Issues;
+        app.tasks.source = Source::GitHub;
+        app.listings_stale = false;
+        app.agents.clear();
+        Ok(app)
+    }
+
+    fn page(repo: &str, title: &str, day: &str) -> Page {
+        Page {
+            rows: vec![json!({
+                "repository_url":format!("https://api.github.com/repos/team/{repo}"),
+                "number":8,"id":if repo=="api"{12}else{13},"title":title,
+                "user":{"login":"local"},"updated_at":day,
+                "body":format!("Description from {repo}")
+            })],
+            pages: 1,
+            total: Some(1),
+        }
+    }
+    fn loaded(app: &mut Desktop) {
+        let selected = app.projects.clone();
+        let mut batch = Batch::new(&selected, Kind::Issue);
+        batch.todo.clear();
+        batch.results.insert(
+            selected[0].path.clone(),
+            Ok(page("api", "First", "2026-12-15")),
+        );
+        batch.results.insert(
+            selected[1].path.clone(),
+            Ok(page("web", "Second", "2026-12-18")),
+        );
+        app.project_tasks = Scope {
+            selected,
+            draft: None,
+            batch: Some(Box::new(batch)),
+        };
+    }
+
+    #[test]
+    fn selecting_projects_is_explicit_and_keeps_the_active_checkout_unchanged() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let app = app(tmp.path())?;
+        let owner = app.workspace.clone();
+        let mut h = Harness::builder()
+            .with_size(vec2(960., 620.))
+            .build_ui_state(
+                |ui, app: &mut Desktop| {
+                    app.project_tasks.picker(
+                        ui,
+                        &app.projects,
+                        app.project.as_ref(),
+                        app.tasks.view,
+                    );
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_label("Choose projects").click();
+        h.run_steps(4);
+        h.get_by_label("All Git projects").click();
+        h.run_steps(3);
+        assert!(!h.state().project_tasks.active());
+        h.get_by_label("Show selected").click();
+        h.run_steps(3);
+        assert_eq!(h.state().project_tasks.selected, h.state().projects);
+        assert_eq!(
+            h.state().project_tasks.batch.as_ref().unwrap().todo.len(),
+            2
+        );
+        h.get_by_label("Selected projects (2)").click();
+        h.run_steps(3);
+        h.get_by_label("Current workspace").click();
+        h.run_steps(3);
+        assert!(!h.state().project_tasks.active());
+        assert_eq!(h.state().workspace, owner);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_numbers_start_the_clicked_project_and_use_its_link_and_prompt() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut app = app(tmp.path())?;
+        let owner = app.project.clone();
+        loaded(&mut app);
+        let mut h = Harness::builder()
+            .with_size(vec2(1390., 820.))
+            .build_state(|ctx, app: &mut Desktop| app.show(ctx), app);
+        configure_style(&h.ctx);
+        h.run_steps(4);
+        let web = h.get_by_label("web #8 Second").rect();
+        let api = h.get_by_label("api #8 First").rect();
+        assert!(web.top() < api.top());
+        h.get_all_by_label("Start #8")
+            .find(|node| web.contains(node.rect().center()))
+            .unwrap()
+            .click();
+        h.run_steps(4);
+        let Some(Form::Worktree {
+            project,
+            prompt,
+            source,
+            from_issue,
+            full_access,
+            ..
+        }) = &h.state().form
+        else {
+            panic!("Missing workspace form")
+        };
+        assert_eq!(project.name, "web");
+        assert!(prompt.contains("Description from web"));
+        assert_eq!(
+            source.task.as_ref().unwrap().url,
+            "https://github.com/team/web/issues/8"
+        );
+        assert!(*from_issue && !*full_access);
+        assert_eq!(h.state().project, owner);
+        assert!(h.state().session_starts.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_project_keeps_other_results_and_reload_discards_all_previous_receivers()
+    -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut app = app(tmp.path())?;
+        loaded(&mut app);
+        let projects = &app.project_tasks.selected;
+        let batch = app.project_tasks.batch.as_mut().unwrap();
+        batch
+            .results
+            .insert(projects[0].path.clone(), Err(io::Error::other("offline")));
+        let rows = batch.rows(projects);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].project.name, "web");
+        let ctx = egui::Context::default();
+        batch.jobs.push((
+            projects[0].clone(),
+            Job::start(&ctx, || Ok(page("api", "obsolete", "2026-01-01"))),
+        ));
+        batch.reload(projects);
+        assert!(batch.jobs.is_empty() && batch.results.is_empty());
+        assert_eq!(batch.todo.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn removing_a_different_project_keeps_the_open_conversation_and_retiring_its_owner_offers_copy()
+    -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut app = app(tmp.path())?;
+        loaded(&mut app);
+        let remaining = app.projects[0].clone();
+        let removed = app.projects[1].clone();
+        let mut h = Harness::builder()
+            .with_size(vec2(1100., 830.))
+            .build_ui_state(
+                |ui, app: &mut Desktop| {
+                    app.selected_tasks(ui);
+                },
+                app,
+            );
+        configure_style(&h.ctx);
+        h.run_steps(3);
+        h.get_by_label("api #8 First").click();
+        h.run_steps(4);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while matches!(&h.state().project_tasks.batch.as_ref().unwrap().detail,Some((_,Detail::Issue(_,panel))) if panel.busy())
+        {
+            h.run_steps(2);
+            assert!(std::time::Instant::now() < deadline);
+        }
+        h.run_steps(3);
+        let field = egui::accesskit::Role::MultilineTextInput;
+        h.get_by_role(field).click();
+        h.run_steps(2);
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("Keep my reply".to_owned()));
+        h.run_steps(3);
+        assert_eq!(
+            h.get_by_role(field).value().as_deref(),
+            Some("Keep my reply")
+        );
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.projects.retain(|p| p.path == remaining.path);
+        let batch = app.project_tasks.batch.as_mut().unwrap();
+        batch.todo.push_back(removed.clone());
+        batch.jobs.push((
+            removed,
+            Job::start(&ctx, || Ok(page("web", "stale", "2026-12-20"))),
+        ));
+        h.run_steps(4);
+        let scope = &h.state().project_tasks;
+        assert_eq!(scope.selected.len(), 1);
+        assert_eq!(scope.selected[0], remaining);
+        let batch = scope.batch.as_ref().unwrap();
+        assert!(batch.jobs.is_empty() && batch.todo.is_empty());
+        assert_eq!(batch.results.len(), 1);
+        assert_eq!(
+            h.get_by_role(field).value().as_deref(),
+            Some("Keep my reply")
+        );
+        h.state_mut().projects.clear();
+        h.run_steps(4);
+        h.get_by_label("Project removed");
+        h.get_by_label("Keep my reply");
+        h.get_by_label("Copy comment");
+        assert!(h.query_by_label("Post comment").is_none());
+        h.get_by_label("Discard drafts").click();
+        h.run_steps(3);
+        assert!(!h.state().project_tasks.active());
+        Ok(())
+    }
+}
