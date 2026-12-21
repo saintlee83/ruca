@@ -384,7 +384,9 @@ async fn agent_launch_and_replay_use_only_the_preselected_executable_and_argumen
         let response = peer.call(method, action.clone()).await?;
         assert_eq!(response["result"]["orcaSessionId"], json!(id), "{response}");
     }
-    let end = Instant::now() + Duration::from_secs(6);
+    // Launch confirms the worker before the first screen snapshot. Match
+    // the CLI's wait budget even when other fixtures launch concurrently.
+    let end = Instant::now() + Duration::from_secs(15);
     loop {
         let shown = peer.call("agent.read", json!({"id":id,"limit":10})).await?;
         if shown["result"]["entries"]
@@ -393,8 +395,17 @@ async fn agent_launch_and_replay_use_only_the_preselected_executable_and_argumen
         {
             break;
         }
-        anyhow::ensure!(Instant::now() < end, "agent screen did not appear: {shown}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        if Instant::now() >= end {
+            let screen = child.0.screen()?;
+            anyhow::bail!(
+                "No agent output after replay, session {:?}, revision {}, position {}, provider started {}, response {shown}",
+                child.0.info()?.state,
+                screen.revision,
+                screen.position,
+                root.join("count").is_file()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let listed = peer.call("agent.list", json!({})).await?;
     assert_eq!(listed["result"]["agents"][0]["agent"], "claude", "{listed}");

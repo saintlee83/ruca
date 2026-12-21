@@ -127,6 +127,12 @@ enum Action {
     List,
     /// Show session state, owner loss and exit code.
     Status { id: Uuid },
+    /// Inspect one registered terminal's recovery state and history range.
+    TerminalRecovery {
+        #[arg(long)]
+        worktree: PathBuf,
+        id: Uuid,
+    },
     /// Inspect launch identity and optionally check the live PTY's direct children.
     InspectProcess {
         id: Uuid,
@@ -620,8 +626,18 @@ enum SchedulerControl {
 }
 
 fn run(cli: Cli) -> io::Result<()> {
-    let store = Store::open_default()?;
+    // Inspecting a missing session must not initialize a sessions directory.
+    let store = match &cli.action {
+        Action::TerminalRecovery { worktree, id } => {
+            let catalog = ruca_workspace::Store::open_default()?;
+            let state = ruca_sessions::terminal_recovery::inspect(&catalog, worktree, *id)?;
+            println!("{}", serde_json::to_string_pretty(&state)?);
+            return Ok(());
+        }
+        _ => Store::open_default()?,
+    };
     match cli.action {
+        Action::TerminalRecovery { .. } => unreachable!("handled before opening the session store"),
         Action::Webhook(action) => user_webhook::run(store, action)?,
         Action::GithubWebhook(args) => github_webhook::run(store, args)?,
         Action::Slack(command) => slack_cli::run(&store, command)?,

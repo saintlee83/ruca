@@ -1225,6 +1225,10 @@ pub enum RuntimeRequest {
         worktree: String,
         approval: Option<uuid::Uuid>,
     },
+    TerminalRecovery {
+        worktree: String,
+        terminal: uuid::Uuid,
+    },
     TerminalStopExact {
         worktree: String,
         terminal: uuid::Uuid,
@@ -3228,6 +3232,10 @@ impl RuntimeRequest {
                 "terminal.create",
                 Some(serde_json::json!({"worktree":worktree,"clientMutationId":mutation_id})),
             ),
+            Self::TerminalRecovery { worktree, terminal } => (
+                "ruca.terminal.recoveryStatus",
+                Some(serde_json::json!({"worktree":worktree, "terminal":terminal})),
+            ),
             Self::TerminalStop { worktree, approval } => match approval {
                 None => (
                     "ruca.terminal.stopPreview",
@@ -4097,6 +4105,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalRestore { .. } => Some((
                 ruca_transport::catalog::APPROVED_LEGACY_RESTORE,
                 "Host did not advertise the selected operator-approved provider restore",
+            )),
+            RuntimeRequest::TerminalRecovery { .. } => Some((
+                ruca_transport::catalog::TERMINAL_RECOVERY,
+                "Host did not share a terminal recovery status",
             )),
             RuntimeRequest::TerminalStop { .. } => Some((
                 ruca_transport::catalog::APPROVED_TERMINAL_SET_STOP,

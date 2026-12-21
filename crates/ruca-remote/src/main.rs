@@ -1891,6 +1891,11 @@ enum Action {
         #[arg(long)]
         request_id: uuid::Uuid,
     },
+    /// Inspect the selected terminal and retained history range without returning its output.
+    TerminalRecovery {
+        worktree: String,
+        terminal: uuid::Uuid,
+    },
     /// Preview the operator-selected group of live PTYs. Supply --approval to stop the reviewed set.
     TerminalStop {
         worktree: String,
@@ -4256,6 +4261,9 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             mutation_id: request_id,
         },
+        Action::TerminalRecovery { worktree, terminal } => {
+            RuntimeRequest::TerminalRecovery { worktree, terminal }
+        }
         Action::TerminalStop { worktree, approval } => {
             RuntimeRequest::TerminalStop { worktree, approval }
         }
