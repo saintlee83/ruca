@@ -121,6 +121,17 @@ impl<'a> Scope<'a> {
             let modified = meta.modified().map_err(|_| BAD)?.into_std();
             signature.update(&meta.len().to_be_bytes());
             signature.update(&meta.ino().to_be_bytes());
+            #[cfg(unix)]
+            let working_mode: u32 = {
+                use cap_std::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o100 == 0 {
+                    0o100644
+                } else {
+                    0o100755
+                }
+            };
+            #[cfg(unix)]
+            signature.update(&working_mode.to_be_bytes());
             signature.update(
                 &modified
                     .duration_since(UNIX_EPOCH)
@@ -148,12 +159,7 @@ impl<'a> Scope<'a> {
                     preview.working = Some(bytes);
                     #[cfg(unix)]
                     {
-                        use cap_std::fs::PermissionsExt;
-                        preview.working_mode = Some(if meta.permissions().mode() & 0o100 == 0 {
-                            0o100644
-                        } else {
-                            0o100755
-                        });
+                        preview.working_mode = Some(working_mode);
                     }
                     #[cfg(not(unix))]
                     {
