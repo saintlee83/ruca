@@ -1,11 +1,57 @@
-//! A workspace appears once. Pins and their displayed descendants sit
-//! above either view. Project groups keep their own disclosure state.
+//! Group cards across projects without losing their workspace identities.
+//! Disclosure keys are independent across project, status and review views.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ReviewGroup {
+    Done,
+    InReview,
+    InProgress,
+    Closed,
+}
+
+impl ReviewGroup {
+    fn of(workspace: &Workspace, listing: Option<&Listing>) -> Self {
+        let Some(listing) = listing else {
+            return Self::InProgress;
+        };
+        if let Some(pull) = pull_for(&listing.pulls.open, workspace.branch.as_deref()) {
+            return if pull.is_draft {
+                Self::InProgress
+            } else {
+                Self::InReview
+            };
+        }
+        if let Some(finished) = listing.pulls.finished.iter().find(|row| {
+            workspace.branch.as_ref() == Some(&row.pull.head_ref_name)
+                && row.pull.head_ref_name != row.pull.base_ref_name
+                && workspace.head.as_ref() == Some(&row.commit)
+        }) {
+            return if finished.merged {
+                Self::Done
+            } else {
+                Self::Closed
+            };
+        }
+        Self::InProgress
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Done => "Done",
+            Self::InReview => "In review",
+            Self::InProgress => "In progress",
+            Self::Closed => "Closed",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Lane {
     Pinned,
+    All,
+    Review(ReviewGroup),
     Status(Option<String>),
     Project(usize),
 }
@@ -13,6 +59,8 @@ pub(super) enum Lane {
 impl Lane {
     pub fn fold_key(&self, app: &Desktop) -> PathBuf {
         match self {
+            Self::All => PathBuf::from("workspace-all"),
+            Self::Review(status) => PathBuf::from(format!("workspace-pr:{status:?}")),
             Self::Pinned => PathBuf::from("workspace-pinned"),
             Self::Status(Some(id)) => PathBuf::from(format!("workspace-status:{id}")),
             Self::Status(None) => PathBuf::from("workspace-no-status"),
@@ -66,11 +114,30 @@ fn pinned_paths<'a>(
 }
 
 impl Desktop {
+    pub(crate) fn last_activity(&self, path: &Path) -> Option<u64> {
+        self.benches
+            .get(path)
+            .and_then(|tabs| tabs.last_activity_at)
+            .or_else(|| self.saved.workspace_tabs(path)?.last_activity_at)
+    }
+
+    fn workspace_lane(&self, index: usize, workspace: &Workspace, meta: Option<&Metadata>) -> Lane {
+        match self.settings.view.group {
+            Group::Project => Lane::Project(index),
+            Group::None => Lane::All,
+            Group::Status => Lane::Status(meta.and_then(|m| m.status.clone())),
+            Group::PullRequest => Lane::Review(ReviewGroup::of(
+                workspace,
+                self.listings.get(&self.projects[index].path),
+            )),
+        }
+    }
+
     fn visible_cards(&self, project: &Project) -> Vec<(&Workspace, Card<'_>)> {
         let (workspaces, metadata) = self.listed(project);
         workspaces
             .iter()
-            .filter(|w| self.visible_by_activity(project, w))
+            .filter(|w| self.visible_workspace(project, w))
             .map(|w| {
                 (
                     w,
@@ -87,7 +154,7 @@ impl Desktop {
         excluded: &[String],
     ) -> Vec<Section<'a>> {
         let mut buckets: BTreeMap<Lane, Cards<'_>> = BTreeMap::new();
-        let grouped = self.settings.group_by_workspace_status;
+        let group = self.settings.view.group;
         let mut parents = BTreeMap::new();
         for (index, project) in self.projects.iter().enumerate() {
             if excluded.iter().any(|s| Path::new(s) == project.path) {
@@ -111,13 +178,21 @@ impl Desktop {
                 let (working, unseen) = self.session_marks(&w.path);
                 card.working = working;
                 card.unread |= unseen;
-                let lane = if pins.contains(w.path.as_path()) {
-                    Lane::Pinned
-                } else if grouped {
-                    Lane::Status(meta.and_then(|m| m.status.clone()))
-                } else {
-                    Lane::Project(index)
-                };
+                card.last_activity = self.last_activity(&w.path).max(
+                    self.workspace_details(project, &w.path)
+                        .and_then(|details| details.creation)
+                        .map(|c| c.created_at_ms),
+                );
+                if pins.contains(w.path.as_path()) {
+                    let pinned = buckets.entry(Lane::Pinned).or_default();
+                    if !self.settings.cards.repeat_pinned {
+                        pinned.push(((index, w), card));
+                        continue;
+                    }
+                    pinned.push(((index, w), card.clone()));
+                    card.repeated = true;
+                }
+                let lane = self.workspace_lane(index, w, meta);
                 buckets.entry(lane).or_default().push(((index, w), card));
             }
         }
@@ -130,11 +205,9 @@ impl Desktop {
                     ranks(self.listed(&self.projects[*index]).1.get(&w.path))
                 });
             }
-            arrange(
-                &mut list,
-                self.settings.sort_by_name,
-                self.settings.sort_by_activity,
-            );
+            arrange(&mut list, self.settings.view.sort, |(index, _)| {
+                self.projects[*index].name.as_str()
+            });
             Section::Cards(
                 lane,
                 nest(list, |(index, w)| (*index, w.path.as_path()), &parents),
@@ -143,7 +216,9 @@ impl Desktop {
         if let Some(pins) = buckets.remove(&Lane::Pinned) {
             sections.push(cards(Lane::Pinned, pins));
         }
-        if grouped {
+        if group != Group::Project && group != Group::Status {
+            sections.extend(buckets.into_iter().map(|(lane, list)| cards(lane, list)));
+        } else if group == Group::Status {
             // Keep the board's explicit No status and custom status IDs,
             // including IDs that no longer appear in the settings.
             let known = std::iter::once(None).chain(
@@ -167,7 +242,7 @@ impl Desktop {
                         let lane = Lane::Project(i);
                         let list = buckets.remove(&lane).unwrap_or_default();
                         let filtered = !self.filter.trim().is_empty()
-                            || (self.settings.hide_sleeping_workspaces
+                            || (self.active_filters() > 0
                                 && !self.listed(&self.projects[i]).0.is_empty());
                         if !list.is_empty() || !filtered {
                             sections.push(cards(lane, list));
@@ -181,7 +256,7 @@ impl Desktop {
 
     pub(super) fn card_group_keys(&self) -> Vec<PathBuf> {
         let mut keys = BTreeSet::new();
-        for project in &self.projects {
+        for (index, project) in self.projects.iter().enumerate() {
             let name = project.path.to_string_lossy();
             if self.settings.hidden_projects.iter().any(|p| p == &name)
                 || (!self.settings.project_filter.is_empty()
@@ -193,12 +268,16 @@ impl Desktop {
             let visible = self.visible_cards(project);
             let pins = pinned_paths(meta, &visible);
             for (workspace, _) in visible {
-                let lane = if pins.contains(workspace.path.as_path()) {
-                    Lane::Pinned
-                } else {
-                    Lane::Status(meta.get(&workspace.path).and_then(|m| m.status.clone()))
-                };
-                keys.insert(lane.fold_key(self));
+                if pins.contains(workspace.path.as_path()) {
+                    keys.insert(Lane::Pinned.fold_key(self));
+                    if !self.settings.cards.repeat_pinned {
+                        continue;
+                    }
+                }
+                let lane = self.workspace_lane(index, workspace, meta.get(&workspace.path));
+                if lane != Lane::All {
+                    keys.insert(lane.fold_key(self));
+                }
             }
         }
         keys.into_iter().collect()
@@ -207,8 +286,10 @@ impl Desktop {
     pub(super) fn active_lane_key(&self, project: &Project, path: &Path) -> Option<PathBuf> {
         let lane = if pinned_paths(&self.metadata, &self.visible_cards(project)).contains(path) {
             Lane::Pinned
-        } else if self.settings.group_by_workspace_status {
-            Lane::Status(self.metadata.get(path).and_then(|m| m.status.clone()))
+        } else if self.settings.view.group != Group::Project {
+            let index = self.projects.iter().position(|p| p.path == project.path)?;
+            let workspace = self.workspaces.iter().find(|w| w.path == path)?;
+            self.workspace_lane(index, workspace, self.metadata.get(path))
         } else {
             return None;
         };
@@ -235,7 +316,8 @@ impl Desktop {
                     (s.label.as_str(), s.color.as_deref())
                 }),
             Lane::Status(None) => ("No status", None),
-            Lane::Project(_) => unreachable!(),
+            Lane::Review(status) => (status.label(), None),
+            Lane::Project(_) | Lane::All => unreachable!(),
         };
         let (rect, response) = controls::row(ui, 28., false, true, fill, label);
         let center = rect.center().y;
@@ -246,6 +328,18 @@ impl Desktop {
                 Rect::from_center_size(left, vec2(14., 14.)),
                 Icon::Pin,
                 p.muted_foreground,
+            );
+        } else if let Lane::Review(status) = lane {
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(left, vec2(14., 14.)),
+                Icon::GitPullRequest,
+                match status {
+                    ReviewGroup::Done => p.status_success,
+                    ReviewGroup::InReview => p.primary,
+                    ReviewGroup::Closed => p.destructive,
+                    ReviewGroup::InProgress => p.muted_foreground,
+                },
             );
         } else {
             let ink = color
@@ -283,10 +377,11 @@ impl Desktop {
             node.set_description(format!(
                 "{n} {}. {}",
                 if n == 1 { "workspace" } else { "workspaces" },
-                if lane == &Lane::Pinned {
-                    "Drop here to pin"
-                } else {
-                    "Drop here to change status"
+                match lane {
+                    Lane::Pinned => "Drop here to pin",
+                    Lane::Status(_) => "Drop here to change status",
+                    Lane::Review(_) => "Grouped by pull request status",
+                    _ => unreachable!(),
                 }
             ));
         });

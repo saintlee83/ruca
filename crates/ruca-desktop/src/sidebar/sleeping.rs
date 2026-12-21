@@ -80,6 +80,16 @@ impl Desktop {
         }));
     }
 
+    pub(crate) fn visible_workspace(&self, project: &Project, workspace: &Workspace) -> bool {
+        if project.kind == ProjectKind::Git
+            && ((self.settings.hide_primary_workspaces && workspace.is_main)
+                || (self.settings.hide_detached_workspaces && workspace.branch.is_none()))
+        {
+            return false;
+        }
+        !self.hidden_by_source(project, workspace) && self.visible_by_activity(project, workspace)
+    }
+
     pub(crate) fn visible_by_activity(&self, project: &Project, workspace: &Workspace) -> bool {
         if !self.settings.hide_sleeping_workspaces
             || project.kind == ProjectKind::Folder
@@ -123,5 +133,92 @@ impl Desktop {
                     _ => false,
                 })
             })
+    }
+}
+
+/// A delayed confirmation owns exactly the terminals the user saw. A
+/// replacement or newly started pane must never be stopped by that prompt.
+#[derive(PartialEq)]
+pub(crate) struct Plan {
+    pub(super) path: PathBuf,
+    pub(super) ids: Vec<Uuid>,
+    pending: Vec<Uuid>,
+}
+
+impl Plan {
+    pub(super) fn count(&self) -> usize {
+        self.ids.len() + self.pending.len()
+    }
+}
+
+impl Desktop {
+    pub(super) fn sleep_plan(&self, path: &std::path::Path) -> Option<Plan> {
+        let tabs = self.benches.get(path)?;
+        let ids = tabs
+            .terminals()
+            .flat_map(|split| split.leaves())
+            .map(|t| t.id())
+            .collect();
+        let pending = tabs
+            .list
+            .iter()
+            .filter_map(|tab| {
+                if let Tab::Starting(id) = tab {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let plan = Plan {
+            path: path.to_owned(),
+            ids,
+            pending,
+        };
+        (plan.count() > 0).then_some(plan)
+    }
+
+    pub(super) fn confirm_sleep(&mut self, plan: Plan) -> std::io::Result<()> {
+        if self.sleep_plan(&plan.path).as_ref() != Some(&plan) {
+            return Err(std::io::Error::other(
+                "The terminal list changed. Review it before choosing Sleep again.",
+            ));
+        }
+        self.error = None;
+        self.sleep_workspace(&plan.path);
+        if let Some(error) = self.error.take() {
+            return Err(std::io::Error::other(error));
+        }
+        Ok(())
+    }
+
+    pub(super) fn asleep(&self, path: &std::path::Path) -> bool {
+        self.benches.get(path).map_or_else(
+            || {
+                self.saved
+                    .workspace_tabs(path)
+                    .is_some_and(|tabs| tabs.asleep)
+            },
+            |tabs| tabs.asleep,
+        )
+    }
+
+    /// Reopening is an explicit user navigation. A catalog refresh, startup
+    /// restore, or filter change cannot execute a shell on its own.
+    pub(crate) fn wake_workspace(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.workspace.clone() else {
+            return;
+        };
+        if self.explorer.is_none()
+            || self.error.is_some()
+            || self.opening_terminal(&path)
+            || !self
+                .benches
+                .get(&path)
+                .is_some_and(|tabs| tabs.asleep && tabs.terminals().next().is_none())
+        {
+            return;
+        }
+        self.start_terminal(ctx, path, vec![], None);
     }
 }

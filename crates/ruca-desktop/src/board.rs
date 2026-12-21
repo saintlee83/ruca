@@ -235,7 +235,7 @@ impl Desktop {
                 })
             })
             .filter(|item| {
-                if !self.visible_by_activity(&item.project, &item.workspace) {
+                if !self.visible_workspace(&item.project, &item.workspace) {
                     return false;
                 }
                 let branch = item.workspace.branch.as_deref().unwrap_or_default();
@@ -391,6 +391,7 @@ impl Desktop {
                                                 tile,
                                                 &item.project.name,
                                                 &marks[item.project_index],
+                                                self.settings.mark(&item.project.path),
                                             );
                                             title_left += 22.0;
                                         }

@@ -252,7 +252,7 @@ impl Status {
         }
     }
 
-    fn color(self, p: &Palette) -> Color32 {
+    pub(crate) fn color(self, p: &Palette) -> Color32 {
         match self {
             Self::Failing => p.destructive,
             Self::Action | Self::Pending => p.status_warning,
@@ -400,6 +400,26 @@ impl Checks {
         self.observed = Some((Instant::now(), view));
     }
 
+    pub(crate) fn for_card(
+        &self,
+        workspace: &ruca_workspace::Workspace,
+        number: u64,
+    ) -> Option<Status> {
+        let branch = self.branch.as_ref()?;
+        if branch.root != workspace.path
+            || Some(&branch.name) != workspace.branch.as_ref()
+            || branch.head != workspace.head
+        {
+            return None;
+        }
+        match &self.observed {
+            Some((_, View::Pull(pull, Ok(report)))) if pull.number == number => {
+                status(&report.summary)
+            }
+            _ => None,
+        }
+    }
+
     fn indicator(&self) -> Option<Status> {
         match &self.observed {
             Some((_, View::Pull(_, Ok(report)))) => status(&report.summary),
@@ -430,7 +450,7 @@ impl Desktop {
                 .project
                 .as_ref()
                 .and_then(|p| self.listings.get(&p.path))
-                .and_then(|listing| crate::sidebar::pull_for(&listing.pulls, Some(name)))
+                .and_then(|listing| crate::sidebar::pull_for(&listing.pulls.open, Some(name)))
                 .map(|pull| pull.number);
             Some(Branch {
                 root: workspace.clone(),

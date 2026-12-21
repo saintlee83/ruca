@@ -470,6 +470,7 @@ pub(crate) struct SetupChoice {
     source: &'static str,
     run: bool,
     trust: bool,
+    wait: bool,
 }
 
 /// The key the failed creation's Reopen draft is read back under.
@@ -848,11 +849,11 @@ struct Desktop {
     /// The workspaces the sidebar listed last frame, in order.
     card_order: Vec<(Project, PathBuf)>,
     /// The card whose title is being renamed in place, and the name typed so far.
-    renaming: Option<(PathBuf, String)>,
+    renaming: Option<(PathBuf, bool, String)>,
     /// Orca's in-card notices: a worktree whose deletion failed, and why.
     card_notices: BTreeMap<PathBuf, String>,
     /// The sort a drag switched from to Manual, which the toast's Back restores.
-    manual_switch: Option<(bool, bool)>,
+    manual_switch: Option<state::workspaces::Sort>,
     /// The jump palette's text while it is open.
     palette: Option<String>,
     /// The jump palette shows every workspace match, after its See more.
@@ -1362,6 +1363,9 @@ impl Desktop {
             if let Err(e) = selected.and_then(|()| self.restore_sessions(&path)) {
                 self.error = Some(e.to_string());
             }
+            if let Some(tabs) = self.benches.get_mut(&path) {
+                tabs.last_activity_at = Some(sidebar::now_ms());
+            }
             // A visit that is not a step back or forward drops what lay ahead.
             if let Some(project) = &self.project {
                 let visit = (project.clone(), path.clone());
@@ -1599,6 +1603,8 @@ impl Desktop {
                 strip.titles.insert(tab.key(), title);
             }
         }
+        let asleep = saved.asleep && strip.terminals().next().is_none();
+        strip.asleep = asleep;
         strip.browser_pages = browser_pages;
         strip.settle_groups();
         strip.focus_terminal();
@@ -1785,6 +1791,8 @@ impl Desktop {
                 continue;
             }
             let mut saved = SavedTabs {
+                last_activity_at: tabs.last_activity_at,
+                asleep: tabs.asleep,
                 colors: tabs.colors.clone(),
                 titles: tabs.titles.clone(),
                 group: tabs
@@ -2169,10 +2177,13 @@ impl Desktop {
             }
             return;
         }
+        let since_output = self.polled_at;
         self.polled_at = std::time::Instant::now();
         let mut live = false;
         // The panes that went quiet since the last look, and the workspace each is in.
         let mut quiet = Vec::new();
+        let now_ms = sidebar::now_ms();
+        let now = std::time::Instant::now();
         for (path, tabs) in &mut self.benches {
             // A workspace whose notifications are muted still marks its tabs and card.
             let muted = path
@@ -2183,6 +2194,14 @@ impl Desktop {
                 for terminal in split.leaves_mut() {
                     let place = path.file_name().unwrap_or(path.as_os_str());
                     let finished = terminal.poll();
+                    if let Some(output) = terminal.last_output()
+                        && output > since_output
+                    {
+                        let at = now_ms.saturating_sub(
+                            now.saturating_duration_since(output).as_millis() as u64,
+                        );
+                        tabs.last_activity_at = tabs.last_activity_at.max(Some(at));
+                    }
                     if finished && !muted && self.settings.notify_complete {
                         quiet.push((
                             format!("{} is waiting for you.", terminal.label()),
@@ -2923,6 +2942,7 @@ impl Desktop {
                             source,
                             run,
                             trust,
+                            wait,
                         }) = setup
                         {
                             ui.add_space(4.0);
@@ -2943,6 +2963,9 @@ impl Desktop {
                                     "Make the same choice for this script next time.",
                                 );
                             });
+                            if *run && agent.is_some() {
+                                ui.checkbox(wait,"Wait for setup").on_hover_text("When off, setup runs in its own terminal alongside the agent.");
+                            }
                             // Shown whole: it runs with the user's rights.
                             egui::ScrollArea::vertical()
                                 .id_salt("setup-script")
@@ -3397,7 +3420,6 @@ impl Desktop {
                 )
             }),
         );
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(sidebar::COMPACT_CARDS), s.compact_cards));
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(split::ATTENTION), s.terminal_attention));
         // Orca's file explorer options, taken up by the tree when they change.
         let (hide, follow, dots) = (!s.show_git_ignored, s.follow_symlinks, !s.show_dotfiles);
@@ -4036,7 +4058,7 @@ mod tests {
 
         // A list in the order of its names switches to Manual where the card lands, and the
         // toast's Back returns to the names.
-        harness.state_mut().settings.sort_by_name = true;
+        harness.state_mut().settings.view.sort = state::workspaces::Sort::Name;
         harness.run_steps(2);
         let (from, to) = (card(&harness, "side"), card(&harness, "feature"));
         drag(
@@ -4046,13 +4068,16 @@ mod tests {
         );
         let listed = harness.state().store.workspaces(&project, false)?;
         assert_eq!(branches(&listed), ["side", "feature", "main"]);
-        assert!(!harness.state().settings.sort_by_name);
-        assert_eq!(harness.state().manual_switch, Some((true, false)));
+        assert!(harness.state().settings.view.sort == state::workspaces::Sort::Manual);
+        assert_eq!(
+            harness.state().manual_switch,
+            Some(state::workspaces::Sort::Name)
+        );
         // As the toast's Back does; waiting on the store can outlast the toast's seconds.
         let back = egui::Id::new(sidebar::BACK_TO_SORT);
         harness.ctx.data_mut(|d| d.insert_temp(back, true));
         harness.run_steps(2);
-        assert!(harness.state().settings.sort_by_name);
+        assert!(harness.state().settings.view.sort == state::workspaces::Sort::Name);
 
         // Onto the middle of another card, it goes under that card.
         let (from, to) = (card(&harness, "side"), card(&harness, "feature"));
@@ -5788,6 +5813,8 @@ mod tests {
         for (include, accepted) in [("", false), ("notes *.txt", true)] {
             harness.state_mut().page = Page::Settings;
             harness.state_mut().settings_project = Some(sidebar::ProjectPage {
+                icon: Default::default(),
+                setup: Default::default(),
                 project: project.clone(),
                 name: project.name.clone(),
                 base: String::new(),
@@ -8082,6 +8109,8 @@ mod tests {
         for (base, accepted) in [("no-such-branch", false), ("main", true)] {
             harness.state_mut().page = Page::Settings;
             harness.state_mut().settings_project = Some(sidebar::ProjectPage {
+                icon: Default::default(),
+                setup: Default::default(),
                 project: project.clone(),
                 name: "Renamed".into(),
                 base: base.into(),

@@ -404,10 +404,14 @@ impl Desktop {
             Navigation::Workspace(path) => {
                 self.page = crate::Page::Workbench;
                 self.select_workspace(path);
+                self.wake_workspace(ctx);
             }
             Navigation::Open(project, path) => {
                 self.page = crate::Page::Workbench;
-                self.select_project(Some(project), Some(path));
+                self.select_project(Some(project), Some(path.clone()));
+                if self.workspace.as_ref() == Some(&path) {
+                    self.wake_workspace(ctx);
+                }
             }
             Navigation::Directory(path) => {
                 if let Some(e) = &mut self.explorer {

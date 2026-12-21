@@ -37,7 +37,10 @@ fn listing(app: &Desktop, project: &Project) -> io::Result<Listing> {
         workspaces: app.store.workspaces(project, false)?,
         metadata: app.store.project_metadata(project)?,
         pulls: Default::default(),
-        pulls_at: Instant::now(),
+        pulls_at: Some(Instant::now()),
+        pulls_job: None,
+        with_history: false,
+        details: Default::default(),
         failed: None,
     })
 }
@@ -93,9 +96,8 @@ fn fixture(dir: &Path) -> io::Result<Desktop> {
     tabs.move_to_group(2, true, false, false);
     let path = app.workspace.clone().unwrap();
     app.benches.insert(path, tabs);
-    app.settings.group_by_workspace_status = true;
-    app.settings.sort_by_name = true;
-    app.settings.sort_by_activity = false;
+    app.settings.view.group = Group::Status;
+    app.settings.view.sort = Sort::Name;
     app.settings.hide_sleeping_workspaces = false;
     app.listings_job = None;
     app.listings_stale = false;
@@ -210,8 +212,8 @@ fn expanded_status_moves_the_subtree_durably_and_back_restores_sort_without_reop
         meta(&h, "child").parent.as_deref(),
         Some(path(&h, "side").as_path())
     );
-    assert!(!h.state().settings.sort_by_name);
-    assert_eq!(h.state().manual_switch, Some((true, false)));
+    assert!(h.state().settings.view.sort == Sort::Manual);
+    assert_eq!(h.state().manual_switch, Some(Sort::Name));
     assert!(point(&h, "side").y < point(&h, "review").y);
     assert!(point(&h, "child").y < point(&h, "review").y);
     let project = h.state().project.as_ref().unwrap();
@@ -226,7 +228,7 @@ fn expanded_status_moves_the_subtree_durably_and_back_restores_sort_without_reop
     h.ctx
         .data_mut(|d| d.insert_temp(egui::Id::new(BACK_TO_SORT), true));
     h.run_steps(3);
-    assert!(h.state().settings.sort_by_name);
+    assert!(h.state().settings.view.sort == Sort::Name);
     assert!(point(&h, "review").y < point(&h, "side").y);
     assert_eq!(selected(h.state()), before);
     Ok(())
@@ -244,12 +246,12 @@ fn pin_reveals_the_section_keeps_status_and_only_pins_the_requested_card() -> io
     assert!(!meta(&h, "child").pinned);
     assert_eq!(meta(&h, "side").status.as_deref(), Some("todo"));
     assert!(point(&h, "child").y < point(&h, "Todo").y);
-    assert!(h.state().settings.sort_by_name && h.state().manual_switch.is_none());
+    assert!(h.state().settings.view.sort == Sort::Name && h.state().manual_switch.is_none());
     drag(&mut h, "side", "In review");
     assert!(meta(&h, "side").pinned);
     assert_eq!(meta(&h, "side").status.as_deref(), Some("in-review"));
     assert_eq!(meta(&h, "side").runtime_sort_order, None);
-    assert!(h.state().settings.sort_by_name && h.state().manual_switch.is_none());
+    assert!(h.state().settings.view.sort == Sort::Name && h.state().manual_switch.is_none());
     Ok(())
 }
 
@@ -276,13 +278,13 @@ fn folded_header_changes_status_without_order_and_folds_survive_switching_views(
         meta(&h, "child").parent.as_deref(),
         Some(path(&h, "side").as_path())
     );
-    assert!(h.state().settings.sort_by_name && h.state().manual_switch.is_none());
+    assert!(h.state().settings.view.sort == Sort::Name && h.state().manual_switch.is_none());
     assert!(h.query_by_label("side").is_none());
-    h.state_mut().settings.group_by_workspace_status = false;
+    h.state_mut().settings.view.group = Group::Project;
     h.run_steps(3);
     h.get_by_label("Show 1 child workspace");
     assert!(h.query_by_label("child").is_none());
-    h.state_mut().settings.group_by_workspace_status = true;
+    h.state_mut().settings.view.group = Group::Status;
     h.run_steps(3);
     assert!(h.query_by_label("side").is_none());
     h.get_by_label("In review").click();
@@ -333,7 +335,7 @@ fn outside_escape_and_stale_metadata_never_commit_or_change_sort() -> io::Result
         Some("completed")
     );
     assert!(saved.values().all(|m| m.runtime_sort_order.is_none()));
-    assert!(h.state().manual_switch.is_none() && h.state().settings.sort_by_name);
+    assert!(h.state().manual_switch.is_none() && h.state().settings.view.sort == Sort::Name);
     Ok(())
 }
 
@@ -378,7 +380,7 @@ fn a_waiting_drop_keeps_its_original_owner_and_ignores_a_second_gesture() -> io:
     pointer(&mut h, target, Some(false));
     assert!(h.state().ordering.is_some());
     assert_eq!(meta(&h, "side").status.as_deref(), Some("todo"));
-    assert!(h.state().settings.sort_by_name);
+    assert!(h.state().settings.view.sort == Sort::Name);
     let pin = point(&h, "Pinned");
     start(&mut h, "main", pin);
     pointer(&mut h, pin, Some(false));
@@ -392,7 +394,7 @@ fn a_waiting_drop_keeps_its_original_owner_and_ignores_a_second_gesture() -> io:
     let app = h.state();
     assert!(app.error.is_none(), "{:?}", app.error);
     assert_eq!(app.workspace.as_ref(), Some(&other.path));
-    assert!(app.settings.sort_by_name && app.manual_switch.is_none());
+    assert!(app.settings.view.sort == Sort::Name && app.manual_switch.is_none());
     assert!(!app.metadata.contains_key(&source));
     assert_eq!(
         app.metadata[&other.path].status.as_deref(),
@@ -438,7 +440,7 @@ fn project_filters_and_search_keep_shared_headers_scoped_and_preserve_hidden_ran
     drag(&mut h, "side", "In review");
     assert_eq!(meta(&h, "side").status.as_deref(), Some("in-review"));
     assert!(meta(&h, "side").runtime_sort_order.is_none());
-    assert!(h.state().settings.sort_by_name);
+    assert!(h.state().settings.view.sort == Sort::Name);
     let untouched = h.state().store.project_metadata(&other)?;
     assert_eq!(untouched[&other.path].runtime_sort_order, None);
     h.state_mut().filter.clear();
@@ -448,7 +450,7 @@ fn project_filters_and_search_keep_shared_headers_scoped_and_preserve_hidden_ran
     assert!(h.state().listings[&other.path].metadata[&other.path].pinned);
     assert!(h.state().store.project_metadata(&other)?[&other.path].pinned);
     assert_eq!(h.state().project.as_ref(), Some(&project));
-    h.state_mut().settings.group_by_workspace_status = false;
+    h.state_mut().settings.view.group = Group::Project;
     h.run_steps(3);
     h.get_by_label("Saved group");
     assert!(h.query_by_label("side").is_none());
@@ -460,12 +462,12 @@ fn project_filters_and_search_keep_shared_headers_scoped_and_preserve_hidden_ran
 fn workspace_options_switches_to_status_and_restores_the_disclosure() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut h = crate::tests::window(root.path())?;
-    assert!(!h.state().settings.group_by_workspace_status);
+    assert!(h.state().settings.view.group == Group::Project);
     h.get_by_label("Workspace options").click();
     h.run_steps(4);
     h.get_by_label("Workspace status").click();
     h.run_steps(3);
-    assert!(h.state().settings.group_by_workspace_status);
+    assert!(h.state().settings.view.group == Group::Status);
     h.key_press(Key::Escape);
     h.run_steps(2);
     h.get_by_label("No status").click();
@@ -475,7 +477,7 @@ fn workspace_options_switches_to_status_and_restores_the_disclosure() -> io::Res
     let profile = h.state().store.profile_dir().to_path_buf();
     h.state().snapshot(&h.ctx).store(&profile)?;
     let mut app = Desktop::new(Store::new(profile))?;
-    assert!(app.settings.group_by_workspace_status);
+    assert!(app.settings.view.group == Group::Status);
     assert!(app.collapsed.contains(&fold));
     app.collapse_projects();
     assert!(!app.collapsed.contains(&fold));
@@ -524,6 +526,401 @@ fn pointer_scroll_exposes_a_distant_custom_status_and_keeps_the_grabbed_card() -
     wait(&mut h);
     assert!(meta(&h, "pinned").pinned);
     assert_eq!(meta(&h, "pinned").status.as_deref(), Some("in-review"));
-    assert!(h.state().settings.sort_by_name);
+    assert!(h.state().settings.view.sort == Sort::Name);
+    Ok(())
+}
+
+#[test]
+fn ungrouped_cards_follow_pins_and_recent_activity_across_projects() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = fixture(root.path())?;
+    let a = app.project.clone().unwrap();
+    let folder = root.path().join("another");
+    fs::create_dir(&folder)?;
+    let b = app.store.add(&folder)?;
+    app.projects.push(b.clone());
+    app.listings.insert(b.path.clone(), listing(&app, &b)?);
+    app.settings.view.group = Group::None;
+    app.settings.view.sort = Sort::Recent;
+    let mut h = paint(app);
+    let main = path(&h, "main");
+    let review = path(&h, "review");
+    let side = path(&h, "side");
+    let child = path(&h, "child");
+    let pin = path(&h, "pinned");
+    let app = h.state_mut();
+    for (p, when) in [
+        (&main, 5),
+        (&review, 90),
+        (&b.path, 80),
+        (&side, 70),
+        (&child, 100),
+    ] {
+        app.benches.entry(p.clone()).or_default().last_activity_at = Some(when);
+    }
+    h.run_steps(3);
+    let order = |h: &Window| {
+        h.state()
+            .card_order
+            .iter()
+            .map(|(_, w)| w.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        order(&h),
+        [
+            pin.clone(),
+            review.clone(),
+            b.path.clone(),
+            side.clone(),
+            child.clone(),
+            main.clone()
+        ]
+    );
+    h.get_by_label("Pinned");
+    assert!(h.query_by_label("No status").is_none());
+    assert!(h.query_by_label("repo").is_none());
+    let saved = h.state().snapshot(&h.ctx);
+    assert_eq!(
+        saved.workspace_tabs(&review).unwrap().last_activity_at,
+        Some(90)
+    );
+    h.state_mut().saved = saved;
+    h.state_mut().benches.remove(&review);
+    h.run_steps(3);
+    assert_eq!(order(&h)[1], review);
+    h.state_mut().settings.view.sort = Sort::Project;
+    h.run_steps(3);
+    assert_eq!(order(&h), [pin, b.path.clone(), main, review, side, child]);
+    assert_eq!(h.state().project.as_ref(), Some(&a));
+    Ok(())
+}
+
+#[test]
+fn pr_sections_match_the_exact_checkout_and_cannot_rewrite_review_state() -> io::Result<()> {
+    use ruca_workspace::github::sidebar::{Finished, Reviews};
+    let root = tempfile::tempdir()?;
+    let mut app = fixture(root.path())?;
+    let project = app.project.clone().unwrap();
+    let mut row = listing(&app, &project)?;
+    let pull = |name: &str, number, is_draft| PullRequest {
+        number,
+        title: name.into(),
+        head_ref_name: name.into(),
+        base_ref_name: "trunk".into(),
+        is_draft,
+    };
+    let sha = app.workspaces[0].head.clone().unwrap();
+    row.pulls = Reviews {
+        badges: Default::default(),
+        repo: None,
+        open: vec![pull("review", 1, false), pull("side", 2, true)],
+        finished: vec![
+            Finished {
+                pull: pull("main", 3, false),
+                commit: sha.clone(),
+                merged: true,
+            },
+            Finished {
+                pull: pull("child", 4, false),
+                commit: sha,
+                merged: false,
+            },
+            Finished {
+                pull: pull("side", 5, false),
+                commit: "0".repeat(40),
+                merged: true,
+            },
+        ],
+    }
+    .into();
+    row.with_history = true;
+    app.listings.insert(project.path.clone(), row);
+    app.settings.view.group = Group::PullRequest;
+    let mut h = paint(app);
+    for (header, name) in [
+        ("Done", "main"),
+        ("In review", "review"),
+        ("In progress", "side"),
+        ("Closed", "child"),
+    ] {
+        assert!(point(&h, header).y < point(&h, name).y);
+    }
+    drag(&mut h, "review", "Done");
+    assert_eq!(meta(&h, "review").status.as_deref(), Some("in-review"));
+    assert!(h.state().ordering.is_none());
+    h.get_by_label("In review").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("review").is_none());
+    let review = path(&h, "review");
+    h.state_mut().workspace = Some(review);
+    h.state_mut().scroll_to_current = true;
+    h.run_steps(3);
+    h.get_by_label("review");
+    let changed = h
+        .state_mut()
+        .workspaces
+        .iter_mut()
+        .find(|w| w.is_main)
+        .unwrap();
+    changed.head = Some("b".repeat(40));
+    h.run_steps(3);
+    assert!(h.query_by_label("Done").is_none());
+    assert!(point(&h, "main").y > point(&h, "In progress").y);
+    Ok(())
+}
+
+#[test]
+fn manual_drag_restores_recent_and_filtered_views_never_reorder_hidden_cards() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = fixture(root.path())?;
+    app.settings.view.group = Group::None;
+    app.settings.view.sort = Sort::Recent;
+    let mut h = paint(app);
+    let first = h.state().card_order[1].1.clone();
+    let name = h
+        .state()
+        .workspaces
+        .iter()
+        .find(|w| w.path == first)
+        .unwrap()
+        .branch
+        .clone()
+        .unwrap();
+    let other = if name == "side" { "review" } else { "side" };
+    let from = point(&h, other);
+    let to = h.get_by_label(&name).rect().center_top() + vec2(0., 2.);
+    pointer(&mut h, from, Some(true));
+    pointer(&mut h, to, None);
+    pointer(&mut h, to, Some(false));
+    for _ in 0..200 {
+        h.run_steps(2);
+        if h.state().ordering.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(h.state().manual_switch, Some(Sort::Recent));
+    h.ctx
+        .data_mut(|data| data.insert_temp(egui::Id::new(BACK_TO_SORT), true));
+    h.run_steps(3);
+    assert_eq!(h.state().settings.view.sort, Sort::Recent);
+    h.state_mut().settings.hide_primary_workspaces = true;
+    h.run_steps(3);
+    assert!(h.query_by_label("main").is_none());
+    drag(&mut h, "side", "review");
+    assert_eq!(h.state().settings.view.sort, Sort::Recent);
+    assert_eq!(h.state().active_filters(), 1);
+    h.state_mut().clear_workspace_filters();
+    h.run_steps(3);
+    point(&h, "main");
+    assert_eq!(h.state().settings.view.sort, Sort::Recent);
+    Ok(())
+}
+
+#[test]
+fn source_filters_and_the_visibility_dialog_keep_choices_scoped_to_each_project() -> io::Result<()>
+{
+    use ruca_workspace::lineage::{Checkout, CreationSource};
+    let root = tempfile::tempdir()?;
+    let mut app = fixture(root.path())?;
+    let project = app.project.clone().unwrap();
+    let mut row = listing(&app, &project)?;
+    for (name, source) in [
+        ("side", CreationSource::Cli),
+        ("review", CreationSource::Paired),
+    ] {
+        let ws = row
+            .workspaces
+            .iter()
+            .find(|w| w.branch.as_deref() == Some(name))
+            .unwrap();
+        let check = Checkout::read(&project.path, &ws.path)?;
+        app.store
+            .record_workspace_creation(&project, ws, &check, source)?;
+    }
+    row.details = app.store.workspace_details(&project, &row.workspaces)?;
+    app.listings.insert(project.path.clone(), row);
+    app.settings.hide_cli_workspaces = true;
+    app.settings.hide_paired_workspaces = true;
+    let mut h = Harness::builder().with_size(vec2(1100., 800.)).build_state(
+        |ctx, app: &mut Desktop| {
+            let p = theme::palette(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.project_list(
+                    ui,
+                    &p,
+                    RowFill {
+                        hover: p.hover(p.sidebar),
+                        current: p.sidebar_accent,
+                    },
+                )
+            });
+            app.prompt_dialog(ctx);
+        },
+        app,
+    );
+    configure_style(&h.ctx);
+    h.run_steps(3);
+    assert!(h.query_by_label("side").is_none());
+    assert!(h.query_by_label("review").is_none());
+    point(&h, "child");
+    point(&h, "main");
+    assert_eq!(h.state().active_filters(), 2);
+    h.state_mut().clear_workspace_filters();
+    h.state_mut().worktree_visibility(project.clone());
+    h.run_steps(3);
+    h.get_by_label("Keep hidden").click();
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    point(&h, "pinned");
+    assert!(h.state().settings.external_worktrees.is_empty());
+    h.state_mut().worktree_visibility(project.clone());
+    h.run_steps(3);
+    h.get_by_label("Keep hidden").click();
+    h.run_steps(3);
+    h.query_all_by_label("pinned")
+        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::CheckBox)
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    h.get_by_label("Save").click();
+    h.run_steps(3);
+    for label in ["main", "pinned", "side", "review"] {
+        point(&h, label);
+    }
+    assert!(h.query_by_label("child").is_none());
+    assert_eq!(h.state().store.workspaces(&project, false)?.len(), 5);
+    let profile = h.state().store.profile_dir();
+    h.state().snapshot(&h.ctx).store(profile)?;
+    assert_eq!(
+        crate::state::Saved::load(profile)
+            .0
+            .settings
+            .external_worktrees,
+        h.state().settings.external_worktrees
+    );
+    h.get_by_label("Show…").click();
+    h.run_steps(3);
+    h.get_by_label("Show all").click();
+    h.run_steps(3);
+    h.get_by_label("Save").click();
+    h.run_steps(3);
+    point(&h, "child");
+    assert!(h.state().settings.external_worktrees.is_empty());
+    Ok(())
+}
+
+#[test]
+fn pinned_copies_share_a_workspace_but_have_independent_hit_targets_and_no_keyboard_duplicates()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = fixture(root.path())?;
+    app.settings.cards.repeat_pinned = true;
+    app.settings.view.group = Group::Project;
+    let mut h = paint(app);
+    let pinned = path(&h, "pinned");
+    let copies = |h: &Window| {
+        h.query_all_by_label("pinned")
+            .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+            .map(|n| (n.accesskit_node().id(), n.rect()))
+            .collect::<Vec<_>>()
+    };
+    let buttons = copies(&h);
+    assert_eq!(buttons.len(), 2);
+    assert_ne!(buttons[0].0, buttons[1].0);
+    assert!(buttons[0].1.bottom() < buttons[1].1.top());
+    assert_eq!(
+        h.state()
+            .card_order
+            .iter()
+            .filter(|(_, w)| *w == pinned)
+            .count(),
+        1
+    );
+    assert_eq!(h.state().card_order.len(), 5);
+    pointer(&mut h, buttons[1].1.center(), Some(true));
+    pointer(&mut h, buttons[1].1.center(), Some(false));
+    assert!(matches!(h.state_mut().next.take(),Some(Navigation::Workspace(path)) if path==pinned));
+    h.get_by_label("Pinned").click();
+    h.run_steps(3);
+    assert_eq!(copies(&h).len(), 1);
+    assert_eq!(h.state().card_order.len(), 5);
+    h.state_mut().settings.cards.repeat_pinned = false;
+    h.run_steps(3);
+    assert!(copies(&h).is_empty());
+    Ok(())
+}
+
+#[test]
+fn detailed_cards_render_only_enabled_project_names_links_and_pr_titles() -> io::Result<()> {
+    use ruca_workspace::{lineage::WorkspaceDetails, references::Reference};
+    let root = tempfile::tempdir()?;
+    let mut app = fixture(root.path())?;
+    let project = app.project.clone().unwrap();
+    let folder = root.path().join("another");
+    fs::create_dir(&folder)?;
+    let second = app.store.add(&folder)?;
+    app.projects.push(second.clone());
+    app.listings
+        .insert(second.path.clone(), listing(&app, &second)?);
+    let mut rows = listing(&app, &project)?;
+    let path = rows
+        .workspaces
+        .iter()
+        .find(|w| w.branch.as_deref() == Some("review"))
+        .unwrap()
+        .path
+        .clone();
+    rows.details.insert(
+        path.clone(),
+        WorkspaceDetails {
+            creation: None,
+            identity: None,
+            links: vec![
+                Reference::parse("https://github.com/acme/app/issues/42")?,
+                Reference::parse("https://linear.app/acme/issue/APP-12")?,
+            ],
+        },
+    );
+    std::sync::Arc::get_mut(&mut rows.pulls)
+        .unwrap()
+        .open
+        .push(PullRequest {
+            number: 7,
+            title: "Review change".into(),
+            head_ref_name: "review".into(),
+            base_ref_name: "main".into(),
+            is_draft: false,
+        });
+    app.listings.insert(project.path.clone(), rows);
+    app.settings.cards.style = display::Style::Review;
+    let mut h = paint(app);
+    let card = h.get_by_label("review");
+    let height = card.rect().height();
+    assert!(
+        card.accesskit_node()
+            .description()
+            .unwrap()
+            .contains("Review change")
+    );
+    for label in ["GitHub #42", "APP-12"] {
+        let chip = h.get_by_label(label).rect();
+        assert!(card.rect().contains_rect(chip));
+    }
+    assert!(h.query_all_by_label("Project name · repo").count() >= 2);
+    h.state_mut().settings.cards.issues = false;
+    h.state_mut().settings.card_project_name = false;
+    h.state_mut().settings.cards.style = display::Style::Minimal;
+    h.run_steps(3);
+    assert!(h.query_by_label("GitHub #42").is_none());
+    assert!(h.query_by_label("Project name · repo").is_none());
+    assert!(h.get_by_label("review").rect().height() < height);
+    h.state_mut().settings.cards.issues = true;
+    h.state_mut().settings.compact_cards = true;
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("review").rect().height(), 32.);
+    assert!(h.query_by_label("APP-12").is_none());
     Ok(())
 }

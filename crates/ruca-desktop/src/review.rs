@@ -891,6 +891,27 @@ impl Default for Review {
 }
 
 impl Review {
+    /// Never show stale conflicts for a different workspace or an invalidated status.
+    pub(crate) fn conflict_count(&self, path: &Path) -> usize {
+        let Some((generation, status)) = self.parsed.as_ref() else {
+            return 0;
+        };
+        if self.worktree.as_deref() != Some(path)
+            || *generation != self.status.generation
+            || !matches!(self.status.result, Some(Ok(_)))
+        {
+            return 0;
+        }
+        status
+            .staged
+            .iter()
+            .chain(&status.unstaged)
+            .filter(|entry| entry.conflict.is_some())
+            .map(|entry| &entry.path)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    }
+
     /// Forgets what belongs to another worktree: left on screen, its rows, buttons and
     /// questions would act on this one.
     fn enter(&mut self, worktree: &Path) {

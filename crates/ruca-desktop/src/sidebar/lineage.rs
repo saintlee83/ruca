@@ -235,7 +235,7 @@ impl Toggle {
         *trailing -= width + 4.;
         let hit = ui.interact(
             at,
-            egui::Id::new(("workspace-children", workspace)),
+            card.control_id(("workspace-children", workspace)),
             // Own the full pointer gesture, or a drag starting on the
             // disclosure would move the workspace card underneath it.
             egui::Sense::click_and_drag(),
@@ -331,8 +331,8 @@ impl Desktop {
             .iter()
             .find(|w| w.path == active)
             .is_some_and(|w| {
-                self.filter.trim().is_empty()
-                    || super::matches(
+                self.visible_workspace(project, w)
+                    && super::matches(
                         &self.filter,
                         project,
                         &Card::of(
