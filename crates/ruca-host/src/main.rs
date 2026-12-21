@@ -5318,10 +5318,15 @@ async fn serve_with_token(
         credentials,
         [&edits, &uploads, &creates, &transfers],
     )?;
+    let bots = bots::Grants::open(
+        &store,
+        args.bots,
+        credentials,
+        [&edits, &uploads, &creates, &transfers],
+    )?;
     let ssh_additions = pending_ssh.activate(&store)?;
     let directory_pages = files::pages::Cache::new(!files.is_empty() || !edits.is_empty());
     let plugins = plugins::Grants::open(&store, args.plugins)?;
-    let bots = bots::Grants::open(store.profile_dir(), args.bots)?;
     let webhooks = user_webhooks::Grants::open(
         store.profile_dir(),
         &args.sessions.share_webhook,

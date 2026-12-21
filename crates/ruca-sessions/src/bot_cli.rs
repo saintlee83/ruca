@@ -258,6 +258,14 @@ pub enum BotAction {
         #[arg(long, default_value_t = 25)]
         limit: u16,
     },
+    /// Send a scheduled task that failed before its first turn, once in its original chat.
+    SendRunAgain {
+        id: Uuid,
+        #[arg(long)]
+        session_id: Uuid,
+        #[arg(long)]
+        run_id: Uuid,
+    },
 }
 
 fn calendar_expression(raw: String, time: Option<String>, day: Option<u8>) -> io::Result<String> {
@@ -529,6 +537,15 @@ pub fn run(store: &Store, action: BotAction) -> io::Result<()> {
         }
         BotAction::Work { id, limit } => {
             println!("{}", serde_json::to_string_pretty(&chats.work(id, limit)?)?)
+        }
+        BotAction::SendRunAgain {
+            id,
+            session_id,
+            run_id,
+        } => {
+            let review = chats.review_bot_run(id, session_id, run_id)?;
+            let chat = chats.send_bot_run_again(&review, &env::current_exe()?)?;
+            println!("{}", serde_json::json!({"sessionId": chat}));
         }
     }
     Ok(())

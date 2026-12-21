@@ -38,6 +38,7 @@ pub struct Dispatch {
 struct Claim {
     dispatch: Dispatch,
     prompt: String,
+    reservation: Option<bots::resend::Reservation>,
 }
 
 pub(super) fn initialize(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
@@ -376,8 +377,10 @@ impl Chats {
             .map_err(db_err)?;
             Some(chat)
         };
+        let reservation = chat.map(|id| self.capture_reservation(schedule, id));
         tx.commit().map_err(db_err)?;
         Ok(Some(Claim {
+            reservation,
             dispatch: Dispatch {
                 schedule,
                 slot_ms: slot,
@@ -401,12 +404,13 @@ impl Chats {
             let Some(Claim {
                 mut dispatch,
                 prompt,
+                reservation,
             }) = self.claim_due(at)?
             else {
                 break;
             };
             if let Some(id) = dispatch.chat
-                && let Err(e) = self.submit_task(id, &prompt, worker, Some(dispatch.schedule))
+                && let Err(e) = self.submit_task(id, &prompt, worker, reservation)
             {
                 dispatch.error = Some(e.to_string());
             }
