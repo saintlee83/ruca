@@ -1,0 +1,103 @@
+use super::*;
+
+#[derive(Debug)]
+struct KeptOpen;
+
+impl std::fmt::Display for KeptOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The user kept this worker open. Allow auto-close before stopping it.")
+    }
+}
+
+impl std::error::Error for KeptOpen {}
+
+pub fn is_worker_kept_open(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<KeptOpen>())
+}
+
+impl Runs<'_> {
+    // Caller holds BEGIN IMMEDIATE. Claim before committing the stop so a
+    // concurrent Keep open, Abandon, or queued provider cannot win afterwards.
+    pub(in super::super) fn claim_stop(
+        &self,
+        run: Uuid,
+        task: Uuid,
+        single: bool,
+    ) -> io::Result<Option<(Uuid, crate::Session)>> {
+        let b = self.binding(Target::Dispatch(run, task))?;
+        if b.state == "abandoned" {
+            return if single {
+                Err(invalid(
+                    "The dispatch was abandoned and no longer controls its provider",
+                ))
+            } else {
+                Ok(None)
+            };
+        }
+        if b.kept && (single || b.live()) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, KeptOpen));
+        }
+        if !b.live() {
+            return Ok(None);
+        }
+        if !matches!(b.state.as_str(), "active" | "user_requested" | "stopping") {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.db()
+            .execute(
+                "UPDATE run_worker_lifecycle SET state='stopping',deadline=NULL WHERE task=?",
+                [&b.task],
+            )
+            .map_err(db_err)?;
+        if b.turn_state == "queued" {
+            self.db()
+                .execute(
+                    "UPDATE turns SET state='canceled',error='Worker stopped before launch'
+                 WHERE session=? AND chat=? AND state='queued'",
+                    params![b.session, b.chat],
+                )
+                .map_err(db_err)?;
+            return Ok(None);
+        }
+
+        // Verify the original structured session and directory, then keep that
+        // handle across commit. A replacement path cannot redirect the signal.
+        let session = self
+            .chats
+            .store
+            .open(b.session.parse().map_err(io::Error::other)?)?;
+        let info = session.info()?;
+        let dir = crate::control::open_directory(&self.cwd)?;
+        if info.cwd != self.cwd
+            || info.title != b.provider
+            || !matches!(session.activity_binding(&dir)?, Some((false, _)))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Some((task, session)))
+    }
+
+    pub(in super::super) fn stop_claimed(
+        &self,
+        run: Uuid,
+        active: impl Iterator<Item = (Uuid, crate::Session)>,
+    ) -> io::Result<()> {
+        let mut waiting = Vec::new();
+        for (task, session) in active {
+            let b = self.binding(Target::Dispatch(run, task))?;
+            if !b.live() {
+                continue;
+            }
+            if b.state != "stopping" || b.kept || b.session != session.id.to_string() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            session.stop()?;
+            waiting.push(session);
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        for session in waiting {
+            session.wait_stopped(deadline)?;
+        }
+        Ok(())
+    }
+}

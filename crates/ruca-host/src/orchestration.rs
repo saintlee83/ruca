@@ -19,7 +19,7 @@ use ruca_sessions::chat::{
 use ruca_workspace::Store;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
 };
@@ -29,7 +29,7 @@ use uuid::Uuid;
 pub(super) struct RunOptions {
     #[command(flatten)]
     handoffs: Box<handoffs::Options>,
-    /// Share only the saved prompt and answer of this exact launched run task.
+    /// Share the saved brief, prompt and answer of this exact launched run task.
     #[arg(long,value_name="RUN:TASK",value_parser=parse_pair)]
     share_run_transcript: Vec<(Uuid, Uuid)>,
     /// Share run, task and gate metadata for this registered workspace.
@@ -41,6 +41,12 @@ pub(super) struct RunOptions {
     /// Share run metadata and allow stopping runs and workers in this workspace.
     #[arg(long, value_name = "PATH")]
     stop_runs: Vec<PathBuf>,
+    /// Share run metadata and allow retaining, releasing or abandoning structured workers.
+    #[arg(long, value_name = "PATH")]
+    manage_run_workers: Vec<PathBuf>,
+    /// Share run metadata and allow setting or clearing the user's Keep open protection.
+    #[arg(long, value_name = "PATH")]
+    keep_run_workers: Vec<PathBuf>,
     /// Share run metadata and worker answer text in this workspace.
     #[arg(long, value_name = "PATH")]
     share_run_output: Vec<PathBuf>,
@@ -68,12 +74,14 @@ struct Scope {
     grant: Grant,
     plan: bool,
     stop: bool,
+    manage_workers: bool,
+    keep_workers: bool,
     output: bool,
 }
 
 pub(super) struct Grants {
     handoffs: handoffs::Access,
-    transcripts: BTreeSet<(Uuid, Uuid)>,
+    transcripts: BTreeMap<(Uuid, Uuid), [u8; 32]>,
     scopes: Vec<Scope>,
     store: Pinned,
     worker: Option<Executable>,
@@ -90,6 +98,8 @@ pub(super) fn handles(method: &str) -> bool {
             | "orchestration.dispatchShow"
             | "orchestration.requestShow"
             | "orchestration.sessionAddress"
+            | "orchestration.partyLocation"
+            | "orchestration.brief"
             | "orchestration.sessionWorkers"
             | "orchestration.workerTranscript"
             | "bots.request.outcome"
@@ -111,6 +121,11 @@ pub(super) fn handles(method: &str) -> bool {
             | "orchestration.workerRead"
             | "orchestration.workerStart"
             | "orchestration.workerStop"
+            | "orchestration.workerAutoClose"
+            | "orchestration.workerKeepOpen"
+            | "orchestration.workerRetain"
+            | "orchestration.workerRelease"
+            | "orchestration.workerAbandon"
             | "orchestration.gateList"
             | "ruca.orchestration.gateShow"
             | "orchestration.gateCreate"
@@ -119,6 +134,12 @@ pub(super) fn handles(method: &str) -> bool {
 }
 
 fn failure(err: io::Error) -> Fault {
+    if ruca_sessions::chat::runs::is_worker_kept_open(&err) {
+        return (
+            "terminal_kept_open",
+            "Allow auto-close before stopping a protected worker",
+        );
+    }
     match err.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => DENIED,
         io::ErrorKind::InvalidInput => (
@@ -141,6 +162,8 @@ impl Grants {
             .iter()
             .chain(&o.plan_runs)
             .chain(&o.stop_runs)
+            .chain(&o.manage_run_workers)
+            .chain(&o.keep_run_workers)
             .chain(&o.share_run_output)
             .cloned()
             .collect::<Vec<_>>();
@@ -168,12 +191,16 @@ impl Grants {
         };
         let plan = canonical(o.plan_runs)?;
         let stop = canonical(o.stop_runs)?;
+        let manage_workers = canonical(o.manage_run_workers)?;
+        let keep_workers = canonical(o.keep_run_workers)?;
         let output = canonical(o.share_run_output)?;
         for grant in Grant::capture(store, &paths, credentials, true)? {
             let path = &grant.share.path;
             scopes.push(Scope {
                 plan: plan.contains(path),
                 stop: stop.contains(path),
+                manage_workers: manage_workers.contains(path),
+                keep_workers: keep_workers.contains(path),
                 output: output.contains(path),
                 grant,
             });
@@ -181,14 +208,21 @@ impl Grants {
         let mut pinned = Pinned::open(store.profile_dir())?;
         let chats = pinned.initial();
         let handoffs = handoffs::Access::open(chats, &scopes, *o.handoffs)?;
+        let mut transcripts = BTreeMap::new();
         for &(run, task) in &o.share_run_transcript {
-            ensure!(
-                scopes.iter().any(|s| chats
-                    .runs(&s.grant.share.session_cwd)
-                    .and_then(|runs| runs.worker(run, task))
-                    .is_ok()),
-                "Choose an existing dispatched task for transcript sharing"
-            );
+            let mut binding = None;
+            for scope in &scopes {
+                let runs = chats.runs(&scope.grant.share.session_cwd)?;
+                if runs.show(run).is_ok() {
+                    let (_, brief) = runs.dispatch_snapshot(run, task)?;
+                    binding = Some(brief_identity(&scope.grant, &brief));
+                    break;
+                }
+            }
+            let Some(binding) = binding else {
+                anyhow::bail!("Choose an existing dispatched task for transcript sharing")
+            };
+            transcripts.insert((run, task), binding);
         }
         for &(bot, gate) in &o.decide_run_gate {
             let cwd = chats.bot(bot)?.cwd;
@@ -233,7 +267,7 @@ impl Grants {
         Ok(Some(Self {
             scopes,
             handoffs,
-            transcripts: o.share_run_transcript.into_iter().collect(),
+            transcripts,
             store: pinned,
             worker,
             starts: o.start_run_task.into_iter().collect(),
@@ -242,16 +276,26 @@ impl Grants {
     }
 
     pub(super) fn capabilities(&self) -> Vec<Value> {
-        let mut caps = vec![json!(CAPABILITY)];
+        let mut caps = vec![
+            json!(CAPABILITY),
+            json!(ruca_remote::orchestration::LIFECYCLE),
+            json!(ruca_remote::orchestration::LOCATION),
+        ];
         if self.handoffs.enabled() {
             caps.push(json!(ruca_remote::orchestration::HANDOFF));
         }
         if !self.transcripts.is_empty() {
             caps.push(json!(ruca_remote::orchestration::TRANSCRIPT));
+            caps.push(json!(ruca_remote::orchestration::BRIEF));
         }
         for (allowed, name) in [
             (self.scopes.iter().any(|s| s.plan), "plan"),
             (self.scopes.iter().any(|s| s.stop), "stop"),
+            (
+                self.scopes.iter().any(|s| s.manage_workers),
+                "manage-workers",
+            ),
+            (self.scopes.iter().any(|s| s.keep_workers), "keep-workers"),
             (self.scopes.iter().any(|s| s.output), "output"),
             (!self.starts.is_empty(), "start"),
             (!self.gates.is_empty(), "decide"),
@@ -294,20 +338,28 @@ impl Grants {
             | RequestShow { .. }
             | SessionWorkers { .. }
             | Outcome { .. } => self.handoffs.enabled(),
-            Transcript { run, dispatch, .. } => self.transcripts.contains(&(*run, *dispatch)),
+            Brief { run, dispatch } | Transcript { run, dispatch, .. } => {
+                self.transcripts.contains_key(&(*run, *dispatch))
+            }
             List { .. }
             | SessionAddress { .. }
+            | PartyLocation { .. }
             | Current {}
             | Show { .. }
             | Tasks { .. }
             | Dock { .. }
             | Pending { .. }
             | Workers { .. }
+            | WorkerAutoClose { .. }
             | Command::Worker { .. }
             | Gates { .. }
             | Gate { .. } => true,
             Acknowledge { .. } | Create { .. } | Use { .. } | Add { .. } | Ask { .. } => scope.plan,
             DockStop { .. } | Stop { .. } | StopWorker { .. } => scope.stop,
+            WorkerKeepOpen { .. } => scope.keep_workers,
+            WorkerRetain { .. } | WorkerRelease { .. } | WorkerAbandon { .. } => {
+                scope.manage_workers
+            }
             DockResult { .. } | Output { .. } => scope.output,
             Start { run, task } => self.starts.contains(&(*run, *task)),
             Decide { bot, gate, .. } => self.gates.contains(&(*bot, *gate)),
@@ -348,12 +400,56 @@ impl Grants {
             Path::new("")
         };
         let runs = chats.runs(cwd).map_err(failure)?;
-        let value = execute(&chats, runs, cmd, worker).map_err(failure)?;
+        let value = match cmd {
+            Brief { run, dispatch } | Transcript { run, dispatch, .. } => {
+                let (original, brief) = runs.dispatch_snapshot(run, dispatch).map_err(failure)?;
+                if self.transcripts.get(&(run, dispatch))
+                    != Some(&brief_identity(&scope.grant, &brief))
+                {
+                    return Err(DENIED);
+                }
+                if let Transcript { part, offset, .. } = cmd {
+                    use ruca_remote::orchestration::Part;
+                    let text = match part {
+                        Part::Prompt => &original.prompt,
+                        Part::Answer => &original.answer,
+                    };
+                    let mut page = text_page(text, offset).map_err(failure)?;
+                    page["turn"] = json!(original.task.turn);
+                    page["state"] = json!(original.task.worker_state);
+                    page["part"] = json!(part);
+                    page
+                } else {
+                    brief
+                }
+            }
+            PartyLocation { run, address } => {
+                let mut result = runs.party_location(run, &address).map_err(failure)?;
+                if let Some(location) = result["location"].as_object_mut() {
+                    location.insert(
+                        "worktreeId".to_owned(),
+                        crate::agents::workspace_id(&scope.grant.share).into(),
+                    );
+                }
+                result
+            }
+            other => execute(&chats, runs, other, worker).map_err(failure)?,
+        };
         if serde_json::to_vec(&value).map_err(|_| UNAVAILABLE)?.len() > 3 * 1024 * 1024 {
             return Err(("run_page_too_large", "Use a smaller page size"));
         }
         Ok(value)
     }
+}
+
+// The launch and original instructions are fixed. The answer and worker
+// lifecycle can still advance after the operator has granted access.
+fn brief_identity(grant: &Grant, brief: &Value) -> [u8; 32] {
+    use ring::digest::{Context, SHA256};
+    let mut context = Context::new(&SHA256);
+    context.update(crate::agents::workspace_id(&grant.share).as_bytes());
+    context.update(brief.to_string().as_bytes());
+    context.finish().as_ref().try_into().expect("SHA256 size")
 }
 
 fn gate_card(detail: gates::Detail) -> Value {
@@ -375,27 +471,10 @@ fn execute(chats: &Chats, runs: Runs<'_>, cmd: Command, worker: &Path) -> io::Re
         | DispatchShow { .. }
         | RequestShow { .. }
         | SessionWorkers { .. }
-        | Outcome { .. } => return Err(invalid()),
-        Transcript {
-            run,
-            dispatch,
-            part,
-            offset,
-        } => {
-            use ruca_remote::orchestration::Part;
-            let worker = runs.worker(run, dispatch)?;
-            let mut page = text_page(
-                match part {
-                    Part::Prompt => &worker.prompt,
-                    Part::Answer => &worker.answer,
-                },
-                offset,
-            )?;
-            page["turn"] = json!(worker.task.turn);
-            page["state"] = json!(worker.task.worker_state);
-            page["part"] = json!(part);
-            page
-        }
+        | Outcome { .. }
+        | Transcript { .. }
+        | Brief { .. }
+        | PartyLocation { .. } => return Err(invalid()),
         SessionAddress { session_id } => {
             json!({"conversationId":runs.session_address(session_id)?})
         }
@@ -431,6 +510,11 @@ fn execute(chats: &Chats, runs: Runs<'_>, cmd: Command, worker: &Path) -> io::Re
         DockStop { run, task } | StopWorker { run, task } => {
             json!({"worker":runs.stop_worker(run,task)?.task})
         }
+        WorkerAutoClose { session_id } => runs.worker_auto_close(session_id)?,
+        WorkerKeepOpen { session_id, keep } => runs.worker_keep_open(session_id, keep)?,
+        WorkerRetain { run, dispatch } => runs.worker_retain(run, dispatch)?,
+        WorkerRelease { run, dispatch } => runs.worker_release(run, dispatch)?,
+        WorkerAbandon { run, dispatch } => runs.worker_abandon(run, dispatch)?,
         DockResult { run, task, offset } | Output { run, task, offset } => {
             let w = runs.worker(run, task)?;
             if matches!(cmd, DockResult { .. }) && w.task.state == "dispatched" {
