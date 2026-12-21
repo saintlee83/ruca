@@ -274,8 +274,56 @@ fn concurrent_opposite_decisions_deliver_only_the_winner() -> io::Result<()> {
 }
 
 #[test]
+fn continuous_queued_progress_keeps_text_and_delivers_one_recorded_selection() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let offer = f.request("approval:flood")?;
+    let until = Instant::now() + Duration::from_secs(5);
+    while !f.work.join("progress-ready").exists() {
+        assert!(
+            Instant::now() < until,
+            "Provider did not start streaming progress"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let request = Uuid::new_v4();
+    let select = || {
+        f.chats.respond_to_approval(
+            f.chat,
+            offer.turn_id,
+            offer.item_id,
+            offer.revision,
+            "once",
+            request,
+        )
+    };
+    assert_eq!(select()?.status, "recorded");
+    assert_eq!(f.settled()?, "completed");
+    let count = fs::read_to_string(f.work.join("progress-count"))?
+        .parse::<usize>()
+        .unwrap();
+    assert!(count > 0);
+    let turn = f.chats.history(f.chat, None, 1)?.pop().unwrap();
+    assert_eq!(turn.answer, format!("{}fixture reply", "+".repeat(count)));
+    let replay = select()?;
+    assert!(replay.replayed);
+    assert_eq!(replay.status, "written");
+    assert_eq!(
+        f.decisions()?,
+        [json!({"outcome":"selected","optionId":"once"})]
+    );
+    Ok(())
+}
+
+#[test]
 fn provider_withdrawal_eof_timeout_and_owner_stop_reject_late_answers() -> io::Result<()> {
-    for mode in ["withdraw", "disconnect", "timeout", "stop", "changed"] {
+    for mode in [
+        "withdraw",
+        "disconnect",
+        "final",
+        "timeout",
+        "stop",
+        "changed",
+    ] {
         let f = Fixture::new()?;
         let offer = f.request(&format!("approval:{mode}"))?;
         match mode {
@@ -311,6 +359,13 @@ fn provider_withdrawal_eof_timeout_and_owner_stop_reject_late_answers() -> io::R
         if matches!(mode, "withdraw" | "timeout" | "changed") {
             assert_eq!(state, "completed");
             assert_eq!(f.decisions()?, [json!({"outcome":"cancelled"})]);
+        } else if mode == "final" {
+            assert_eq!(state, "completed");
+            assert_eq!(
+                f.chats.history(f.chat, None, 1)?.pop().unwrap().answer,
+                "last update"
+            );
+            assert!(f.decisions()?.is_empty());
         } else {
             assert!(
                 matches!(state.as_str(), "failed" | "interrupted" | "canceled"),

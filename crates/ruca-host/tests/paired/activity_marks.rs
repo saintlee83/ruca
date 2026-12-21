@@ -162,6 +162,37 @@ async fn activity_patch_read_clear_and_context_follow_the_approved_worktree() ->
     let page = result(&mut peer, "worktree.ps", json!({})).await?;
     assert_eq!(page["worktrees"][0]["agents"][0]["activityCleared"], true);
     assert_eq!(page["worktrees"][0]["hasHostSidebarActivity"], false);
+    // The turn was manually unread before Clear. Removing the clear cutoff
+    // alone must therefore publish a change and restore its sidebar entry.
+    let unread = result(
+        &mut peer,
+        write,
+        json!({
+            "worktree":root,"paneKeys":[pane],"read":false,"upToTimestamp":row["updatedAt"]
+        }),
+    )
+    .await?;
+    assert_ne!(unread["revision"], cleared["revision"]);
+    let delta = result(
+        &mut peer,
+        snapshot,
+        json!({
+            "worktree":root,"epoch":cleared["epoch"],"sinceRevision":cleared["revision"]
+        }),
+    )
+    .await?;
+    assert_eq!(delta["reset"], false);
+    assert_eq!(
+        delta["marks"]["activityClearedAtByPaneKey"],
+        json!({(pane):null})
+    );
+    let restored = result(&mut peer, "worktree.ps", json!({})).await?;
+    assert_eq!(restored["worktrees"][0]["agents"][0]["unread"], true);
+    assert_eq!(
+        restored["worktrees"][0]["agents"][0]["activityCleared"],
+        false
+    );
+    assert_eq!(restored["worktrees"][0]["hasHostSidebarActivity"], true);
     drop(peer);
     drop(server);
     let next = profile.join("next");
@@ -175,13 +206,83 @@ async fn activity_patch_read_clear_and_context_follow_the_approved_worktree() ->
     )?;
     let mut peer = Peer::open(&next).await?;
     let preserved = result(&mut peer, snapshot, base.clone()).await?;
-    assert_eq!(preserved["revision"], cleared["revision"]);
+    assert_eq!(preserved["revision"], unread["revision"]);
     assert_eq!(preserved["epoch"], cleared["epoch"]);
+    assert!(
+        preserved["marks"]["activityClearedAtByPaneKey"]
+            .get(pane.as_str())
+            .is_none()
+    );
+    assert_eq!(
+        preserved["marks"]["manuallyUnreadTurnsByPaneKey"][pane],
+        row["stateStartedAt"]
+    );
     catalog.remove(&root)?;
     catalog.add_as(&root, ProjectKind::Folder)?;
     assert_eq!(
         peer.call(snapshot, base).await?["error"]["code"],
         "permission_denied"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn clearing_a_running_pane_cannot_hide_completion_with_no_new_output() -> Result<()> {
+    let tmp = tempdir()?;
+    let profile = tmp.path().join("profile");
+    let root = tmp.path().join("work");
+    fs::create_dir(&root)?;
+    Store::new(profile.clone()).add_as(&root, ProjectKind::Folder)?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let db = Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    let worker = Worker::seed(&chats, &db, &root, false)?;
+    native_row(&profile, &root, &worker)?;
+    let dir = profile.join("sessions").join(worker.session.to_string());
+    let owner = fs::File::create_new(dir.join("owner.lock"))?;
+    owner.lock()?;
+    let native = Connection::open(dir.join("session.sqlite3"))?;
+    native.execute("UPDATE session SET state='running'", [])?;
+    db.execute(
+        "UPDATE turns SET state='running' WHERE session=?",
+        [worker.session.to_string()],
+    )?;
+    let link = profile.join("link");
+    let _host = start(
+        &profile,
+        "127.0.0.1:0",
+        &link,
+        None,
+        false,
+        &[
+            ("--edit-activity-marks", &root),
+            ("--share-worktree-ps", &root),
+        ],
+    )?;
+    let mut peer = Peer::open(&link).await?;
+    let before = result(&mut peer, "worktree.ps", json!({})).await?;
+    let running = &before["worktrees"][0]["agents"][0];
+    assert_eq!(running["state"], "working");
+    let clear = result(
+        &mut peer,
+        "agentActivity.clear",
+        json!({
+            "worktree":root,"paneKeys":[running["paneKey"]],"upToTimestamp":running["updatedAt"]
+        }),
+    )
+    .await?;
+    assert_eq!(clear["revision"], 0);
+    db.execute(
+        "UPDATE turns SET state='completed' WHERE session=?",
+        [worker.session.to_string()],
+    )?;
+    native.execute("UPDATE session SET state='exited'", [])?;
+    drop(owner);
+    let after = result(&mut peer, "worktree.ps", json!({})).await?;
+    let done = &after["worktrees"][0]["agents"][0];
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["updatedAt"], running["updatedAt"]);
+    assert_eq!(done["unread"], true);
+    assert_eq!(done["activityCleared"], false);
+    assert_eq!(after["worktrees"][0]["hasHostSidebarActivity"], true);
     Ok(())
 }
