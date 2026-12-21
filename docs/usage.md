@@ -67,15 +67,40 @@ The relay, push gateway, connector wake service, and terminal use `RUCA_RELAY_*`
 
 ### Workspaces
 
-Use a project’s menu to set its name, default branch, and format-on-save rules. Filter or sort workspace cards by name, agent activity, or manual order. Pinned cards stay first. Cards show the open PR number and active terminal agents. Use **Parent & Children** to nest worktrees or **Board** to drag workspaces between status columns. In **Create workspace**, choose the first program and decide whether to run the project’s setup script.
+Open **Workspace options** above the list. **Group by** offers Project, Workspace status, PR status and None. **Sort by** offers name, agent activity, recent activity, project or manual order. Recent activity includes visits, terminal output and chat completions. The number on the options button counts active filters. **Reset filters** preserves the chosen sort and grouping.
 
-To reduce clutter, turn on **Hide sleeping** in the workspace list. Use **Except default branch** to keep primary workspaces visible. A folded parent summarizes the activity of its children. Expand a compact card’s **+N** row to see its other agents. Open a chat from the row menu to return to its tab, or mark it as read without opening it.
+- **Pinned** stays at the top. To also see a pinned workspace in its normal group, enable **Keep pinned workspaces in their groups** under **Card display**. Keyboard navigation visits the workspace once.
+- Drag a card to **Pinned** to keep its status, or to a status heading to change it. A collapsed heading leaves the order alone. If dragging changes the sort to Manual, **Back** restores the previous sort. Use **Parent & Children** to nest worktrees and **Board** to move them between status columns.
+- **PR status** groups open reviews under In review. Drafts and workspaces without a known review appear in In progress. Done and Closed require a matching branch and commit in the recent review history. Results depend on GitHub access and the available page of reviews.
+- **Card display** controls title style, project badges, activity summaries, notes, ports, links and agent density. **PR focused** leads with a matching PR title. Open a compact card’s **+N** row for its remaining agents. A folded parent summarizes its descendants.
+- **Hide sleeping** filters inactive workspaces. **Sleep** in a workspace menu asks before stopping its terminal panes, including running commands. Editor, chat and browser tabs stay open. Open the workspace again to start one fresh configured shell. Ruca does not replay the stopped commands.
+- Other filters can hide primary or detached checkouts, CLI-created worktrees and worktrees created by paired clients. In the project menu, **Worktree visibility…** lets you choose which unrecorded worktrees stay visible. Older registrations can lack source information. Hiding a worktree keeps its files and sessions.
 
-Choose **Group by → Workspace status** to organize the list by status. Drag a card to **Pinned** to keep its status, or to a status header to change it. A collapsed header leaves the order alone. If the move switches sorting to Manual, **Back** restores the previous sort. Use the card menu to make the first pin or assign a status with no visible section.
+#### Creating a workspace
+
+Choose **New workspace** and select a Git project. Start from the project default, another ref, or an existing branch under **Advanced**. **Fetch remote base before creating** refreshes a remote-tracking branch. If a fetch fails and Git has a cached commit, the notice identifies the fallback.
+
+**GitHub issue or PR…** accepts a number from Origin or Upstream, or a full GitHub.com URL. Press Enter or choose **Load**, review the result and confirm use of another repository if prompted. Escape closes the lookup and keeps the workspace form. **Use task** replaces the proposed branch and prompt. A PR can supply a checkout base only when its repository matches origin or upstream. Ruca checks that the fetched commit still matches the PR. A local branch does not confer permission to push to a fork.
+
+Switching projects keeps a manually entered prompt, the agent surface and the permission choice. A task suggestion stays with its project while the form is open. For a PR checkout, setup starts off and any approval applies only to that review. Returning to the original base restores the earlier setup choice.
+
+Choose **Open in Chat** for a supported agent to keep the first prompt as a draft. **Queue message** during creation explicitly schedules text for the new chat. After checkout, messages enter the chat queue together. Delivery proceeds while the chat is open. If setup is required, the queue waits for a successful exit. **Keep as draft** leaves setup running and prevents automatic delivery. Until the handoff, this draft and its queue live only in the window.
+
+**Cancel creation** stops the next checkout while preparation or fetch is in progress. Once Git begins creating files, **Cancel launch** lets it finish and skips setup and agent startup. On error, **Review and retry** returns to the draft. If Git reports a partially created checkout, inspect that path before retrying.
+
+If you cancel the **Unsaved Changes** dialog after checkout, the original editor stays open. When the new checkout can be verified, open it to find your messages in an unsent chat draft. If the checkout changes while setup runs, Ruca keeps the queued text for review.
+
+### Folder workspaces
+
+Right-click a project group and choose **New folder workspace…**. Select an existing plain folder and an optional display name. For a group imported from a folder, leave the path empty to register its root, or select a directory inside that root. Ruca keeps the contents and skips setup hooks.
+
+In **Attached worktrees**, choose **Attach worktree** for an existing checkout or **New worktree** for a repository in the group or inside the folder. The creation form shows the attachment target. **Source Control** and **Checks** use the selected checkout. Opening a changed file or diff switches to the owning repository after resolving unsaved edits. Detaching removes the association and keeps the branch, files and sessions. Use **Refresh attached worktrees** after external changes.
 
 ### Navigation
 
 The sidebar’s **Search** opens the jump palette. **Go to File** searches filenames, and Explorer can search file contents. Explorer follows the active file and handles creation, renaming, moving, duplication, and deletion. Right-click a file, project, or workspace to open it in VS Code, Cursor, or Zed if its launcher is installed.
+
+For a cone-mode sparse checkout, **Explorer root** can show one selected directory or the full repository root. A single eligible directory opens automatically. Choosing another root changes the tree, the destination of background drops and pastes, and the default folder for new files. Search still covers the workspace on disk. Git’s index stays unchanged. Each workspace keeps its selection for the current window.
 
 Use **Copy** on selected files or folders in Explorer, then **Paste** in the destination folder. Ruca adds a copy suffix if a name is already taken. You can paste between local workspaces. Recopy the selection if the source has changed.
 
@@ -103,6 +128,12 @@ You can read public repositories without signing in. GitHub limits unauthenticat
 
 On macOS, **Browser** opens HTTP and HTTPS links from terminals, the ports list, and pull requests in a tab with back, forward, and reload controls. The page hides while a menu or dialog covers it. Click elsewhere in the window to return keyboard focus to the IDE.
 
+On an active embedded page, use Command+L for the address, Command+F for Find, Command+R to reload, and Command+Shift+R for a hard reload. Remapped shortcuts take precedence. Find reports whether the text matched. Supported new-window links open another tab in the same group. The New Tab page lists local development servers and links for the current workspace. After a refused loopback connection, a newly detected listener can trigger one retry.
+
+Hover over a top-level link in an embedded macOS page or New Tab to see its destination at the bottom. To open the active HTTP or HTTPS page outside Ruca, use **Open page in default browser** at the bottom of the sidebar. This uses the loaded address even if you are typing a new one.
+
+Open a saved HTML file from Explorer or its tab menu to preview it in a browser tab. A local preview reads approved files from its workspace and is not restored as a file grant on restart. Save edits to see the new version. **Settings → General → Browser → Free inactive browser tabs** is off by default. When enabled, it can release untouched web pages after 1–168 hours out of view. Reopening reloads the address and may lose private page state. Local previews, forms and media are excluded.
+
 Choose **Open in a window** to use a separate native WebView. Linux and Windows always use a separate window. Both modes use private browsing. Linux builds require the WebKitGTK 4.1 development packages. Windows requires the WebView2 Runtime.
 
 ### Agent chat
@@ -110,6 +141,8 @@ Choose **Open in a window** to use a separate native WebView. Linux and Windows 
 In **Chat**, expand a turn to see how long the agent worked, which files it read and edited, and which commands it ran. The **Agents** sidebar lists the workspace’s conversations and searches their contents. Choose **Reply** to quote a message.
 
 Pick a model and, for supported Codex conversations, a reasoning effort. **Chat settings** controls the transcript width, font and line height. **Ask for approval**, **Accept edits**, and **Full access** map to the agent’s own permission settings. If a turn is interrupted, **Continue** can resume the latest eligible thread while keeping your unsent draft.
+
+While the agent is working, choose **Queue** to save another message. **Send now** stops the displayed turn and moves that message to the front. **Pause queue** holds delivery across windows while the current turn continues. **Resume queue** lets delivery continue when the conversation is open. Edit a queued message in place or choose **Clear all**. If another window changes the queue before you clear it, review the updated list and try again.
 
 Choose **Attach images**, drop files or paste an image from the clipboard. Preview an image and add numbered notes before sending. Supported conversations accept up to four images totaling 8 MiB. See [chat, attachments, and profile upgrades](orca-ui-plan.md#chat-and-queued-images).
 
@@ -127,6 +160,10 @@ Only text you type or paste is eligible. Attachments, reply selections, unfinish
 ### Project settings
 
 Save sparse checkout presets in the project settings to use them in **Create workspace**. The settings also show the setup and archive scripts from `orca.yaml`. Group projects manually or choose **Import repositories from folder…** to group the repositories under one folder. On macOS, use the coffee cup in the status bar to keep the computer awake continuously or while an agent works.
+
+Choose **Project icon** in project settings to use initials, an emoji, a color or a PNG up to 4 MiB. Ruca saves a small thumbnail in the profile. Click the project mark in the sidebar for its path and workspace count.
+
+Under **Setup script**, choose the repository script or a local override. **Find setup suggestions** inspects project configuration without executing commands. Review a suggestion before choosing **Use as local script**. **Ask each time** leaves the script off until you choose Run setup. **Always for this script** remembers the exact reviewed text. **Never** suppresses setup. Local scripts and remembered approvals are stored as text in the desktop profile. Keep secrets out of them. On POSIX hosts, clear **Wait for setup** to start a separate setup terminal alongside an agent.
 
 ### Pull requests, archives, and imports
 
@@ -213,15 +250,45 @@ Choose a notification sound during onboarding or in Settings. Selecting a preset
 
 In **Settings → Git & Source Control → Jira issue key case**, choose **Lowercase** or **Uppercase key**. Starting a workspace from a Jira issue proposes a name and branch such as **proj-123** or **PROJ-123**. This choice only affects new suggestions. Existing branches, manually entered names and the prompt keep their spelling.
 
-In **Tasks**, choose GitHub, GitLab, Linear, or Jira. Choose **Start** on a GitHub issue to open a worktree form with the issue as the agent’s first prompt. Review the prompt and permissions before creating the workspace. [Available actions by provider](orca-ui-plan.md#tasks)
+In **Tasks**, choose GitHub, GitLab, Linear, or Jira. In GitHub Issues, Origin and Upstream have independent filters, pages, comments and creation drafts. With multiple Git projects, use **Choose projects → Show selected** to combine issues or PRs from their origins. Each selected project uses its own account and contributes one page at a time. **Current workspace** returns to the normal list. A failed repository has its own error.
 
-**Automations** can run a saved prompt on a schedule while the app is open.
+Unsaved issue and comment drafts stay in this window when you switch workspaces or remotes. If you unregister a project while editing in a combined list, you can copy or discard the orphaned draft. When opening a linked task, Ruca checks the checkout again after any save prompt. Reusing a directory for a new checkout does not carry over links recorded for its predecessor.
+
+On a wide list, click a column heading to sort the current page, click again to reverse, and click a third time for provider order. Open a PR’s checks from its row. An authenticated account can load check summaries for the page in one request. An unverified result stays unlabeled until you inspect the checks.
+
+In a GitHub PR’s **Checks** tab or the sidebar **Checks** panel, choose **Fix checks with AI** to prepare an editable prompt. It includes up to 32 failing or timed-out check names and outcomes. Logs stay out of the prompt. In the PR conversation, choose **Address with agent** on a current comment to review its text and location. Neither action posts a reply or resolves a thread on GitHub.
+
+On a matching checkout, review the prompt, agent and permissions before launching. A chat opens with unsent text. Launching a terminal can immediately pass the prompt to the chosen agent. If the PR needs a different checkout, Ruca opens the workspace creation form. Customize either prompt under **Settings → Git & Source Control → Action recipes**.
+
+Choose **Start** to review the suggested branch, link, prompt and permissions. A linked issue or PR offers **Open** or **Resume**. Right-click the row to choose a specific workspace, start another or copy the task link. [Available actions by provider](orca-ui-plan.md#tasks)
+
+Jump searches loaded issue and review lists for the current workspace. Try a title or identifier, or type `issue login`, `pr login` or `task login` and select an explicit GitHub search. Typing in Jump alone does not send a query.
+
+**Automations** runs a saved prompt on a schedule while the app is open. Choose **Target → Bot** to use an existing bot, or choose **New automation…** from a bot’s menu. Editing a schedule keeps its ID, pause state and execution history. Changing the target leaves past chats in their original workspace.
+
+Open **Automations → Runs** to search recent executions and filter by automation or outcome. The 24-hour and 7-day totals use scheduled times for up to 50 recent records per automation. Select a run to review the original prompt, result, errors and duration. Later conversation replies leave that view unchanged. Use **View runs** on an automation to narrow the list.
 
 ### Settings
 
 Open Settings from the gear menu, or press Command+Comma on macOS. Reopening Settings clears the search while keeping your section. **Back to app** returns to the original page and restores input focus. During text composition the input method handles Enter and Escape.
 
 **General** shows the running version and whether this build has a configured update source. Search for **Workspace directory** or **Folder per project** to open the corresponding control inside **Workspace folder**. The General breadcrumb takes you back.
+
+Open **Settings → Shortcuts → Edit file in Ruca** to edit `keybindings.json` in the active profile. **Save keybindings** or Mod+S validates the file. External edits reload automatically. Diagnostics keep the last valid bindings active if the file is malformed or conflicts with another shortcut. Use **Reload from disk** to check again.
+
+Closing the editor or reloading from disk asks before discarding unsaved edits. If another window changes the file, choose **Copy draft** to keep a copy of your changes before reloading.
+
+This example assigns two shortcuts to Tasks and clears the default new-terminal shortcut. Platform entries under `platforms.darwin`, `platforms.linux` and `platforms.win32` override the shared map. Changes made through the shortcut recorder apply to the current platform.
+
+```json
+{
+  "version": 1,
+  "keybindings": {
+    "view.tasks": ["F6", "DoubleTap+Shift"],
+    "tab.newTerminal": []
+  }
+}
+```
 
 On macOS, **Shortcuts → Conflicts** flags shortcuts captured by Mission Control’s desktop switches. This check uses the current layout’s unmodified digit keys. Remap the shortcut in Ruca or change the corresponding entry in System Settings.
 
@@ -241,7 +308,17 @@ From an eligible local Claude, Codex or Gemini conversation, **Continue in CLI**
 
 Terminals run as background PTYs for each workspace. Reopen the desktop app or attach from another CLI to reconnect to the same session. Recent output and the last screen remain in a local, user-private SQLite store. **Chat** submits turns to an installed Codex, Claude, Gemini, or OpenCode CLI and stores the response and provider session ID. A message written while a turn runs is queued, listed above the composer until it is sent or removed, and sent when its turn comes while the chat is on screen. Bots support manual runs, fixed intervals, time zone-aware schedules, and event triggers. The `ruca-session scheduler` command claims and runs saved jobs. [Session, chat, and bot commands and retention](../crates/ruca-sessions/README.md)
 
+Choose **Bot options** to move the Bots section, change its order or filter by activity and workspace. Manual order supports dragging. The sidebar summarizes recent activity. **Chats and runs** opens searchable history. Selecting a bot reuses its pinned **Home Chat**. In a new chat, type @ to pick a bot from the current workspace. Choosing a recipient leaves the message unsent.
+
+**Settings → Bots** controls visibility, new-bot defaults, editing and pictures. A bot picture must be a square PNG of 512–2,000 pixels and at most 2 MiB. Existing chats keep their permissions. OpenCode uses its own settings. In **Activity → Needs you**, review the current item and choose **Save reply** to add a local comment. If the item changed, reload it before submitting.
+
+### Artifacts
+
+In **Artifacts**, use the row menu or right-click to view details, copy source or an ID, open a read-only browser tab, or delete a reviewed version. Switch between **Preview** and **Source** in the details drawer. HTML and Markdown previews show text and formatting without running scripts or loading external resources. Previews stop at 512 KiB or 2,048 blocks. Use paged source or copy the original for a longer artifact. Bulk deletion applies to the selected visible revisions.
+
 ## Remote hosts and mobile
+
+See [Run and recover backend work](backend-operations.md) for reviewed task plans, worker and peer replies, queue recovery, activity marks and read-only storage scans. The guide lists the host grants needed for each command.
 
 `ruca-host` exposes status, projects, and worktrees and exchanges mobile invitations. In an explicitly shared workspace, the remote CLI can read files and terminal output. It can save UTF-8 files with edit access after checking the signature captured at read time. Creation grants let it add files and folders while preserving existing entries. For a direct connection, use `ruca-remote status --pairing-file <link-file>` or select the link in **Remote runtime**. OpenSSH connections use a loopback link issued by the host and an existing SSH alias. Saved environments verify the original host key. Install or update signed headless tools on registered Linux guests. Add `--start --pairing-out ./private/new.link` to `ssh-prepare` to run the verified host for the SSH session and capture a new pairing link. [Host setup and device revocation](../crates/ruca-host/README.md)
 
@@ -276,7 +353,9 @@ Phase 37 covers recent changes to Orca’s desktop UI. It defers upstream change
 
 ## Compatibility
 
-See the [feature audit](remaining-features.md) for known gaps, counting criteria, and the status of headless, shared, and app workflows.
+The [backend implementation plan](backend-plan.md) assigns all 1,363 methods in Orca `d0c61eb25f5b` to 12 batches. The [RPC report](rpc-batches.md) shows current routing coverage, the change since the start of this work and missing methods by namespace. Use the [workflow audit](remaining-features.md) for user-visible behavior and its limits.
+
+The [backend operations guide](backend-operations.md) explains how to [relay a worker's mailbox questions](backend-operations.md#relay-worker-questions-between-hosts), [confirm a single-choice Claude response](backend-operations.md#answer-a-claude-question) and [preview MCP server definitions](backend-operations.md#inspect-mcp-configuration). Each path has a separate host grant. Local MCP diagnostics report configuration errors only.
 
 The generated parameter catalog for the upstream baseline defines 1,159 runtime RPC names. The workflow audit counts which upstream names the Rust host dispatches and lists names unique to the fork. With an upstream checkout, run `python3 docs/runtime-coverage.py /path/to/orca` to report recognized and missing names by namespace as JSON. The table describes compatibility by user workflow. The local CLI and paired remote clients expose different sets of operations. [Upstream RPC catalog](https://github.com/stablyai/orca/blob/5340578cddee7aae140a9008ab41160cca1fd015/src/shared/rpc-contract/rpc-params-catalog.generated.ts) · [Rust host permissions and commands](../crates/ruca-host/README.md)
 

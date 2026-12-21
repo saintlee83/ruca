@@ -1,5 +1,7 @@
 # Local session and chat
 
+The [backend operations guide](../../docs/backend-operations.md) covers local and paired commands for reviewing a dependent task plan, collecting worker answers, finding text, recovering interrupted queue batches and transferring a bot task to its owner.
+
 From the **New session** page on the desktop, run a shell or installed agent. Each session opens in its own tab, and **Split right** or **Split down** starts another shell in a pane beside it. Closing a tab, or **Stop session** in a pane's bar, terminates its processes. Closing the desktop leaves them running: the next time you open the workspace, its running sessions come back as tabs. **Sessions → Attach** on the **New session** page opens a session started elsewhere, such as from the CLI. You can view the latest output from terminated sessions in **Transcript**. **Stop** in the session list terminates a session without opening it.
 
 ```sh
@@ -444,7 +446,7 @@ ruca-session bot gate --bot BOT_UUID resolve ANOTHER_REQUEST_UUID --reject
 
 1~8 bot save operations are presented. `show` shows the full prompt for each option. `--parent` is the conversation ID of the prior operation owned by the bot and may be omitted. The operation is not executed before approval. Only one approved operation starts a new conversation, and reconfirming yields the same receipt. Options whose prompts have changed after generation cannot be approved. The question body and original conversation of prior operations are not included in the provider prompt. `--expires-at-ms` specifies the approval deadline. Results are confirmed in `show` and `bot work`. In-progress provider tool permission requests follow the provider's approval procedure.
 
-### Workspaces-specific runs and workers
+### Workspace runs and workers
 
 A run aggregates the save operations of bots registered in the same local workspace for a specific purpose. When created, it is selected as the current run for the specified path. Selection of a different path is preserved separately.
 
@@ -465,7 +467,18 @@ ruca-session run --cwd . stop RUN_UUID
 
 `--requires` specifies up to 32 preceding tasks that are already present in the same run. Once all preceding tasks have completed, the task is marked as `ready`. `--parent` records the parent task of the same run. When executed, the owner specifies the run and task ID together. If `current` is specified at the run ID position, it uses the workspace selection from the time the command was initiated. When restarting the same task, it retrieves the original local session and results. If the registered prompt has changed, the task must be reviewed again. When creating a run and task, specifying `--id UUID` ensures that the task is not recreated upon retry.
 
-`worker` returns the prompt, response, and state of saved actual turns along with the session ID. `stop` closes a new job submission and waits for the termination of any currently running workers within that run. If the host is terminated mid-execution, `stop` can be rerun. Records of terminated runs are preserved for listing and worker lookup. `list`, `tasks`, `workers` can pass the last row's `sequence` to `--limit` and `--before` to retrieve the previous page. Worker transmission between hosts and automatic cascading job execution fall outside the scope of this command.
+`worker` returns the original prompt, answer, state and session ID. `stop` blocks new work and waits for the run's current workers to exit. Repeat it after an interruption. Terminated runs remain available for listing and worker lookup. For `list`, `tasks` and `workers`, pass the last row's `sequence` to `--before` and set the page size with `--limit`. The operations guide covers [dependent tasks](../../docs/backend-operations.md#run-dependent-tasks) and [remote worker dispatch](../../docs/backend-operations.md#start-an-approved-worker-on-a-peer-host).
+
+For a worker launched by an approved peer, the worker host can ask a question through that dispatch's existing run mailbox.
+
+```sh
+ruca-session run-mail --cwd "$WORKTREE" --run "$RUN" ask --from "dispatch:$TASK" \
+  --question "Which release?" --request-id "$REQUEST"
+ruca-session run-mail --cwd "$WORKTREE" --run "$RUN" ask --from "dispatch:$TASK" \
+  --resume "$MESSAGE_ID"
+```
+
+Use the first call's `messageId` to resume. The home can [pull and answer the question](../../docs/backend-operations.md#relay-worker-questions-between-hosts) with separate grants. Mail delivery preserves the operator's read state. It cannot launch a provider or write to the terminal.
 
 ### Export bot settings and retrieve after review
 
@@ -511,9 +524,24 @@ Opening the chat database upgrades it to schema 8. Older queued text prompts get
 | OpenCode | Private files supplied with repeated `opencode run --file` arguments. [OpenCode attachment support](https://opencode.ai/docs/attachments) |
 | Gemini CLI | Ordered inline image blocks and prompt text via the CLI’s Agent Client Protocol. The CLI must advertise image support and session loading for resumed turns. |
 
-Gemini image turns use `gemini --acp` with the conversation’s existing working directory. Ruca passes the selected bytes directly and cancels requests for interactive permissions. The CLI receives ordinary text, including literal `@file` strings in the prompt. When resuming, Ruca loads the saved native session ID. A CLI missing the required capabilities records a failed turn before Ruca sends its images. Text-only Gemini turns continue using the headless CLI. [Gemini CLI ACP mode](https://geminicli.com/docs/cli/acp-mode/)
+Gemini image turns use `gemini --acp` with the conversation’s existing working directory. Ruca passes the selected bytes directly. By default it cancels permission requests. An owner can opt a single eligible turn into [one-time approvals](../../docs/backend-operations.md#answer-a-one-time-permission) with `--interactive-approvals`. The CLI receives ordinary text, including literal `@file` strings in the prompt. When resuming, Ruca loads the saved native session ID. A CLI missing the required capabilities records a failed turn before Ruca sends its images. Text-only Gemini turns continue using the headless CLI. [Gemini CLI ACP mode](https://geminicli.com/docs/cli/acp-mode/)
 
 Choose a vision-capable provider model. For file-based adapters, Ruca creates UUID-named files inside the private turn directory and removes them when the provider exits. If the worker is interrupted, the session supervisor or subsequent chat reconciliation also attempts cleanup.
+
+### Interactive Claude questions
+
+Enable interactive questions for a single personal Claude text turn in default or ask mode. This path requires a Claude CLI that supports duplex stream JSON and the `AskUserQuestion` control request. Imported chats, named account overrides, bot work, image attachments and expanded permission modes are ineligible.
+
+```sh
+ruca-session chat send "$CHAT" --interactive-questions --prompt "Ask which language to use."
+ruca-session chat questions "$CHAT"
+ruca-session chat respond-to-question "$CHAT" --turn-id "$TURN" --item-id "$ITEM" \
+  --expected-revision "$REV" --option-id "$OPTION" --request-id "$REQUEST"
+```
+
+The provider decides whether to ask. Each card contains one question with 2–4 displayed choices and expires after 60 seconds. Read `turnId`, `itemId`, `revision` and the selected `options[].optionId` from the same card. For example, `q1:choice-2` selects the second displayed choice. Use a fresh UUID for `--request-id`. The original option label and description are sent to Claude. Other tools, subagent requests, free-form answers and multiple selections receive no approval.
+
+Only a matching, successful tool result returns `status: confirmed`. If confirmation is unavailable, retry the identical request to check its receipt. Changing the option or UUID cannot replace the recorded choice. A withdrawn request cannot be revived. The next turn requires a fresh opt-in. See [paired question access](../ruca-host/README.md#answer-one-displayed-claude-question) for the separate host permission.
 
 ### Queued chat prompts
 

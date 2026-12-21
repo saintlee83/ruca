@@ -1,6 +1,6 @@
 # Desktop UI implementation plan
 
-On December 19, 2026, **260 of 463 planned desktop UI tasks were complete (56.2%)**. Another 99 were partially implemented and 104 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
+On December 21, 2026, **323 of 463 planned desktop UI tasks were complete (69.8%)**. Another 80 were partially implemented and 60 had yet to start. Each task counts once, regardless of size. These counts cover 37 phases. The original feature audit below used a different unit of measurement.
 
 The November 30, 2026 audit grouped the user-facing features in Orca’s renderer (`ref/orca`) into 13 areas. A second reviewer checked each area against Ruca’s `orca-ui-rebuild` branch. Even a small difference in wording or layout counted as a partial match. The table records that initial audit. The numbered phases below track subsequent work.
 
@@ -53,9 +53,9 @@ Visible everywhere and UI-only; later phases reuse toasts, confirm dialogs, keyc
 The default view of the app; backend already exists for every item — 13 tasks (S 11 · M 2 · L 0)
 
 - ✓ [S] Word the Search row, add provider icons and Hide from sidebar to the Tasks and Automations rows — `sidebar.rs sidebar_nav, state.rs, settings.rs` — Uses Orca's wording when there are no bots.
-- ✓ [S] Title the list Workspaces when ungrouped, toggle Expand/Collapse all, show Cmd+N on New workspace — `sidebar.rs sidebar_body` — Ruca always groups by project, so the ungrouped Workspaces heading does not apply.
+- ✓ [S] Title the ungrouped list Workspaces, toggle Expand/Collapse all and show Cmd+N on New workspace — `sidebar.rs`, `sidebar/options.rs`.
 - ✓ [S] Rename the crosshair Reveal current with a flash and disabled reasons, add Jump to top — `sidebar.rs sidebar_toolbar`
-- ◐ [S] Add No workspaces found with Clear Filters, Loading workspaces and a cancellable Creating workspace row — `sidebar.rs project_list` — Workspace creation cannot be interrupted, so the Creating row has no cancel action.
+- ✓ [S] Show loading and empty workspace rows, reset filters and cancel an in-progress creation — `sidebar/sections.rs`, `creation/progress.rs`. After Git starts, cancellation keeps the checkout and skips launch.
 - ✓ [S] Show the Drop folder to add project overlay and Orca's drop messages — `sidebar.rs sidebar_body`
 - ✓ [S] Bind Cmd+1-9, arrows, Home/End, Cmd+Shift+0 and delete-selected in the list — `shortcuts.rs, sidebar.rs step_workspace` — The list cursor supports the arrow keys, Home, End, Enter, and Cmd+Backspace.
 - ✓ [S] Show hover chevron, Project actions and Create workspace buttons on project headers — `sidebar.rs project_list`
@@ -70,13 +70,13 @@ The default view of the app; backend already exists for every item — 13 tasks 
 
 Cards are the main list content; all items reuse existing metadata, lineage and references — 14 tasks (S 5 · M 9 · L 0)
 
-- ◐ [M] Dim read cards and add the summary text and project chip — `sidebar/project_badges.rs` — Project names can appear on the workspace board. Read-card dimming and summaries remain.
+- ✓ [M] Dim read cards and show an optional activity summary and project chip — `sidebar/display.rs`, `sidebar/project_badges.rs`.
 - ✓ [S] Show muted, detached and primary badges on cards — `sidebar.rs worktree_card`
 - ✓ [M] List chat agents on cards with status, unread, overflow line and a row menu — `sidebar/agents.rs, activity/native.rs` — Workspace cards list open terminal agents and local chats with unread markers, a compact +N row and actions in the original group.
 - ✓ [M] Turn the card hover into Orca's sectioned hover card — `sidebar.rs card.on_hover_ui`
-- ◐ [M] Show linked issues, PR checks, notes and live ports on cards — `sidebar.rs worktree_card` — Cards show notes and listening ports. Issue and PR check data are unavailable here.
+- ✓ [M] Show linked issues, PR checks, notes and live ports on cards — `sidebar.rs`, `github/badges.rs`. Check rollups require GitHub access. A missing result leaves the status unknown.
 - ✓ [S] Add Show/Hide child workspaces and child agent summaries — `sidebar/lineage.rs` — Parent cards show the direct child count and roll up unread and working agents across collapsed descendants.
-- ◐ [M] Show in-card notices (Delete failed with Retry, branch conflict) instead of the global error — `sidebar.rs` — The card handles Delete failed. Branch conflict notices are pending.
+- ✓ [M] Show deletion errors with Retry, local conflicts and GitHub branch conflicts on the card — `sidebar.rs`, `review.rs`. Local conflicts open Conflict Review. A remote conflict links to the PR.
 - ✓ [M] Word and complete the card context menu as Orca's — `sidebar.rs card.context_menu`
 - ✓ [M] Rename in place on the card title and match the details dialog (Display Name, Notes, Enter saves) — `sidebar.rs open_details, workbench.rs`
 - ✓ [S] Use a searchable parent picker with eligibility rules in the card menu and create dialog — `sidebar.rs, main.rs Form::Worktree`
@@ -156,16 +156,16 @@ Terminal fidelity and terminal settings; UI-only except vt100 callbacks — 11 t
 The main create flow; every field reuses Store creation, refs, hooks and presets — 11 tasks (S 4 · M 6 · L 1)
 
 - ✓ [S] Title the dialog per target, submit on Cmd+Enter with a key hint and spinner — `main.rs Form::Worktree, sidebar.rs open_worktree_form` — The sidebar shows progress in the Creating workspace… row.
-- ✓ [M] Add the Project combobox with Recent/Projects/Folders and an Add project entry — `main.rs, sidebar.rs` — The picker lists Git projects because creating a worktree requires a Git repository.
+- ✓ [M] Add the Project picker with recent and registered Git projects and an Add project entry — `main.rs`, `sidebar.rs`. The folder workspace dialog belongs to the selected project group.
 - ✓ [M] Replace Create From with a branch-search picker and Set as default, also in project settings — `settings/worktree_base.rs, main.rs` — Project settings can pin a verified local branch, remote-tracking ref, tag or commit and return to the primary branch.
 - ✓ [M] Show agent icons, a default star and a settings gear in the Agent picker — `main.rs, agent_marks.rs`
 - ✓ [M] Make name and branch optional under Advanced, with the smart name field — `main.rs`
 - ✓ [S] Add the Note field saved on the new workspace — `main.rs start_creation`
-- ◐ [M] Show setup with source badge, Run once / Always trust and wait-for-setup — `main.rs after_setup, sidebar.rs` — Setup always finishes before launch, so there is no separate Wait for setup option.
+- ✓ [M] Show the setup source and offer one-time approval, Always trust and Wait for setup — `main.rs`, `creation/setup.rs`.
 - ✓ [S] Ask Run setup · repo when starting straight from a task — `issues.rs, workbench.rs` — Starting from a task uses the setup field in the same dialog.
 - ✓ [M] Add a searchable sparse preset popover and an inline preset editor with folder browsing — `main.rs, sidebar.rs`
 - ✓ [S] Add Create more and an in-dialog error card with Reopen draft — `main.rs finish_creation` — Errors appear in a toast with Reopen draft.
-- ◐ [L] Open a chat agent's pane at once while its worktree is created — `main.rs, chat.rs` — Deferred until after the chat runner work in phases 16–18.
+- ✓ [L] Show a chat composer while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`. Queued prompts wait for the checkout and any required setup. Unsent text remains a draft.
 
 ### 9. Adding projects, groups and folders
 
@@ -175,8 +175,8 @@ Project admission and grouping, all on existing Store functions — 6 tasks (S 1
 - ✓ [M] Turn the Add project form into Orca's steps, with Open as Folder and name checks — `main.rs Form::Project`
 - ✓ [M] Scan nested repositories in the background with a checklist and group naming — `sidebar.rs import_nested, job.rs`
 - ✓ [M] Add group counts, Rename, Refresh, nested groups and a confirmed Delete group — `sidebar.rs project_rows` — Use New subgroup to create a nested group.
-- [M] List folder workspaces in folder-backed groups and create them — `sidebar.rs, main.rs`
-- [M] Add the Attached worktrees tab and per-repository Source Control for folder workspaces — `right_sidebar.rs, review.rs`
+- ✓ [M] List and register folder workspaces in project groups — `sidebar/folder.rs`. Choose an existing directory or the group's registered root.
+- ✓ [M] Provide Attached worktrees and per-repository Source Control for folder workspaces — `right_sidebar/folder.rs`, `folders/worktrees.rs`. A folder can attach registered checkouts within the group or directory.
 
 ### 10. Settings shell and general sections
 
@@ -191,8 +191,8 @@ Settings chrome and the default-visible sections that need no new backend — 15
 - ✓ [M] Add editor font, word wrap default, inline blame and a blame hover card — `settings.rs, workbench.rs, blame.rs`
 - ◐ [M] Add the Diffs settings group — `settings.rs, diff/preferences.rs` — Select the layout, wrapping, whitespace handling and default file tree. Whole files and folders can collapse. Folding arbitrary unchanged lines needs complete file context.
 - ✓ [M] Split Theme into System/Dark/Light with light and dark theme pickers — `settings.rs appearance_settings, theme.rs` — The editor theme can be selected separately.
-- ◐ [M] Add sidebar tint, card layout and show-row switches, explorer ignored/symlink options — `settings.rs, sidebar.rs, explorer.rs` — Showing pinned worktrees in their original list as well is pending.
-- ◐ [M] Group shortcuts, allow several bindings, search, filters and a terminal-first policy — `settings.rs, shortcuts.rs` — The UI supports multiple bindings and double-tap modifiers. Direct file editing is pending.
+- ✓ [M] Configure sidebar tint, card layout, property rows, pinned copies, ignored files and symlink handling — `settings.rs`, `sidebar/display.rs`, `explorer.rs`.
+- ✓ [M] Group, search, filter and edit shortcuts with multiple bindings and a terminal-first policy — `shortcuts.rs`, `shortcuts/file.rs`.
 - ✓ [S] Offer Git username / Custom / None branch prefixes — `settings.rs`
 - ✓ [M] Add compare base, source control group order and Jira key casing settings — `settings.rs, workbench.rs, issues/board.rs` — Choose a default comparison base, source control order and the case of the Jira issue key proposed for a new workspace. Manual names stay unchanged.
 - ✓ [S] Edit worktree shared paths in project settings — `settings.rs`
@@ -204,10 +204,10 @@ Agent configuration is visible by default and the backend (agent_preferences, gi
 
 - ◐ [M] Rework the agents catalog with enable switch, Set as default and re-detect — `settings.rs agent_settings` — The list of agents available to install and the **Docs** and **Install** actions are pending.
 - ✓ [M] Add per-agent binary path, arguments and environment overrides — `settings.rs, main.rs agent_argv`
-- ✓ [M] Choose whether agents open as Chat or CLI, per agent — `settings.rs, workbench.rs` — Prompts launched in a new worktree still open in a terminal.
+- ✓ [M] Choose Chat or terminal for each agent, including the first prompt in a new workspace — `settings.rs`, `creation/source.rs`.
 - ◐ [L] Build the searchable agent launch picker with model and permission setup — `main.rs, workbench.rs, chat.rs` — Chat launches leave the prompt in the composer for the user to send. The model list is fixed.
 - ✓ [M] Generate a commit message with the Source Control agent — `review.rs` — Supports Claude and Codex.
-- ◐ [L] Add Fix with AI, Resolve conflicts and Explain changes with a launch dialog and recipes — `review.rs, settings.rs` — (Fix checks·Resolve comments)
+- ✓ [L] Add Fix with AI, Resolve conflicts and Explain changes with a launch dialog and recipes — `review.rs`, `recipes.rs`, `pulls/actions.rs`, `launch.rs`. Check failures and individual review comments open editable prompts.
 
 ### 12. Explorer and right sidebar
 
@@ -293,7 +293,7 @@ Native chat is visible by default; these are UI-only or read existing turn data 
 Composer behaviour on top of existing queue, attachment and options APIs — 10 tasks (S 5 · M 5 · L 0)
 
 - ✓ [S] Send on Enter, steer/queue hint, Esc stops, Stop the agent label — `chat.rs`
-- ◐ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat.rs` — Send now stops the running turn and sends the first queued item.
+- ✓ [M] Build the queue panel with Send now, inline edit, Clear all and Retry — `chat/queue.rs`, `chat/queued/delivery.rs`. Any row can go next. Pause and edit holds apply across windows.
 - ◐ [M] Attach any file, paste and drop images with thumbnails — `chat/pictures.rs, chat/documents.rs` — Choose or drop files and paste images. Send workspace references or include reviewed UTF-8 text. Arbitrary binary uploads remain open.
 - ◐ [M] Add composer pills and the @ picker for files, agents and chats — `chat.rs` — The @ picker supports files. Notification pills and mentions of agents or chats are pending.
 - ✓ [S] Word the permissions chip per agent with the next-message hint — `chat.rs`
@@ -356,18 +356,18 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13 tasks (S 8 · M 4 · L 1)
 
 - ✓ [L] Hold one wry page per browser tab so a workspace can have several — `browser.rs, tabs.rs, main.rs` — macOS embeds each page. Linux and Windows use separate browser windows.
-- ◐ [M] Title browser tabs by page with favicon and Orca's browser tab menu — `browser.rs, workbench.rs` — A committed URL supplies the host name. Favicons and the full page menu are pending.
-- ◐ [S] Use icon Back/Forward, Reload/Stop/Retry and Hard Reload — `browser.rs` — Retry is pending.
+- ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `workbench/tab_menu.rs`. Favicons and some page menu actions remain.
+- ✓ [S] Offer Back, Forward, Reload, Stop, Retry and Hard Reload — `browser/commands.rs`, `browser/recovery.rs` on macOS.
 - ✓ [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
-- ◐ [S] Show load progress and recover from a crashed page — `browser.rs` — The toolbar shows load progress. Recovery from a page crash is pending.
-- [M] Add Find in page — `browser.rs, find.rs`
+- ✓ [S] Show loading progress and recover after the web content process exits — `browser/native.rs`, `browser/recovery.rs`.
+- ✓ [M] Find in page in the embedded macOS browser — `browser/find.rs`. WebKit reports whether it found a match without a total count.
 - ◐ [S] Add page zoom per site with address-bar chips — `browser.rs` — Per-site zoom lasts for the current app session.
 - ✓ [S] Add the Browser menu with Browser Settings — `browser.rs`
-- ◐ [S] Open the page in the default browser — `browser.rs, sidebar.rs browse` — Available from the browser menu. The sidebar entry is pending.
-- ◐ [M] Word the New Tab page and list this workspace's dev servers — `browser.rs` — Uses the ports most recently read by the Ports panel.
-- [S] Open target=_blank links as new browser tabs — `browser.rs`
-- [S] Scope browser shortcuts to the browser tab — `shortcuts.rs, browser.rs`
-- ◐ [S] Restore browser addresses after restart and sleep idle pages — `state.rs SavedTab::Browser, browser.rs` — Addresses are restored. Putting idle pages to sleep is pending.
+- ✓ [S] Open the current web page in the default browser from the Browser menu or sidebar — `browser.rs`, `sidebar.rs`. Local previews and unfinished addresses stay in Ruca.
+- ✓ [M] List the current workspace’s development servers on New Tab without first opening Ports — `browser/landing.rs`, `ports.rs`.
+- ✓ [S] Open supported new-window links in the same browser tab group on macOS — `browser/native.rs`, `browser/creation.rs`.
+- ✓ [S] Scope browser shortcuts to the active browser and respect remapped keys and composition — `browser/commands.rs`.
+- ✓ [S] Restore browser addresses and optionally release idle pages on macOS — `browser/idle.rs`. Reopening a released page reloads its address.
 
 ### 22. Browser page tools
 
@@ -377,12 +377,12 @@ Further visible browser features; platform-specific via wry and page scripts —
 - [M] Add per-site Appearance — `browser.rs`
 - ✓ [M] Open the Web Inspector from the menu — `browser.rs, Cargo.toml (wry devtools feature)`
 - [M] Replace WebKit's page menu with Orca's link, image and search items — `browser.rs`
-- [M] Show load-failure causes with Retry and reload when the dev server starts — `browser.rs`
+- ✓ [M] Explain load failures and offer Retry — `browser/recovery.rs`. A refused loopback connection gets one automatic retry when the local server appears.
 - [M] Allow downloads with a download list — `browser.rs private()`
-- [S] Show hovered link URLs in a strip — `browser.rs`
+- ✓ [S] Show hovered link URLs in a strip — `browser/link_status.rs`. Covers New Tab and top-level links in embedded macOS pages. Separate Windows and Linux WebViews, iframes and shadow roots are outside this view.
 - [M] Drop workspace files onto page file inputs — `browser.rs`
-- [M] Ask before granting camera/microphone and show JS dialogs — `browser.rs`
-- [L] Preview HTML files in a browser tab — `browser.rs address(), workbench.rs`
+- ◐ [M] Handle media permission requests and JavaScript dialogs — `browser/native.rs`. Local previews deny media requests. Web pages use WebKit’s default permission handling. Custom dialog handling remains open.
+- ✓ [L] Preview saved HTML in a workspace browser tab — `browser/preview.rs`. The embedded page is scoped to the originating workspace.
 
 ### 23. Browser annotate and grab
 
@@ -402,12 +402,12 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 - ✓ [S] Show the Start from a template empty state — `automations.rs`
 - ✓ [M] Turn rows into a sortable, grouped table with last-run status — `automations.rs`
 - ✓ [S] Add automation search and filters — `automations.rs`
-- ◐ [M] Add the create/edit dialog and row menu with Run Now and Edit — `automations.rs` — Edit replaces the existing schedule with a new one.
-- ◐ [M] Pick the project, workspace or bot an automation targets — `automations.rs bot_for` — Workspaces can be selected as targets. Bot targets are pending.
+- ✓ [M] Create and edit a schedule or choose Run now from its menu — `automations.rs`, `chat/schedule/local.rs`. Edits keep the schedule ID and previous runs.
+- ✓ [M] Target a registered workspace or an existing bot from Automations — `automations.rs`. A bot’s menu also opens a preselected new automation.
 - ✓ [M] Add Hourly/Daily/Weekdays/Weekly/cron cadence with time of day — `automations.rs`
 - ✓ [M] Add the automation detail pane — `automations.rs`
-- ◐ [M] Add the runs rail, Runs tab and run page; fix Last run not showing — `automations.rs, sidebar.rs show_tab` — The Runs tab shows recent runs. Opening a run takes you to its chat.
-- ◐ [M] Add the runs dashboard across automations — `automations.rs` — Available as a list on the Runs tab.
+- ✓ [M] Add the runs rail, Runs tab and run page, and show Last run — `automations.rs`, `automations/runs/detail.rs`. Each entry links to the original chat and its first turn.
+- ✓ [M] Add the runs dashboard across automations — `automations/runs.rs`. Filter by schedule, search text or outcome. Totals use the most recent 50 recorded runs per schedule.
 - [M] Show automation cards in chat — `chat.rs`
 - ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations.rs` — The picker lists installed agents. Opening in a terminal and reusing sessions are pending.
 - [L] Run each automation in a fresh worktree (New run mode) — `automations.rs`
@@ -417,26 +417,26 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 
 Orca shows a Bots section by default and ChatStore bots exist; local only, no connectors — 10 tasks (S 1 · M 8 · L 1)
 
-- ◐ [M] Add the Bots sidebar section with fold and reordering against Projects — `sidebar.rs` — The section collapses. Reordering it relative to Projects is pending.
+- ✓ [M] Collapse Bots and move it above or below Projects — `bots/sidebar.rs`.
 - ✓ [M] Add the New bot dialog — `new bots.rs`
 - ◐ [M] Add bot templates — `bots.rs` — Ruca provides four local templates. Orca's remote catalog is pending.
-- [L] Add bot pictures — `bots.rs`
-- ◐ [M] Add bot rows with status and the bot menu (rename, pause, delete) — `sidebar.rs, bots.rs` — Rows support renaming and hiding. The store has no pause or delete operation.
-- [S] Add bot sort, filters and search — `sidebar.rs`
-- ◐ [M] List a bot's chats, threads and runs under it — `sidebar.rs` — Shows the three most recent runs.
-- ◐ [M] Add the bot page with a pinned Home Chat tab — `bots.rs, tabs.rs, chat.rs` — Selecting a bot starts a conversation in its folder. A pinned tab is pending.
-- [M] Add bots to the palette and composer @ mentions — `sidebar.rs jump_palette, chat.rs`
-- [M] Add the Bots settings page (enable, agent, permissions) — `settings.rs`
+- ✓ [L] Choose, preview or remove local PNG pictures for bots — `bots/picture.rs`.
+- ◐ [M] Show bot status, rename, edit and hide actions — `bots/sidebar.rs`, `bots/editor.rs`. Pausing and deleting bots remain open.
+- ✓ [S] Search, filter and sort bots, including manual row order — `bots/catalog.rs`, `bots/order.rs`.
+- ✓ [M] List recent chats, threads and runs under a bot and open its searchable history — `bots/sidebar.rs`, `bots/history.rs`.
+- ◐ [M] Reuse a pinned Home Chat in the bot’s workspace — `bots/visit.rs`. A dedicated bot page remains open.
+- ✓ [M] Find a bot from Jump and choose a workspace bot with @ in a new chat — `sidebar.rs`, `chat.rs`. Choosing a recipient leaves the message unsent.
+- ✓ [M] Configure bot visibility, agent and permissions in Settings — `bots/settings.rs`. Changes to defaults apply to new supported chats.
 
 ### 26. Bots, part 2: panel, items and groups
 
 Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 · M 7 · L 5)
 
-- [M] Add the bot side panel with Needs you and bot sidebar tabs — `right_sidebar.rs`
-- [M] Add the bot panel Automations section — `right_sidebar.rs`
-- [L] Add the bot items list and item pane — `bots.rs`
-- [M] Add the bot Chats panel — `right_sidebar.rs`
-- [L] Add per-bot settings pages — `bots.rs, settings.rs`
+- ◐ [M] Show Needs you in the sidebar and Activity — `bots/needs.rs`. Separate bot tabs in the right sidebar remain open.
+- ◐ [M] Start an automation from a bot — `bots/sidebar.rs`. A dedicated Automations section in the bot panel remains open.
+- ◐ [L] Read and reply to bot items in Needs you — `bots/needs.rs`. The full board and item management UI remain open.
+- ◐ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`. A dedicated right sidebar panel remains open.
+- ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
 - [M] Add memory tidy-up review and undo — `bots.rs`
 - [L] Add bot groups and group rooms — `bots.rs`
 - [L] Render bot cards and rows in chat — `chat.rs`
@@ -462,20 +462,20 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 Visible sidebar features waiting on small new records (activity time, origin, hidden flag, icons, progress) — 14 tasks (S 0 · M 11 · L 3)
 
-- [M] Record last activity and add Sort by submenu with Recent and Project — `sidebar.rs arrange`
-- [L] Add Group by None/Status/PR/Project with a Pinned section — `sidebar.rs project_list`
-- [M] Record workspace origin and add the filter toggles with a count — `sidebar.rs`
-- ◐ [M] Add Card style, display and layout options — `sidebar/project_badges.rs` — Project icons and names can be toggled independently. Other card styles and layout controls remain.
-- [L] Sleep workspaces: stop their sessions, dim cards, resume on open — `sidebar.rs, split.rs, main.rs`
-- [L] Hide worktrees not made in Ruca with Show/Keep hidden and a visibility dialog — `sidebar.rs, settings.rs`
-- [M] Show a creation progress pane with phases, cancel and retry — `workbench.rs, main.rs`
+- ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `state/workspaces.rs`.
+- ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`. A second display of a pin still has one keyboard position.
+- ◐ [M] Record desktop, CLI and paired creation sources, filter them and show the active filter count — `lineage/origins.rs`, `sidebar/options.rs`. Automatic worktrees and their source filter depend on new-run mode.
+- ✓ [M] Choose a card style, layout, agent row density and visible properties — `sidebar/display.rs`.
+- ✓ [L] Sleep a workspace's terminal panes after confirmation, dim the card and start a fresh shell on reopening — `sidebar/sleeping.rs`. Chat and editor tabs stay open. Prior commands are never replayed.
+- ✓ [L] Review worktrees with no recorded Ruca source by directory, keep them hidden or show exceptions — `sidebar/visibility.rs`. This includes older checkouts. Visibility is per project.
+- ✓ [M] Show creation phases, cancellation and draft-based retry — `creation.rs`, `creation/progress.rs`.
 - ✓ [M] Create a worktree on an existing branch — `main.rs`
 - ✓ [M] Delete a worktree with its descendants or detach them — `sidebar.rs prompt_dialog`
-- [M] Suggest and save a local setup script; add run policy to project settings — `sidebar.rs, settings.rs`
+- ✓ [M] Suggest a local setup script, edit it in the desktop profile and choose a run policy — `settings/setup.rs`. Importing a suggestion never runs it.
 - ✓ [M] Hide projects from the sidebar with a Hidden projects section — `sidebar.rs, settings.rs`
-- [M] Let project marks be letters, emoji, color or PNG, with a peek popover — `sidebar.rs monogram, settings.rs`
-- [M] Move shortcuts into a keybindings file with reload and diagnostics — `shortcuts.rs, state.rs, settings.rs`
-- [M] Add the sparse checkout root picker to the explorer — `explorer.rs`
+- ✓ [M] Set project initials, emoji, color or a PNG and open the project preview — `sidebar/marks.rs`.
+- ✓ [M] Edit profile keybindings with reload and diagnostics — `shortcuts/file.rs`, `shortcuts/file/editor.rs`.
+- ✓ [M] Choose an Explorer root for a cone-mode sparse checkout — `explorer/sparse.rs`. This is a display setting. Git’s index and files stay unchanged.
 
 ### 29. Chat stream details that need provider parsing
 
@@ -506,8 +506,8 @@ Orca hides both entries by default; local discovery and the ruca-artifacts store
 - [M] Add Manage installs with install targets — `skills.rs`
 - ✓ [M] Add the Artifacts page, its row and empty states — `new artifacts.rs, main.rs, Cargo.toml`
 - ✓ [M] Add the artifacts table with search and filters — `artifacts.rs`
-- ◐ [M] Add artifact row actions, multi-select and confirmed delete — `artifacts.rs` — Checkboxes and bulk deletion are available. The row menu is pending.
-- ◐ [M] Add the artifact detail drawer — `artifacts.rs` — HTML artifacts display as source.
+- ✓ [M] Use the artifact row menu, select several rows and confirm deletion of the reviewed versions — `artifacts.rs`.
+- ✓ [M] Open an artifact detail drawer with preview and paged source — `artifacts.rs`. HTML and Markdown use a static reader that skips active content.
 
 ### 31. GitHub Tasks lists
 
@@ -515,18 +515,18 @@ Repository-scoped GitHub lists use the selected workspace account when configure
 
 - ✓ [M] Make the source switch clickable and save the default source — `issues.rs, state.rs` — The current profile remembers GitHub, GitLab, Linear or Jira.
 - ✓ [S] Label the views PRs | Issues and save the mode — `issues.rs, state.rs` — The GitHub view survives restarts. Projects is available alongside PRs and Issues.
-- [M] Pick one or many projects and merge their lists — `issues.rs, workbench.rs`
+- ✓ [M] Choose one or more Git projects and combine their GitHub lists — `issues/scope.rs`. Each selected primary checkout uses its own origin and account.
 - ◐ [M] Search GitHub with qualifiers — `issues/search.rs, github/work_items/tasks.rs` — Common qualifiers and quoted phrases are supported within the selected repository. Cross-repository and grouped Boolean queries are outside this view.
 - ✓ [L] Add filter menu, presets and pills — `issues/search.rs` — Apply presets and remove individual search terms.
-- [M] Turn the lists into Orca's table — `issues.rs, pulls.rs`
-- ◐ [M] Link started workspaces to issues and PRs; show Open/Resume and row menu — `issues/details.rs` — Issues can prefill a workspace. Matching existing workspaces and the full row menu remain.
-- [S] Show a checks pill on PR rows — `pulls.rs`
-- ◐ [S] Show placeholder rows, Retry and guided auth help — `issues.rs, pulls.rs` — Lists show loading, retry and account guidance. Full placeholder rows remain.
+- ✓ [M] Show sortable columns on wide GitHub lists, with a compact layout for narrow panes — `issues/table.rs`, `pulls.rs`. Sorting applies to the loaded page.
+- ✓ [M] Link started workspaces to the original issue or PR, offer Open or Resume and use the row menu to choose another match — `issues/workspaces.rs`.
+- ✓ [S] Open Checks from a PR row — `pulls/badges.rs`. An authenticated page uses one batched rollup query and ignores stale revisions.
+- ✓ [S] Show placeholder rows while loading, with Retry and account guidance on failure — `issues/table.rs`, `issues.rs`, `pulls.rs`.
 - ✓ [S] Add the page bar — `issues/search.rs` — GitHub lists show 36 results per page.
-- ◐ [M] Refresh quietly on return and restore page state — `issues.rs, pulls.rs` — Switching views keeps their filters and pages in memory. Quiet background refresh and cross-session page restoration remain.
-- [S] Add the Origin / Upstream issue source toggle — `issues.rs`
+- ◐ [M] Refresh in the background on return and retain page state — `issues.rs`, `pulls.rs`. An already loaded list stays visible. The selected source and view survive restart. Page numbers and filters stay in memory.
+- ✓ [S] Switch GitHub Issues between origin and upstream, with separate lists, drafts and destination checks — `issues.rs`, `issues/remote_tests.rs`.
 - ✓ [M] Show GitHub and GitLab API budgets and PR update frequency — `settings/integrations.rs` — Check REST limits on demand in Integrations. The refresh setting controls the paired host.
-- [L] Search tasks in the jump palette — `sidebar.rs jump_palette`
+- ✓ [L] Search loaded GitHub, GitLab, Linear and Jira tasks in Jump — `issues/jump.rs`. Choose an explicit issue or PR search to submit a new GitHub query.
 
 ### 32. GitHub issue and PR pages
 
@@ -545,7 +545,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ◐ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs` — Check results and run details are readable. Reruns and full log access from this tab remain.
 - [M] Request and remove reviewers — `pulls.rs`
 - [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls.rs`
-- [M] Send failing checks to an agent — `pulls.rs`
+- ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
 
 ### 33. Checks panel, PR creation and creating from PRs
 
@@ -557,12 +557,12 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - [L] Show and act on PR comments in Checks — `checks_panel.rs`
 - [L] Add PR actions to the Checks panel — `checks_panel.rs`
 - [L] Create PRs from Source Control with Push & Create and link/unlink — `review.rs, pulls.rs`
-- [M] Add PR Checks for folder workspaces — `right_sidebar.rs`
-- [L] Create from a GitHub PR or issue in the dialog with source modes and cross-repo prompt — `main.rs`
-- [S] Warn when a fork PR branch cannot be pushed — `main.rs`
-- [S] Fetch the remote base before creating — `main.rs start_creation`
+- ✓ [M] Inspect PR checks for the selected attached checkout in a folder workspace — `right_sidebar/folder.rs`, `checks_panel.rs`.
+- ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.
+- ✓ [S] Warn about fork PR push permissions on the worktree form — `creation/source.rs`.
+- ✓ [S] Offer a remote base fetch before creating a workspace and identify a cached fallback — `creation/source.rs`.
 - [M] Show opened-PR and CI lines in chat — `chat.rs`
-- [M] Show the workspace's PR and issue on the browser New Tab page — `browser.rs`
+- ✓ [M] Show selected issue and review links and a matching branch PR on the browser New Tab page — `browser/landing.rs`.
 - [M] Show link previews for GitHub links in chat — `chat.rs`
 - ✓ [M] Add GitHub and GitLab CLI cards to an Integrations page — `settings/integrations.rs` — The Integrations pane shows installed CLI paths and selected account names.
 
@@ -650,11 +650,11 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - [S] Workspaces removed toast in one row with an outlined Review action — `sidebar.rs, toast.rs` — Ruca has no bulk delete. This belongs to bulk workspace cleanup under Open decisions.
 - ◐ [S] Local main behind toast redesign (no icons) — `main.rs` — A 'Keep main up to date?' suggestion toast is in place. It is not offered for a checked-out base.
 - ◐ [S] Animated disclosures in the editor, settings, dialogs and Hidden projects — `controls.rs` — The Markdown outline now animates. egui's collapsing sections already animate, but not with Orca's 200/180 ms timing. Diff files do not fold.
-- ◐ [S] Jump palette loading skeleton and a 150ms height glide — `sidebar.rs` — Skeleton rows, the 150 ms height glide and No matches are in place. The leading circles and right-hand pills are pending.
+- ✓ [S] Draw the Jump loading skeleton with leading circles, trailing pills and a 150 ms height glide — `controls.rs`.
 - ✓ [S] Hide the command button when empty and offer the last command plus a menu when commands exist — `workbench/quick.rs`
-- ◐ [S] New workspace Advanced section as a compact property list — `main.rs` — The property list and More options are in place. Setup stays outside the list, and there is no preset editing state.
+- ◐ [S] Organize Advanced as a compact property list — `main.rs`. More options includes the sparse preset editor. Setup stays outside the list.
 - ✓ [S] Show a folded PTYs list with one row per workspace in Resource Manager — `status_bar/resources.rs`
-- ◐ [S] Non-Orca worktrees dialog grouped by source in one bounded list; redesigned worktree scan failure card; hide a section's onboarding card from its right-click menu — `sidebar.rs` — Only the scan failure card is in place. Ruca has neither the dialog nor section onboarding cards.
+- ✓ [S] Group worktrees with unknown origin by directory in one bounded list, show worktree scan failures and allow dismissal of the Bots introduction from its context menu — `sidebar/visibility.rs`, `sidebar.rs`, `bots/sidebar.rs`.
 
 #### Defaults for new profiles
 
@@ -662,7 +662,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [S] Hide the default branch in the sidebar by default, with a one-time notice (Show / dismiss) and Undo — `sidebar.rs, state.rs` — Orca reverted this in #54580. Ruca already matches the upstream revision.
 - ◐ [S] Hide the Workspace board for new profiles; Reveal current moves to the app rail — `sidebar.rs, rail.rs` — New profiles start with the board hidden. Reveal current and Board are on the rail, and Jump to top remains at the foot of the sidebar. The board shortcut and a notice about the move are pending.
 - ◐ [S] Composer details row (folder and branch) on for new profiles — `chat.rs, state.rs` — The row sits below the composer and its setting is under Appearance › Chat. The machine name and branch picker are pending.
-- [S] Card styles named Minimal and PR focused, with the card onboarding polish — `sidebar.rs, settings.rs` — Depends on the Card style option in phase 28.
+- ◐ [S] Offer Minimal and PR focused card styles — `sidebar/display.rs`. Card onboarding remains open.
 
 #### New features
 
@@ -670,20 +670,20 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ✓ [M] Give Explorer one search field for file names and text — `right_sidebar.rs, search.rs` — Filename results have file actions. The app keeps up to 64 workspace drafts in memory and delays text scans by 300 ms.
 - ◐ [M] One-click Sync for local-only commits on the base branch: backup branch, compare-and-swap move, Undo — `ruca-workspace, main.rs` — For a base branch that is not checked out, Ruca supports fast-forward, Sync, Undo, and Stop checking. The setting defaults to off. Fetching before creation, `merge --ff-only` on a checked-out base, a suggestion toast, and Unshallow are pending.
 - ✓ [M] Activity keeps read rows: Unreads toggle, mark read/unread, Clear, Select All/None/Read/Unread, J/K/Enter/U/E/X keys — `activity.rs, activity/inbox.rs` — The terminal thread list supports range selection and scoped keyboard actions. Cleared items return on new activity.
-- [M] Activity answers bot items inline in a side popover — `activity.rs, bots.rs`
+- ✓ [M] Reply to a bot item from Activity — `bots/needs.rs`. A local owner comment requires an explicit save against the displayed revision.
 - ✓ [M] Chat: reply to a specific message — `chat/reply.rs` — Reply from a prompt or answer and review the quote in the composer.
 - ✓ [M] Find across a chat’s stored history — `chat/find.rs` — Search stored prompts and visible Markdown replies across history pages.
 - ✓ [L] Style Markdown live in the composer and continue code blocks and lists with the keyboard — `chat/composer.rs` — Enter adds a line inside a fenced block. Shift+Enter continues a list.
 - [M] Chat diff cards with syntax colours and changed-word marks (after phase 29's diff cards) — `chat.rs, diff.rs`
 - ◐ [S] Compaction row with sizes, a running state and failures — `chat.rs, ruca-sessions` — Claude chats show progress, sizes and failures. Codex and idle compaction are pending.
 - ◐ [M] Notes on chat images; every attachment opens in a preview, HEIC/TIFF converted to JPEG — `chat.rs` — Draft, queued and sent images support zoom and numbered notes. TIFF conversion is local. HEIC and HEIF conversion currently requires macOS.
-- [S] Messages sent while the worktree is being created wait in the queue — `chat.rs, main.rs` — Depends on the creation progress view in phase 28.
+- ✓ [S] Queue messages while a worktree is being created — `creation/composer.rs`, `chat/creation.rs`, `chat/queued.rs`. Persist accepted messages together and recover the draft after a failed handoff.
 - ◐ [S] Hidden characters stripped from pasted and quoted prompt text, with a warning — `chat.rs` — Pasted text, Add to chat and terminal quotes are cleaned, with a warning. Dropped text and turning long pastes into files are pending.
 - ◐ [S] Offer chat line height and share text size with bots and automations — `chat/appearance.rs` — Native chat supports line height and text size. The shared sizing for bots and automations remains open.
-- ◐ [S] Open changed HTML and Markdown files from chat and diffs — `chat.rs, diff.rs` — The Source Control menu and a diff header button open them. Chat file cards depend on the diff cards in phase 29.
-- [L] Multi-repo projects, plain-folder task folders, unified Source Control and project secrets — `ruca-workspace, sidebar.rs, review.rs`
+- ◐ [S] Open saved HTML and Markdown from chat links and diff headers — `chat/message.rs`, `browser/preview.rs`. Per-edit chat cards remain open.
+- ◐ [L] Group local repositories, register folder workspaces and switch between attached repositories in Source Control — `folders/worktrees.rs`, `right_sidebar/folder.rs`. Shared project secrets and a simultaneous multi-repository diff remain open.
 - [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots.rs, ruca-sessions`
-- [S] Bots: Skip instead of Templates on the sidebar onboarding card; a New bot card shows and keeps the agent it asks for — `bots.rs` — Ruca has no first-bot onboarding card and no New bot card proposed by a bot.
+- ✓ [S] Show Skip on the first-bot introduction and preserve the suggested agent in New bot — `bots/sidebar.rs`, `bots/editor.rs`.
 - [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser.rs`
 - [M] Mermaid diagrams in Markdown — `markdown.rs`
 - ✓ [S] Plugins page: Alpha tag on the heading instead of the banner — `plugins.rs`
@@ -799,6 +799,28 @@ The [December 19 comparison](https://github.com/stablyai/orca/compare/056ed2fd80
 | Restore a window | Keep a visible window on its secondary display, including a window at the minimum size. Remove that display to let the OS choose another location. Wayland manages its own positions. |
 
 See the [desktop user guide](usage.md#projects-and-editor) for setup, keyboard controls and storage limits.
+
+## December 21 desktop verification
+
+The [usage guide](usage.md#workspaces) covers these controls. The table describes local verification without a live provider account.
+
+| Interaction | Expected result |
+| --- | --- |
+| Enable repeated pins and switch grouping | A pinned checkout can appear twice. Keyboard navigation counts it once. Dragging from Recent to a new position offers a return to Recent. |
+| Replace a linked checkout at the same path | Its old creation source and folder attachment no longer identify that directory. |
+| Create from a task | Confirm a cross-repository selection and review the prompt. A changed PR head stops creation. A failed base fetch identifies the cached commit if one is available. |
+| Cancel or retry creation | Before checkout, cancellation stops creation. During checkout, Git can finish and the launch is skipped. A failed request reopens for review. |
+| Cancel a change of workspace with an unsaved editor | The file stays open. The new checkout has an unsent chat draft and starts no agent. |
+| Prioritize a queued message | Only the reviewed turn can be interrupted. Other messages retain their order. A concurrent edit prevents clearing the queue. |
+| Return to an issue draft | The project, remote and issue select the draft. A removed project cannot receive a submission. |
+| Attach two repositories to a folder | Select each checkout in Source Control. Its files and checks belong to that checkout. Detaching leaves files and branches in place. |
+| Prepare a fix for a failing check | The prompt includes failing check names and outcomes. If the checkout or origin changes, launching stops and the user can copy the prompt. |
+| Choose projects in GitHub Tasks | Same-numbered issues keep separate targets. One failed repository does not erase other results. |
+| Enter a malformed keybindings file | Diagnostics explain the error and the last working key map stays active. |
+| Switch sparse Explorer roots | A file outside the selected root can still open. Returning to the previous root keeps uncommitted and unsaved changes. |
+| Edit an automation | The schedule keeps its identity and prior runs. A stale bot revision or replaced destination requires a fresh selection. |
+| Inspect a scheduled run | The first turn, time and original workspace remain available after changing the schedule target. |
+| Open an HTML artifact | Text and structural formatting are rendered locally. Updating or deleting the source retires the old preview. |
 
 ## Open decisions
 
