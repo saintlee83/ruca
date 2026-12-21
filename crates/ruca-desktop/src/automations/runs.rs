@@ -13,6 +13,13 @@ mod tests;
 const DAY: u64 = 86_400_000;
 pub(super) const PER_SCHEDULE: u16 = 50;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refresh {
+    None,
+    History,
+    Manual,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     schedule: Uuid,
@@ -93,7 +100,7 @@ fn searchable(text: &str) -> String {
 fn destination(run: &Run, bots: &[BotTarget]) -> String {
     let workspace = place(&run.workspace);
     match bots.iter().find(|bot| bot.id == run.bot) {
-        Some(bot) if bot.name != super::BOT => format!("{} · {workspace}", bot.name),
+        Some(bot) if !bot.is_workspace_helper() => format!("{} · {workspace}", bot.name),
         _ => workspace,
     }
 }
@@ -311,7 +318,7 @@ impl Dashboard {
         bots: &[BotTarget],
         sessions: &Store,
         now: u64,
-        refresh: bool,
+        refresh: Refresh,
     ) -> Option<Ask> {
         if let Some(detail) = &mut self.detail {
             let (back, asked) = detail.show(ui, rows, bots, sessions, refresh);
