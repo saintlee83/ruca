@@ -1136,6 +1136,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut draft = git_inspection::drafts::Connection::default();
     let mut history_reads = history::Connection::default();
     let mut space = workspace_space::Connection::default();
+    let mut agent_waits = agents::Waits::default();
     let file_reads = Arc::new(files::Reads::default());
     let mut streams = terminal_stream::Streams::default();
     let mut mux = terminal_mux::Mux::default();
@@ -1167,7 +1168,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if observation.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() || space.active() || cleanup_session.active() => {
+            _ = heartbeat.tick(), if observation.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() || agent_waits.active() || space.active() || cleanup_session.active() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
@@ -1194,6 +1195,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     Event::Delta(value)=>terminal_stream::emit(&mut ws,&mut channel,&host.id,&id,value).await?,
                     Event::Finished(answer)=>timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,answer))).await??,
                 }
+                continue;
+            }
+            (id,reply) = agent_waits.next(), if agent_waits.active() => {
+                timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,reply))).await??;
                 continue;
             }
             event = space.next(), if space.active() => {
@@ -1837,6 +1842,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Err(shares::DENIED)
             } else {
                 streams.ack(&params)
+            }
+        } else if method == "agent.wait" {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                match agent_waits.start(worker, id, params) {
+                    Ok(()) => continue,
+                    Err(fault) => Err(fault),
+                }
             }
         } else if method == "terminal.wait" {
             if caller.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())

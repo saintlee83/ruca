@@ -925,6 +925,12 @@ impl Session {
             .map_err(db_err)?;
         Ok(())
     }
+
+    fn stop_requested(&self) -> io::Result<bool> {
+        self.db
+            .query_row("SELECT stop FROM session WHERE id=1", [], |row| row.get(0))
+            .map_err(db_err)
+    }
 }
 
 pub fn run_worker_if_requested() -> bool {

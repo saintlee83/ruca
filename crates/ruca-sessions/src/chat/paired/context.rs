@@ -28,7 +28,7 @@ fn changed() -> io::Error {
 }
 
 impl Chats {
-    fn independent_chat(&self, id: Uuid) -> io::Result<bool> {
+    pub(in crate::chat) fn independent_chat(&self, id: Uuid) -> io::Result<bool> {
         self.db
             .query_row(
                 "SELECT NOT EXISTS(
@@ -43,7 +43,7 @@ impl Chats {
             .map_err(db_err)
     }
 
-    fn linked_cli(&self, id: Uuid, cwd: &std::path::Path) -> io::Result<bool> {
+    pub(in crate::chat) fn linked_cli(&self, id: Uuid, cwd: &std::path::Path) -> io::Result<bool> {
         for row in self.store.list()? {
             if row.cwd != cwd || !matches!(row.state, State::Starting | State::Running) {
                 continue;

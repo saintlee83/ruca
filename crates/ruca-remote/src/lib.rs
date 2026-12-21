@@ -1779,6 +1779,11 @@ impl RuntimeRequest {
         {
             return Duration::from_secs(125);
         }
+        if let Self::Agent(command) = self
+            && let agents::Command::Wait { timeout_ms, .. } = command.as_ref()
+        {
+            return Duration::from_millis((*timeout_ms).min(600_000) + 5000);
+        }
         if matches!(self,Self::GithubChange(req) if matches!(req.command,github_change::Command::Upload{..}))
         {
             return Duration::from_secs(185);
