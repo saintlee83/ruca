@@ -11,6 +11,52 @@ fn grant(home: &Path, link: &Path, mobile: &Path) -> Result<Host> {
 }
 
 #[tokio::test]
+async fn chat_history_usage_survives_unobserved_sqlite_checkpoints_and_reopens() -> Result<()> {
+    let tmp = tempdir()?;
+    let home = tmp.path().join("profile");
+    let sessions = ruca_sessions::Store::at(&home)?;
+    let root = home.join("sessions");
+    let main = root.join("chats.sqlite3");
+    let wal = root.join("chats.sqlite3-wal");
+    let shm = root.join("chats.sqlite3-shm");
+    let mut chats = sessions.chats()?;
+    let first = chats.create(tmp.path(), ruca_sessions::chat::Provider::Claude)?;
+    let link = home.join("runtime");
+    let _host = grant(&home, &link, &home.join("mobile"))?;
+    let mut peer = Peer::open(&link).await?;
+    for _ in 0..3 {
+        let expected = main.metadata()?.len() + wal.metadata()?.len();
+        assert!(wal.metadata()?.len() > 0 && shm.is_file());
+        let report = peer.call(READ, json!({})).await?;
+        assert_eq!(report["result"], json!({"bytes":expected}), "{report}");
+        // Hold only the test WAL so its file number cannot be reused. Never
+        // poll the host during the interval with no journal or shared index.
+        #[cfg(unix)]
+        let old = fs::File::open(&wal)?;
+        drop(chats);
+        assert!(!wal.exists() && !shm.exists());
+        chats = sessions.chats()?;
+        assert_eq!(chats.info(first)?.id, first);
+        chats.create(tmp.path(), ruca_sessions::chat::Provider::Codex)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_ne!(old.metadata()?.ino(), wal.metadata()?.ino());
+        }
+    }
+    let report = inspect(
+        Offer::read_file(&link)?,
+        RuntimeRequest::CleanupChatHistoryUsage,
+    )
+    .await?;
+    assert_eq!(
+        report["result"],
+        json!({"bytes":main.metadata()?.len()+wal.metadata()?.len()})
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn chat_history_usage_requires_its_own_runtime_grant_and_reports_only_the_main_and_wal_bytes()
 -> Result<()> {
     let tmp = tempdir()?;
