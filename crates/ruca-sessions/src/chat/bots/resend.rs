@@ -4,6 +4,7 @@ use super::*;
 use ring::digest::{SHA256, digest};
 use rusqlite::Transaction;
 
+mod checkout;
 #[cfg(test)]
 mod tests;
 
@@ -41,21 +42,6 @@ fn already_sent() -> io::Error {
         io::ErrorKind::AlreadyExists,
         "This run was already sent again.",
     )
-}
-
-// Reinitializing a repository can preserve the workspace directory itself.
-// Also bind its Git administration entry, including a linked worktree's file.
-fn git_entry(directory: &Path) -> io::Result<Option<Vec<u8>>> {
-    let path = directory.join(".git");
-    match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-        Ok(m) if m.is_dir() || m.is_file() => {
-            let file = crate::control::open_directory(&path)?;
-            Ok(Some(crate::control::file_id(&file)?.to_vec()))
-        }
-        _ => Err(unavailable()),
-    }
 }
 
 impl Chats {
@@ -134,7 +120,7 @@ impl Chats {
                 bot.provider,
                 bot.cwd.as_os_str(),
                 identity.as_slice(),
-                git_entry(&bot.cwd)?,
+                checkout::entry(&self.store, &bot.cwd).map_err(|_| unavailable())?,
                 self.memory_context(&bot.id.to_string())?,
             ))?,
         );
