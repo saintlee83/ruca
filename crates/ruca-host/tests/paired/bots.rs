@@ -9,6 +9,10 @@ mod resend;
 
 #[path = "bots/discussion.rs"]
 mod discussion;
+#[path = "bots/marks.rs"]
+mod marks;
+#[path = "bots/reassign.rs"]
+mod reassign;
 
 pub(super) fn register(chats: &Chats, root: &Path, name: &str) -> Result<Uuid> {
     Ok(chats.register_bot(

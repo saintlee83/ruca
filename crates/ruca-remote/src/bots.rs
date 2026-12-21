@@ -8,6 +8,8 @@ pub const SEND_RUN_AGAIN: &str = "ruca.bots.sendRunAgain.v1";
 pub const RENAME_THREAD: &str = "ruca.bots.groups.renameThread.v1";
 pub const TURN_ROWS: &str = "ruca.bots.groups.turnRows.v1";
 pub const CHAT_TREE: &str = "ruca.bots.chatTree.v1";
+pub const OWNER_MARK: &str = "ruca.bots.items.ownerMark.v1";
+pub const OWNER_REASSIGN: &str = "ruca.bots.items.ownerReassign.v1";
 pub const CAPABILITY: &str = "ruca.bots.v1";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -50,6 +52,29 @@ pub enum Link {
 
 fn page() -> u16 {
     20
+}
+
+fn parse_marks(raw: &str) -> Result<serde_json::Value, String> {
+    let marks: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if !marks.is_object() {
+        return Err("Supply a JSON object mapping item numbers to marks.".into());
+    }
+    Ok(marks)
+}
+
+fn assignee_value(raw: &str) -> Result<serde_json::Value, String> {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let to = raw
+            .parse::<ruca_sessions::chat::items::Assignee>()
+            .map_err(str::to_owned)?;
+        serde_json::to_value(to).map_err(|e| e.to_string())
+    }
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = raw;
+        Err("Use a desktop runtime connection".into())
+    }
 }
 
 fn read_avatar(path: &str) -> Result<String, String> {
@@ -173,6 +198,23 @@ crate::rpc_commands::rpc_commands! {
     /// Acknowledge the latest board revision without hiding later changes.
     BoardOpened=>"bots.items.owner.opened"{
         #[arg(long="bot")]bot_id:Uuid,#[arg(long)]board_revision:u64,
+    }
+    /// Update the owner's per-item Needs you read, clear and unread marks.
+    OwnerMark=>"bots.items.owner.mark"{
+        #[arg(long="bot")] bot_id:Uuid,
+        /// Map item numbers to marks in JSON. Null deletes an item's mark.
+        #[arg(long,default_value="{}",value_name="JSON",value_parser=parse_marks)] marks:serde_json::Value,
+        #[arg(long,value_name="ITEM")] #[serde(default)] prune:Vec<String>,
+        #[arg(long,value_name="EVENT")] cleared_through:Option<String>,
+    }
+    /// Transfer an open item to its owner or original bot without starting work.
+    OwnerReassign=>"bots.items.owner.reassign"{
+        #[arg(long="bot")] bot_id:Uuid,
+        #[arg(long)] item:u64,
+        #[arg(long)] revision:u64,
+        #[arg(long)] request_id:Uuid,
+        #[arg(long="to",value_name="owner|bot:UUID",value_parser=assignee_value)] assignee:serde_json::Value,
+        #[arg(long)] note:Option<String>,
     }
     /// Atomically change up to 200 items at reviewed revisions. Repeat --item NUMBER:REVISION.
     BatchStatus=>"bots.items.owner.status"{
@@ -349,6 +391,82 @@ mod tests {
     struct Cli {
         #[command(subcommand)]
         command: Command,
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn owner_reassignment_names_an_exact_bot_or_the_owner() {
+        let id = Uuid::new_v4().to_string();
+        let key = Uuid::new_v4().to_string();
+        let args = [
+            "bot",
+            "owner-reassign",
+            "--bot",
+            &id,
+            "--item",
+            "2",
+            "--revision",
+            "4",
+            "--request-id",
+            &key,
+            "--to",
+        ];
+        for (to, wire) in [
+            ("owner".to_owned(), json!({"kind":"owner"})),
+            (format!("bot:{id}"), json!({"kind":"bot","botId":id})),
+        ] {
+            let cmd = Cli::try_parse_from(args.into_iter().chain([to.as_str()]))
+                .unwrap()
+                .command;
+            let (method, params) = cmd.rpc();
+            assert_eq!(method, "bots.items.owner.reassign");
+            let params = params.unwrap();
+            assert_eq!(params["requestId"], key);
+            assert_eq!(params["assignee"], wire);
+        }
+        assert!(Cli::try_parse_from(args.into_iter().chain(["dispatch:worker"])).is_err());
+    }
+
+    #[test]
+    fn owner_marks_send_the_exact_item_event_and_clear_cursor() {
+        let id = Uuid::new_v4().to_string();
+        let args = [
+            "bot",
+            "owner-mark",
+            "--bot",
+            &id,
+            "--marks",
+            r#"{"3":{"seen":18},"7":null}"#,
+            "--prune",
+            "5",
+            "--cleared-through",
+            "e12",
+        ];
+        let command = Cli::try_parse_from(args).unwrap().command;
+        assert_eq!(
+            command.rpc(),
+            (
+                "bots.items.owner.mark",
+                Some(json!({
+                    "botId":id,"marks":{"3":{"seen":18},"7":null},"prune":["5"],"clearedThrough":"e12"
+                }))
+            )
+        );
+        let default = Cli::try_parse_from(["bot", "owner-mark", "--bot", &id])
+            .unwrap()
+            .command;
+        assert_eq!(default.rpc().1.unwrap()["marks"], json!({}));
+    }
+
+    #[test]
+    fn owner_marks_reject_malformed_json_and_non_objects() {
+        let id = Uuid::new_v4().to_string();
+        for raw in ["{broken", "[bad", "[]", "null", "42", r#""{}""#] {
+            assert!(
+                Cli::try_parse_from(["bot", "owner-mark", "--bot", &id, "--marks", raw]).is_err(),
+                "{raw}"
+            );
+        }
     }
 
     #[test]

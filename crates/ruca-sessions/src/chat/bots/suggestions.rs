@@ -36,20 +36,22 @@ impl Chats {
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         self.bot(bot)?;
         schema(&tx)?;
+        let assigned = items::suggestion_filter(&tx)?;
         let time = now();
         let active: u64 = tx
             .query_row(
-                &format!("SELECT count(*) {ACTIVE}"),
+                &format!("SELECT count(*) {ACTIVE} {assigned}"),
                 params![bot.to_string(), time],
                 |r| r.get(0),
             )
             .map_err(db_err)?;
-        tx.execute("INSERT INTO bot_next(bot,item,revision,created)
+        tx.execute(&format!("INSERT INTO bot_next(bot,item,revision,created)
             SELECT b.bot,b.number,b.revision,?2 FROM bot_items b
              WHERE b.bot=?1 AND b.status IN ('planned','waiting','needs_you')
                AND NOT EXISTS(SELECT 1 FROM bot_item_snoozes WHERE item=b.number AND until>?2)
                AND NOT EXISTS(SELECT 1 FROM bot_next n WHERE n.bot=b.bot AND n.item=b.number AND n.revision=b.revision)
-             ORDER BY CASE b.status WHEN 'needs_you' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, b.updated DESC,b.number DESC LIMIT ?3",
+               {assigned}
+             ORDER BY CASE b.status WHEN 'needs_you' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, b.updated DESC,b.number DESC LIMIT ?3"),
             params![bot.to_string(),time,20u64.saturating_sub(active)]).map_err(db_err)?;
         let rows = self.bot_suggestions(bot)?;
         tx.commit().map_err(db_err)?;
@@ -61,8 +63,9 @@ impl Chats {
         if !inbox::has(&self.db, "bot_next")? {
             return Ok(vec![]);
         }
+        let assigned = items::suggestion_filter(&self.db)?;
         let mut stmt=self.db.prepare(&format!(
-            "SELECT n.id,n.item,n.revision,b.title,b.status,n.created,NOT n.seen {ACTIVE} ORDER BY n.id LIMIT 20"
+            "SELECT n.id,n.item,n.revision,b.title,b.status,n.created,NOT n.seen {ACTIVE} {assigned} ORDER BY n.id LIMIT 20"
         )).map_err(db_err)?;
         stmt.query_map(params![bot.to_string(), now()], |r| {
             let state: String = r.get(4)?;
@@ -120,13 +123,14 @@ impl Chats {
         self.bot(bot)?;
         schema(&tx)?;
         let outcome = if start { "started" } else { "dismissed" };
+        let assigned = items::suggestion_filter(&tx)?;
         let selected: Option<(String, String, String)> = tx
             .query_row(
-                "SELECT b.title,b.description,b.done_means FROM bot_next n
+                &format!("SELECT b.title,b.description,b.done_means FROM bot_next n
              JOIN bot_items b ON b.number=n.item AND b.bot=n.bot AND b.revision=n.revision
              WHERE n.bot=?1 AND n.id=?2 AND (n.outcome IS NULL OR n.outcome=?3)
              AND b.status IN ('planned','waiting','needs_you')
-             AND NOT EXISTS (SELECT 1 FROM bot_item_snoozes WHERE item=b.number AND until>?4)",
+             AND NOT EXISTS (SELECT 1 FROM bot_item_snoozes WHERE item=b.number AND until>?4) {assigned}"),
                 params![bot.to_string(), id, outcome, now()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
