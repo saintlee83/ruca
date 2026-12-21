@@ -244,22 +244,34 @@ impl Chats {
         }
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        let id = self.insert_codex_chat(&cwd, explicit, permission)?;
+        tx.commit().map_err(db_err)?;
+        Ok(id)
+    }
+
+    /// The caller holds the write transaction through any initial queue inserts.
+    pub(super) fn insert_codex_chat(
+        &self,
+        cwd: &Path,
+        explicit: Option<&Selection>,
+        permission: Option<&str>,
+    ) -> io::Result<Uuid> {
         let pick = match explicit {
             Some(pick) => pick.clone(),
-            None => remembered(&tx, None)?,
+            None => remembered(&self.db, None)?,
         };
         pick.validate()?;
         if let Some(model) = pick.model.as_deref() {
             options::validate_model(Provider::Codex, model)?;
         }
-        let id = self.insert_chat(&cwd, Provider::Codex)?;
-        tx.execute(
-            "INSERT INTO chat_options(chat,model,permission) VALUES(?,?,?)",
-            params![id.to_string(), pick.model, permission],
-        )
-        .map_err(db_err)?;
-        write_effort(&tx, id, &pick)?;
-        tx.commit().map_err(db_err)?;
+        let id = self.insert_chat(cwd, Provider::Codex)?;
+        self.db
+            .execute(
+                "INSERT INTO chat_options(chat,model,permission) VALUES(?,?,?)",
+                params![id.to_string(), pick.model, permission],
+            )
+            .map_err(db_err)?;
+        write_effort(&self.db, id, &pick)?;
         Ok(id)
     }
 }

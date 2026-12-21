@@ -934,6 +934,7 @@ impl Chats {
             prompt
         };
         let options = self.stored_options(info.id)?;
+        self.check_queue_batch_target(sid, &info, previous.as_deref(), &options)?;
         self.check_coordinator_input(
             sid,
             &info,

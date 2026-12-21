@@ -143,6 +143,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "agentSession.queuedMessageMove"
             | "agentSession.queuedMessageDelete"
             | "agentSession.queuedMessageSend"
+            | "agentSession.queuedMessagesSendAll"
             | "agentSession.cancel"
     )
 }
@@ -365,6 +366,7 @@ impl Grants {
                 method,
                 None | Some(
                     "agentSession.send"
+                        | "agentSession.queuedMessagesSendAll"
                         | "ruca.agentSession.enqueue"
                         | "agentSession.queuedMessageEditHold"
                         | "agentSession.queuedMessageUpdate"
@@ -398,6 +400,7 @@ impl Grants {
             caps.push(json!(ruca_remote::agent_chat::CLOSE));
             caps.push(json!(ruca_remote::agent_chat::QUEUE_HOLD));
             caps.push(json!(ruca_remote::agent_chat::QUEUE_DELIVERY));
+            caps.push(json!(ruca_remote::agent_chat::QUEUE_BATCH));
             caps.push(json!(ruca_remote::agent_chat::TITLE));
         }
         caps
@@ -731,7 +734,7 @@ impl Grants {
         }
         let worker = if matches!(
             cmd,
-            Send { .. } | Submit { .. } | Continue { .. } | Resume { .. }
+            Send { .. } | Submit { .. } | SendAll { .. } | Continue { .. } | Resume { .. }
         ) {
             Some(self.worker.as_ref().ok_or(DENIED)?.check()?)
         } else {
@@ -987,7 +990,9 @@ fn execute(
                 None => 0,
             };
             let end = queue.len().min(start + usize::from(limit));
-            json!({"queue":&queue[start..end],"holds":review.holds,"delivery":review.delivery,"nextAfter":(end<queue.len()).then(||queue[end-1].id)})
+            json!({"queue":&queue[start..end],"holds":review.holds,"delivery":review.delivery,
+                "batchVersion":review.batch_version,"pendingRecoveries":review.pending_recoveries,
+                "nextAfter":(end<queue.len()).then(||queue[end-1].id)})
         }
         PauseQueue { version } => json!(chats.set_queue_paused(id, true, &version)?),
         ResumeQueue { version } => json!(chats.set_queue_paused(id, false, &version)?),
@@ -1069,6 +1074,29 @@ fn execute(
         }
         Submit { id: item, revision } => {
             json!({"turn":chats.queue_send(id,item,revision,worker.ok_or_else(invalid)?)?})
+        }
+        SendAll {
+            version,
+            request_id,
+            items,
+        } => {
+            if !(2..=128).contains(&items.len()) {
+                return Err(invalid());
+            }
+            let selected: Vec<_> = items
+                .into_iter()
+                .map(|item| ruca_sessions::chat::queued::BatchItem {
+                    id: item.id,
+                    revision: item.revision,
+                })
+                .collect();
+            json!(chats.queue_send_all(
+                id,
+                &version,
+                &selected,
+                request_id,
+                worker.ok_or_else(invalid)?
+            )?)
         }
         Cancel { turn } => {
             // Resolve the exact turn once. A concurrent new turn has a different worker UUID.
