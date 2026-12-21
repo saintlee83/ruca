@@ -566,6 +566,29 @@ async fn changed_release_or_executable_requires_reviewing_a_different_revision()
 }
 
 #[tokio::test]
+async fn release_change_between_plan_and_run_defers_the_approved_update() -> Result<()> {
+    let f = Fixture::new()?;
+    let (s, revision) = f.enabled().await?;
+    let source = Source::Claude("latest");
+    let plan = s
+        .policy_query(PLAN, &json!({"agent":"claude"}))
+        .await
+        .unwrap();
+    assert_eq!(plan["targetVersion"], "2.0.0");
+    s.releases.seed(source, Version::new(2, 1, 0));
+    // A routine release display still sees the previously fetched version.
+    assert_eq!(s.releases.latest(source).await, Some(Version::new(2, 0, 0)));
+    let result = s
+        .policy_query(RUN, &request("channel-moved", &revision))
+        .await
+        .unwrap();
+    assert_eq!(result["outcome"], "deferred");
+    assert_eq!(f.count(), 0);
+    assert_eq!(s.releases.latest(source).await, Some(Version::new(2, 1, 0)));
+    Ok(())
+}
+
+#[tokio::test]
 async fn active_chat_managed_settings_and_failed_release_refresh_block_automatic_work() -> Result<()>
 {
     let f = Fixture::new()?;
@@ -610,7 +633,7 @@ async fn active_chat_managed_settings_and_failed_release_refresh_block_automatic
         revision
     );
     let source = Source::Claude("latest");
-    s.releases.expire(source).await;
+    s.releases.offline(source);
     assert!(s.policy_query(PLAN, &p).await.unwrap().is_null());
     assert_eq!(s.releases.latest(source).await, Some(Version::new(2, 0, 0)));
     assert_eq!(
