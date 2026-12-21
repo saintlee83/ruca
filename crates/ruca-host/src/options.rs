@@ -361,6 +361,9 @@ pub(super) struct GitOptions {
     /// Approve one cherry-pick or revert on the named branch at its reviewed full HEAD.
     #[arg(long,num_args=5,value_names=["WORKTREE","BRANCH","HEAD","ACTION","COMMIT_ID"])]
     pub(super) allow_git_commit_action: Vec<String>,
+    /// Complete only a reviewed merge or a single resolved cherry-pick or revert.
+    #[arg(long,num_args=5,value_names=["WORKTREE","BRANCH","HEAD","ACTION","SOURCE_OID"],action=clap::ArgAction::Append)]
+    pub(super) recover_git_operation: Vec<String>,
     /// Advance this checked-out branch from a specific full commit ID to a matching origin tip.
     #[arg(long,num_args=4,value_names=["WORKTREE","BRANCH","FROM_OID","TO_OID"],action=clap::ArgAction::Append)]
     pub(super) allow_git_fast_forward: Vec<String>,

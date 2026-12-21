@@ -667,6 +667,7 @@ struct Host {
     branch_switches: git_inspection::BranchWrites,
     branch_advances: git_inspection::BranchAdvances,
     commit_action: Option<git_inspection::CommitAction>,
+    git_sequence: git_inspection::sequence::Grants,
     git_index_protected: Vec<same_file::Handle>,
     edits: shares::Shares,
     edit_permissions: files::EditPermissions,
@@ -2680,6 +2681,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         params,
                     );
                 }
+                if matches!(
+                    method.as_str(),
+                    "git.completeMerge" | "git.sequencerContinue"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.git_sequence.apply(&worker.store, &method, &params);
+                }
                 if method == "git.commit" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3490,6 +3500,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         }
                         if worker.discard.enabled() {
                             caps.push(json!("ruca.git.discard.v1"));
+                        }
+                        if !worker.git_sequence.is_empty() {
+                            caps.push(json!(ruca_transport::catalog::GIT_SEQUENCE));
                         }
                         if worker.commit_action.is_some() {
                             caps.push(json!(ruca_transport::catalog::APPROVED_COMMIT_ACTION));
@@ -4412,6 +4425,7 @@ async fn serve_with_token(
         args.repository
             .allow_git_commit_action
             .chunks_exact(5)
+            .chain(args.repository.recover_git_operation.chunks_exact(5))
             .map(|v| PathBuf::from(&v[0])),
     );
     let writable_roots = [
@@ -4853,6 +4867,11 @@ async fn serve_with_token(
         &args.repository.allow_git_fast_forward,
         credentials,
     )?;
+    let git_sequence = git_inspection::sequence::Grants::open(
+        &store,
+        &args.repository.recover_git_operation,
+        credentials,
+    )?;
     let commit_action = git_inspection::CommitAction::open(
         &store,
         &args.repository.allow_git_commit_action,
@@ -5198,6 +5217,7 @@ async fn serve_with_token(
         branch_switches,
         branch_advances,
         commit_action,
+        git_sequence,
         git_index_protected,
         edits,
         edit_permissions,

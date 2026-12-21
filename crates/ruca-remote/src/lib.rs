@@ -1209,6 +1209,10 @@ pub enum RuntimeRequest {
 }
 
 pub enum GitOperation {
+    CompleteMerge,
+    SequencerContinue {
+        operation: String,
+    },
     Commit {
         message: String,
     },
@@ -1341,6 +1345,11 @@ impl GitOperation {
     fn rpc(self, worktree: String) -> (&'static str, Option<Value>) {
         let mut p = serde_json::json!({"worktree":worktree});
         let method = match self {
+            Self::CompleteMerge => "git.completeMerge",
+            Self::SequencerContinue { operation } => {
+                p["operation"] = operation.into();
+                "git.sequencerContinue"
+            }
             Self::RemoteFileUrl { path, line, end } => {
                 p["relativePath"] = path.into();
                 p["line"] = line.into();
@@ -1703,6 +1712,8 @@ impl RuntimeRequest {
                 | Self::Git {
                     operation: GitOperation::Checkout { .. }
                         | GitOperation::SwitchBranch { .. }
+                        | GitOperation::CompleteMerge
+                        | GitOperation::SequencerContinue { .. }
                         | GitOperation::Discard { .. },
                     ..
                 }
@@ -3570,6 +3581,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             } => Some((
                 "ruca.git.discard.v1",
                 "This host has not approved any working file resets",
+            )),
+            RuntimeRequest::Git {
+                operation: GitOperation::CompleteMerge | GitOperation::SequencerContinue { .. },
+                ..
+            } => Some((
+                ruca_transport::catalog::GIT_SEQUENCE,
+                "Host did not approve completing this Git operation",
             )),
             RuntimeRequest::GitCommitAction { .. } => Some((
                 ruca_transport::catalog::APPROVED_COMMIT_ACTION,

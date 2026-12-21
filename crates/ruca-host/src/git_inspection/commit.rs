@@ -6,6 +6,7 @@ use super::{
     branch_create::{dir_id, directory},
     branch_switch::current,
     lockfile::GitLock,
+    sequence,
 };
 use anyhow::{Result, ensure};
 use cap_std::fs::Dir;
@@ -35,8 +36,9 @@ const INVALID_LOG: Fault = (
     "git_commit_recovery_required",
     "Inspect the branch and reflogs or retry the same approved message.",
 );
-struct Entry {
-    pin: Pinned,
+pub(super) struct Entry {
+    pub(super) pin: Pinned,
+    pub(super) sequence: Option<sequence::Approval>,
     project: Project,
     generation: String,
     protected: Vec<Handle>,
@@ -51,6 +53,12 @@ struct Candidate {
     message: String,
     id: Oid,
     line: String,
+    publication: Publication,
+}
+enum Publication {
+    Prepared,
+    Updated,
+    Complete,
 }
 pub(crate) struct Grants(Vec<Entry>);
 
@@ -77,6 +85,9 @@ pub(super) fn staged_index(repo: &Repository, admin: &Dir) -> Result<git2::Index
             _ => return Err(LOCAL),
         }
     }
+    resolved_index(repo, admin)
+}
+pub(super) fn resolved_index(repo: &Repository, admin: &Dir) -> Result<git2::Index, Fault> {
     let file = crate::files::single_regular(admin, "index", false)?;
     let size = file.metadata().map_err(|_| BAD)?.len();
     if size > 64 * 1024 * 1024 {
@@ -164,54 +175,11 @@ impl Grants {
         ensure!(paths.len() <= 16, "Select at most sixteen staged worktrees");
         let mut entries: Vec<Entry> = Vec::new();
         for share in crate::shares::Shares::open(store, paths)?.0 {
-            let project = store.get(&share.project)?;
             ensure!(
-                project.kind == ProjectKind::Git
-                    && !entries.iter().any(|e| e.pin.share.id == share.id),
+                !entries.iter().any(|e| e.pin.share.id == share.id),
                 "Choose distinct registered Git worktrees"
             );
-            let protected =
-                crate::files::validate_edits(std::slice::from_ref(&share), store, credentials)?;
-            let pin = Pinned::open(share)?;
-            let capture = || -> Result<_, Fault> {
-                let repo = pin.repository()?;
-                let common = pin.common_dir()?;
-                let admin = pin.admin_dir()?;
-                let git = Git::open(&pin)?;
-                let policy = git.policy(&pin, &common)?;
-                let branch = current(&admin)?;
-                let parent = target(&repo, &common, &branch)?;
-                let _lock = GitLock::acquire(&admin, "index.lock".into(), BUSY)?;
-                let tree = staged(&repo, &admin)?;
-                if parent
-                    .map(|p| repo.find_commit(p).map(|c| c.tree_id()))
-                    .transpose()
-                    .map_err(|_| LOCAL)?
-                    == Some(tree)
-                    || parent.is_none() && repo.find_tree(tree).map_err(|_| LOCAL)?.is_empty()
-                {
-                    return Err((
-                        "nothing_staged",
-                        "Stage changes before approving this commit.",
-                    ));
-                }
-                Ok((branch, parent, tree, git, policy))
-            };
-            let (branch, parent, tree, git, policy) =
-                capture().map_err(|(_, msg)| anyhow::anyhow!("{msg}"))?;
-            let generation = store.grant_repo_settings(&project)?;
-            entries.push(Entry {
-                pin,
-                project,
-                generation,
-                protected,
-                branch,
-                parent,
-                tree,
-                git,
-                policy,
-                candidate: Mutex::new(None),
-            });
+            entries.push(Entry::open(store, share, credentials, None)?);
         }
         Ok(Self(entries))
     }
@@ -233,11 +201,6 @@ impl Grants {
             .iter()
             .find(|e| e.pin.share.matches(selector))
             .ok_or(DENIED)?;
-        let _catalog = store
-            .hold_repo_settings_grant(&e.project, &e.generation)
-            .map_err(|_| DENIED)?
-            .ok_or(DENIED)?;
-        e.pin.share.active(store)?;
         match e.commit(store, message) {
             Ok(()) => Ok(json!({"success":true})),
             Err(fault) if fault == DENIED => Err(fault),
@@ -246,7 +209,71 @@ impl Grants {
     }
 }
 impl Entry {
-    fn commit(&self, store: &Store, message: &str) -> Result<(), Fault> {
+    pub(super) fn open(
+        store: &Store,
+        share: crate::shares::Share,
+        credentials: &[Option<&Path>],
+        request: Option<sequence::Request<'_>>,
+    ) -> Result<Self> {
+        let project = store.get(&share.project)?;
+        ensure!(
+            project.kind == ProjectKind::Git,
+            "Choose a registered Git worktree"
+        );
+        let protected =
+            crate::files::validate_edits(std::slice::from_ref(&share), store, credentials)?;
+        let pin = Pinned::open(share)?;
+        let capture = || -> Result<_, Fault> {
+            let repo = pin.repository()?;
+            let common = pin.common_dir()?;
+            let admin = pin.admin_dir()?;
+            let git = Git::open(&pin)?;
+            let policy = git.commit_policy(&pin, &common, request.is_some())?;
+            let branch = current(&admin)?;
+            let parent = target(&repo, &common, &branch)?;
+            let _lock = GitLock::acquire(&admin, "index.lock".into(), BUSY)?;
+            if let Some(request) = request {
+                let sequence = request.capture(store, &pin, &protected, &branch, parent)?;
+                return Ok((branch, parent, sequence.tree, git, policy, Some(sequence)));
+            }
+            let tree = staged(&repo, &admin)?;
+            if parent
+                .map(|p| repo.find_commit(p).map(|c| c.tree_id()))
+                .transpose()
+                .map_err(|_| LOCAL)?
+                == Some(tree)
+                || parent.is_none() && repo.find_tree(tree).map_err(|_| LOCAL)?.is_empty()
+            {
+                return Err((
+                    "nothing_staged",
+                    "Stage changes before approving this commit.",
+                ));
+            }
+            Ok((branch, parent, tree, git, policy, None))
+        };
+        let (branch, parent, tree, git, policy, sequence) =
+            capture().map_err(|(_, msg)| anyhow::anyhow!("{msg}"))?;
+        let generation = store.grant_repo_settings(&project)?;
+        Ok(Self {
+            sequence,
+            pin,
+            project,
+            generation,
+            protected,
+            branch,
+            parent,
+            tree,
+            git,
+            policy,
+            candidate: Mutex::new(None),
+        })
+    }
+    pub(super) fn commit(&self, store: &Store, message: &str) -> Result<(), Fault> {
+        let _catalog = store
+            .hold_repo_settings_grant(&self.project, &self.generation)
+            .map_err(|_| DENIED)?
+            .ok_or(DENIED)?;
+        self.pin.share.active(store)?;
         let mut saved = self.candidate.lock().map_err(|_| BAD)?;
         let repo = self.pin.repository()?;
         let common = self.pin.common_dir()?;
@@ -259,8 +286,20 @@ impl Entry {
             if c.message != message {
                 return Err(STALE);
             }
+            if self.sequence.is_some() && matches!(c.publication, Publication::Updated) {
+                return Err(sequence::RECOVERY);
+            }
             if prior == Some(c.id) {
+                if self.sequence.is_some() {
+                    if !matches!(c.publication, Publication::Complete) {
+                        return Err(sequence::RECOVERY);
+                    }
+                    sequence::finished(&repo, &admin)?;
+                }
                 return Ok(());
+            }
+            if matches!(c.publication, Publication::Complete) && self.sequence.is_some() {
+                return Err(STALE);
             }
         }
         if prior != self.parent {
@@ -281,16 +320,24 @@ impl Entry {
         }
         let hlock = GitLock::acquire(&admin, "HEAD.lock".into(), BUSY)?;
         let ilock = GitLock::acquire(&admin, "index.lock".into(), BUSY)?;
+        let hold = self.sequence.as_ref().map(|s| s.lock(&admin)).transpose()?;
         let ready = || {
             self.pin.repository()?;
             if current(&admin)? != self.branch
                 || target(&repo, &common, &self.branch)? != self.parent
-                || self.git.policy(&self.pin, &common)? != self.policy
-                || staged(&repo, &admin)? != self.tree
+                || self
+                    .git
+                    .commit_policy(&self.pin, &common, self.sequence.is_some())?
+                    != self.policy
                 || dir_id(&refdir)? != dir_id(&directory(&common, &parts, false, &self.protected)?)?
                 || !hlock.owns_name().unwrap_or(false)
                 || !ilock.owns_name().unwrap_or(false)
             {
+                return Err(STALE);
+            }
+            if let (Some(sequence), Some(hold)) = (&self.sequence, &hold) {
+                sequence.verify(store, &self.pin, &self.protected, hold)?;
+            } else if staged(&repo, &admin)? != self.tree {
                 return Err(STALE);
             }
             Ok(())
@@ -309,8 +356,10 @@ impl Entry {
                 .map(|p| repo.find_commit(p))
                 .transpose()
                 .map_err(|_| BAD)?;
-            let commit = repo
-                .commit(
+            let commit = if let Some(sequence) = &self.sequence {
+                sequence.write_commit(&repo, parents.as_ref().ok_or(STALE)?, &tree, &sig)?
+            } else {
+                repo.commit(
                     None,
                     &sig,
                     &sig,
@@ -318,7 +367,8 @@ impl Entry {
                     &tree,
                     &parents.iter().collect::<Vec<_>>(),
                 )
-                .map_err(|_| BAD)?;
+                .map_err(|_| BAD)?
+            };
             let old = self
                 .parent
                 .map_or_else(|| "0".repeat(commit.to_string().len()), |p| p.to_string());
@@ -336,7 +386,9 @@ impl Entry {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            let kind = if self.parent.is_none() {
+            let kind = if let Some(sequence) = &self.sequence {
+                sequence.reflog_action()
+            } else if self.parent.is_none() {
                 "commit (initial)"
             } else {
                 "commit"
@@ -351,9 +403,10 @@ impl Entry {
                 message: message.to_owned(),
                 id: commit,
                 line,
+                publication: Publication::Prepared,
             });
         }
-        let c = saved.as_ref().ok_or(BAD)?;
+        let c = saved.as_mut().ok_or(BAD)?;
         writeln!(rlock.file, "{}", c.id)
             .and_then(|_| rlock.file.sync_all())
             .map_err(|_| BAD)?;
@@ -384,6 +437,22 @@ impl Entry {
             l.publish("HEAD").map_err(|_| INVALID_LOG)?;
         }
         rlock.publish(leaf).map_err(|_| INVALID_LOG)?;
+        c.publication = Publication::Updated;
+        if let (Some(sequence), Some(hold)) = (&self.sequence, hold) {
+            let finish = || {
+                self.pin.repository()?;
+                if current(&admin)? != self.branch
+                    || target(&repo, &common, &self.branch)? != Some(c.id)
+                    || !hlock.owns_name().unwrap_or(false)
+                    || !ilock.owns_name().unwrap_or(false)
+                {
+                    return Err(STALE);
+                }
+                sequence.finish(&repo, &admin, hold)
+            };
+            finish().map_err(|_| sequence::RECOVERY)?;
+        }
+        c.publication = Publication::Complete;
         Ok(())
     }
 }

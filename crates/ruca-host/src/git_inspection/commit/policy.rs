@@ -22,7 +22,7 @@ const HOOKS: &[&str] = &[
     "reference-transaction",
     "pre-auto-gc",
 ];
-const KEYS: &str = r"^(user\.(name|email)|author\.(name|email)|committer\.(name|email)|core\.(hookspath|logallrefupdates|sharedrepository)|hook\..*\.event|commit\.(gpgsign|cleanup)|i18n\.commitencoding|extensions\.refstorage)$";
+const KEYS: &str = r"^(user\.(name|email)|author\.(name|email)|committer\.(name|email)|core\.(hookspath|logallrefupdates|sharedrepository|commentchar|commentstring)|hook\..*\.event|commit\.(gpgsign|cleanup)|i18n\.commitencoding|extensions\.refstorage)$";
 pub(in crate::git_inspection) struct Git {
     path: PathBuf,
     pin: Handle,
@@ -117,6 +117,14 @@ impl Git {
         })
     }
     pub fn policy(&self, pin: &Pinned, common: &Dir) -> Result<Policy, Fault> {
+        self.commit_policy(pin, common, false)
+    }
+    pub(super) fn commit_policy(
+        &self,
+        pin: &Pinned,
+        common: &Dir,
+        strip_comments: bool,
+    ) -> Result<Policy, Fault> {
         if [
             "GIT_AUTHOR_NAME",
             "GIT_AUTHOR_EMAIL",
@@ -157,7 +165,9 @@ impl Git {
                 }
                 // A shared repository needs Git's configured group/explicit permissions for new refs and logs.
                 "core.sharedrepository" if matches!(value, "0" | "false" | "umask") => (),
-                "commit.cleanup" if matches!(value, "default" | "whitespace") => (),
+                "commit.cleanup"
+                    if value == "default" || (!strip_comments && value == "whitespace") => {}
+                "core.commentchar" | "core.commentstring" if !strip_comments || value == "#" => (),
                 "i18n.commitencoding"
                     if value.eq_ignore_ascii_case("UTF-8")
                         || value.eq_ignore_ascii_case("UTF8") => {}
