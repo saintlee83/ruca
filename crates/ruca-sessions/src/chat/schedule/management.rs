@@ -2,7 +2,10 @@
 use super::{Calendar, Chats, Schedule, Uuid, db_err, invalid, io, now, params};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 pub fn preview_calendar(
     expression: &str,
@@ -22,6 +25,22 @@ pub fn preview_calendar(
         times.push(json!({"atMs":at,"utc":timestamp.to_string()}));
     }
     Ok(json!({"timezone":rule.timezone(),"occurrences":times}))
+}
+
+/// A local run keeps the original destination even when its schedule moves.
+/// The paired projection below exposes only the compact, public fields.
+pub struct Run {
+    pub chat: Uuid,
+    pub bot: Uuid,
+    pub workspace: PathBuf,
+    pub slot_ms: u64,
+    pub created_ms: u64,
+    pub turn: Option<u64>,
+    pub state: String,
+    pub error: Option<String>,
+}
+struct Recorded {
+    run: Run,
 }
 
 pub struct SchedulePlan<'a> {
@@ -67,7 +86,16 @@ impl Chats {
                 return Err(invalid("A different schedule used this request ID"));
             }
             let id = id.parse().map_err(io::Error::other)?;
-            self.schedule_by_id(id)?;
+            let current = self.schedule_by_id(id)?;
+            let zone = Calendar::parse(plan.expression, Some(plan.timezone))?;
+            if current.bot != plan.bot
+                || current.name != plan.saved
+                || current.prompt != plan.expected_prompt
+                || current.schedule.as_deref() != Some(plan.expression.trim())
+                || current.timezone.as_deref() != Some(zone.timezone())
+            {
+                return Err(invalid("The saved schedule was edited after planning"));
+            }
             return Ok(id);
         }
         if self.saved_prompt(plan.bot, plan.saved)? != plan.expected_prompt {
@@ -93,52 +121,145 @@ impl Chats {
         Ok(id)
     }
 
+    /// Owner history spans all past destinations of one stable schedule ID.
+    pub fn schedule_history(&self, id: Uuid, limit: u16) -> io::Result<Vec<Run>> {
+        self.schedule_by_id(id)?;
+        self.read_runs(id, None, limit, None)
+            .map(|(rows, _)| rows.into_iter().map(|r| r.run).collect())
+    }
+
     pub fn schedule_runs(&self, id: Uuid, before: Option<u64>, limit: u16) -> io::Result<Value> {
+        self.schedule_by_id(id)?;
+        self.run_page(id, before, limit, None)
+    }
+
+    /// A paired reader is restricted to runs belonging to its approved bot.
+    /// Recheck the original definition under the same lock as the history read.
+    pub fn reviewed_schedule_runs(
+        &self,
+        expected: &Schedule,
+        before: Option<u64>,
+        limit: u16,
+    ) -> io::Result<Value> {
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        self.checked_schedule(expected)?;
+        let page = self.run_page(expected.id, before, limit, Some(expected.bot))?;
+        tx.commit().map_err(db_err)?;
+        Ok(page)
+    }
+
+    fn run_page(
+        &self,
+        id: Uuid,
+        before: Option<u64>,
+        limit: u16,
+        owner: Option<Uuid>,
+    ) -> io::Result<Value> {
+        let (rows, more) = self.read_runs(id, before, limit, owner)?;
+        let next = if more {
+            rows.last().map(|row| row.run.slot_ms)
+        } else {
+            None
+        };
+        let rows = rows
+            .into_iter()
+            .map(|record| {
+                let run = record.run;
+                json!({"slotMs":run.slot_ms,"chat":run.chat,"turn":run.turn,"state":run.state})
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({"runs":rows,"nextBefore":next}))
+    }
+
+    fn read_runs(
+        &self,
+        id: Uuid,
+        before: Option<u64>,
+        limit: u16,
+        owner: Option<Uuid>,
+    ) -> io::Result<(Vec<Recorded>, bool)> {
         if !(1..=100).contains(&limit) {
             return Err(invalid("Choose a page of 1 to 100 runs"));
         }
-        self.schedule_by_id(id)?;
         let entries = {
-            let mut q=self.db.prepare("SELECT sw.slot,sw.chat,w.error IS NOT NULL,w.created FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat
-                WHERE sw.schedule=?1 AND (?2 IS NULL OR sw.slot<?2) ORDER BY sw.slot DESC LIMIT ?3").map_err(db_err)?;
-            q.query_map(params![id.to_string(), before, limit + 1], |r| {
-                Ok((
-                    r.get::<_, u64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                    r.get::<_, u64>(3)?,
-                ))
-            })
+            let mut q = self
+                .db
+                .prepare(
+                    "SELECT sw.slot,sw.chat,w.error,w.created,w.bot,c.cwd
+                FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat JOIN chats c ON c.id=w.chat
+                WHERE sw.schedule=?1 AND (?2 IS NULL OR sw.slot<?2) AND (?4 IS NULL OR w.bot=?4)
+                ORDER BY sw.slot DESC LIMIT ?3",
+                )
+                .map_err(db_err)?;
+            q.query_map(
+                params![
+                    id.to_string(),
+                    before,
+                    limit + 1,
+                    owner.map(|bot| bot.to_string())
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, u64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, u64>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Vec<u8>>(5)?,
+                    ))
+                },
+            )
             .map_err(db_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)?
         };
         let more = entries.len() > usize::from(limit);
         let mut rows = Vec::new();
-        for (slot, chat, failed, created) in entries.into_iter().take(usize::from(limit)) {
+        for (slot_ms, chat, error, created_ms, bot, cwd) in
+            entries.into_iter().take(usize::from(limit))
+        {
             let chat = chat.parse().map_err(io::Error::other)?;
-            self.reconcile(chat)?;
-            let turn: Option<(u64, String)> = self
-                .db
-                .query_row(
-                    "SELECT number,state FROM turns WHERE chat=? ORDER BY number LIMIT 1",
-                    [chat.to_string()],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(db_err)?;
-            let state = turn.as_ref().map(|(_, s)| s.as_str()).unwrap_or(if failed {
-                "failed"
-            } else if now().saturating_sub(created) > crate::START_WAIT.as_millis() as u64 {
-                "interrupted"
-            } else {
-                "queued"
+            let (turn, state, error) = {
+                self.reconcile(chat)?;
+                let turn: Option<(u64, String, Option<String>)> = self
+                    .db
+                    .query_row(
+                        "SELECT number,state,error FROM turns WHERE chat=? ORDER BY number LIMIT 1",
+                        [chat.to_string()],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+                if let Some((number, state, why)) = turn {
+                    (Some(number), state, why)
+                } else {
+                    let state = if error.is_some() {
+                        "failed"
+                    } else if now().saturating_sub(created_ms)
+                        > crate::START_WAIT.as_millis() as u64
+                    {
+                        "interrupted"
+                    } else {
+                        "queued"
+                    };
+                    (None, state.to_owned(), error)
+                }
+            };
+            rows.push(Recorded {
+                run: Run {
+                    chat,
+                    slot_ms,
+                    created_ms,
+                    turn,
+                    state,
+                    error,
+                    bot: bot.parse().map_err(io::Error::other)?,
+                    workspace: PathBuf::from(serde_json::from_slice::<OsString>(&cwd)?),
+                },
             });
-            rows.push(
-                json!({"slotMs":slot,"chat":chat,"turn":turn.as_ref().map(|t|t.0),"state":state}),
-            );
         }
-        Ok(json!({"runs":rows,"nextBefore":if more{rows.last().map(|v|&v["slotMs"])}else{None}}))
+        Ok((rows, more))
     }
 
     /// Admit only this schedule, once for the same request. The regular next
@@ -154,27 +275,23 @@ impl Chats {
         let tx =
             Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS manual_schedule_runs(request TEXT PRIMARY KEY,schedule TEXT NOT NULL,chat TEXT UNIQUE NOT NULL)").map_err(db_err)?;
-        let old: Option<(String, String)> = tx
+        let current = self.checked_schedule(saved)?;
+        let old: Option<(String, String,String)> = tx
             .query_row(
-                "SELECT schedule,chat FROM manual_schedule_runs WHERE request=?",
+                "SELECT m.schedule,m.chat,w.bot FROM manual_schedule_runs m JOIN bot_work w ON w.chat=m.chat WHERE m.request=?",
                 [request.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
             )
             .optional()
             .map_err(db_err)?;
         let id = saved.id.to_string();
-        if let Some((schedule, chat)) = old {
-            if schedule != id {
+        if let Some((schedule, chat, owner)) = old {
+            if schedule != id || owner != current.bot.to_string() {
                 return Err(invalid("Request ID belongs to a different schedule"));
             }
             return chat.parse().map_err(io::Error::other);
         }
-        let current = self.schedule_by_id(saved.id)?;
         let at = now();
-        if saved.bot != current.bot || saved.prompt != current.prompt || saved.name != current.name
-        {
-            return Err(invalid("Schedule changed"));
-        }
         let blocked: bool = tx
             .query_row("SELECT EXISTS(SELECT 1 FROM scheduler_blocked)", [], |r| {
                 r.get(0)

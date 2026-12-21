@@ -1,0 +1,203 @@
+//! Owner-side time schedule writes. The schedule owns the prompt snapshot;
+//! a rule with the same name must never replace a bot's reusable prompt.
+use super::{
+    Calendar, Chats, Provider, Schedule, TransactionBehavior, Uuid, bots, db_err, invalid, io, now,
+    params,
+};
+use rusqlite::Transaction;
+use std::path::{Path, PathBuf};
+
+pub const WORKSPACE_BOT: &str = "Automations";
+const WORKSPACE_PURPOSE: &str = "Runs this workspace's automations.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotTarget {
+    pub id: Uuid,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub provider: Provider,
+    revision: String,
+}
+
+impl BotTarget {
+    pub fn capture(bot: &bots::Bot) -> io::Result<Self> {
+        Ok(Self {
+            id: bot.id,
+            name: bot.role.name.clone(),
+            cwd: bot.cwd.clone(),
+            provider: bot.provider,
+            revision: bot.role.revision()?,
+        })
+    }
+}
+
+pub enum Target<'a> {
+    Workspace { cwd: &'a Path, provider: Provider },
+    Bot(&'a BotTarget),
+}
+
+pub enum Timing<'a> {
+    Interval(u64),
+    Calendar {
+        expression: &'a str,
+        timezone: Option<&'a str>,
+    },
+}
+
+pub enum Save<'a> {
+    Create { enabled: bool },
+    Edit(&'a Schedule),
+}
+
+impl Schedule {
+    /// Names, cadence, prompt and owner are the reviewed definition. Run
+    /// claims and pause/resume change independently of an open editor.
+    pub fn same_definition(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.bot == other.bot
+            && self.name == other.name
+            && self.prompt == other.prompt
+            && self.every_seconds == other.every_seconds
+            && self.schedule == other.schedule
+            && self.timezone == other.timezone
+    }
+}
+
+impl Chats {
+    pub(super) fn checked_schedule(&self, expected: &Schedule) -> io::Result<Schedule> {
+        let current = self.schedule_by_id(expected.id)?;
+        if !current.same_definition(expected) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "The automation changed. Refresh it and review the current settings.",
+            ));
+        }
+        Ok(current)
+    }
+
+    /// Resolve a target inside the same write transaction. An absent or
+    /// changed personal bot is never substituted with a workspace helper.
+    fn schedule_target(&self, target: Target<'_>, original: Option<&Schedule>) -> io::Result<Uuid> {
+        match target {
+            Target::Bot(view) => {
+                let selected = self.bot(view.id)?;
+                if BotTarget::capture(&selected)? != *view
+                    || selected.cwd.canonicalize()? != selected.cwd
+                    || !selected.cwd.is_dir()
+                {
+                    return Err(invalid("The selected bot changed. Select the bot again."));
+                }
+                Ok(selected.id)
+            }
+            Target::Workspace { cwd, provider } => {
+                let cwd = cwd.canonicalize()?;
+                if !cwd.is_dir() {
+                    return Err(invalid("Choose a workspace directory"));
+                }
+                let matches = |bot: &bots::Bot| {
+                    bot.cwd == cwd
+                        && bot.provider == provider
+                        && bot.role.name == WORKSPACE_BOT
+                        && bot.role.purpose == WORKSPACE_PURPOSE
+                        && bot.role.watches.is_none()
+                        && bot.role.does.is_none()
+                        && bot.role.reports.is_none()
+                };
+                if let Some(saved) = original
+                    && matches(&self.bot(saved.bot)?)
+                {
+                    return Ok(saved.bot);
+                }
+                if let Some(bot) = self.bots()?.into_iter().find(matches) {
+                    return Ok(bot.id);
+                }
+                self.register_bot(
+                    &cwd,
+                    provider,
+                    bots::Role {
+                        name: WORKSPACE_BOT.into(),
+                        purpose: WORKSPACE_PURPOSE.into(),
+                        watches: None,
+                        does: None,
+                        reports: None,
+                    },
+                )
+            }
+        }
+    }
+
+    /// Update a row in place so claims, run history, links and pause state
+    /// survive. An unchanged cadence also retains its exact next occurrence.
+    pub fn save_local_schedule(
+        &self,
+        action: Save<'_>,
+        target: Target<'_>,
+        name: &str,
+        prompt: &str,
+        timing: Timing<'_>,
+    ) -> io::Result<Schedule> {
+        let name = bots::validate_prompt(name, prompt)?;
+        let (seconds, expression, rule) = match timing {
+            Timing::Interval(seconds) if (1..=366 * 24 * 3600).contains(&seconds) => {
+                (Some(seconds), None, None)
+            }
+            Timing::Interval(_) => {
+                return Err(invalid(
+                    "Schedule intervals range from 1 second to 366 days.",
+                ));
+            }
+            Timing::Calendar {
+                expression,
+                timezone,
+            } => (
+                None,
+                Some(expression.trim()),
+                Some(Calendar::parse(expression, timezone)?),
+            ),
+        };
+        let zone = rule.as_ref().map(Calendar::timezone);
+        let tx =
+            Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).map_err(db_err)?;
+        let original = match action {
+            Save::Edit(previous) => Some(self.checked_schedule(previous)?),
+            Save::Create { .. } => None,
+        };
+        let bot = self.schedule_target(target, original.as_ref())?;
+        let at = now();
+        let interval = seconds.map(|s| s * 1000);
+        let next = if let Some(old) = &original
+            && old.every_seconds == seconds
+            && old.schedule.as_deref() == expression
+            && old.timezone.as_deref() == zone
+        {
+            old.next_ms
+        } else if let Some(rule) = rule.as_ref() {
+            rule.next(at)?
+        } else {
+            at.checked_add(interval.expect("interval cadence"))
+                .ok_or_else(|| invalid("Schedule timestamp overflow"))?
+        };
+        let id = match action {
+            Save::Create { enabled } => {
+                let id = Uuid::new_v4();
+                tx.execute("INSERT INTO bot_schedules(id,bot,name,prompt,interval_ms,expression,timezone,next_ms,enabled,created)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)",params![id.to_string(),bot.to_string(),name,prompt,interval,expression,zone,next,enabled,at]).map_err(db_err)?;
+                id
+            }
+            Save::Edit(previous) => {
+                let changed=tx.execute("UPDATE bot_schedules SET bot=?,name=?,prompt=?,interval_ms=?,expression=?,timezone=?,next_ms=? WHERE id=?",
+                    params![bot.to_string(),name,prompt,interval,expression,zone,next,previous.id.to_string()]).map_err(db_err)?;
+                if changed != 1 {
+                    return Err(invalid("The automation is no longer available."));
+                }
+                previous.id
+            }
+        };
+        let saved = self.schedule_by_id(id)?;
+        tx.commit().map_err(db_err)?;
+        Ok(saved)
+    }
+}
+
+#[cfg(test)]
+mod tests;

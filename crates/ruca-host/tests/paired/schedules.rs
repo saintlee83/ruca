@@ -187,3 +187,58 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"2bf9
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn editing_the_owner_schedule_keeps_its_id_but_revokes_old_definition_grants() -> Result<()> {
+    use ruca_sessions::chat::schedule::local::{BotTarget, Save, Target, Timing};
+    let temp = tempdir()?;
+    let work = temp.path().join("work");
+    let profile = temp.path().join("profile");
+    fs::create_dir(&work)?;
+    let catalog = Store::new(profile.clone());
+    catalog.add_as(&work, ProjectKind::Folder)?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let owner = BotTarget::capture(&chats.bot(register(&chats, &work, "original")?)?)?;
+    let next = BotTarget::capture(&chats.bot(register(&chats, &work, "destination")?)?)?;
+    let first = chats.save_local_schedule(
+        Save::Create { enabled: false },
+        Target::Bot(&owner),
+        "audit",
+        "review notes",
+        Timing::Interval(60),
+    )?;
+    let id = first.id;
+    let runtime = profile.join("runtime");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command
+        .arg("--manage-schedule")
+        .arg(id.to_string())
+        .arg("--remove-schedule")
+        .arg(id.to_string());
+    let _host = start_command(command, &profile, "127.0.0.1:0", &runtime, None, &[])?;
+    let mut peer = Peer::open(&runtime).await?;
+    let shown = result(&mut peer, "automation.show", json!({"id":id})).await?;
+    assert_eq!(shown["automation"]["bot"], owner.id.to_string());
+    let updated = chats.save_local_schedule(
+        Save::Edit(&first),
+        Target::Bot(&next),
+        "audit",
+        "different snapshot",
+        Timing::Interval(60),
+    )?;
+    assert_eq!(updated.id, id);
+    for (method, params) in [
+        ("automation.show", json!({"id":id})),
+        ("automation.runs", json!({"automationId":id})),
+        ("automation.update", json!({"id":id,"enabled":true})),
+        ("automation.delete", json!({"id":id})),
+    ] {
+        let response = peer.call(method, params).await?;
+        assert_eq!(response["error"]["code"], "permission_denied");
+        assert!(!response.to_string().contains("different snapshot"));
+    }
+    assert_eq!(chats.schedule_by_id(id)?, updated);
+    assert!(!updated.enabled);
+    assert!(chats.list()?.is_empty());
+    Ok(())
+}
