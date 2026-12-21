@@ -115,6 +115,96 @@ fn a_late_read_never_overwrites_a_newer_cutoff_or_an_unseen_turn() -> io::Result
 }
 
 #[test]
+fn clearing_a_mixed_selection_leaves_a_quiet_working_turn_visible_when_it_finishes()
+-> io::Result<()> {
+    let mut f = Fixture::new()?;
+    let active = f.key(0);
+    let done = f.key(1);
+    f.rows[0].working = true;
+    let clear = |pane_keys| Command::Clear {
+        pane_keys,
+        up_to_timestamp: Some(20),
+    };
+    let initial = f.snapshot()?;
+    f.request(clear(vec![active.clone()]))?;
+    assert_eq!(f.snapshot()?, initial);
+    f.request(clear(vec![active.clone(), done.clone()]))?;
+    let after = f.snapshot()?;
+    assert_eq!(after["revision"], 1);
+    assert_eq!(
+        after["marks"]["activityClearedAtByPaneKey"],
+        json!({(done):20})
+    );
+
+    // No further output is required for the completion to be visible.
+    f.rows[0].working = false;
+    let marks = f.store.chats()?.worktree_marks(
+        &f.root.path().canonicalize()?,
+        &f.dir,
+        "registration",
+        &f.rows,
+    )?;
+    assert_eq!(marks.flags(&f.rows[0]), (true, false));
+    assert_eq!(marks.flags(&f.rows[1]), (false, true));
+    assert_eq!(f.request(clear(vec![active]))?["revision"], 2);
+    Ok(())
+}
+
+#[test]
+fn explicit_unread_removes_one_clear_cutoff_and_publishes_its_deletion() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let pane = f.key(0);
+    let other = f.key(1);
+    let both = vec![pane.clone(), other.clone()];
+    f.request(Command::SetRead {
+        pane_keys: both.clone(),
+        read: true,
+        up_to_timestamp: Some(20),
+    })?;
+    f.request(Command::Clear {
+        pane_keys: both,
+        up_to_timestamp: Some(20),
+    })?;
+    let cleared = f.snapshot()?;
+    let unread = |at| Command::SetRead {
+        pane_keys: vec![pane.clone()],
+        read: false,
+        up_to_timestamp: Some(at),
+    };
+    f.request(unread(19))?;
+    assert_eq!(f.snapshot()?, cleared);
+    let applied = f.request(unread(20))?;
+    assert_eq!(applied["revision"], 3);
+    assert_eq!(f.request(unread(20))?, applied);
+    let delta = f.request(Command::Marks {
+        epoch: cleared["epoch"].as_str().map(str::to_owned),
+        since_revision: cleared["revision"].as_u64(),
+    })?;
+    assert_eq!(delta["reset"], false);
+    assert_eq!(
+        delta["marks"]["activityClearedAtByPaneKey"],
+        json!({(pane.clone()):null})
+    );
+    assert_eq!(
+        delta["marks"]["manuallyUnreadTurnsByPaneKey"],
+        json!({(pane):10})
+    );
+    let marks = f.store.chats()?.worktree_marks(
+        &f.root.path().canonicalize()?,
+        &f.dir,
+        "registration",
+        &f.rows,
+    )?;
+    assert_eq!(marks.flags(&f.rows[0]), (true, false));
+    assert_eq!(marks.flags(&f.rows[1]), (false, true));
+    assert_eq!(
+        marks.activity_cleared_at_by_pane_key.get(&other),
+        Some(&Some(20))
+    );
+    Ok(())
+}
+
+#[test]
 fn marks_are_atomic_scoped_and_clamped_to_the_host_clock() -> io::Result<()> {
     let f = Fixture::new()?;
     let key = f.key(0);
