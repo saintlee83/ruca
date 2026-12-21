@@ -275,6 +275,41 @@ fn find_target_does_not_move_to_another_account_or_workspace() -> io::Result<()>
 }
 
 #[test]
+fn markdown_boundaries_block_matches_without_shifting_rendered_offsets() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let body = "one\n\nneedle🙂![hidden](image.png)second<!--hidden-->third\nfourth";
+    f.turn("prompt", body)?;
+    for (needle, display) in [
+        ("needle", 3usize),
+        ("second", 11),
+        ("third", 17),
+        ("fourth", 23),
+    ] {
+        let reply = f.search(&query(needle))?;
+        let hit = &reply["match"];
+        let source = body.find(needle).unwrap();
+        assert_eq!(reply["totalMatches"], 1, "{needle}");
+        assert_eq!(hit["offset"], source);
+        assert_eq!(hit["endOffset"], source + needle.len());
+        assert_eq!(hit["startUtf16"], body[..source].encode_utf16().count());
+        assert_eq!(hit["displayStartUtf16"], display, "{needle}");
+        assert_eq!(
+            hit["displayEndUtf16"],
+            display + needle.encode_utf16().count()
+        );
+    }
+    for query_text in ["oneneedle", "🙂second", "secondthird", "hidden"] {
+        assert_eq!(
+            f.search(&query(query_text))?["totalMatches"],
+            0,
+            "{query_text}"
+        );
+    }
+    assert_eq!(f.search(&query("third fourth"))?["totalMatches"], 1);
+    Ok(())
+}
+
+#[test]
 fn inline_code_and_entities_map_back_to_their_original_byte_spans() -> io::Result<()> {
     let f = Fixture::new()?;
     let body = "앞말 `가\r\n나🙂` 뒤 &amp; 끝";
