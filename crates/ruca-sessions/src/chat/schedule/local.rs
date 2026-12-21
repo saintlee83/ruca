@@ -10,6 +10,14 @@ use std::path::{Path, PathBuf};
 pub const WORKSPACE_BOT: &str = "Automations";
 const WORKSPACE_PURPOSE: &str = "Runs this workspace's automations.";
 
+fn workspace_helper(role: &bots::Role) -> bool {
+    role.name == WORKSPACE_BOT
+        && role.purpose == WORKSPACE_PURPOSE
+        && role.watches.is_none()
+        && role.does.is_none()
+        && role.reports.is_none()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BotTarget {
     pub id: Uuid,
@@ -17,6 +25,7 @@ pub struct BotTarget {
     pub cwd: PathBuf,
     pub provider: Provider,
     revision: String,
+    workspace_helper: bool,
 }
 
 impl BotTarget {
@@ -27,7 +36,13 @@ impl BotTarget {
             cwd: bot.cwd.clone(),
             provider: bot.provider,
             revision: bot.role.revision()?,
+            workspace_helper: workspace_helper(&bot.role),
         })
+    }
+
+    /// Classify the reviewed role using the same rule as a workspace save.
+    pub fn is_workspace_helper(&self) -> bool {
+        self.workspace_helper
     }
 }
 
@@ -95,13 +110,7 @@ impl Chats {
                     return Err(invalid("Choose a workspace directory"));
                 }
                 let matches = |bot: &bots::Bot| {
-                    bot.cwd == cwd
-                        && bot.provider == provider
-                        && bot.role.name == WORKSPACE_BOT
-                        && bot.role.purpose == WORKSPACE_PURPOSE
-                        && bot.role.watches.is_none()
-                        && bot.role.does.is_none()
-                        && bot.role.reports.is_none()
+                    bot.cwd == cwd && bot.provider == provider && workspace_helper(&bot.role)
                 };
                 if let Some(saved) = original
                     && matches(&self.bot(saved.bot)?)
