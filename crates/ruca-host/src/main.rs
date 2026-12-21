@@ -32,6 +32,7 @@ mod jira;
 mod linear_context;
 mod linear_views;
 mod managed;
+mod mcp_servers;
 mod memory;
 mod nested_worktrees;
 mod observations;
@@ -414,6 +415,8 @@ struct Args {
     /// Allow existence checks on absolute paths under this registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_host_paths: Vec<PathBuf>,
+    #[command(flatten)]
+    mcp_servers: mcp_servers::Options,
     /// Share Git status for exactly one attached folder workspace member.
     #[arg(long,num_args=2,value_names=["FOLDER","MEMBER"],action=clap::ArgAction::Append)]
     share_task_folder_status: Vec<PathBuf>,
@@ -746,6 +749,7 @@ struct Host {
     workspace_space: workspace_space::Grants,
     auto_name: auto_name::Grants,
     host_paths: files::host_paths::Grants,
+    mcp_servers: mcp_servers::Grants,
     activity_marks: Option<worktree_ps::marks::Grants>,
     usage: Option<usage::Grants>,
     agent_settings: settings::AgentAccess,
@@ -3266,6 +3270,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return artifacts::dispatch(&worker.store, &worker.artifacts, &method, &params);
                 }
+                if mcp_servers::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.mcp_servers.query(&worker.store, &method, &params);
+                }
                 if method == "files.hostPathsExist" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -4503,6 +4513,13 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(ruca_remote::auto_name::CAPABILITY));
                     }
+                    if worker.mcp_servers.enabled() && result["deviceScope"] == "runtime" {
+                        let caps = result["capabilities"].as_array_mut().unwrap();
+                        caps.push(json!(ruca_remote::mcp_servers::CAPABILITY));
+                        if worker.mcp_servers.preview_enabled() {
+                            caps.push(json!(ruca_remote::mcp_servers::PREVIEW));
+                        }
+                    }
                     if worker.workspace_space.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"].as_array_mut().unwrap().extend([
                             json!(ruca_remote::workspace_space::CAPABILITY),
@@ -5340,6 +5357,7 @@ async fn serve_with_token(
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let auto_name = auto_name::Grants::open(&store, args.auto_name, credentials)?;
     let host_paths = files::host_paths::Grants::open(&store, &args.share_host_paths, credentials)?;
+    let mcp_servers = mcp_servers::Grants::open(&store, args.mcp_servers, credentials)?;
     let task_folders = git_inspection::task_folder::Grants::open(
         &store,
         &args.share_task_folder_status,
@@ -5674,6 +5692,7 @@ async fn serve_with_token(
         chat_history_usage,
         auto_name,
         host_paths,
+        mcp_servers,
         activity_marks,
         usage,
         quick,

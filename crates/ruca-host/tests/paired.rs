@@ -1524,6 +1524,8 @@ mod catalog_edits;
 mod chat_history_usage;
 #[path = "paired/host_paths.rs"]
 mod host_paths;
+#[path = "paired/mcp_servers.rs"]
+mod mcp_servers;
 #[path = "paired/orchestration.rs"]
 mod orchestration;
 #[path = "paired/restart_impact.rs"]

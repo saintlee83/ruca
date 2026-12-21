@@ -39,6 +39,7 @@ pub mod github_items;
 pub mod google;
 pub mod jira_tasks;
 pub mod managed;
+pub mod mcp_servers;
 pub mod orchestration;
 pub mod plugins;
 pub mod preflight;
@@ -586,6 +587,7 @@ pub enum RuntimeRequest {
     CleanupCached,
     CleanupChatHistoryUsage,
     RestartImpact,
+    McpServers(mcp_servers::Command),
     TaskFolderStatus(task_folder::Status),
     TaskFolderMemberDiff(task_folder::MemberDiff),
     WorkspaceSpace(workspace_space::Command),
@@ -3102,6 +3104,7 @@ impl RuntimeRequest {
             Self::CleanupCached => ("workspaceCleanup.getCachedScan", None),
             Self::CleanupChatHistoryUsage => ("workspaceCleanup.orcaChatHistoryDiskUsage", None),
             Self::RestartImpact => (restart_impact::METHOD, Some(serde_json::json!({}))),
+            Self::McpServers(request) => request.into_rpc(),
             Self::TaskFolderStatus(request) => request.into_rpc(),
             Self::TaskFolderMemberDiff(request) => request.into_rpc(),
             Self::WorkspaceSpace(command) => command.into_rpc(),
@@ -3866,6 +3869,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 },
                 "The runtime does not grant this agent preference operation",
             )),
+            RuntimeRequest::McpServers(command) => Some(command.capability()),
             RuntimeRequest::RestartImpact => Some((
                 restart_impact::CAPABILITY,
                 "Host does not share restart impact",
