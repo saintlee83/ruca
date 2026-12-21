@@ -2,6 +2,7 @@
 
 mod activity_bar;
 pub(crate) mod file_copy;
+pub(crate) mod folder;
 
 use crate::Desktop;
 use crate::controls::{self, RowFill};
@@ -23,6 +24,7 @@ use std::path::{Path, PathBuf};
 pub enum Activity {
     #[default]
     Explorer,
+    Attached,
     SourceControl,
     /// `sidebar.checks.toggle`
     Checks,
@@ -65,6 +67,23 @@ fn items(git: bool) -> Vec<Item> {
         "ports",
     ));
     items
+}
+
+fn workspace_items(git: bool, folder: bool) -> Vec<Item> {
+    let mut rows = items(git || folder);
+    if folder {
+        rows.insert(
+            2,
+            (
+                Activity::Attached,
+                Icon::FolderTree,
+                "Attached worktrees",
+                None,
+                "attached-worktrees",
+            ),
+        );
+    }
+    rows
 }
 
 /// The tabs in the order the user gave them, the rest after in Orca's.
@@ -202,10 +221,18 @@ impl Desktop {
         };
         let p = theme::palette(ctx);
         let git = self.is_git();
-        if !git && matches!(self.activity, Activity::SourceControl | Activity::Checks) {
+        let folder = self.has_folder_tools();
+        if (!git && !folder && matches!(self.activity, Activity::SourceControl | Activity::Checks))
+            || (!folder && self.activity == Activity::Attached)
+        {
             self.activity = Activity::Explorer;
         }
-        let checks = self.checks_status(ctx);
+        let checks = if folder && self.activity == Activity::Checks {
+            let selected = self.folder_tools.selected(&path).cloned();
+            selected.and_then(|item| self.attached_checks(ctx, &item))
+        } else {
+            self.checks_status(ctx)
+        };
         let side = self.settings.activity_bar_side;
         // Reserve the outer column separately. The panel keeps its own
         // saved width through position changes and its left edge resizes it.
@@ -256,8 +283,9 @@ impl Desktop {
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add_space(8.0);
                                     if side {
-                                        if let Some(item) =
-                                            items(git).iter().find(|item| item.0 == self.activity)
+                                        if let Some(item) = workspace_items(git, folder)
+                                            .iter()
+                                            .find(|item| item.0 == self.activity)
                                         {
                                             let title = egui::RichText::new(item.2.to_uppercase())
                                                 .size(11.0)
@@ -277,6 +305,10 @@ impl Desktop {
                             match self.activity {
                                 Activity::Explorer => self.explorer_panel(ui),
                                 Activity::Ports => self.ports_panel(ui),
+                                Activity::Attached => self.folder_panel(ui, &path),
+                                Activity::SourceControl | Activity::Checks if folder => {
+                                    self.folder_panel(ui, &path)
+                                }
                                 Activity::Checks => {
                                     if let Some(help) = self.checks_panel(ui)
                                         && let Some(project) = self.project.clone()
@@ -292,68 +324,74 @@ impl Desktop {
                                             _ => None,
                                         }
                                     });
-                                    match self.review.panel(
+                                    let action = self.review.panel(
                                         ui,
-                                        &path,
+                                        crate::review::PanelTarget::Direct(&path),
                                         &self.store,
                                         &mut self.settings.source_control_tree,
                                         active_file,
-                                    ) {
-                                        Some(Activation::Diff(request)) => {
-                                            self.open_change(ui.ctx(), &path, request)
-                                        }
-                                        Some(Activation::Changes) => self
-                                            .benches
-                                            .entry(path.clone())
-                                            .or_default()
-                                            .reveal(Tab::Changes),
-                                        Some(Activation::File(file)) => {
-                                            self.next = Some(Navigation::File(file));
-                                        }
-                                        Some(Activation::Browser(file)) => {
-                                            self.open_page(&file, ui.ctx());
-                                        }
-                                        Some(Activation::Preview(file)) => {
-                                            self.previews.insert(file.clone());
-                                            self.next = Some(Navigation::File(file));
-                                        }
-                                        Some(Activation::Conflicts) => {
-                                            // Read afresh each time it is asked for.
-                                            self.conflict_reviews.remove(&path);
-                                            self.benches
-                                                .entry(path.clone())
-                                                .or_default()
-                                                .reveal(Tab::Conflicts);
-                                        }
-                                        Some(Activation::Graph) => self
-                                            .benches
-                                            .entry(path.clone())
-                                            .or_default()
-                                            .reveal(Tab::Graph),
-                                        Some(Activation::Agent(action, prompt)) => {
-                                            self.open_agent_action(path.clone(), action, &prompt);
-                                        }
-                                        Some(Activation::Branch(branch)) => {
-                                            // The cards, the status bar and the tree follow the checkout.
-                                            if let Some(workspace) =
-                                                self.workspaces.iter_mut().find(|w| w.path == path)
-                                            {
-                                                workspace.branch = Some(branch);
-                                            }
-                                            self.listings_stale = true;
-                                            if let Some(explorer) = &mut self.explorer
-                                                && let Err(e) = explorer.refresh()
-                                            {
-                                                self.error = Some(e.to_string());
-                                            }
-                                        }
-                                        None => {}
-                                    }
+                                    );
+                                    self.activate_review(ui.ctx(), &path, action);
                                 }
                             }
                         });
                 });
         });
+    }
+
+    fn activate_review(&mut self, ctx: &egui::Context, path: &Path, action: Option<Activation>) {
+        match action {
+            Some(Activation::Diff(request)) => self.open_change(ctx, path, request),
+            Some(Activation::Changes) => self
+                .benches
+                .entry(path.to_owned())
+                .or_default()
+                .reveal(Tab::Changes),
+            Some(Activation::File(file)) => {
+                self.next = Some(Navigation::File(file));
+            }
+            Some(Activation::Browser(file)) => {
+                self.open_page(&file, ctx);
+            }
+            Some(Activation::Preview(file)) => {
+                self.previews.insert(file.clone());
+                self.next = Some(Navigation::File(file));
+            }
+            Some(Activation::Conflicts) => {
+                // Read afresh each time it is asked for.
+                self.conflict_reviews.remove(path);
+                self.benches
+                    .entry(path.to_owned())
+                    .or_default()
+                    .reveal(Tab::Conflicts);
+            }
+            Some(Activation::Graph) => self
+                .benches
+                .entry(path.to_owned())
+                .or_default()
+                .reveal(Tab::Graph),
+            Some(Activation::ReviewHelp(help)) => {
+                if let Some(project) = self.project.clone() {
+                    self.offer_review_help(ctx, project, *help);
+                }
+            }
+            Some(Activation::Agent(action, prompt)) => {
+                self.open_agent_action(path.to_owned(), action, &prompt);
+            }
+            Some(Activation::Branch(branch)) => {
+                // The cards, the status bar and the tree follow the checkout.
+                if let Some(workspace) = self.workspaces.iter_mut().find(|w| w.path == path) {
+                    workspace.branch = Some(branch);
+                }
+                self.listings_stale = true;
+                if let Some(explorer) = &mut self.explorer
+                    && let Err(e) = explorer.refresh()
+                {
+                    self.error = Some(e.to_string());
+                }
+            }
+            None => {}
+        }
     }
 
     /// Carries out a confirmed file prompt in the open workspace. A refused one stays open.

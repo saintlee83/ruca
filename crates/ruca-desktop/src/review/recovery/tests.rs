@@ -288,7 +288,7 @@ fn successful_commit_clears_only_its_own_message_and_a_failed_push_is_distinct()
     review.actions.message = "local success".into();
     review.start(
         &ctx,
-        &path,
+        crate::review::PanelTarget::Direct(&path),
         &store,
         Op::CommitThen(vec![Operation::Push {
             force_with_lease: false,

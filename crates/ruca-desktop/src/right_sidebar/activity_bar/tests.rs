@@ -11,12 +11,12 @@ fn keys(items: &[Item]) -> Vec<&'static str> {
 fn a_narrow_strip_keeps_the_active_icon_and_keyboard_access_to_a_hidden_tab() {
     let mut settings: Settings = serde_json::from_str("{}").unwrap();
     assert!(!settings.activity_bar_side);
-    let top = LayoutItems::new(&settings, true, Activity::Ports, false, 3);
+    let top = LayoutItems::new(&settings, items(true), Activity::Ports, false, 3);
     assert_eq!(keys(&top.strip), ["explorer", "ports"]);
     assert_eq!(keys(&top.overflow), ["agents", "source-control", "checks"]);
     settings.activity_hidden = vec!["ports".to_owned()];
     for side in [false, true] {
-        let bar = LayoutItems::new(&settings, true, Activity::Ports, side, 8);
+        let bar = LayoutItems::new(&settings, items(true), Activity::Ports, side, 8);
         assert_eq!(
             keys(&bar.strip),
             ["explorer", "agents", "source-control", "checks"]
@@ -26,7 +26,7 @@ fn a_narrow_strip_keeps_the_active_icon_and_keyboard_access_to_a_hidden_tab() {
     settings
         .activity_hidden
         .extend(["agents".into(), "explorer".into()]);
-    let folder = LayoutItems::new(&settings, false, Activity::Explorer, true, 8);
+    let folder = LayoutItems::new(&settings, items(false), Activity::Explorer, true, 8);
     assert!(folder.strip.is_empty());
     assert_eq!(keys(&folder.overflow), ["explorer"]);
 }
@@ -183,20 +183,20 @@ fn moving_icons_leaves_unavailable_hidden_and_overflow_slots_in_place() -> io::R
     let mut h = window(tmp.path())?;
     let app = h.state_mut();
     app.settings.activity_hidden.push("agents".into());
-    let top = LayoutItems::new(&app.settings, true, Activity::Ports, false, 3);
+    let top = LayoutItems::new(&app.settings, items(true), Activity::Ports, false, 3);
     top.apply(app, Edit::Move("explorer", "ports"));
     assert_eq!(
         app.settings.activity_order,
         ["ports", "agents", "source-control", "checks", "explorer"]
     );
-    let folder = LayoutItems::new(&app.settings, false, Activity::Explorer, true, 12);
+    let folder = LayoutItems::new(&app.settings, items(false), Activity::Explorer, true, 12);
     folder.apply(app, Edit::Move("explorer", "ports"));
     assert_eq!(
         app.settings.activity_order,
         ["explorer", "agents", "source-control", "checks", "ports"]
     );
     folder.apply(app, Edit::Hide("ports"));
-    let only = LayoutItems::new(&app.settings, false, Activity::Explorer, true, 12);
+    let only = LayoutItems::new(&app.settings, items(false), Activity::Explorer, true, 12);
     only.apply(app, Edit::Hide("explorer"));
     assert_eq!(app.settings.activity_hidden, ["agents", "ports"]);
     Ok(())

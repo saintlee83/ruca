@@ -792,6 +792,7 @@ struct Desktop {
     search: search::Search,
     ports: ports::Ports,
     checks: checks_panel::Checks,
+    folder_tools: right_sidebar::folder::Panel,
     /// The file the explorer last opened its folders for.
     shown_file: Option<PathBuf>,
     /// A file and the line the editor shows once that file is in front.
@@ -1110,6 +1111,7 @@ impl Desktop {
             search: search::Search::default(),
             ports: ports::Ports::default(),
             checks: checks_panel::Checks::default(),
+            folder_tools: Default::default(),
             shown_file: None,
             reveal_line: None,
             edited_at: None,
@@ -1300,6 +1302,7 @@ impl Desktop {
     }
 
     fn select_project(&mut self, project: Option<Project>, preferred: Option<PathBuf>) {
+        self.folder_tools = Default::default();
         self.project = project;
         self.workspaces.clear();
         self.archived.clear();

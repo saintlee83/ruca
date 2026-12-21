@@ -58,15 +58,14 @@ struct LayoutItems {
 impl LayoutItems {
     fn new(
         settings: &crate::state::Settings,
-        git: bool,
+        items: Vec<Item>,
         active: Activity,
         side: bool,
         room: usize,
     ) -> Self {
-        let (visible, hidden): (Vec<Item>, Vec<Item>) =
-            arranged(items(git), &settings.activity_order)
-                .into_iter()
-                .partition(|item| !settings.activity_hidden.iter().any(|h| h == item.4));
+        let (visible, hidden): (Vec<Item>, Vec<Item>) = arranged(items, &settings.activity_order)
+            .into_iter()
+            .partition(|item| !settings.activity_hidden.iter().any(|h| h == item.4));
         // A shortcut may open a hidden tab. Preserve both the preference
         // and the route back to the currently displayed panel under More.
         let hidden_active = hidden.iter().copied().find(|item| item.0 == active);
@@ -151,16 +150,23 @@ impl LayoutItems {
                 let moved = keys.remove(from);
                 keys.insert(to, moved);
                 let mut reordered = keys.into_iter();
-                app.settings.activity_order = arranged(items(true), &app.settings.activity_order)
-                    .into_iter()
-                    .map(|item| {
-                        if self.strip.iter().any(|i| i.4 == item.4) {
-                            reordered.next().unwrap_or(item.4).to_owned()
-                        } else {
-                            item.4.to_owned()
-                        }
-                    })
-                    .collect();
+                let folder = app.has_folder_tools()
+                    || app
+                        .settings
+                        .activity_order
+                        .iter()
+                        .any(|key| key == "attached-worktrees");
+                app.settings.activity_order =
+                    arranged(workspace_items(true, folder), &app.settings.activity_order)
+                        .into_iter()
+                        .map(|item| {
+                            if self.strip.iter().any(|i| i.4 == item.4) {
+                                reordered.next().unwrap_or(item.4).to_owned()
+                            } else {
+                                item.4.to_owned()
+                            }
+                        })
+                        .collect();
             }
             Edit::Hide(key) => {
                 let Some(at) = self.visible.iter().position(|item| item.4 == key) else {
@@ -203,7 +209,7 @@ impl Desktop {
         };
         let tabs = LayoutItems::new(
             &self.settings,
-            git,
+            workspace_items(git, self.has_folder_tools()),
             self.activity,
             side,
             room.floor().max(1.0) as usize,

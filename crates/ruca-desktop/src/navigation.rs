@@ -20,6 +20,7 @@ pub enum Navigation {
     AddProject(PathBuf),
     Workspace(PathBuf),
     Created(Box<crate::creation::Created>),
+    Attached(Box<crate::right_sidebar::folder::Visit>),
     Linked(Box<(Project, crate::issues::workspaces::OpenTarget)>),
     /// Resume only after any edits in the originating workspace have been settled.
     ResumeConversation(
@@ -410,6 +411,7 @@ impl Desktop {
                 self.visit_agent_session(path, chat, target)
             }
             Navigation::Created(new) => self.open_created(ctx, *new),
+            Navigation::Attached(visit) => self.visit_attached(ctx, *visit),
             Navigation::Linked(visit) => self.visit_task_target(ctx, visit.0, visit.1),
             Navigation::Workspace(path) => {
                 self.page = crate::Page::Workbench;
