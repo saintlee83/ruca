@@ -12,13 +12,13 @@ use ruca_remote::bots::{
 };
 use ruca_sessions::chat::{
     Chats as ChatStore,
-    bots::inbox::Filter,
+    bots::inbox::{Filter, TreeQuery},
     groups,
     items::{self, Change, LinkKind},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
 };
@@ -29,6 +29,9 @@ pub(super) struct BotOptions {
     /// Share a bot's board, named chat list and task titles and states.
     #[arg(long, value_name = "BOT_UUID")]
     share_bot_board: Vec<Uuid>,
+    /// Share this bot's chat tree. A handoff requires a tree grant for both bots.
+    #[arg(long, value_name = "BOT_UUID")]
+    share_bot_tree: Vec<Uuid>,
     /// Share and edit a bot's board and open named chats. Never launches tasks.
     #[arg(long, value_name = "BOT_UUID")]
     edit_bot_board: Vec<Uuid>,
@@ -57,6 +60,12 @@ pub(super) struct BotOptions {
     /// Also let runtime clients create threads and append owner notes in this group.
     #[arg(long, value_name = "GROUP_UUID")]
     annotate_bot_group: Vec<Uuid>,
+    /// Also share member operation IDs and full reply text in this shared group.
+    #[arg(long, value_name = "GROUP_UUID")]
+    share_bot_group_turns: Vec<Uuid>,
+    /// Allow a separate title change in this thread of an annotated group.
+    #[arg(long,num_args=2,value_names=["GROUP_UUID","THREAD_UUID"],action=clap::ArgAction::Append,requires="annotate_bot_group")]
+    rename_bot_group_thread: Vec<Uuid>,
 }
 
 pub(super) struct Grants {
@@ -64,6 +73,7 @@ pub(super) struct Grants {
     options: BotOptions,
     bots: BTreeSet<Uuid>,
     groups: BTreeSet<Uuid>,
+    titles: BTreeMap<(Uuid, Uuid), u64>,
     resends: Option<resend::Access>,
 }
 
@@ -77,6 +87,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "bots.avatar.upload"
             | "ruca.bots.avatar.clear"
             | "bots.chats"
+            | "bots.chatTree"
             | "bots.session.start"
             | "bots.activity"
             | "bots.chats.own"
@@ -115,6 +126,8 @@ pub(super) fn handles(method: &str) -> bool {
             | "ruca.bots.groups.threads"
             | "bots.groups.read"
             | "bots.groups.newThread"
+            | "bots.groups.renameThread"
+            | "bots.groups.turnRows"
             | "bots.groups.send"
     )
 }
@@ -142,20 +155,55 @@ impl Grants {
             .chain(&options.annotate_bot_group)
             .copied()
             .collect::<BTreeSet<_>>();
-        if bots.is_empty() && groups.is_empty() && options.send_bot_run_again.is_empty() {
+        if bots.is_empty()
+            && groups.is_empty()
+            && options.send_bot_run_again.is_empty()
+            && options.share_bot_tree.is_empty()
+            && options.share_bot_group_turns.is_empty()
+            && options.rename_bot_group_thread.is_empty()
+        {
             return Ok(None);
         }
         ensure!(
-            bots.len() + groups.len() + options.send_bot_run_again.len() / 3 <= 128,
-            "Select at most 128 bot, group and run grants"
+            bots.len()
+                + groups.len()
+                + options.send_bot_run_again.len() / 3
+                + options.share_bot_tree.len()
+                + options.rename_bot_group_thread.len() / 2
+                <= 128
+                && options.share_bot_group_turns.len() <= 128,
+            "Select at most 128 bot, group, tree, title and run grants"
+        );
+        ensure!(
+            options
+                .share_bot_group_turns
+                .iter()
+                .all(|id| groups.contains(id)),
+            "Share or annotate the same group before sharing its full replies"
         );
         let mut store = Pinned::open(catalog.profile_dir())?;
         let chats = store.initial();
-        for id in &bots {
+        for id in bots.iter().chain(&options.share_bot_tree) {
             chats.bot(*id)?;
         }
         for id in &groups {
             chats.group(*id)?;
+        }
+        let mut titles = BTreeMap::new();
+        for pair in options.rename_bot_group_thread.chunks_exact(2) {
+            let (group, thread) = (pair[0], pair[1]);
+            ensure!(
+                options.annotate_bot_group.contains(&group),
+                "Annotate the same group before approving a thread rename"
+            );
+            let version = chats
+                .group_thread(group, thread)?
+                .revision
+                .ok_or_else(|| anyhow::anyhow!("Select a non-main group thread"))?;
+            ensure!(
+                titles.insert((group, thread), version).is_none(),
+                "Select each thread once"
+            );
         }
         let resends = resend::Access::open(catalog, chats, &options, credentials, writes)?;
         Ok(Some(Self {
@@ -163,6 +211,7 @@ impl Grants {
             options,
             bots,
             groups,
+            titles,
             resends,
         }))
     }
@@ -197,6 +246,15 @@ impl Grants {
         if self.resends.is_some() {
             caps.push(json!(ruca_remote::bots::SEND_RUN_AGAIN));
         }
+        if !self.options.share_bot_tree.is_empty() {
+            caps.push(json!(ruca_remote::bots::CHAT_TREE));
+        }
+        if !self.options.share_bot_group_turns.is_empty() {
+            caps.push(json!(ruca_remote::bots::TURN_ROWS));
+        }
+        if !self.titles.is_empty() {
+            caps.push(json!(ruca_remote::bots::RENAME_THREAD));
+        }
         let o = &self.options;
         if !o.edit_bot_board.is_empty() {
             caps.push(json!(ruca_remote::bots::START_SESSION));
@@ -221,6 +279,13 @@ impl Grants {
         let o = &self.options;
         match cmd {
             List {} => !self.bots.is_empty(),
+            ChatTree { bot_id, .. } => o.share_bot_tree.contains(bot_id),
+            TurnRows { group_id, .. } => o.share_bot_group_turns.contains(group_id),
+            RenameThread {
+                group_id,
+                thread_id,
+                ..
+            } => self.titles.contains_key(&(*group_id, *thread_id)),
             SendRunAgain {
                 bot_id,
                 session_id,
@@ -338,6 +403,24 @@ impl Grants {
                 after,
                 limit,
             } => json!({"chats":chats.bot_threads(bot_id,after.as_deref(),limit)?}),
+            ChatTree {
+                bot_id,
+                chat_id,
+                after,
+                limit,
+                finished_after,
+                running_after,
+            } => chats.bot_chat_tree(
+                bot_id,
+                TreeQuery {
+                    chat_id,
+                    after,
+                    limit,
+                    finished_after: finished_after.map(|v| (v.at, v.key)),
+                    running_after,
+                },
+                Some(&self.options.share_bot_tree),
+            )?,
             Avatar { bot_id, .. } => json!(chats.bot_avatar(bot_id)?),
             SetAvatar {
                 bot_id,
@@ -676,13 +759,57 @@ impl Grants {
                 group_id,
                 after,
                 limit,
-            } => json!({"threads":chats.group_rooms(group_id,after,limit)?}),
+            } => {
+                let mut threads = chats.group_rooms(group_id, after, limit)?;
+                for thread in &mut threads {
+                    if !thread
+                        .id
+                        .parse::<Uuid>()
+                        .is_ok_and(|id| self.titles.contains_key(&(group_id, id)))
+                    {
+                        thread.revision = None;
+                    }
+                }
+                json!({"threads":threads})
+            }
             Read {
                 group_id,
                 thread,
                 before,
                 limit,
-            } => json!({"posts":chats.group_history(group_id,thread,before,limit)?}),
+            } => {
+                let mut posts = chats.group_history(group_id, thread, before, limit)?;
+                if !self.options.share_bot_group_turns.contains(&group_id) {
+                    for reply in posts.iter_mut().flat_map(|post| &mut post.replies) {
+                        reply.operation_id = None;
+                    }
+                }
+                json!({"posts":posts})
+            }
+            TurnRows {
+                group_id,
+                thread_id,
+                operation_id,
+                after,
+                limit,
+            } => chats.group_turn_rows(group_id, thread_id, operation_id, after, limit)?,
+            RenameThread {
+                group_id,
+                thread_id,
+                expected_revision,
+                title,
+            } => {
+                let pinned = self
+                    .titles
+                    .get(&(group_id, thread_id))
+                    .ok_or_else(invalid)?;
+                json!(chats.rename_group_thread(
+                    group_id,
+                    thread_id,
+                    expected_revision.unwrap_or(*pinned),
+                    &title
+                )?)
+            }
             NewThread { group_id, title } => {
                 json!({"thread":chats.new_group_room(group_id,&title)?})
             }

@@ -5,7 +5,29 @@ use uuid::Uuid;
 
 pub const START_SESSION: &str = "ruca.bots.newSession.v1";
 pub const SEND_RUN_AGAIN: &str = "ruca.bots.sendRunAgain.v1";
+pub const RENAME_THREAD: &str = "ruca.bots.groups.renameThread.v1";
+pub const TURN_ROWS: &str = "ruca.bots.groups.turnRows.v1";
+pub const CHAT_TREE: &str = "ruca.bots.chatTree.v1";
 pub const CAPABILITY: &str = "ruca.bots.v1";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerCursor {
+    pub at: u64,
+    pub key: Uuid,
+}
+
+impl std::str::FromStr for WorkerCursor {
+    type Err = &'static str;
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let error = "Use the worker cursor as AT_MS:KEY_UUID";
+        let (at, key) = raw.split_once(':').ok_or(error)?;
+        Ok(Self {
+            at: at.parse().map_err(|_| error)?,
+            key: key.parse().map_err(|_| error)?,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -69,6 +91,15 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long="bot")] bot_id: Uuid,
         #[arg(long)] after: Option<String>,
         #[arg(long, default_value_t=page())] #[serde(default="page")] limit: u16,
+    }
+    /// Read chat metadata and scoped handoff workers, without message text.
+    ChatTree => "bots.chatTree" {
+        #[arg(long="bot")] bot_id:Uuid,
+        #[arg(long,conflicts_with="after")] chat_id:Option<Uuid>,
+        #[arg(long)] after:Option<Uuid>,
+        #[arg(long,default_value_t=page())] #[serde(default="page")] limit:u16,
+        #[arg(long,requires="chat_id",value_name="AT_MS:KEY_UUID")] finished_after:Option<WorkerCursor>,
+        #[arg(long,requires="chat_id")] running_after:Option<Uuid>,
     }
     /// Browse bot threads and tasks, with versioned reading state.
     Activity => "bots.activity" {
@@ -279,6 +310,21 @@ crate::rpc_commands::rpc_commands! {
         #[arg(long="group")] group_id: Uuid,
         #[arg(long)] title: String,
     }
+    /// Rename an approved non-main thread. Without a revision, use the host's initial review.
+    RenameThread => "bots.groups.renameThread" {
+        #[arg(long="group")] group_id:Uuid,
+        #[arg(long="thread")] thread_id:Uuid,
+        #[arg(long)] title:String,
+        #[arg(long)] expected_revision:Option<u64>,
+    }
+    /// Read the selected member's operation rows in their original group room.
+    TurnRows => "bots.groups.turnRows" {
+        #[arg(long="group")] group_id:Uuid,
+        #[arg(long="thread")] thread_id:Option<Uuid>,
+        #[arg(long)] operation_id:Uuid,
+        #[arg(long)] after:Option<u32>,
+        #[arg(long, default_value_t=page())] #[serde(default="page")] limit:u16,
+    }
     /// Append an owner note. This never dispatches a bot.
     Note => "bots.groups.send" {
         #[arg(long="group")] group_id: Uuid,
@@ -330,6 +376,71 @@ mod tests {
                 "bots.sendRunAgain",
                 Some(json!({"botId":bot,"sessionId":chat,"runId":run}))
             ),
+        );
+    }
+
+    #[test]
+    fn chat_tree_and_group_commands_keep_their_exact_scope_and_cursor() {
+        let group = Uuid::new_v4().to_string();
+        let thread = Uuid::new_v4().to_string();
+        let operation = Uuid::new_v4().to_string();
+        let cursor = format!("231:{operation}");
+        let args = [
+            "bot",
+            "chat-tree",
+            "--bot",
+            &group,
+            "--finished-after",
+            &cursor,
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+        let tree = Cli::try_parse_from(args.into_iter().chain(["--chat-id", thread.as_str()]))
+            .unwrap()
+            .command;
+        let (method, params) = tree.rpc();
+        assert_eq!(method, "bots.chatTree");
+        let params = params.unwrap();
+        assert_eq!(params["finishedAfter"], json!({"at":231,"key":operation}));
+        assert_eq!(params["chatId"], thread);
+        let read = Cli::try_parse_from([
+            "bot",
+            "turn-rows",
+            "--group",
+            &group,
+            "--thread",
+            &thread,
+            "--operation-id",
+            &operation,
+        ])
+        .unwrap()
+        .command;
+        let (method, params) = read.rpc();
+        assert_eq!(method, "bots.groups.turnRows");
+        let params = params.unwrap();
+        assert_eq!(params["threadId"], thread);
+        assert_eq!(params["operationId"], operation);
+        let rename = Cli::try_parse_from([
+            "bot",
+            "rename-thread",
+            "--group",
+            &group,
+            "--thread",
+            &thread,
+            "--expected-revision",
+            "7",
+            "--title",
+            "Notes",
+        ])
+        .unwrap()
+        .command;
+        assert_eq!(
+            rename.rpc(),
+            (
+                "bots.groups.renameThread",
+                Some(json!({
+                    "groupId":group,"threadId":thread,"expectedRevision":7,"title":"Notes"
+                }))
+            )
         );
     }
 }

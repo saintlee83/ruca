@@ -1,6 +1,8 @@
 //! Human-directed, host-local group rooms. A member's native chat belongs to one room and one membership.
+mod discussion;
 mod management;
 use super::*;
+pub use discussion::Renamed;
 use rusqlite::Transaction;
 use std::collections::BTreeSet;
 
@@ -32,9 +34,14 @@ pub struct Group {
 pub struct Room {
     pub id: String,
     pub title: String,
+    /// Separate from the roster revision. The main room follows the group name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
 }
 #[derive(Serialize)]
 pub struct Reply {
+    #[serde(rename = "operationId", skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     pub bot: String,
     pub chat: String,
     pub turn: u64,
@@ -296,10 +303,11 @@ impl Chats {
     }
     pub fn group_rooms(&self, id: Uuid, after: Option<Uuid>, limit: u16) -> io::Result<Vec<Room>> {
         page(limit)?;
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
         self.group(id)?;
-        let mut q = self
-            .db
-            .prepare("SELECT id,title FROM bot_group_rooms WHERE g=? AND id>? ORDER BY id LIMIT ?")
+        let revision = discussion::revision_sql(&tx)?;
+        let mut q = tx
+            .prepare(&format!("SELECT id,title,{revision} FROM bot_group_rooms r WHERE g=? AND id>? ORDER BY id LIMIT ?"))
             .map_err(db_err)?;
         q.query_map(
             params![
@@ -311,6 +319,7 @@ impl Chats {
                 Ok(Room {
                     id: r.get(0)?,
                     title: r.get(1)?,
+                    revision: r.get(2)?,
                 })
             },
         )
@@ -380,10 +389,14 @@ impl Chats {
         Ok(chat)
     }
     fn group_replies(&self, post: u64) -> io::Result<Vec<Reply>> {
-        let mut q=self.db.prepare("SELECT d.bot,d.chat,t.number,t.state,substr(t.answer,1,4096),length(t.answer)>4096
-            FROM bot_group_deliveries d JOIN turns t ON t.number=d.turn AND t.chat=d.chat WHERE d.post=? ORDER BY d.bot").map_err(db_err)?;
+        let mut q=self.db.prepare("SELECT d.bot,d.chat,t.number,t.state,substr(t.answer,1,4096),length(t.answer)>4096,t.session
+            FROM bot_group_deliveries d JOIN turns t ON t.number=d.turn AND t.chat=d.chat
+            JOIN bot_group_posts p ON p.seq=d.post
+            JOIN bot_group_chats c ON c.chat=d.chat AND c.bot=d.bot AND c.g=p.g AND c.room=p.room
+            WHERE d.post=? ORDER BY d.bot").map_err(db_err)?;
         q.query_map([post], |r| {
             Ok(Reply {
+                operation_id: Some(r.get(6)?),
                 bot: r.get(0)?,
                 chat: r.get(1)?,
                 turn: r.get(2)?,
