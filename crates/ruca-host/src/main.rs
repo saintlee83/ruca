@@ -46,6 +46,7 @@ mod project_groups;
 mod provider_pages;
 mod relay;
 mod repo_settings;
+mod run_mail;
 mod schedules;
 mod session_archive;
 mod session_handoff;
@@ -126,6 +127,8 @@ struct Args {
     agent_chats: agent_chat::ChatOptions,
     #[command(flatten)]
     runs: orchestration::RunOptions,
+    #[command(flatten)]
+    run_mail: run_mail::Options,
     #[command(flatten)]
     auto_name: auto_name::Options,
     /// Share profile-wide terminal capacity and aggregate counts with runtime clients.
@@ -623,6 +626,7 @@ struct Host {
     receive_chat_attachments: Vec<uuid::Uuid>,
     share_chat_attachments: Vec<uuid::Uuid>,
     runs: Option<orchestration::Grants>,
+    run_mail: Option<run_mail::Grants>,
     agent_chats: Option<agent_chat::Grants>,
     skills: skills::Grants,
     schedules: Option<schedules::Grants>,
@@ -2015,6 +2019,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return Err(shares::DENIED);
                     }
                     return worker.agent_chats.as_ref().ok_or(shares::DENIED)?.query(
+                        &worker.store,
+                        &method,
+                        params,
+                    );
+                }
+                if run_mail::handles(&method) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.run_mail.as_ref().ok_or(shares::DENIED)?.query(
                         &worker.store,
                         &method,
                         params,
@@ -3693,6 +3707,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         if worker.local_base_sync.enabled() {
                             caps.push(json!(ruca_remote::local_base_sync::CAPABILITY));
                         }
+                        if let Some(mail) = &worker.run_mail {
+                            caps.extend(mail.capabilities());
+                        }
                         if worker.commit_action.is_some() {
                             caps.push(json!(ruca_transport::catalog::APPROVED_COMMIT_ACTION));
                         }
@@ -5321,6 +5338,7 @@ async fn serve_with_token(
         credentials,
         [&edits, &uploads, &creates, &transfers],
     )?;
+    let run_mail = run_mail::Grants::open(&store, args.run_mail, credentials)?;
     let bots = bots::Grants::open(
         &store,
         args.bots,
@@ -5354,6 +5372,7 @@ async fn serve_with_token(
         catalog_edits,
         agent_chats,
         runs,
+        run_mail,
         bots,
         bot_admin,
         plugins,

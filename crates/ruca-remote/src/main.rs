@@ -589,6 +589,9 @@ enum Action {
     Chat(ruca_remote::agent_chat::Request),
     /// Plan and inspect runs, workers and approval gates in a shared workspace.
     Run(ruca_remote::orchestration::Request),
+    /// Exchange questions and answers with a specific local run.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    RunMail(ruca_remote::run_mail::Request),
     /// Review and manage selected time schedules for local bots.
     Schedule {
         #[command(subcommand)]
@@ -3497,6 +3500,8 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::ChatCreate { slot } => RuntimeRequest::ChatCreate(slot),
         Action::Chat(request) => RuntimeRequest::Chat(Box::new(request)),
         Action::Run(request) => RuntimeRequest::Run(Box::new(request)),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Action::RunMail(request) => RuntimeRequest::RunMail(Box::new(request)),
         Action::Schedule { command } => RuntimeRequest::Schedule(Box::new(command)),
         Action::Google(command) => RuntimeRequest::Google(Box::new(command)),
         Action::ManagedRuntime(command) => RuntimeRequest::Managed(Box::new(command)),
