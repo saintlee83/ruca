@@ -45,6 +45,7 @@ pub mod settings;
 pub mod skills;
 pub mod task_folder;
 pub mod usage;
+pub mod workspace_space;
 pub const TASK_FOLDER_STATUS: &str = "ruca.git.taskFolderStatus.v1";
 pub const TASK_FOLDER_DIFF: &str = "ruca.git.taskFolderMemberDiff.v1";
 pub const FOLDER_SHOW: &str = "ruca.folderShow.v1";
@@ -546,6 +547,7 @@ pub enum RuntimeRequest {
     CleanupScan(Value),
     TaskFolderStatus(task_folder::Status),
     TaskFolderMemberDiff(task_folder::MemberDiff),
+    WorkspaceSpace(workspace_space::Command),
     HostPathsExist {
         worktree: String,
         paths: Vec<String>,
@@ -1756,6 +1758,7 @@ impl RuntimeRequest {
             self,
             Self::GitFetch { .. }
                 | Self::WorktreePrefetch { .. }
+                | Self::WorkspaceSpace(_)
                 | Self::ReviewBase { .. }
                 | Self::RepoClone { .. }
                 | Self::GitDraft { .. }
@@ -3024,6 +3027,7 @@ impl RuntimeRequest {
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::TaskFolderStatus(request) => request.into_rpc(),
             Self::TaskFolderMemberDiff(request) => request.into_rpc(),
+            Self::WorkspaceSpace(command) => command.into_rpc(),
             Self::HostPathsExist {
                 worktree,
                 paths,
@@ -3755,6 +3759,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TaskFolderMemberDiff(_) => {
                 Some((TASK_FOLDER_DIFF, "Host does not share task folder changes"))
             }
+            RuntimeRequest::WorkspaceSpace(_) => Some((
+                workspace_space::CAPABILITY,
+                "The host does not share workspace disk usage",
+            )),
             RuntimeRequest::Usage(_) => Some((
                 usage::CAPABILITY,
                 "The runtime has not shared workspace usage",

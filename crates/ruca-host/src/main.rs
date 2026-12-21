@@ -61,6 +61,7 @@ mod usage;
 #[cfg(target_os = "linux")]
 mod user_service;
 mod user_webhooks;
+mod workspace_space;
 mod worktree_edits;
 mod worktree_lineage;
 mod worktree_ps;
@@ -393,6 +394,9 @@ struct Args {
     /// Share only this registered worktree’s PTY counts and structured agent state.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_ps: Vec<PathBuf>,
+    /// Share read-only disk usage analysis of this registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    share_workspace_space: Vec<PathBuf>,
     /// Allow existence checks on absolute paths under this registered worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_host_paths: Vec<PathBuf>,
@@ -710,6 +714,7 @@ struct Host {
     active_terminals: terminals::active::Grants,
     terminal_files: files::terminal_links::Grants,
     worktree_ps: worktree_ps::Grants,
+    workspace_space: workspace_space::Grants,
     auto_name: auto_name::Grants,
     host_paths: files::host_paths::Grants,
     usage: Option<usage::Grants>,
@@ -935,6 +940,25 @@ async fn send(ws: &mut Socket, channel: &mut Session, value: Value) -> Result<()
     Ok(())
 }
 
+async fn send_scan_frame(
+    ws: &mut Socket,
+    channel: &mut Session,
+    runtime: &str,
+    (id, answer, streaming): (String, Result<Value, shares::Fault>, bool),
+) -> Result<()> {
+    match answer {
+        Ok(event) if streaming => terminal_stream::emit(ws, channel, runtime, &id, event).await?,
+        other => {
+            timeout(
+                Duration::from_secs(15),
+                send(ws, channel, rpc_reply(runtime, &id, other)),
+            )
+            .await??
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 struct ClientCapabilities {
     ref_selectors: repo_settings::SelectorForm,
@@ -1084,6 +1108,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut observation = observations::Connection::default();
     let mut draft = git_inspection::drafts::Connection::default();
     let mut history_reads = history::Connection::default();
+    let mut space = workspace_space::Connection::default();
     let file_reads = Arc::new(files::Reads::default());
     let mut streams = terminal_stream::Streams::default();
     let mut mux = terminal_mux::Mux::default();
@@ -1115,7 +1140,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if observation.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() => {
+            _ = heartbeat.tick(), if observation.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() || space.active() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
@@ -1142,6 +1167,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     Event::Delta(value)=>terminal_stream::emit(&mut ws,&mut channel,&host.id,&id,value).await?,
                     Event::Finished(answer)=>timeout(Duration::from_secs(10),send(&mut ws,&mut channel,rpc_reply(&host.id,&id,answer))).await??,
                 }
+                continue;
+            }
+            event = space.next(), if space.active() => {
+                send_scan_frame(&mut ws,&mut channel,&host.id,event).await?;
                 continue;
             }
             (id,usage) = history_reads.next(), if history_reads.active() => {
@@ -1355,6 +1384,19 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Err(shares::DENIED)
             } else {
                 worker.auto_name.query(&worker.store, &method, params).await
+            }
+        } else if workspace_space::handles(&method) {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                match space
+                    .request(&host.workspace_space, id, &method, &params)
+                    .await
+                {
+                    Ok(None) => continue,
+                    Ok(Some(value)) => Ok(value),
+                    Err(fault) => Err(fault),
+                }
             }
         } else if matches!(method.as_str(), history::READ | history::RELEASE) {
             match (&host.history, caller.is_some()) {
@@ -4271,6 +4313,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(ruca_remote::auto_name::CAPABILITY));
                     }
+                    if worker.workspace_space.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!(ruca_remote::workspace_space::CAPABILITY),
+                            json!(ruca_remote::workspace_space::STREAM),
+                        ]);
+                    }
                     if worker.history.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -5100,6 +5148,8 @@ async fn serve_with_token(
         &args.share_task_folder_diff,
         credentials,
     )?;
+    let workspace_space =
+        workspace_space::Grants::open(&store, &args.share_workspace_space, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let active_terminals =
@@ -5402,6 +5452,7 @@ async fn serve_with_token(
         active_terminals,
         terminal_files,
         worktree_ps,
+        workspace_space,
         auto_name,
         host_paths,
         usage,

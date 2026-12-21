@@ -501,6 +501,11 @@ enum Action {
     },
     /// Show aggregate native-chat token measurements in one approved worktree.
     Usage(ruca_remote::usage::Query),
+    /// Inspect disk usage on a worktree shared for read-only analysis.
+    WorkspaceSpace {
+        #[command(subcommand)]
+        command: ruca_remote::workspace_space::Cli,
+    },
     /// Read explicitly shared worktree PTY counts and structured provider activity.
     WorktreePs {
         #[arg(long)]
@@ -2864,6 +2869,27 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::AgentSettings { change } => RuntimeRequest::AgentSettings(change),
         Action::Usage(query) => RuntimeRequest::Usage(query),
+        Action::WorkspaceSpace { command } => match command {
+            ruca_remote::workspace_space::Cli::Unary(request) => {
+                RuntimeRequest::WorkspaceSpace(request)
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            ruca_remote::workspace_space::Cli::Stream { scan_id } => {
+                use std::io::Write;
+                anyhow::ensure!(
+                    !cli.relay_mobile,
+                    "Workspace storage analysis requires a runtime pairing"
+                );
+                let mut output = io::stdout().lock();
+                ruca_remote::workspace_space::stream(runtime_offer()?, route(), scan_id, |event| {
+                    writeln!(output, "{event}")?;
+                    output.flush()?;
+                    Ok(())
+                })
+                .await?;
+                return Ok(true);
+            }
+        },
         Action::WorktreePs {
             limit,
             snapshot,
