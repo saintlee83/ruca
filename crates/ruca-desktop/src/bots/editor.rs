@@ -1,0 +1,386 @@
+//! One editor for owner-created bots and revision-checked role changes.
+//! Editing the role never rewrites the bot's workspace or provider.
+use super::{AUTOMATIONS, Desktop, TEMPLATES, Visit, controls, theme};
+use eframe::egui::{self, RichText, Ui};
+use ruca_sessions::{
+    Uuid,
+    chat::{
+        Provider,
+        bots::{Bot, Role},
+    },
+};
+use std::{io, path::PathBuf};
+
+pub(crate) struct NewBot {
+    edit: Option<(Uuid, String)>,
+    name: String,
+    purpose: String,
+    watches: String,
+    does: String,
+    reports: String,
+    provider: Provider,
+    folder: PathBuf,
+    error: Option<String>,
+}
+
+fn optional(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+pub(super) fn problem(name: &str) -> Option<&'static str> {
+    if name.trim() == AUTOMATIONS {
+        Some("Automations is reserved for scheduled work. Choose a different name.")
+    } else if name.trim().encode_utf16().count() > 64 || name.chars().any(char::is_control) {
+        Some("Use a single line of up to 64 characters for the bot name.")
+    } else {
+        None
+    }
+}
+
+fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str, limit: usize) {
+    let caption = ui.label(RichText::new(label).weak().size(12.5));
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text(hint)
+            .char_limit(limit)
+            .desired_width(f32::INFINITY),
+    )
+    .labelled_by(caption.id);
+}
+
+impl NewBot {
+    pub(super) fn for_bot(bot: Bot) -> io::Result<Self> {
+        Ok(Self {
+            edit: Some((bot.id, bot.role.revision()?)),
+            name: bot.role.name,
+            purpose: bot.role.purpose,
+            watches: bot.role.watches.unwrap_or_default(),
+            does: bot.role.does.unwrap_or_default(),
+            reports: bot.role.reports.unwrap_or_default(),
+            provider: bot.provider,
+            folder: bot.cwd,
+            error: None,
+        })
+    }
+
+    fn role(&self) -> Role {
+        Role {
+            name: self.name.trim().to_owned(),
+            purpose: self.purpose.trim().to_owned(),
+            watches: optional(&self.watches),
+            does: optional(&self.does),
+            reports: optional(&self.reports),
+        }
+    }
+
+    fn templates(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Bot templates").size(12.).weak());
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(self.name.is_empty() && self.purpose.is_empty(), "Blank bot")
+                .clicked()
+            {
+                self.name.clear();
+                self.purpose.clear();
+            }
+            for (name, category, purpose) in TEMPLATES {
+                if ui
+                    .selectable_label(self.name == name, name)
+                    .on_hover_text(category)
+                    .clicked()
+                {
+                    self.name = name.into();
+                    self.purpose = purpose.into();
+                }
+            }
+        });
+    }
+
+    fn location(&mut self, ui: &mut Ui, providers: &[Provider], places: &[PathBuf]) {
+        ui.label("Agent");
+        if self.edit.is_some() {
+            ui.label(format!("{:?}", self.provider));
+        } else {
+            egui::ComboBox::from_id_salt("new-bot-agent")
+                .selected_text(format!("{:?}", self.provider))
+                .show_ui(ui, |ui| {
+                    for provider in providers {
+                        ui.selectable_value(&mut self.provider, *provider, format!("{provider:?}"));
+                    }
+                })
+                .response
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::ComboBox,
+                        true,
+                        format!("Bot agent · {:?}", self.provider),
+                    )
+                });
+        }
+        ui.end_row();
+        ui.label("Folder");
+        let title = |folder: &PathBuf| {
+            folder
+                .file_name()
+                .unwrap_or(folder.as_os_str())
+                .to_string_lossy()
+                .to_string()
+        };
+        if self.edit.is_some() {
+            ui.label(title(&self.folder))
+                .on_hover_text(self.folder.display().to_string());
+        } else {
+            egui::ComboBox::from_id_salt("new-bot-folder")
+                .selected_text(title(&self.folder))
+                .width(ui.available_width().min(300.))
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for place in places {
+                        ui.selectable_value(&mut self.folder, place.clone(), title(place))
+                            .on_hover_text(place.display().to_string());
+                    }
+                })
+                .response
+                .on_hover_text(self.folder.display().to_string())
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::ComboBox,
+                        true,
+                        format!("Bot folder · {}", title(&self.folder)),
+                    )
+                });
+        }
+        ui.end_row();
+    }
+
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        providers: &[Provider],
+        places: &[PathBuf],
+    ) -> (bool, bool) {
+        let p = theme::palette(ctx);
+        let editing = self.edit.is_some();
+        let mut save = false;
+        let modal = egui::Modal::new(egui::Id::new("new-bot"))
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 68.).clamp(286., 510.));
+                ui.label(
+                    RichText::new(if editing { "Edit bot" } else { "New bot" })
+                        .size(16.)
+                        .strong(),
+                );
+                let missing = !editing && !providers.contains(&self.provider);
+                let missing_place = !editing && !places.contains(&self.folder);
+                egui::ScrollArea::vertical()
+                    .id_salt("bot-profile-scroll")
+                    .max_height((ctx.screen_rect().height() - 185.).clamp(140., 555.))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if !editing {
+                            self.templates(ui);
+                        }
+                        field(ui, "Name", &mut self.name, "Add a name", 64);
+                        field(
+                            ui,
+                            "What does it do?",
+                            &mut self.purpose,
+                            "Describe the role in one sentence",
+                            200,
+                        );
+                        egui::CollapsingHeader::new("Role details")
+                            .default_open(editing)
+                            .show(ui, |ui| {
+                                field(
+                                    ui,
+                                    "Watches",
+                                    &mut self.watches,
+                                    "What should it look for?",
+                                    300,
+                                );
+                                field(
+                                    ui,
+                                    "Does",
+                                    &mut self.does,
+                                    "What steps should it take?",
+                                    500,
+                                );
+                                field(
+                                    ui,
+                                    "Reports",
+                                    &mut self.reports,
+                                    "How should it report results?",
+                                    200,
+                                );
+                            });
+                        egui::Grid::new("new-bot-fields")
+                            .num_columns(2)
+                            .spacing([12., 8.])
+                            .show(ui, |ui| self.location(ui, providers, places));
+                        if missing {
+                            ui.colored_label(
+                                p.status_warning,
+                                if providers.is_empty() {
+                                    "Install a supported chat agent and refresh Agents in Settings."
+                                } else {
+                                    "Choose an installed agent."
+                                },
+                            );
+                        }
+                        if missing_place {
+                            ui.weak("Choose an active workspace.");
+                        }
+                        if let Some(why) = problem(&self.name) {
+                            ui.colored_label(p.destructive, why);
+                        }
+                        if let Some(error) = &self.error {
+                            ui.colored_label(p.destructive, error);
+                        }
+                    });
+                let ready = !missing
+                    && !missing_place
+                    && !self.name.trim().is_empty()
+                    && problem(&self.name).is_none()
+                    && !self.purpose.trim().is_empty();
+                ui.add_space(7.);
+                ui.horizontal(|ui| {
+                    save = controls::primary_button(
+                        ui,
+                        ready,
+                        if editing { "Save" } else { "Create" },
+                    )
+                    .clicked();
+                    if controls::ghost_button(ui, true, "Cancel").clicked() {
+                        ui.close();
+                    }
+                });
+            });
+        (save, modal.should_close())
+    }
+}
+
+impl Desktop {
+    pub(crate) fn bot_providers(&self) -> Vec<Provider> {
+        let mut providers = vec![];
+        for agent in &self.installed_agents {
+            if let Some(provider) = crate::chat::provider_of(agent.id)
+                && !providers.contains(&provider)
+            {
+                providers.push(provider);
+            }
+        }
+        providers
+    }
+
+    pub(super) fn preferred_bot_provider(&self) -> Option<Provider> {
+        let providers = self.bot_providers();
+        self.settings
+            .bots
+            .provider
+            .or_else(|| {
+                self.agent_preferences
+                    .default_tui_agent
+                    .as_deref()
+                    .and_then(crate::chat::provider_of)
+                    .filter(|p| providers.contains(p))
+            })
+            .or_else(|| providers.first().copied())
+    }
+
+    fn bot_places(&self) -> Vec<PathBuf> {
+        let mut places = self
+            .projects
+            .iter()
+            .flat_map(|project| self.listed(project).0.iter().map(|w| w.path.clone()))
+            .collect::<Vec<_>>();
+        places.sort();
+        places.dedup();
+        places
+    }
+
+    pub(super) fn create_bot(&mut self, agent: Option<Provider>) {
+        let provider = agent
+            .or_else(|| self.preferred_bot_provider())
+            .unwrap_or(Provider::Claude);
+        let folder = self
+            .workspace
+            .clone()
+            .or_else(|| self.bot_places().into_iter().next())
+            .unwrap_or_default();
+        self.new_bot = Some(NewBot {
+            edit: None,
+            name: String::new(),
+            purpose: String::new(),
+            watches: String::new(),
+            does: String::new(),
+            reports: String::new(),
+            provider,
+            folder,
+            error: None,
+        });
+    }
+
+    pub(crate) fn new_bot_dialog(&mut self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(super::ENABLED), self.settings.bots.enabled));
+        if let Some(needs) = &mut self.bot_list.needs {
+            if needs.show(ctx, &self.sessions) {
+                self.bot_list.needs = None;
+                self.bot_list.invalidate();
+                ctx.request_repaint();
+            }
+            return;
+        }
+        self.bot_list.pictures.dialog(ctx, &self.sessions);
+        if let Some(history) = &mut self.bot_list.history {
+            let (close, visit) = history.show(ctx, &self.sessions);
+            if close {
+                self.bot_list.history = None;
+            }
+            if let Some(visit) = visit {
+                self.request_bot(visit);
+            }
+            return;
+        }
+        let Some(mut draft) = self.new_bot.take() else {
+            return;
+        };
+        let (save, close) = draft.show(ctx, &self.bot_providers(), &self.bot_places());
+        if close {
+            return;
+        }
+        if !save {
+            self.new_bot = Some(draft);
+            return;
+        }
+        let result = (|| -> io::Result<Option<Visit>> {
+            let chats = self.sessions.chats()?;
+            let role = draft.role();
+            if let Some((id, revision)) = &draft.edit {
+                let previous = chats.bot(*id)?;
+                let updated = chats.update_bot_role(*id, revision, role)?;
+                self.rename_home(&previous, &updated.role.name);
+                return Ok(None);
+            }
+            let (_, workspace) = self.bot_owner(&draft.folder)?;
+            let id = chats.register_bot(&workspace, draft.provider, role)?;
+            Ok(Some(Visit::created(id, chats.bot(id)?.cwd)))
+        })();
+        match result {
+            Err(error) => {
+                draft.error = Some(error.to_string());
+                self.new_bot = Some(draft);
+            }
+            Ok(visit) => {
+                self.bot_list.invalidate();
+                if let Some(visit) = visit {
+                    self.settings.bots_folded = false;
+                    self.clear_bot_filters();
+                    self.request_bot(visit);
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+}

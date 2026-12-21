@@ -674,6 +674,12 @@ mod tests {
         assert!(chats.prompts(bot)?.is_empty());
         assert!(chats.list()?.is_empty());
         h.get_by_label("Inspector · Codex");
+        h.state_mut().automation_for_bot(bot);
+        h.run_steps(4);
+        h.get_by_label("Bot target · Inspector");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert_eq!(stored, chats.schedules(None)?);
         Ok(())
     }
 }

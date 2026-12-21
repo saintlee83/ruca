@@ -78,6 +78,7 @@ pub(crate) enum Pane {
     General,
     Agents,
     Chat,
+    Bots,
     Integrations,
     Git,
     Terminal,
@@ -93,7 +94,7 @@ pub(crate) enum Pane {
 
 /// Orca's groups, in its order, with the pages of each that Ruca has.
 const GROUPS: &[(&str, &[Pane])] = &[
-    ("AI Capabilities", &[Pane::Agents, Pane::Chat]),
+    ("AI Capabilities", &[Pane::Agents, Pane::Chat, Pane::Bots]),
     ("Set Up", &[Pane::General, Pane::Integrations]),
     (
         "Workflows",
@@ -124,6 +125,7 @@ impl Pane {
             Self::General => "General",
             Self::Agents => "Agents",
             Self::Chat => "Chat",
+            Self::Bots => "Bots",
             Self::Git => "Git & Source Control",
             Self::Terminal => "Terminal",
             Self::QuickCommands => "Quick Commands",
@@ -144,6 +146,7 @@ impl Pane {
             Self::General => "Workspace defaults, app setup, and maintenance.",
             Self::Agents => "Manage AI agents, set a default, and customize commands.",
             Self::Chat => "Choose whether to keep unsent messages on this device.",
+            Self::Bots => "Choose defaults for new bots and manage local bot profiles.",
             Self::Git => "Branch naming, base refs, and Source Control order.",
             Self::Terminal => "Shells, renderer, sessions, and terminal behavior.",
             Self::QuickCommands => "Saved terminal commands, scoped globally or per project.",
@@ -182,6 +185,13 @@ impl Pane {
                 "Clear search data",
             ],
             Self::Chat => &[crate::chat::drafts::LABEL],
+            Self::Bots => &[
+                "Show bots",
+                "Place bots above Projects",
+                "Default agent",
+                "New chat permissions",
+                "Local bots",
+            ],
             Self::Git => &[
                 "Branch prefix",
                 "Keep local main up to date",
@@ -343,6 +353,7 @@ impl Pane {
             }
             Self::Agents => "agent default arguments model claude codex installed",
             Self::Chat => "chat restore drafts unsent text local save private privacy",
+            Self::Bots => "bot settings home chat permissions hidden pictures avatar sidebar",
             Self::Git => "branch prefix username",
             Self::Terminal => {
                 "font size cursor shape bar block underline copy on select scrollback rows buffer \
@@ -385,6 +396,7 @@ impl Pane {
             Self::General => Icon::Sliders,
             Self::Agents => Icon::Bot,
             Self::Chat => Icon::Chat,
+            Self::Bots => Icon::Bot,
             Self::Git => Icon::GitBranch,
             Self::Terminal => Icon::Terminal,
             Self::QuickCommands => Icon::Play,
@@ -1133,6 +1145,7 @@ impl Desktop {
         match self.settings_pane {
             Pane::General => self.general_settings(ui),
             Pane::Agents => self.agent_settings(ui),
+            Pane::Bots => self.bot_settings(ui),
             Pane::Chat => {
                 section(ui, "Drafts");
                 self.chat_settings(ui);

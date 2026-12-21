@@ -472,6 +472,7 @@ enum Jump {
     Workspace(Project, PathBuf),
     /// A tab can move or close before a dirty editor has been saved.
     Tab(TabTarget),
+    Bot(crate::bots::Visit),
     MoreTabs,
     Command(Command),
     Settings(crate::settings::Pane),
@@ -2093,6 +2094,22 @@ impl Desktop {
         };
         ui.spacing_mut().item_spacing.y = 0.0;
         self.sidebar_nav(ui);
+        let bots_first = self.settings.bots.enabled && self.settings.bots.above_projects;
+        if bots_first && !self.activity_view {
+            // Keep the workspace toolbar reachable with long bot lists.
+            egui::ScrollArea::vertical()
+                .id_salt("bots-before-projects")
+                .max_height((ui.available_height() * 0.4).max(42.))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            self.bots_section(ui, &p);
+                        });
+                });
+        }
 
         ui.add_space(8.0);
         let can_branch = self.creation.is_none()
@@ -2229,7 +2246,9 @@ impl Desktop {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     self.project_list(ui, &p, fill);
-                    self.bots_section(ui, &p);
+                    if !bots_first {
+                        self.bots_section(ui, &p);
+                    }
                 });
         });
     }
@@ -3581,6 +3600,9 @@ impl Desktop {
         {
             self.recent_tabs.visit(workspace, tab);
         }
+        if self.palette.is_some() && self.settings.bots.enabled {
+            self.bot_list.refresh(ctx, &self.sessions);
+        }
         let changes_available = self.palette.is_some() && self.changes_file().is_some();
         let Some(query) = &mut self.palette else {
             return;
@@ -3750,6 +3772,31 @@ impl Desktop {
                     );
                 }
                 if !wanted.is_empty() {
+                    let mut bots = self
+                        .bot_list
+                        .visible(&self.settings)
+                        .filter_map(|item| {
+                            let detail = item.description();
+                            let score = rank(
+                                &wanted,
+                                &item.bot.role.name,
+                                &[&item.bot.role.purpose, &detail, "bot"],
+                            )?;
+                            Some((score, item, detail))
+                        })
+                        .collect::<Vec<_>>();
+                    bots.sort_by_key(|(score, _, _)| *score);
+                    for (_, item, detail) in bots {
+                        let visit = crate::bots::Visit::home(item.bot.id, item.bot.cwd.clone());
+                        add(
+                            &mut rows,
+                            Jump::Bot(visit),
+                            "Bots",
+                            item.bot.role.name.clone(),
+                            detail,
+                            item.status(),
+                        );
+                    }
                     // Orca's Actions & Settings: commands with their keys, then settings pages.
                     for (command, keys) in shortcuts::listed(&self.settings.shortcuts) {
                         // Keys the system acts on, and a board this profile lacks, run nothing.
@@ -3836,6 +3883,7 @@ impl Desktop {
                     self.next = Some(Navigation::Open(project, path));
                 }
             }
+            Some(Jump::Bot(visit)) => self.request_bot(visit),
             Some(Jump::Tab(target)) => self.request_open_tab(target),
             Some(Jump::Command(command)) => {
                 self.run_command(ctx, command);

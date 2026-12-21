@@ -162,6 +162,7 @@ pub struct Settings {
     pub checklist_hidden: bool,
     /// Orca's Bots section folded, and the bots hidden from it, by id.
     pub bots_folded: bool,
+    pub(crate) bots: crate::bots::Preferences,
     pub hidden_bots: Vec<String>,
     /// Orca's Default search engine for the browser's address bar.
     pub search_engine: String,
@@ -482,6 +483,7 @@ impl Default for Settings {
             search_engine: "google".to_owned(),
             browser_idle_hours: None,
             bots_folded: false,
+            bots: Default::default(),
             hidden_bots: Vec::new(),
             terminal_first: false,
             terminal_shortcut_notices: Default::default(),

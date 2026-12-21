@@ -486,7 +486,7 @@ impl Chat {
         self.bots = chats
             .bots()?
             .into_iter()
-            .filter(|b| b.cwd == path)
+            .filter(|b| b.cwd == path && crate::bots::user_bot(b))
             .collect();
         if !self.loaded {
             self.current = self.list.first().map(|c| c.id);
@@ -868,10 +868,11 @@ impl Chat {
                                     self.bot = None;
                                 }
                             }
-                            if !self.bots.is_empty() {
+                            let show_bots = crate::bots::enabled(ui.ctx());
+                            if show_bots && !self.bots.is_empty() {
                                 ui.separator();
                             }
-                            for b in &self.bots {
+                            for b in self.bots.iter().filter(|_| show_bots) {
                                 if ui
                                     .selectable_value(&mut self.bot, Some(b.id), &b.role.name)
                                     .on_hover_text(&b.role.purpose)
@@ -1187,6 +1188,22 @@ impl Chat {
                                     .collect(),
                                 (None, None) => vec![],
                             };
+                            // A bot is a recipient, not a file. Show it only on an unattached
+                            // new draft in its own folder, never while replying in another chat.
+                            let mut bot_picks=Vec::new();
+                            if let Some(query)=&mention && slash.is_none()
+                                && self.current.is_none() && editable && !submitting
+                                && self.loaded_workspace.as_deref()==Some(cwd)
+                                && !self.goal_mode && self.pictures.is_empty() && self.documents.is_empty()
+                                && crate::bots::enabled(ui.ctx())
+                            {
+                                for bot in self.bots.iter().filter(|bot|bot.role.name.to_lowercase().contains(query)).take(3) {
+                                    bot_picks.push((bot.id,format!("Bot · {}",bot.role.name)));
+                                }
+                            }
+                            picks.truncate(8-bot_picks.len());
+                            let bot_start=picks.len();
+                            picks.extend(bot_picks.iter().map(|(_,label)|label.clone()));
                             if slash.is_some() && picks.is_empty() {
                                 ui.label(RichText::new("No matching skills").size(12.5).weak());
                             }
@@ -1238,8 +1255,13 @@ impl Chat {
                                     picked = Some(index);
                                 }
                             }
-                            if let Some(file) = picked.and_then(|index| picks.get(index)) {
-                                if slash.is_some() {
+                            if let Some((index,file)) = picked.and_then(|index| Some((index,picks.get(index)?))) {
+                                if let Some((id,_))=index.checked_sub(bot_start).and_then(|index|bot_picks.get(index)) {
+                                    if let Some(mention)=mention_query(&self.prompt) {
+                                        self.prompt.truncate(self.prompt.len()-mention.len()-1);
+                                    }
+                                    self.start_with_bot(*id);
+                                } else if slash.is_some() {
                                     self.prompt = format!("/{file} ");
                                 } else {
                                     take_mention(&mut self.prompt, file);
@@ -2609,12 +2631,7 @@ pub(crate) fn ago(ms: u64, now_ms: u64) -> String {
 /// The models Orca offers for an agent, by the name its command takes and the label shown.
 pub(crate) fn models(provider: Provider) -> &'static [(&'static str, &'static str)] {
     match provider {
-        Provider::Claude => &[
-            ("fable", "Fable"),
-            ("opus", "Opus"),
-            ("sonnet", "Sonnet"),
-            ("haiku", "Haiku"),
-        ],
+        Provider::Claude => ruca_sessions::chat::CLAUDE_MODELS,
         Provider::Codex => ruca_sessions::chat::codex::MODELS,
         _ => &[],
     }

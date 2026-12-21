@@ -112,6 +112,7 @@ impl Desktop {
                 Some(
                     crate::Navigation::ResumeConversation(..)
                         | crate::Navigation::ChatActivity(..)
+                        | crate::Navigation::Bot(..)
                         | crate::Navigation::OpenTab(..)
                 )
             )

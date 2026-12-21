@@ -985,7 +985,7 @@ struct Desktop {
     dispatched_at: Option<std::time::Instant>,
     /// Orca's Bots in the sidebar as last read, the New bot dialog, and the bot being
     /// renamed with the name typed so far.
-    bot_list: Option<(std::time::Instant, Vec<bots::Listed>)>,
+    bot_list: bots::Catalog,
     new_bot: Option<bots::NewBot>,
     renaming_bot: Option<(ruca_sessions::Uuid, String)>,
     /// Orca's Skills page.
@@ -1220,7 +1220,7 @@ impl Desktop {
             activity_view: false,
             chat_watch: (None, opened_ms),
             chat_completions: Default::default(),
-            bot_list: None,
+            bot_list: Default::default(),
             skills: Default::default(),
             plugins: Default::default(),
             artifacts: Default::default(),
@@ -5160,7 +5160,7 @@ mod tests {
         let mut harness = window(root.path())?;
         harness.state_mut().installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
         harness.run_steps(2);
-        harness.get_by_label("No bots yet.");
+        wait_for(&mut harness, "No bots yet.");
         harness.get_by_label("New bot").click();
         harness.run_steps(2);
         // A Modal's row takes pointer presses, not accessibility clicks.
@@ -5189,8 +5189,21 @@ mod tests {
             "{:?}",
             harness.state().error
         );
-        assert!(matches!(harness.state().front_tab(), Some(Tab::Draft(_))));
+        let Some(Tab::Conversation(home, _)) = harness.state().front_tab() else {
+            panic!("A bot starts on its Home Chat");
+        };
         let made = harness.state().sessions.chats()?.bots()?;
+        assert_eq!(
+            *home,
+            harness
+                .state()
+                .sessions
+                .chats()?
+                .open_bot_thread(made[0].id, "home")?
+        );
+        let tabs = &harness.state().benches[harness.state().workspace.as_ref().unwrap()];
+        assert!(tabs.front < tabs.pinned);
+        wait_for(&mut harness, "Code reviewer");
         assert_eq!(made.len(), 1);
         harness.get_by_label("Code reviewer").click_secondary();
         harness.run_steps(2);
@@ -5275,7 +5288,7 @@ mod tests {
         harness.run_steps(2);
         let after = chats.schedules(None)?;
         assert_eq!(after.len(), 1);
-        assert_ne!(after[0].id, id);
+        assert_eq!(after[0].id, id);
         assert!(!after[0].enabled);
         Ok(())
     }
