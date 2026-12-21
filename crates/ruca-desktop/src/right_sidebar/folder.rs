@@ -3,6 +3,7 @@
 use super::*;
 use crate::{Project, Store, job::Job, review::Activation};
 use ruca_workspace::folders::{AttachedWorktree, FolderRegistration, WorktreeList};
+use same_file::Handle;
 
 #[cfg(test)]
 mod tests;
@@ -10,14 +11,19 @@ mod tests;
 struct Snapshot {
     registration: FolderRegistration,
     rows: WorktreeList,
+    keep_selection: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Panel {
     path: Option<PathBuf>,
+    owner: Option<Handle>,
+    has_attachments: bool,
+    refresh: bool,
     pending: Option<Job<Snapshot>>,
     snapshot: Option<Snapshot>,
     selected: Option<PathBuf>,
+    watching: Option<(PathBuf, Option<crate::watch::Watch>)>,
     error: Option<String>,
 }
 
@@ -35,6 +41,66 @@ enum Ask {
 }
 
 impl Panel {
+    /// A catalog refresh reopens the explorer even when the user stayed in
+    /// the same folder. Retain the choice only for that directory and grant.
+    pub(crate) fn revisit(&mut self, store: &Store, path: &Path) -> bool {
+        let owner = Handle::from_path(path).ok();
+        let same = self.path.as_deref() == Some(path) && owner.is_some() && self.owner == owner;
+        let known = self
+            .snapshot
+            .as_ref()
+            .filter(|_| same)
+            .and_then(|s| store.folder_has_attachments(&s.registration).ok());
+        let retained = same && (self.snapshot.is_none() || known.is_some());
+        if !retained {
+            *self = Self::default();
+        }
+        self.path = Some(path.to_owned());
+        self.owner = owner;
+        self.has_attachments = known.unwrap_or_else(|| {
+            store
+                .folder_registration(path)
+                .and_then(|reg| store.folder_has_attachments(&reg))
+                .unwrap_or(false)
+        });
+        if !self.has_attachments {
+            // The last link can be removed in another window. In a plain
+            // folder the panel may no longer be visible to poll a new list.
+            self.selected = None;
+            self.watching = None;
+            self.snapshot = None;
+        }
+        self.refresh = true;
+        retained
+    }
+
+    pub(crate) fn watch(&self, workspace: Option<&Path>) -> Option<&crate::watch::Watch> {
+        let (root, watch) = self.watching.as_ref()?;
+        if self.path.as_deref() != workspace || self.selected.as_ref() != Some(root) {
+            return None;
+        }
+        watch.as_ref()
+    }
+
+    fn follow_selection(&mut self, ctx: &egui::Context, folder: &Path, enabled: bool) {
+        if self.pending.is_some() {
+            return;
+        }
+        let target = self
+            .selected(folder)
+            .filter(|item| {
+                enabled && (!item.workspace.is_main || !item.workspace.path.starts_with(folder))
+            })
+            .map(|item| &item.workspace.path);
+        if self.watching.as_ref().map(|(path, _)| path) == target {
+            return;
+        }
+        // Watch::start also follows the linked checkout's private Git
+        // directory and shared refs. Never replace the folder's own watcher.
+        self.watching =
+            target.map(|path| (path.clone(), crate::watch::Watch::start(ctx, path).ok()));
+    }
+
     fn read(
         &mut self,
         ctx: &egui::Context,
@@ -45,11 +111,20 @@ impl Panel {
         let path = path.to_owned();
         if self.path.as_ref() != Some(&path) {
             *self = Self::default();
+            self.owner = Handle::from_path(&path).ok();
         }
         self.path = Some(path.clone());
+        self.refresh = false;
         self.error = None;
         let store = store.clone();
         let old = self.snapshot.as_ref().map(|s| s.registration.clone());
+        let previous = self.snapshot.as_ref().and_then(|s| {
+            s.rows
+                .attached
+                .iter()
+                .find(|item| Some(&item.workspace.path) == self.selected.as_ref())
+                .map(|item| (s.registration.clone(), item.clone()))
+        });
         self.pending = Some(Job::start(ctx, move || {
             if let Some((item, attach)) = change {
                 let current =
@@ -58,12 +133,18 @@ impl Panel {
             }
             let registration = store.folder_registration(&path)?;
             let rows = store.folder_worktrees(&registration)?;
-            Ok(Snapshot { registration, rows })
+            let keep_selection =
+                previous.is_none_or(|(prior, item)| store.verify_attachment(&prior, &item).is_ok());
+            Ok(Snapshot {
+                registration,
+                rows,
+                keep_selection,
+            })
         }));
     }
 
     fn poll(&mut self, ctx: &egui::Context, store: &Store, path: &Path) {
-        if self.path.as_deref() != Some(path) {
+        if self.path.as_deref() != Some(path) || (self.refresh && self.pending.is_none()) {
             self.read(ctx, store, path, None);
         }
         let Some(reply) = self.pending.as_ref().and_then(Job::poll) else {
@@ -72,12 +153,15 @@ impl Panel {
         self.pending = None;
         match reply {
             Ok(snapshot) => {
-                if !snapshot
-                    .rows
-                    .attached
-                    .iter()
-                    .any(|w| Some(&w.workspace.path) == self.selected.as_ref())
+                self.has_attachments = !snapshot.rows.attached.is_empty();
+                if !snapshot.keep_selection
+                    || !snapshot
+                        .rows
+                        .attached
+                        .iter()
+                        .any(|w| Some(&w.workspace.path) == self.selected.as_ref())
                 {
+                    self.watching = None;
                     self.selected = snapshot
                         .rows
                         .attached
@@ -87,9 +171,14 @@ impl Panel {
                 self.snapshot = Some(snapshot);
             }
             Err(error) => {
+                self.watching = None;
+                self.selected = None;
                 self.snapshot = None;
                 self.error = Some(error.to_string());
             }
+        }
+        if self.refresh {
+            self.read(ctx, store, path, None);
         }
     }
 
@@ -293,6 +382,8 @@ impl Desktop {
         self.groups
             .iter()
             .any(|group| group.projects.contains(&folder.path))
+            || (self.folder_tools.path.as_ref() == Some(&folder.path)
+                && self.folder_tools.has_attachments)
             || self.projects.iter().any(|p| {
                 p.kind == ruca_workspace::ProjectKind::Git && p.path.starts_with(&folder.path)
             })
@@ -302,6 +393,7 @@ impl Desktop {
         let panel = &mut self.folder_tools;
         panel.poll(ui.ctx(), &self.store, path);
         let action = panel.header(ui, self.activity);
+        panel.follow_selection(ui.ctx(), path, self.follows_disk);
         let registration = panel.snapshot.as_ref().map(|s| s.registration.clone());
         if let Some(action) = action {
             match action {

@@ -202,6 +202,110 @@ fn activity_sort_search_and_filters_have_one_source_and_keep_project_order() -> 
 }
 
 #[test]
+fn sidebar_activity_includes_an_old_home_and_omitted_results_after_one_hundred_chats()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let profile = tmp.path().join("profile");
+    let store = ruca_sessions::Store::at(&profile)?;
+    let chats = store.chats()?;
+    let register = |name: &str| {
+        chats.register_bot(
+            tmp.path(),
+            Provider::Codex,
+            Role {
+                name: name.into(),
+                purpose: "Review".into(),
+                watches: None,
+                does: None,
+                reports: None,
+            },
+        )
+    };
+    let bot = register("Long history")?;
+    let another = register("Recent thread")?;
+    let home = chats.open_bot_thread(bot, HOME)?;
+    let old = chats.open_bot_thread(bot, "Old result")?;
+    for n in 0..103 {
+        chats.open_bot_thread(bot, &format!("Newer {n}"))?;
+    }
+    chats.open_bot_thread(another, "Latest creation")?;
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    db.execute(
+        "UPDATE bot_threads SET created=CASE WHEN chat=?1 THEN 1 WHEN chat=?2 THEN 2
+         WHEN bot=?3 THEN 20 ELSE 30 END",
+        rusqlite::params![home.to_string(), old.to_string(), bot.to_string()],
+    )?;
+    // Keep this fixture within the missing-worker startup grace on slow CI.
+    let at = crate::sidebar::now_ms() + 60_000;
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,'private','running',?)",
+        rusqlite::params![home.to_string(), Uuid::new_v4().to_string(), at],
+    )?;
+    let first = chats.bot_activity(bot, Filter::All, None, 100)?;
+    assert!(first.next_after.is_some());
+    assert!(
+        !first
+            .entries
+            .iter()
+            .any(|e| e.session_id == home || e.session_id == old)
+    );
+
+    let mut view = Catalog::default();
+    let visible = |view: &Catalog, show, sort| {
+        let prefs = Preferences {
+            show,
+            sort,
+            ..Default::default()
+        };
+        view.filtered(&prefs, &[], None)
+            .into_iter()
+            .map(|i| view.rows[i].bot.id)
+            .collect::<Vec<_>>()
+    };
+    view.rows = catalog::read(&store)?;
+    let row = view.rows.iter().find(|row| row.bot.id == bot).unwrap();
+    assert!(row.more && row.entries.len() == 100);
+    assert_eq!(row.status(), Some("Working"));
+    assert_eq!(row.latest(), Some(at));
+    assert_eq!(row.recent().next().unwrap().session_id, home);
+    assert_eq!(visible(&view, Show::Working, Sort::Recent), [bot]);
+    assert_eq!(visible(&view, Show::All, Sort::Recent), [bot, another]);
+
+    db.execute(
+        "UPDATE turns SET state='completed',finished=? WHERE chat=?",
+        rusqlite::params![at + 1, home.to_string()],
+    )?;
+    view.rows = catalog::read(&store)?;
+    let row = view.rows.iter().find(|row| row.bot.id == bot).unwrap();
+    assert_eq!(row.status(), Some("Unread"));
+    assert_eq!(row.latest(), Some(at + 1));
+    assert_eq!(visible(&view, Show::Unread, Sort::Activity), [bot]);
+    assert!(visible(&view, Show::Working, Sort::Activity).is_empty());
+    let entry = row.recent().next().unwrap();
+    assert_eq!(entry.session_id, home);
+    chats.mark_bot_chat_seen(bot, home, &entry.version)?;
+    view.rows = catalog::read(&store)?;
+    assert!(visible(&view, Show::Awake, Sort::Activity).is_empty());
+
+    // A still older failure must affect the badge even outside the bounded preview.
+    db.execute(
+        "INSERT INTO turns(chat,session,prompt,state,created,finished)
+        VALUES(?,?,'private','failed',3,4)",
+        [old.to_string(), Uuid::new_v4().to_string()],
+    )?;
+    view.rows = catalog::read(&store)?;
+    let row = view.rows.iter().find(|row| row.bot.id == bot).unwrap();
+    assert_eq!(row.entries.len(), 100);
+    assert!(!row.entries.iter().any(|e| e.session_id == old));
+    assert_eq!(row.status(), Some("Needs attention"));
+    for show in [Show::Attention, Show::Unread, Show::Awake] {
+        assert_eq!(visible(&view, show, Sort::Activity), [bot]);
+    }
+    assert!(store.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn jump_opens_one_pinned_home_keeps_the_same_draft_and_survives_restart() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, a, _, one, _) = setup(root.path())?;
