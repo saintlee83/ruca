@@ -46,7 +46,9 @@ ignore = "0.4"
 notify = "8.2.0"
 egui_commonmark = { version = "0.21", default-features = false, features = ["pulldown_cmark", "better_syntax_highlighting"] }
 png = "0.18"
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+# Project artifact previews consume only inert text and presentation tokens.
+html5ever = "0.40"
 emojis = "0.9"
 regex = "1"
 unicode-normalization = "0.1"
@@ -76,10 +78,12 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Already built for wry; named for the one switch WebKit keeps out of its public settings.
+# The same AppKit and WebKit bindings used by wry.
+block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSCell", "NSScreen"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSData", "NSArray", "NSValue", "NSDictionary", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSCell", "NSScreen", "NSEvent", "NSView", "NSWindow", "block2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSData", "NSArray", "NSValue", "NSDictionary", "NSUserDefaults", "NSError"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebView", "WKNavigationDelegate", "WKNavigation", "WKFindConfiguration", "WKFindResult", "WKContentWorld", "WKFrameInfo", "objc2-app-kit", "block2"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 xattr = "1"

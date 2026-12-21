@@ -269,7 +269,11 @@ impl Pane {
                 "Notification sound",
                 "Send test notification",
             ],
-            Self::Shortcuts => &["Shortcuts in terminal", "Reset shortcuts"],
+            Self::Shortcuts => &[
+                "Shortcuts in terminal",
+                "keybindings.json",
+                "Reset shortcuts",
+            ],
             Self::Stats => &["Agents spawned", "Time agents worked", "PRs created"],
             Self::Advanced => &["Terminal attention", "Diagnostics"],
             Self::Plugins => &["Plugins", "Add plugin from a folder…", "Installed"],
@@ -1714,6 +1718,7 @@ impl Desktop {
                     ui,
                     "Choose whether Ruca or the focused terminal wins when shortcuts overlap.",
                 );
+                self.keybinding_controls(ui);
                 // Orca's Find shortcuts and its status filters.
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -1751,6 +1756,7 @@ impl Desktop {
                             .map(|k| shortcuts::said(ui.ctx(), k).to_lowercase());
                         let found = wanted.is_empty()
                             || command.title().to_lowercase().contains(&wanted)
+                            || command.action().to_lowercase().contains(&wanted)
                             || (*command == Command::ToggleChangesView
                                 && ["editor", "diff", "diff viewer", "uncommitted"]
                                     .iter()
@@ -1837,8 +1843,12 @@ impl Desktop {
                             ui.end_row();
                         }
                     });
-                if !self.settings.shortcuts.is_empty() && ui.button("Reset shortcuts").clicked() {
-                    self.settings.shortcuts.clear();
+                if self.keybindings.has_overrides()
+                    && ui.button("Reset shortcuts")
+                        .on_hover_text("Remove this platform’s overrides and restore shared bindings or defaults.")
+                        .clicked()
+                {
+                    self.update_shortcuts(None);
                 }
             }
             Pane::Stats => {
@@ -1936,7 +1946,8 @@ impl Desktop {
         let mut change = None;
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(title).size(13.5));
+            ui.label(RichText::new(title).size(13.5))
+                .on_hover_text(command.action());
             if modified {
                 ui.label(
                     RichText::new(if keys.is_empty() {
@@ -2019,7 +2030,10 @@ impl Desktop {
             if controls::small_icon_button(ui, Icon::Plus, &add).clicked() {
                 change = Some(ShortcutChange::Record(command, None, adding));
             }
-            if modified && controls::ghost_button(ui, true, "Reset to default").clicked() {
+            if modified
+                && let Some(label) = self.keybindings.reset_label(command)
+                && controls::ghost_button(ui, true, label).clicked()
+            {
                 change = Some(ShortcutChange::Reset(command));
             }
             if !keys.is_empty() && controls::ghost_button(ui, true, "Disable shortcut").clicked() {
@@ -2055,12 +2069,10 @@ impl Desktop {
                 if at < kept.len() {
                     kept.remove(at);
                 }
-                chords.insert(shortcuts::name(command), shortcuts::Bound::Many(kept));
+                self.update_shortcuts(Some((command, Some(&kept))));
             }
-            ShortcutChange::Reset(command) => drop(chords.remove(&shortcuts::name(command))),
-            ShortcutChange::Disable(command) => {
-                chords.insert(shortcuts::name(command), shortcuts::Bound::Many(vec![]));
-            }
+            ShortcutChange::Reset(command) => self.update_shortcuts(Some((command, None))),
+            ShortcutChange::Disable(command) => self.update_shortcuts(Some((command, Some(&[])))),
         }
     }
 
@@ -2107,11 +2119,19 @@ impl Desktop {
             Ok(chord) => {
                 // Orca's Change replaces those keys; Add puts them after the others.
                 let mut all = shortcuts::current(chords, command);
+                if all
+                    .iter()
+                    .enumerate()
+                    .any(|(index, old)| Some(index) != at && old.same_as(&chord))
+                {
+                    self.error = Some("This shortcut is already assigned to the command.".into());
+                    return;
+                }
                 match at {
                     Some(at) if at < all.len() => all[at] = chord,
                     _ => all.push(chord),
                 }
-                chords.insert(shortcuts::name(command), shortcuts::Bound::Many(all));
+                self.update_shortcuts(Some((command, Some(&all))));
             }
             Err(e) => self.error = Some(e),
         }

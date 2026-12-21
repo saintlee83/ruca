@@ -119,7 +119,10 @@ impl Desktop {
     }
 
     fn persist_window(&mut self, ctx: &egui::Context, retry: bool) {
-        let now = self.snapshot(ctx);
+        let mut now = self.snapshot(ctx);
+        // The keybindings file owns the active map. Keep only an unmigrated
+        // legacy map in desktop.json, even if an external edit is invalid.
+        now.settings.shortcuts.clone_from(&self.keybindings.legacy);
         if !retry && now == self.saved {
             return;
         }

@@ -1,7 +1,9 @@
 //! Keyboard commands, named and bound as upstream does in `src/shared/keybindings`.
 
+mod file;
 mod mission;
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers};
+pub(crate) use file::Keybindings;
 pub(crate) use mission::Probe;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
