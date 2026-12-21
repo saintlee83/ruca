@@ -140,7 +140,7 @@ fn view(
     let common = repo.commondir().canonicalize().map_err(|_| DENIED)?;
     for (path, dir) in [
         ("refs/heads", &dirs.heads),
-        ("refs/remotes/origin", &dirs.origin),
+        ("refs/remotes/origin", dirs.origin()?),
         ("logs/refs/heads", &dirs.logs),
     ] {
         let actual = common.join(path);
@@ -202,7 +202,7 @@ fn locks(dirs: &Dirs, plan: &Plan, receipt: &Receipt, undo: bool) -> Result<(), 
             &receipt.backup,
             if undo { "" } else { &r.local_oid },
         ),
-        (&dirs.origin, &r.branch, ""),
+        (dirs.origin()?, &r.branch, ""),
     ] {
         let leaf = format!("{name}.lock");
         let contents = refs::ref_file(dir, &leaf, 128)
