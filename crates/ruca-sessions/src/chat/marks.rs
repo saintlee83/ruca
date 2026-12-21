@@ -219,6 +219,11 @@ impl<'a> Roster<'a> {
                             .manually_unread_turns_by_pane_key
                             .insert(key.clone(), None);
                     } else {
+                        // A prior clear would otherwise hide this explicit
+                        // unread mark, even after the next full snapshot.
+                        patch
+                            .activity_cleared_at_by_pane_key
+                            .insert(key.clone(), None);
                         patch
                             .manually_unread_turns_by_pane_key
                             .insert(key.clone(), Some(agent.created));
@@ -232,7 +237,10 @@ impl<'a> Roster<'a> {
                 self.selected(pane_keys)?;
                 let at = cutoff(*up_to_timestamp)?;
                 for key in pane_keys {
-                    if self.agents[key].updated <= at
+                    let agent = self.agents[key];
+                    // A turn can finish without producing another output timestamp.
+                    if !agent.working
+                        && agent.updated <= at
                         && at > value(&read.activity_cleared_at_by_pane_key, key)
                     {
                         patch
