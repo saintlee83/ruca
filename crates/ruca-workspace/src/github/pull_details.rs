@@ -51,7 +51,19 @@ pub fn list(path: &Path) -> io::Result<(String, Vec<PullRequest>)> {
 
 impl Header {
     pub fn read(path: &Path, number: u64, expected_repo: Option<&str>) -> io::Result<Self> {
-        let base = repository_url(path)?;
+        Self::read_remote(path, "origin", number, expected_repo)
+    }
+
+    pub fn read_remote(
+        path: &Path,
+        remote: &str,
+        number: u64,
+        expected_repo: Option<&str>,
+    ) -> io::Result<Self> {
+        if !matches!(remote, "origin" | "upstream") {
+            return Err(invalid("Choose origin or upstream."));
+        }
+        let base = super::remote_repository(path, remote)?;
         let selected = repository(&base)?;
         if expected_repo.is_some_and(|repo| !selected.eq_ignore_ascii_case(repo)) {
             return Err(invalid(
@@ -110,6 +122,35 @@ impl Revision {
             ));
         }
         Ok(base)
+    }
+
+    /// Fetch only the reviewed ref, then confirm the origin and exact revision
+    /// before letting a caller use the commit as a checkout base.
+    pub fn fetch_head(&self, profile: &Path, path: &Path, remote: &str) -> io::Result<String> {
+        let verify = || -> io::Result<()> {
+            if !matches!(remote, "origin" | "upstream")
+                || !repository(&super::remote_repository(path, remote)?)?
+                    .eq_ignore_ascii_case(&self.repo)
+            {
+                return Err(invalid(
+                    "The GitHub remote changed. Refresh the pull request.",
+                ));
+            }
+            Ok(())
+        };
+        verify()?;
+        let number = u32::try_from(self.number)
+            .ok()
+            .and_then(std::num::NonZeroU32::new)
+            .ok_or_else(|| invalid("Expected a positive pull request number"))?;
+        let (_, head) = crate::index::remote::review_head(profile, path, remote, "pr", number)?;
+        verify()?;
+        if !head.eq_ignore_ascii_case(&self.head) {
+            return Err(invalid(
+                "The pull request changed during fetch. Refresh it in Tasks.",
+            ));
+        }
+        Ok(head)
     }
 
     pub fn page(&self, path: &Path, source: Collection, page: u32) -> io::Result<Page> {

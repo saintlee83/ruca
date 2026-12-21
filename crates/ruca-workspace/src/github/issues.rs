@@ -8,6 +8,35 @@ use reqwest::{Method, header::LINK};
 use serde_json::{Value, json};
 use std::{io, path::Path};
 
+/// GitHub Tasks only accepts these two configured Git remotes. An issue
+/// source must never be inferred from a title, URL in a body or a PR.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Remote {
+    #[default]
+    Origin,
+    Upstream,
+}
+
+impl Remote {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Origin => "origin",
+            Self::Upstream => "upstream",
+        }
+    }
+
+    pub(super) fn selection(self, path: &Path) -> io::Result<super::instance::Selection> {
+        let result = super::instance::Target::for_remote(path, self.name())?;
+        if result.target.web != super::instance::PUBLIC {
+            return Err(invalid(format!(
+                "Choose a GitHub.com {} remote for Tasks.",
+                self.name()
+            )));
+        }
+        Ok(result)
+    }
+}
+
 pub enum State {
     Open,
     Closed,
@@ -89,7 +118,7 @@ fn check_issue(value: Value, number: Option<u64>) -> io::Result<Value> {
 
 impl Action<'_> {
     fn send(&self, base: &str, token: Option<&str>) -> io::Result<Value> {
-        self.send_checked(base, token, None, None)
+        self.send_checked(base, token, None, None, || true)
     }
 
     fn send_checked(
@@ -98,6 +127,7 @@ impl Action<'_> {
         token: Option<&str>,
         target: Option<&Target>,
         previous_body: Option<&str>,
+        still_selected: impl Fn() -> bool,
     ) -> io::Result<Value> {
         if token.is_none()
             && matches!(
@@ -111,6 +141,13 @@ impl Action<'_> {
             ));
         }
         let api = |method, suffix: &str, body| {
+            // A target check may have blocked on GitHub. Revalidate the
+            // selected account and remote immediately before each write.
+            if method != Method::GET && !still_selected() {
+                return Err(invalid(
+                    "The selected GitHub repository or account changed. Refresh the issue.",
+                ));
+            }
             request(
                 method,
                 base,
