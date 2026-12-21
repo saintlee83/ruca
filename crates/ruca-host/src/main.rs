@@ -393,6 +393,12 @@ struct Args {
     /// Share only this registered worktree’s PTY counts and structured agent state.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_ps: Vec<PathBuf>,
+    /// Share Git status for exactly one attached folder workspace member.
+    #[arg(long,num_args=2,value_names=["FOLDER","MEMBER"],action=clap::ArgAction::Append)]
+    share_task_folder_status: Vec<PathBuf>,
+    /// Share changed-file previews for exactly one attached Git member.
+    #[arg(long,num_args=2,value_names=["FOLDER","MEMBER"],action=clap::ArgAction::Append)]
+    share_task_folder_diff: Vec<PathBuf>,
     /// Allow paired runtime clients to resolve the selected local Linear issue for this worktree.
     #[arg(long, value_name = "WORKTREE")]
     share_linear_context: Vec<PathBuf>,
@@ -521,6 +527,7 @@ fn scheduler_state(host: &Host, resume: bool) -> Result<serde_json::Value, share
 }
 
 struct Host {
+    task_folders: git_inspection::task_folder::Grants,
     peer_desktops: Option<peer_desktops::Registry>,
     record_desktop_accounts: bool,
     browse_root: Option<files::browse::Grant>,
@@ -2257,6 +2264,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return worker.forge.query(&worker.store, &method, &params);
                 }
+                if matches!(
+                    method.as_str(),
+                    "git.taskFolderStatus" | "git.taskFolderMemberDiff"
+                ) {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.task_folders.query(&worker.store, &method, &params);
+                }
                 if method == "github.project.listAccessible" {
                     if caller.is_some() {
                         return Err(shares::DENIED);
@@ -3534,6 +3550,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             if bot_admin.can_remove_bots() {
                                 caps.push(json!(ruca_remote::bot_admin::REMOVE_EMPTY));
                             }
+                        }
+                        if worker.task_folders.status_enabled() {
+                            caps.push(json!(ruca_remote::TASK_FOLDER_STATUS));
+                        }
+                        if worker.task_folders.diff_enabled() {
+                            caps.push(json!(ruca_remote::TASK_FOLDER_DIFF));
                         }
                         if worker.cleanup.runnable() {
                             caps.push(json!(ruca_remote::cleanup::ARCHIVE));
@@ -5011,6 +5033,12 @@ async fn serve_with_token(
     let usage = usage::Grants::open(&store, &args.sessions.share_workspace_usage, credentials)?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let auto_name = auto_name::Grants::open(&store, args.auto_name, credentials)?;
+    let task_folders = git_inspection::task_folder::Grants::open(
+        &store,
+        &args.share_task_folder_status,
+        &args.share_task_folder_diff,
+        credentials,
+    )?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let active_terminals =
@@ -5160,6 +5188,7 @@ async fn serve_with_token(
         .then(|| clipboard::Images::open(store.profile_dir()))
         .transpose()?;
     let host = Arc::new(Host {
+        task_folders,
         clipboard,
         preflight,
         schedules,

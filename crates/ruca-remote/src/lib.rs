@@ -43,7 +43,10 @@ pub mod schedules;
 pub mod settings;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod skills;
+pub mod task_folder;
 pub mod usage;
+pub const TASK_FOLDER_STATUS: &str = "ruca.git.taskFolderStatus.v1";
+pub const TASK_FOLDER_DIFF: &str = "ruca.git.taskFolderMemberDiff.v1";
 pub const REVIEW_PROVIDER: &str = "ruca.hostedReview.detectProvider.v1";
 pub const GITHUB_ISSUE_SOURCE: &str = "ruca.github.repoIssueSource.v1";
 mod worktree_set;
@@ -539,6 +542,8 @@ pub enum RuntimeRequest {
         mutations: Value,
     },
     CleanupScan(Value),
+    TaskFolderStatus(task_folder::Status),
+    TaskFolderMemberDiff(task_folder::MemberDiff),
     CleanupRun {
         request_id: uuid::Uuid,
         unsaved: Vec<String>,
@@ -3005,6 +3010,8 @@ impl RuntimeRequest {
             ),
             Self::CleanupReport => ("workspaceCleanup.report", None),
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
+            Self::TaskFolderStatus(request) => request.into_rpc(),
+            Self::TaskFolderMemberDiff(request) => request.into_rpc(),
             Self::CleanupPreview { params, .. } => ("workspaceCleanup.preview", Some(params)),
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Self::Quick { repo, mutation } => {
@@ -3716,6 +3723,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 },
                 "The runtime does not grant this agent preference operation",
             )),
+            RuntimeRequest::TaskFolderStatus(_) => {
+                Some((TASK_FOLDER_STATUS, "Host does not share task folder status"))
+            }
+            RuntimeRequest::TaskFolderMemberDiff(_) => {
+                Some((TASK_FOLDER_DIFF, "Host does not share task folder changes"))
+            }
             RuntimeRequest::Usage(_) => Some((
                 usage::CAPABILITY,
                 "The runtime has not shared workspace usage",
