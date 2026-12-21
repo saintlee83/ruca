@@ -1,4 +1,5 @@
 pub(crate) mod copy;
+mod sparse;
 
 use crate::document::{Document, FileIdentity};
 use cap_std::fs::{Dir, OpenOptions};
@@ -55,6 +56,7 @@ pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 
 pub struct Explorer {
     pub(crate) root: Dir,
+    scope: sparse::Scope,
     /// The workspace's folder, where Git is asked what it ignores.
     path: PathBuf,
     /// Orca's file explorer options: Git-ignored entries left out, and symlinked folders
@@ -188,6 +190,7 @@ impl Explorer {
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut explorer = Self {
             root: Dir::open_ambient_dir(path, cap_std::ambient_authority())?,
+            scope: Default::default(),
             path: path.to_owned(),
             hide_ignored: false,
             follow_symlinks: false,
@@ -207,9 +210,15 @@ impl Explorer {
     fn read(&self, directory: &Path) -> io::Result<Folder> {
         let items = if directory.as_os_str().is_empty() {
             self.root.entries()?
+        } else if directory == self.display_root() {
+            copy::folder(&self.root, directory)?.entries()?
         } else {
             self.root.read_dir(directory)?
         };
+        self.read_folder(directory, items)
+    }
+
+    fn read_folder(&self, directory: &Path, items: cap_std::fs::ReadDir) -> io::Result<Folder> {
         let mut entries = Vec::new();
         // Git's own directory is not part of the work, and its files are not for editing.
         let hide_dotfiles = self.hide_dotfiles;
@@ -248,12 +257,13 @@ impl Explorer {
 
     /// Closes every folder but the workspace's own, as Orca's Collapse All does.
     pub fn collapse_all(&mut self) {
-        self.folders.retain(|open, _| open.as_os_str().is_empty());
+        self.folders
+            .retain(|open, _| open.as_os_str().is_empty() || open == &self.scope.root);
     }
 
     /// Opens a folder in the tree, or closes it together with the folders open inside it.
     pub fn toggle(&mut self, directory: PathBuf) -> io::Result<()> {
-        if directory.as_os_str().is_empty() {
+        if directory.as_os_str().is_empty() || self.display_root().starts_with(&directory) {
             return Ok(());
         }
         if self.folders.contains_key(&directory) {
@@ -311,7 +321,10 @@ impl Explorer {
 
     /// The open folders that hold more entries than they list.
     pub fn truncated_folders(&self) -> Vec<PathBuf> {
-        let cut = self.folders.iter().filter(|(_, f)| f.truncated);
+        let cut = self
+            .folders
+            .iter()
+            .filter(|(path, f)| f.truncated && path.starts_with(self.display_root()));
         cut.map(|(path, _)| path.clone()).collect()
     }
 
@@ -344,6 +357,7 @@ impl Explorer {
     /// Opens the folders that lead to `path`, so that its row is listed. One that cannot be
     /// read stays closed.
     pub fn reveal(&mut self, path: &Path) {
+        self.scope.reveal(path);
         // The outermost first: a folder is listed under an open one.
         let mut leading: Vec<&Path> = path.ancestors().skip(1).collect();
         leading.reverse();
@@ -358,6 +372,7 @@ impl Explorer {
     /// Reads every open folder again. A folder that is gone closes. A document without
     /// edits follows the disk; one whose file is gone stays as it was.
     pub fn refresh(&mut self) -> io::Result<()> {
+        self.scope.invalidate();
         self.marks = git_marks(&self.path);
         for doc in &mut self.documents {
             if !doc.dirty() {
@@ -378,6 +393,9 @@ impl Explorer {
             match self.read(&directory) {
                 Ok(folder) => drop(self.folders.insert(directory, folder)),
                 Err(_) if !directory.as_os_str().is_empty() => {
+                    if directory == self.scope.root {
+                        self.scope.missing_root();
+                    }
                     self.folders.remove(&directory);
                 }
                 Err(e) => return Err(e),
@@ -499,7 +517,7 @@ impl Explorer {
     /// The tree as shown: each open folder's entries under it, folders first.
     pub fn rows(&self) -> Vec<Row<'_>> {
         let mut rows = Vec::new();
-        self.push_rows(Path::new(""), 0, &mut rows);
+        self.push_rows(self.display_root(), 0, &mut rows);
         rows
     }
 

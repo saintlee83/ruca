@@ -331,17 +331,16 @@ pub(super) fn paste_button(ui: &mut Ui, enabled: bool) -> bool {
     )
 }
 
-fn paste_target(
-    anchor: Option<&Path>,
-    folder: impl FnOnce(&Path) -> Option<bool>,
-) -> Option<PathBuf> {
-    let Some(path) = anchor else {
-        return Some(PathBuf::new());
-    };
-    Some(if folder(path)? { path } else { path.parent()? }.to_owned())
-}
-
 impl Desktop {
+    /// With no selection the visible folder is the destination. A stale
+    /// selection is never treated as an empty one.
+    fn paste_target(&self, folder: impl FnOnce(&Path) -> Option<bool>) -> Option<PathBuf> {
+        let Some(path) = self.tree_anchor.as_deref() else {
+            return Some(self.explorer.as_ref()?.display_root().to_owned());
+        };
+        Some(if folder(path)? { path } else { path.parent()? }.to_owned())
+    }
+
     fn tree_owns_clipboard(&self, ctx: &Context) -> bool {
         self.page == crate::Page::Workbench
             && self.right_sidebar_open
@@ -368,7 +367,7 @@ impl Desktop {
         if !self.tree_paste_enabled(ctx) {
             return;
         }
-        let Some(folder) = paste_target(self.tree_anchor.as_deref(), |path| {
+        let Some(folder) = self.paste_target(|path| {
             self.explorer
                 .as_ref()?
                 .rows()
@@ -445,7 +444,7 @@ impl Desktop {
             };
             let request = match command {
                 KeyAction::Paste => {
-                    let Some(folder) = paste_target(self.tree_anchor.as_deref(), |path| {
+                    let Some(folder) = self.paste_target(|path| {
                         order
                             .iter()
                             .find(|(p, ..)| p == path)

@@ -692,6 +692,7 @@ impl Desktop {
                 self.error = Some(e.to_string());
             }
         }
+        self.sparse_explorer_toolbar(ui);
         // Orca's one search field: while it holds a query, file names and text cover the tree.
         if self.explorer_search(ui, &workspace, &toggle) {
             return;
@@ -724,6 +725,7 @@ impl Desktop {
             self.shown_file = current.map(Path::to_owned);
         }
         let explorer = &*explorer;
+        let display_root = explorer.display_root();
         let fill = RowFill {
             hover: p.hover(p.sidebar),
             current: p.sidebar_accent,
@@ -737,7 +739,7 @@ impl Desktop {
         let mut empty_clicked = false;
         let can_paste = self.file_copy.can_paste();
         egui::ScrollArea::vertical()
-            .id_salt("entries")
+            .id_salt(("entries", &workspace, display_root))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 Frame::new()
@@ -745,7 +747,11 @@ impl Desktop {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         let rows = explorer.rows();
-                        if rows.is_empty() && explorer.failed.is_empty() {
+                        let failed = explorer
+                            .failed
+                            .iter()
+                            .filter(|(path, _)| path.starts_with(display_root));
+                        if rows.is_empty() && failed.clone().next().is_none() {
                             controls::empty_state(ui, "No files in this workspace");
                         }
                         for row in &rows {
@@ -913,7 +919,7 @@ impl Desktop {
                             }
                         }
                         // Orca's error state for a folder that could not be read.
-                        for (folder, why) in &explorer.failed {
+                        for (folder, why) in failed {
                             ui.add_space(4.0);
                             ui.colored_label(
                                 p.destructive,
@@ -936,15 +942,15 @@ impl Desktop {
                         empty.widget_info(|| {
                             WidgetInfo::labeled(WidgetType::Other, true, "Explorer background")
                         });
-                        // A row dropped under the tree goes to the workspace's top.
-                        file_drop::folder(ui, empty.interact_rect, &workspace, Path::new(""));
+                        // Background actions follow the selected Explorer root.
+                        file_drop::folder(ui, empty.interact_rect, &workspace, display_root);
                         empty_clicked = empty.clicked() || empty.secondary_clicked();
                         empty.context_menu(|ui| {
                             for (label, folder) in [("New File", false), ("New Folder", true)] {
                                 if ui.button(label).clicked() {
                                     request = Some(Prompt::Create {
                                         target: None,
-                                        directory: PathBuf::new(),
+                                        directory: display_root.to_owned(),
                                         folder,
                                         name: String::new(),
                                     });
@@ -953,7 +959,7 @@ impl Desktop {
                             }
                             ui.separator();
                             if file_copy::paste_button(ui, can_paste) {
-                                row_ask = Some(RowAsk::Paste(PathBuf::new()));
+                                row_ask = Some(RowAsk::Paste(display_root.to_owned()));
                                 ui.close();
                             }
                         });
@@ -968,7 +974,7 @@ impl Desktop {
             self.select_row(&order, path, held);
         }
         // Orca's import: files dropped from the system are copied in, into the folder of
-        // the row under the pointer, or the workspace's top.
+        // the row under the pointer, or the displayed folder.
         let landed: Vec<PathBuf> = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -984,7 +990,7 @@ impl Desktop {
             && over
             && let Some(explorer) = &mut self.explorer
         {
-            let folder = hovered_folder.unwrap_or_default();
+            let folder = hovered_folder.unwrap_or_else(|| explorer.display_root().to_owned());
             for source in landed {
                 if let Err(e) = explorer.import(&source, &folder) {
                     self.error = Some(e.to_string());
