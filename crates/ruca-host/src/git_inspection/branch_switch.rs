@@ -126,7 +126,7 @@ fn free_in_other(admin: &Dir, own: &Handle, name: &str) -> Result<(), Fault> {
     }
     Ok(())
 }
-fn free(common: &Dir, pin: &Pinned, name: &str) -> Result<(), Fault> {
+pub(super) fn free(common: &Dir, pin: &Pinned, name: &str) -> Result<(), Fault> {
     free_in_other(common, &pin.admin, name)?;
     if let Some(worktrees) = refs::subdir(common, "worktrees").map_err(|_| DENIED)? {
         for (i, e) in worktrees.entries().map_err(|_| DENIED)?.enumerate() {

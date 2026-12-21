@@ -1511,6 +1511,9 @@ mod skills;
 
 #[path = "paired/agent_chat.rs"]
 mod agent_chat;
+#[cfg(unix)]
+#[path = "paired/auto_name.rs"]
+mod auto_name;
 #[path = "paired/catalog_edits.rs"]
 mod catalog_edits;
 #[path = "paired/orchestration.rs"]

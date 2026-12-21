@@ -795,6 +795,8 @@ enum Action {
         #[arg(long)]
         path: String,
     },
+    /// Manage a generated branch name on a host-approved linked checkout.
+    AutoName(ruca_remote::auto_name::Request),
     /// Check Git, gh and glab availability and any enabled authentication probes.
     Preflight {
         /// Refresh the 30-second host cache.
@@ -3332,6 +3334,7 @@ async fn run(cli: Cli) -> Result<bool> {
         } => RuntimeRequest::DetectWorkspaceAgents(scope),
         Action::ProjectLaunchContext { repo } => RuntimeRequest::ProjectLaunchContext { repo },
         Action::Preflight { force } => RuntimeRequest::Preflight { force },
+        Action::AutoName(request) => RuntimeRequest::AutoName(request),
         Action::GitlabDiagnoseAuth => RuntimeRequest::GitlabDiagnoseAuth,
         Action::InstalledAgents { scope } => RuntimeRequest::InstalledAgents {
             worktree_id: scope.worktree_id,

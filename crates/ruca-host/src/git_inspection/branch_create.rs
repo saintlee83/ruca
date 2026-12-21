@@ -85,7 +85,7 @@ pub(super) fn directory(
     Ok(d)
 }
 
-fn packed_collision(common: &Dir, target: &str) -> Result<(), Fault> {
+pub(super) fn packed_collision(common: &Dir, target: &str) -> Result<(), Fault> {
     let packed = refs::ref_file(common, "packed-refs", 4 * 1024 * 1024).map_err(|_| DENIED)?;
     let prefix = format!("{target}/");
     for line in packed

@@ -24,6 +24,7 @@ pub use hook_source::{HookSource, HookSourceArgs};
 pub mod agent_accounts;
 pub mod agent_chat;
 pub mod agents;
+pub mod auto_name;
 pub mod bot_admin;
 pub mod bot_tools;
 pub mod bots;
@@ -732,6 +733,7 @@ pub enum RuntimeRequest {
         refresh: bool,
     },
     DetectWorkspaceAgents(AgentScope),
+    AutoName(auto_name::Request),
     RefreshWorkspaceAgents {
         scope: AgentScope,
         report: bool,
@@ -1693,6 +1695,11 @@ impl From<Query> for RuntimeRequest {
 
 impl RuntimeRequest {
     fn query_timeout(&self, default_seconds: u64) -> Duration {
+        if matches!(self,Self::AutoName(request) if matches!(request.command,
+            auto_name::Command::Retry{..} | auto_name::Command::Wait{..}))
+        {
+            return Duration::from_secs(125);
+        }
         if matches!(self,Self::GithubChange(req) if matches!(req.command,github_change::Command::Upload{..}))
         {
             return Duration::from_secs(185);
@@ -2177,6 +2184,7 @@ impl RuntimeRequest {
                 }),
             ),
             Self::HostPlatform => ("host.platform", None),
+            Self::AutoName(request) => request.into_rpc(),
             Self::Preflight { force } => {
                 ("preflight.check", Some(serde_json::json!({"force":force})))
             }
@@ -3654,6 +3662,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::TerminalScrollback { .. } => Some((
                 "ruca.terminal.scrollback.v1",
                 "Host did not enable shared terminal scrollback",
+            )),
+            RuntimeRequest::AutoName(_) => Some((
+                auto_name::CAPABILITY,
+                "Host does not grant automatic workspace naming",
             )),
             RuntimeRequest::Agent(command) => Some((
                 command.capability(),
