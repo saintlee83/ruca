@@ -259,3 +259,25 @@ fn the_list_is_bounded_and_repeated_refusals_take_one_row() {
     assert_eq!(refused.len(), 2);
     assert_ne!(refused[0].key, refused[1].key);
 }
+
+#[test]
+fn a_window_of_its_own_saves_nothing_once_its_tab_is_closed() -> io::Result<()> {
+    let (window, app) = io::pipe()?;
+    let (answers, answer) = io::pipe()?;
+    let mut list = List::default();
+    let saves = list.source();
+    let relay = std::thread::spawn(|| relay(io::BufReader::new(window), answer, saves, |_| ()));
+    let started = |id| Event::Started {
+        id,
+        origin: "https://example.com".into(),
+        path: "report.pdf".into(),
+    };
+    assert!(ask(&started(0), &app, &answers));
+    list.poll(|_| ());
+    assert_eq!(list.rows.len(), 1);
+    // The window stays open, and nobody reads its reports until the next one.
+    drop(list);
+    assert!(!ask(&started(1), &app, &answers));
+    relay.join().unwrap();
+    Ok(())
+}

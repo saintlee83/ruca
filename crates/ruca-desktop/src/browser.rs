@@ -705,7 +705,8 @@ impl Browser {
         // A local page's folder goes with it, on a line of its own.
         let folder = self.local_root.as_ref().filter(|_| url.scheme() == LOCAL);
         let folder = folder.map_or_else(String::new, |root| root.path.display().to_string());
-        let result = writeln!(child.stdin.take().unwrap(), "{url}\n{folder}");
+        let mut input = child.stdin.take().unwrap();
+        let result = writeln!(input, "{url}\n{folder}");
         if let Err(err) = result {
             let _ = child.kill();
             let _ = child.wait();
@@ -720,17 +721,10 @@ impl Browser {
         let output = io::BufReader::new(child.stdout.take().unwrap());
         let (saves, repaint) = (self.downloads.source(), ctx.clone());
         std::thread::spawn(move || {
-            for line in output.split(b'\n').map_while(Result::ok) {
-                let Ok(event) = serde_json::from_slice(&line) else {
-                    continue;
-                };
-                downloads::notice(&repaint, &event);
-                if saves.send(event).is_err() {
-                    break;
-                }
+            downloads::relay(output, input, saves, |event| {
+                downloads::notice(&repaint, event);
                 repaint.request_repaint();
-            }
-            drop(saves);
+            });
             repaint.request_repaint();
         });
         let (tx, rx) = mpsc::channel();
@@ -1282,10 +1276,9 @@ fn select_all(ctx: &egui::Context, field: &egui::Response, text: &str) {
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = String::new();
-    io::stdin()
-        .lock()
-        .take(2 * 8194)
-        .read_to_string(&mut input)?;
+    let mut start = io::stdin().lock().take(2 * 8194);
+    start.read_line(&mut input)?;
+    start.read_line(&mut input)?;
     let mut lines = input.lines();
     let first = lines.next().unwrap_or_default();
     // A local page comes with the folder it is served from.
@@ -1305,10 +1298,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .build(&events)?;
     let proxy = events.create_proxy();
     // The app lists the downloads. Once it is gone, or its tab, none start.
-    let tell = |event| {
-        let mut out = io::stdout().lock();
-        serde_json::to_writer(&mut out, &event).is_ok() && writeln!(out).is_ok()
-    };
+    let tell = |event| downloads::ask(&event, io::stdout().lock(), io::stdin().lock());
     let builder = private(&url, root, tell)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_on_page_load_handler(move |_, s| {

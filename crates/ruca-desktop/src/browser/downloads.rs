@@ -11,7 +11,8 @@ use egui::{Align, Layout, RichText};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    fs, io,
+    fs,
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
@@ -26,7 +27,7 @@ const NAME: usize = 200;
 
 /// What a page's download handlers report. A page in a window of its own is in another process,
 /// which writes these as lines of JSON.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Event {
     Started {
         id: usize,
@@ -247,6 +248,35 @@ pub(super) fn handlers(
         move |url, path: &mut PathBuf| !local && starts.borrow_mut().start(url, path),
         move |url: String, _, saved| ends.borrow_mut().end(&url, saved),
     )
+}
+
+/// Reports to the app from a page in a window of its own. A download starts only once the app
+/// has answered that a list shows it.
+pub(super) fn ask(event: &Event, mut app: impl Write, mut answers: impl Read) -> bool {
+    let sent = serde_json::to_writer(&mut app, event).is_ok() && writeln!(app).is_ok();
+    sent && (!matches!(event, Event::Started { .. }) || answers.read_exact(&mut [0]).is_ok())
+}
+
+/// Passes on what such a window reports. It returns, and with that closes `answer`, when the
+/// tab's list is gone, which refuses the download that asked.
+pub(super) fn relay(
+    window: impl BufRead,
+    mut answer: impl Write,
+    list: Sender<Event>,
+    listed: impl Fn(&Event),
+) {
+    for line in window.split(b'\n').map_while(Result::ok) {
+        let Ok(event) = serde_json::from_slice::<Event>(&line) else {
+            continue;
+        };
+        if list.send(event.clone()).is_err() {
+            break;
+        }
+        listed(&event);
+        if matches!(event, Event::Started { .. }) && answer.write_all(b"\n").is_err() {
+            break;
+        }
+    }
 }
 
 /// Says that a download started where its row may be out of sight.
