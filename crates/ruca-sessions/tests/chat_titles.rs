@@ -152,3 +152,58 @@ fn manual_names_are_bounded_and_read_only_imports_cannot_be_relabelled() -> Resu
     assert_eq!(chats.info(imported)?.title.as_deref(), Some("Original"));
     Ok(())
 }
+
+#[test]
+fn an_agent_s_name_never_replaces_a_typed_one() -> Result<()> {
+    let root = tempdir()?;
+    let profile = root.path().join("profile");
+    let chats = Store::at(&profile)?.chats()?;
+    let id = chats.create(root.path(), Provider::Claude)?;
+    let db = rusqlite::Connection::open(profile.join("sessions/chats.sqlite3"))?;
+    let turn = |prompt: &str| {
+        db.execute(
+            "INSERT INTO turns(chat,session,prompt,state,created) VALUES(?,?,?,'completed',1000)",
+            rusqlite::params![id.to_string(), Uuid::new_v4().to_string(), prompt],
+        )
+    };
+    assert!(chats.naming_prompt(id, true)?.is_none());
+    turn(&format!(
+        "<system-reminder>Hidden</system-reminder>Fix it {}",
+        "x".repeat(9000)
+    ))?;
+    let (prompt, revision) = chats.naming_prompt(id, true)?.unwrap();
+    assert!(prompt.starts_with("Fix it x") && prompt.len() == 4000);
+    assert_eq!(revision, 0);
+
+    let agent = |name: &str| Change::Generated(name.into());
+    assert!(!chats.change_title(id, 0, agent("First"))?.typed);
+    assert!(chats.naming_prompt(id, true)?.is_none());
+    assert_eq!(chats.naming_prompt(id, false)?.unwrap().1, 1);
+    assert_eq!(
+        chats.change_title(id, 1, agent("Second"))?.title.as_deref(),
+        Some("Second")
+    );
+    // Typing the very name the agent gave keeps it from then on.
+    assert!(
+        chats
+            .change_title(id, 2, Change::Rename("Second".into()))?
+            .typed
+    );
+    assert!(chats.change_title(id, 3, agent("Third")).is_err());
+    assert!(chats.naming_prompt(id, false).is_err());
+    // An older client moves only the label, and its name counts as typed too.
+    chats.change_title(id, 3, Change::Clear)?;
+    chats.change_title(id, 4, agent("Fourth"))?;
+    db.execute(
+        "UPDATE native_chat_titles SET label='Old client',revision=revision+1",
+        [],
+    )?;
+    assert!(chats.change_title(id, 6, agent("Fifth")).is_err());
+    assert_eq!(chats.info(id)?.title.as_deref(), Some("Old client"));
+    assert!(
+        chats
+            .change_title(Uuid::new_v4(), 0, agent("Lost"))
+            .is_err()
+    );
+    Ok(())
+}

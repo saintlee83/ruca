@@ -371,7 +371,7 @@ impl Chats {
                 .db
                 .query_row(
                     "SELECT state,error FROM turns WHERE chat=? ORDER BY number DESC LIMIT 1",
-                    [id],
+                    [&id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
@@ -381,9 +381,12 @@ impl Chats {
             } else {
                 None
             };
-            let start_wait = schedule::new_run::start_wait(row.get(8).map_err(db_err)?);
+            let start_wait = self.start_wait(&id, row.get(8).map_err(db_err)?)?;
+            let outcome = self.run_outcome(&id)?;
             let (state, error) = latest.unwrap_or_else(|| {
-                let fallback = if startup_error.is_some() {
+                let fallback = if let Some(outcome) = &outcome {
+                    outcome
+                } else if startup_error.is_some() {
                     "failed"
                 } else if event.is_none() && now().saturating_sub(created_ms) > start_wait {
                     "interrupted"
@@ -412,6 +415,20 @@ impl Chats {
             });
         }
         Ok(work)
+    }
+
+    /// The bot a direct chat or run belongs to. A group's chats are left out.
+    pub fn bot_of_chat(&self, chat: Uuid) -> io::Result<Option<Uuid>> {
+        self.db
+            .query_row(
+                "SELECT bot FROM bot_work WHERE chat=?1 UNION ALL SELECT bot FROM bot_threads WHERE chat=?1 LIMIT 1",
+                [chat.to_string()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .map(|id| id.parse().map_err(io::Error::other))
+            .transpose()
     }
 
     pub(super) fn bot_context(&self, chat: &str, prompt: String) -> io::Result<String> {

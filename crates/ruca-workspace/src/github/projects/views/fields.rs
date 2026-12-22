@@ -2,7 +2,10 @@
 use super::{
     Identity, Request, Value, graph_operation, invalid, io, json, node_id, selected_page, table,
 };
-use crate::github::projects::{FieldValue, edit::mutate, issue_types::ambiguous};
+use crate::github::{
+    HttpFailure,
+    projects::{FieldValue, edit::mutate, issue_types::ambiguous},
+};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
@@ -132,6 +135,29 @@ pub(crate) struct Edit<'a> {
     pub field: &'a str,
     pub value: Option<&'a FieldValue>,
 }
+/// How far an edit got. An error after `Sent` does not say whether GitHub made the change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase {
+    Unsent,
+    /// The cell no longer has the value the user saw.
+    Conflict,
+    Sent,
+    Accepted,
+    Refused,
+    /// GitHub answered or was read again, and the cell has another value.
+    Differs,
+}
+/// A field without a value and an empty text are the same to the user.
+fn same(a: &Value, b: &Value) -> bool {
+    let blank = |v: &Value| v.is_null() || v == "";
+    a == b || blank(a) && blank(b) || a.is_number() && a.as_f64() == b.as_f64()
+}
+fn timed_out(error: &io::Error) -> bool {
+    let cause = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<HttpFailure>());
+    cause.is_some_and(|status| status.0 == 408)
+}
 struct Cell {
     stamp: String,
     property: &'static str,
@@ -145,6 +171,21 @@ impl Edit<'_> {
         req: &Request,
         pin: &Identity,
         active: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Value> {
+        self.attempt(base, token, req, pin, active, None, &mut Phase::Unsent)
+    }
+
+    /// With `seen`, writes only while the cell still has that value.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn attempt(
+        &self,
+        base: &str,
+        token: Option<&str>,
+        req: &Request,
+        pin: &Identity,
+        active: impl Fn() -> io::Result<()>,
+        seen: Option<&Value>,
+        phase: &mut Phase,
     ) -> io::Result<Value> {
         if !node_id(self.item)
             || !node_id(self.field)
@@ -255,34 +296,45 @@ impl Edit<'_> {
                 return Err(invalid("Unsupported paired project field type"));
             }
         };
-        let matches = |state: Value| {
-            if desired.is_number() {
-                state.as_f64() == desired.as_f64()
-            } else {
-                state == desired
-            }
-        };
         // The first query establishes membership before reading any values from an item.
         let initial = read(false, None)?;
         let current = observe(&initial)?;
-        if !matches(current) {
+        if !same(&current, &desired) {
+            if seen.is_some_and(|seen| !same(&current, seen)) {
+                *phase = Phase::Conflict;
+                return Err(invalid("The GitHub field has another value now"));
+            }
             let final_scope = read(false, None)?;
             if final_scope.stamp != initial.stamp || final_scope.property != initial.property {
+                *phase = Phase::Conflict;
                 return Err(invalid("GitHub project item changed before the edit"));
             }
             verify()?;
+            *phase = Phase::Sent;
             let receipt = mutate(base, token, &pin.project, self.item, self.field, self.value);
-            match receipt {
-                Ok(_) => (),
-                Err(e) if ambiguous(&e) => (),
-                Err(e) => return Err(e),
-            }
+            let doubt = match receipt {
+                Ok(_) => {
+                    *phase = Phase::Accepted;
+                    None
+                }
+                Err(e) if ambiguous(&e) => None,
+                // An unusable answer, an untyped error or a server-side timeout
+                // can follow a change that was made.
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput || timed_out(&e) => Some(e),
+                Err(e) => {
+                    *phase = Phase::Refused;
+                    return Err(e);
+                }
+            };
             // A lost acknowledgment can be recovered by observing the selected cell. Never resend here.
             let result = read(false, None)?;
-            if !matches(observe(&result)?) {
-                return Err(io::Error::other(
-                    "Could not confirm the GitHub field change; refresh before retrying",
-                ));
+            if !same(&observe(&result)?, &desired) {
+                *phase = Phase::Differs;
+                return Err(doubt.unwrap_or_else(|| {
+                    io::Error::other(
+                        "Could not confirm the GitHub field change; refresh before retrying",
+                    )
+                }));
             }
         }
         verify()?;

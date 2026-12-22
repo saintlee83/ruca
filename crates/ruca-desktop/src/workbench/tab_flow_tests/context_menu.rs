@@ -286,3 +286,40 @@ fn tab_context_menu_at_minimum_window_size_keeps_the_color_row_reachable() -> io
     );
     Ok(())
 }
+
+#[test]
+fn a_browser_tab_opens_its_own_submitted_page_outside_ruca() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, path) = split(root.path(), false, false)?;
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    let web = tabs
+        .browser_pages
+        .restore(Uuid::new_v4(), Some("https://one.example/a?b=1"));
+    tabs.reveal(Tab::BrowserPage(web));
+    tabs.reveal(Tab::BrowserPage(Uuid::new_v4()));
+    h.run_steps(3);
+    let front = h.state().front_tab().unwrap().key();
+    context(&mut h, "one.example");
+    h.get_by_role_and_label(Role::Button, "Open in browser")
+        .click();
+    h.step();
+    let open = egui::OpenUrl::new_tab("https://one.example/a?b=1");
+    assert!(
+        h.output()
+            .platform_output
+            .commands
+            .contains(&egui::OutputCommand::OpenUrl(open))
+    );
+    h.run_steps(3);
+    assert_eq!(h.state().front_tab().unwrap().key(), front);
+    // A new tab has no page to hand over.
+    let tabs = &h.state().benches[&path];
+    let title = tabs.title(tabs.front);
+    context(&mut h, &title);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Open in browser")
+            .accesskit_node()
+            .is_disabled()
+    );
+    Ok(())
+}

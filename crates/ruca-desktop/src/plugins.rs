@@ -1,6 +1,7 @@
 //! Orca's Plugins settings page: the plugin system's switch, the plugins installed (trusted
 //! workers and theme packs) with their own switches, and plugins added from a folder.
 
+mod adds;
 mod page;
 mod settings;
 #[cfg(test)]
@@ -26,6 +27,17 @@ const FRESH: Duration = Duration::from_secs(5);
 struct Listed {
     kind: Kind,
     plugin: Overview,
+    themes: Vec<PackTheme>,
+    /// It comes with Ruca: it can be turned off but not removed.
+    bundled: bool,
+}
+
+/// A theme of a pack, by the `pack/id` the settings know it by.
+#[derive(Clone)]
+struct PackTheme {
+    key: String,
+    title: String,
+    dark: bool,
 }
 
 /// The installed plugins, and the log of the worker whose page is open.
@@ -59,6 +71,8 @@ pub(crate) struct Plugins {
     asking: Option<Asking>,
     /// A change under way, and what it asks next.
     acting: Option<Job<Option<Asking>>>,
+    /// A command run from a plugin's page.
+    running: Option<adds::Run>,
     /// The plugin whose own page is open.
     open: Option<(Kind, String)>,
     /// Whether that page scrolls to its log once drawn.
@@ -220,8 +234,19 @@ fn read(store: &Store, open: Option<String>) -> io::Result<Read> {
     let mut listed: Vec<_> = packs
         .map(|(key, pack)| Listed {
             kind: Kind::Theme,
+            bundled: pack.bundled,
+            themes: pack
+                .themes
+                .into_iter()
+                .map(|(id, theme)| PackTheme {
+                    key: format!("{key}/{id}"),
+                    title: theme.title,
+                    dark: theme.dark,
+                })
+                .collect(),
             plugin: Overview {
                 key,
+                unsupported: pack.unsupported,
                 name: pack.name,
                 version: pack.version,
                 enabled: pack.enabled,
@@ -234,6 +259,8 @@ fn read(store: &Store, open: Option<String>) -> io::Result<Read> {
                 .map(|plugin| Listed {
                     kind: Kind::Worker,
                     plugin,
+                    themes: vec![],
+                    bundled: false,
                 }),
         )
         .collect();
@@ -257,6 +284,9 @@ struct Chosen {
     toggle: Option<(String, Kind, bool)>,
     /// Its page, and whether to scroll to the log.
     open: Option<(Kind, String, bool)>,
+    /// A theme to use for its mode, and a command to run, by its ID and title.
+    theme: Option<PackTheme>,
+    run: Option<(String, String)>,
 }
 
 /// Draws them from the right.
@@ -267,7 +297,7 @@ fn plugin_controls(
     idle: bool,
     in_page: bool,
 ) -> Chosen {
-    let Listed { kind, plugin } = listed;
+    let Listed { kind, plugin, .. } = listed;
     let name = plain(&plugin.name);
     let status = Status::of(plugin, system_on);
     let mut chosen = Chosen::default();
@@ -298,6 +328,9 @@ fn plugin_controls(
             && controls::menu_item(ui, Icon::Hash, "Copy content hash").clicked()
         {
             crate::toast::copy(ui.ctx(), hash.clone(), "content hash");
+        }
+        if listed.bundled {
+            return;
         }
         ui.separator();
         let remove = controls::menu_row(ui, Icon::Trash2, "Remove…");
@@ -352,6 +385,14 @@ impl Desktop {
                 Ok(None) => {}
                 Ok(asking) => page.asking = asking,
                 Err(e) => self.error = Some(plain(&e.to_string())),
+            }
+        }
+        if let Some(done) = page.running.as_ref().and_then(|run| run.poll(ctx)) {
+            page.running = None;
+            // Its log, and whether its last run failed.
+            page.outdated();
+            if let Err(e) = done {
+                self.error = Some(e);
             }
         }
         if let Some(done) = page.reading.as_ref().and_then(Job::poll) {
@@ -429,6 +470,11 @@ impl Desktop {
                 idle,
                 log: log.filter(|log| log.worker == open.plugin.key),
                 show_log: &mut page.show_log,
+                now: adds::Now {
+                    dark_theme: &self.settings.dark_theme,
+                    light_theme: &self.settings.light_theme,
+                    running: page.running.as_ref(),
+                },
             };
             let back;
             (chosen, back) = shown.show(ui, &mut page.edits);
@@ -450,8 +496,6 @@ impl Desktop {
             ui.label(RichText::new("Installed").size(12.0).strong());
             if page.read.is_none() {
                 quiet(ui, "Loading plugins…");
-            } else if listed.is_empty() {
-                quiet(ui, "No plugins installed");
             }
             for plugin in listed {
                 let picked = card(ui, plugin, on, idle);
@@ -460,6 +504,23 @@ impl Desktop {
                 chosen.open = chosen.open.or(picked.open);
                 ui.add_space(4.0);
             }
+        }
+        if let Some(theme) = chosen.theme {
+            let (mode, slot) = if theme.dark {
+                ("dark", &mut self.settings.dark_theme)
+            } else {
+                ("light", &mut self.settings.light_theme)
+            };
+            *slot = theme.key;
+            // Another window may have added the pack since the themes were read.
+            self.appearance = None;
+            if theme.dark != ui.visuals().dark_mode {
+                let title = plain(&theme.title);
+                crate::toast::info(ui.ctx(), format!("{title} set as your {mode} theme"));
+            }
+        }
+        if let Some((command, (_, plugin))) = chosen.run.zip(page.open.clone()) {
+            page.running = Some(adds::Run::start(ui.ctx(), &store, plugin, command));
         }
         if chosen.asking.is_some() {
             page.asking = chosen.asking;
@@ -586,7 +647,7 @@ impl Plugins {
 
 /// A plugin in the list: its name opens its page.
 fn card(ui: &mut Ui, listed: &Listed, system_on: bool, idle: bool) -> Chosen {
-    let Listed { kind, plugin } = listed;
+    let Listed { kind, plugin, .. } = listed;
     let p = theme::palette(ui.ctx());
     let mut chosen = Chosen::default();
     controls::card(p.card, p.border)

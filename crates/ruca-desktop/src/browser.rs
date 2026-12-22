@@ -2,6 +2,8 @@
 //! elsewhere.
 
 #[cfg(target_os = "macos")]
+mod appearance;
+#[cfg(target_os = "macos")]
 mod commands;
 mod creation;
 mod downloads;
@@ -17,6 +19,8 @@ mod find;
 pub(crate) mod idle;
 #[cfg(target_os = "macos")]
 mod native;
+#[cfg(target_os = "macos")]
+mod page_menu;
 #[cfg(target_os = "macos")]
 mod recovery;
 #[cfg(target_os = "macos")]
@@ -333,15 +337,15 @@ pub(crate) const ENGINES: [(&str, &str); 4] = [
 ];
 
 /// A private page whose session is not kept on disk, in a view that keeps to the kind of page it
-/// is made for: web addresses for a web page, and its workspace's files for a local one. The
-/// downloads of a web page are reported to `tell`, and a local page has none.
+/// is made for: web addresses for a web page, and its workspace's files for a local one. Its
+/// downloads go to the two handlers.
 fn private<'a>(
     url: &Url,
     root: Option<preview::Root>,
-    tell: impl Fn(downloads::Event) -> bool + 'static,
+    starts: impl FnMut(String, &mut PathBuf) -> bool + 'static,
+    ends: impl Fn(String, Option<PathBuf>, bool) + 'static,
 ) -> WebViewBuilder<'a> {
     let local = url.scheme() == LOCAL;
-    let (starts, ends) = downloads::handlers(local, ruca_workspace::downloads_dir(), tell);
     #[cfg(windows)]
     use wry::WebViewBuilderExtWindows;
     let builder = WebViewBuilder::new();
@@ -414,6 +418,8 @@ pub(crate) struct Page {
     pub(crate) place: Option<egui::Rect>,
     /// Where the page was last put; none while it is hidden.
     shown: Option<egui::Rect>,
+    /// The appearance the view was last given.
+    dark: Option<bool>,
 }
 
 /// What the page reports: a link that asked for a window, or an address starting or done
@@ -422,6 +428,8 @@ pub(crate) struct Page {
 enum Told {
     Window(String),
     Shortcut(Action),
+    /// An item the user chose from the page's menu.
+    Chosen(page_menu::Choice),
     Focused,
     Provisional(Option<String>),
     Started(String),
@@ -480,6 +488,7 @@ impl Page {
             if turns(&url, root) {
                 self.native = None;
                 (self.view, self.told, self.shown) = (None, None, None);
+                self.dark = None;
             }
             let local = url.scheme() == LOCAL;
             match (&self.view, place) {
@@ -497,7 +506,9 @@ impl Page {
                         repaint.request_repaint();
                         heard
                     };
-                    let view = private(&url, root.clone(), saved)
+                    let folder = ruca_workspace::downloads_dir();
+                    let (starts, ends) = downloads::handlers(local, folder, saved);
+                    let view = private(&url, root.clone(), starts.clone(), ends.clone())
                         .with_bounds(bounds(rect))
                         .with_new_window_req_handler(move |url, _| {
                             if !local && address(&url).is_ok() {
@@ -521,7 +532,7 @@ impl Page {
                     if local {
                         without_peers(&view);
                     }
-                    self.native = native::Native::install(&view, sink);
+                    self.native = native::Native::install(&view, sink, local, starts, ends);
                     (self.view, self.told, self.shown) = (Some(view), Some(asked), place);
                 }
                 (None, None) => self.wanted = Some(url),
@@ -869,6 +880,7 @@ impl Browser {
             self.failed_load(self.committed.clone(), e.to_string(), None, true);
             ctx.request_repaint();
         }
+        self.page.dress(self.dark(ctx));
         if let (Some(native), Some(view)) = (&mut self.page.native, &self.page.view) {
             native.keys(view, place.is_some(), self.find.open);
         }
@@ -908,6 +920,7 @@ impl Browser {
         let p = crate::theme::palette(ui.ctx());
         use crate::icons::Icon;
         let zoom = self.zoom();
+        let site = self.site().map(str::to_owned);
         let mut action = None;
         let (back, forward) = view.map(native::history).unwrap_or_default();
         let has_page = self.committed.is_some();
@@ -1022,6 +1035,7 @@ impl Browser {
                                 ui.close();
                             }
                         });
+                        appearance::menu(ui, site.as_deref());
                         if ui
                             .add_enabled(view.is_some(), egui::Button::new("DevTools"))
                             .clicked()
@@ -1299,7 +1313,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let proxy = events.create_proxy();
     // The app lists the downloads. Once it is gone, or its tab, none start.
     let tell = |event| downloads::ask(&event, io::stdout().lock(), io::stdin().lock());
-    let builder = private(&url, root, tell)
+    let local = url.scheme() == LOCAL;
+    let (starts, ends) = downloads::handlers(local, ruca_workspace::downloads_dir(), tell);
+    let builder = private(&url, root, starts, ends)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_on_page_load_handler(move |_, s| {
             if let Ok(u) = address(&s) {

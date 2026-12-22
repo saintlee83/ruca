@@ -302,7 +302,7 @@ impl Turn<'_> {
                 }
                 _ => {}
             }
-            if steps::observe(&mut taken, Provider::Claude, &frame) {
+            if steps::observe(&mut taken, Provider::Claude, &frame, crate::now()) {
                 self.chats
                     .db
                     .execute(
@@ -338,6 +338,7 @@ impl Chats {
             "--output-format",
             "stream-json",
             "--verbose",
+            "--include-partial-messages",
             "--permission-mode",
             "default",
             "--permission-prompt-tool",

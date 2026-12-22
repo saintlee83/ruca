@@ -212,6 +212,36 @@ fn read_artifact(file: File) -> io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+/// What a manifest contributes besides `known`, as names by kind, each bounded for display.
+/// An empty list contributes nothing.
+pub fn contributed(manifest: &Value, known: &[&str]) -> BTreeMap<String, Vec<String>> {
+    let name = |item: &Value| {
+        let keys = [
+            "title", "label", "text", "name", "family", "locale", "key", "id", "on", "path",
+        ];
+        let text = item
+            .as_str()
+            .or_else(|| keys.iter().find_map(|key| item[key].as_str()))?;
+        Some(text.chars().take(128).collect())
+    };
+    manifest["contributes"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(kind, items)| {
+            !known.contains(&kind.as_str())
+                && !items.is_null()
+                && items.as_array().is_none_or(|items| !items.is_empty())
+        })
+        .take(32)
+        .map(|(kind, items)| {
+            let items = items.as_array().into_iter().flatten().take(32);
+            let kind = kind.chars().take(128).collect();
+            (kind, items.filter_map(name).collect())
+        })
+        .collect()
+}
+
 pub fn plugin_key(manifest: &Value) -> io::Result<String> {
     Ok(match manifest.get("publisher") {
         None => id(&manifest["id"])?.to_owned(),
@@ -257,6 +287,22 @@ mod tests {
             panic!("worker admitted while disabled")
         });
         assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        Ok(())
+    }
+
+    #[test]
+    fn the_catalog_is_replaced_while_it_is_being_read() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("profile"));
+        store.set_plugin_system_enabled(true)?;
+        let reader = std::fs::File::open(root.path().join("profile/projects.json"))?;
+        let reading = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(reader);
+        });
+        store.set_plugin_system_enabled(false)?;
+        reading.join().unwrap();
+        assert!(!store.plugin_system_enabled()?);
         Ok(())
     }
 }

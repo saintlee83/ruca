@@ -21,6 +21,15 @@ async fn schedule_plans_remain_disabled_and_owner_actions_are_independent() -> R
     let bot = register(&chats, &work, "planner")?;
     chats.save_prompt(bot, "report", "PRIVATE_INSTRUCTIONS")?;
     let active = chats.schedule(bot, "report", 3600, false, true)?;
+    let options = ruca_sessions::chat::schedule::Options {
+        precheck: Some(ruca_sessions::chat::schedule::Precheck {
+            command: "PRIVATE_CHECK".into(),
+            timeout_seconds: 60,
+        }),
+        extra_args: Some("--model PRIVATE_MODEL".into()),
+        ..Default::default()
+    };
+    chats.set_schedule_options(active, &options)?;
     let private = chats.schedule(bot, "report", 3600, false, false)?;
     let removable = chats.schedule(bot, "report", 3600, false, false)?;
     let read = chats.schedule(bot, "report", 3600, false, false)?;
@@ -61,7 +70,7 @@ async fn schedule_plans_remain_disabled_and_owner_actions_are_independent() -> R
     )
     .await?;
     assert_eq!(list["result"]["automations"].as_array().unwrap().len(), 3);
-    assert!(!list.to_string().contains("PRIVATE_INSTRUCTIONS"));
+    assert!(!list.to_string().contains("PRIVATE_"));
     assert!(!list.to_string().contains(&private.to_string()));
     for (method, p) in [
         ("automation.show", json!({"id":private})),
@@ -85,6 +94,20 @@ async fn schedule_plans_remain_disabled_and_owner_actions_are_independent() -> R
     let enabled = result(&mut peer, set, enable.clone()).await?;
     assert_eq!(enabled, result(&mut peer, set, enable).await?);
     assert_eq!(enabled["automation"]["enabled"], true);
+    assert!(!enabled.to_string().contains("PRIVATE_"));
+    // Only this computer's owner sets what runs. A paired edit neither changes nor drops it.
+    for (field, value) in [
+        ("precheck", json!({"command":"other","timeoutSeconds":5})),
+        ("extraAgentArgs", json!("--model other")),
+        ("missedRunGraceMinutes", json!(0)),
+    ] {
+        let mut edit = json!({"id":active,"enabled":true});
+        edit[field] = value;
+        peer.call(set, edit).await?;
+    }
+    let kept = chats.schedule_by_id(active)?;
+    assert!(kept.enabled);
+    assert_eq!(kept.options, options);
     result(&mut peer, "automation.delete", json!({"id":removable})).await?;
     assert!(chats.schedule_by_id(removable).is_err());
     let create = "automation.create";
@@ -92,7 +115,9 @@ async fn schedule_plans_remain_disabled_and_owner_actions_are_independent() -> R
     let saved = result(&mut peer, create, plan.clone()).await?;
     assert_eq!(result(&mut peer, create, plan.clone()).await?, saved);
     let id = saved["id"].as_str().unwrap().parse()?;
-    assert!(!chats.schedule_by_id(id)?.enabled);
+    let planned = chats.schedule_by_id(id)?;
+    assert!(!planned.enabled);
+    assert_eq!(planned.options, Default::default());
     assert_eq!(
         peer.call(set, json!({"id":id,"enabled":true})).await?["error"]["code"],
         "permission_denied"

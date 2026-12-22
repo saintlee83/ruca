@@ -1,8 +1,8 @@
 //! GitHub Projects v2 reads and the projection shared by the table and board.
 
-use ruca_workspace::github::projects::{discovery, views};
+use ruca_workspace::github::projects::{FieldValue, discovery, views};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{cmp::Ordering, io, path::Path};
 
 #[derive(Deserialize)]
@@ -174,12 +174,24 @@ pub(super) struct Field {
 }
 
 impl Field {
-    fn choices(&self) -> &[Value] {
+    pub fn choices(&self) -> &[Value] {
         if self.kind == "iteration" {
             &self.iterations
         } else {
             &self.options
         }
+    }
+
+    /// Where a cell of this field keeps its value. None when it cannot be edited here.
+    pub fn property(&self) -> Option<&'static str> {
+        Some(match (self.kind.as_str(), self.data_type.as_str()) {
+            ("single-select", _) => "optionId",
+            ("iteration", _) => "iterationId",
+            (_, "TEXT") => "text",
+            (_, "NUMBER") => "number",
+            (_, "DATE") => "date",
+            _ => return None,
+        })
     }
 
     fn synthetic(data_type: &str, name: &str) -> Self {
@@ -192,6 +204,24 @@ impl Field {
             iterations: vec![],
         }
     }
+}
+
+/// The cell GitHub returns once `value` is saved in a field with these choices.
+pub(super) fn stored(choices: &[Value], value: &FieldValue) -> Option<Value> {
+    let choice = |id: &str| choices.iter().find(|c| c["id"] == id);
+    Some(match value {
+        FieldValue::Text(text) => json!({"kind":"text","text":text}),
+        FieldValue::Number(number) => json!({"kind":"number","number":number}),
+        FieldValue::Date(date) => json!({"kind":"date","date":date}),
+        FieldValue::SingleSelectOptionId(id) => {
+            let option = choice(id)?;
+            json!({"kind":"single-select","optionId":id,"name":option["name"],"color":option["color"]})
+        }
+        FieldValue::IterationId(id) => {
+            json!({"kind":"iteration","iterationId":id,"title":choice(id)?["title"]})
+        }
+        FieldValue::MultiSelectOptionIds(_) => return None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -314,6 +344,14 @@ impl Row {
         }
     }
 
+    /// The value behind the cell, null when it is empty.
+    pub fn raw(&self, field: &Field) -> Value {
+        field
+            .property()
+            .map(|key| self.value(field)[key].clone())
+            .unwrap_or_default()
+    }
+
     fn option(&self, field: &Field) -> &str {
         let cell = self.value(field);
         text(
@@ -357,8 +395,8 @@ impl Row {
             _ => match text(&value["kind"]) {
                 "text" => text(&value["text"]).into(),
                 "number" => value["number"]
-                    .as_number()
-                    .map(ToString::to_string)
+                    .as_f64()
+                    .map(|n| n.to_string())
                     .unwrap_or_default(),
                 "date" => text(&value["date"]).into(),
                 "iteration" => text(&value["title"]).into(),
@@ -476,6 +514,9 @@ struct Snapshot {
 }
 
 pub(super) struct Table {
+    /// GitHub's reply, so that a saved cell can sort and group the items again.
+    source: Value,
+    pub project_id: Option<String>,
     pub filter: String,
     pub columns: Vec<Field>,
     pub rows: Vec<Row>,
@@ -507,8 +548,26 @@ impl Table {
         Self::from_reply(project, view, result)
     }
 
+    /// The same table after one cell was saved.
+    pub fn with_cell(
+        &self,
+        project: &Project,
+        view: &View,
+        item: &str,
+        field: &str,
+        cell: Option<&Value>,
+    ) -> io::Result<Self> {
+        let mut reply = self.source.clone();
+        let rows = reply["data"]["rows"].as_array_mut().ok_or_else(missing)?;
+        if let Some(row) = rows.iter_mut().find(|row| row["id"] == item) {
+            row["fieldValuesByFieldId"][field] = cell.cloned().unwrap_or_default();
+        }
+        Self::from_reply(project, view, reply)
+    }
+
     pub fn from_reply(project: &Project, view: &View, reply: Value) -> io::Result<Self> {
         let mut result = checked(reply)?;
+        let source = result.clone();
         let data: Snapshot = serde_json::from_value(result["data"].take())?;
         let mut config = data.selected_view;
         if !project.matches(&data.project)
@@ -559,6 +618,8 @@ impl Table {
             .fields
             .insert(title + 1, Field::synthetic("ITEM_TYPE", "Type"));
         Ok(Self {
+            source,
+            project_id: data.project.id,
             filter: config.filter,
             columns: config.fields,
             rows,

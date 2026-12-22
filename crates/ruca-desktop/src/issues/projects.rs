@@ -1,6 +1,7 @@
-//! Read-only GitHub Projects in Tasks. The workspace owns the picker, view
-//! selection and every pending read, alongside the Issues and PRs lists.
+//! GitHub Projects in Tasks. The workspace owns the picker, view selection and
+//! every pending read and write, alongside the Issues and PRs lists.
 
+mod cells;
 mod data;
 mod render;
 #[cfg(test)]
@@ -71,6 +72,7 @@ pub(super) struct Projects {
     catalog: Read<Catalog>,
     selection: Option<Box<Selection>>,
     refresh: bool,
+    cells: cells::Cells,
 }
 
 struct Selection {
@@ -84,6 +86,8 @@ struct Selection {
     draft: String,
     board: bool,
     detail: Option<usize>,
+    /// The table may not hold what a saved change made of it: it is read again.
+    stale: bool,
 }
 
 impl Projects {
@@ -98,9 +102,15 @@ impl Projects {
     pub(super) fn show(&mut self, ui: &mut Ui, path: &Path) -> Option<String> {
         let refresh = std::mem::take(&mut self.refresh);
         ui.push_id(("github-projects", path), |ui| {
+            for write in self.cells.finished() {
+                if let Some(state) = &mut self.selection {
+                    state.saved(&write);
+                }
+            }
+            self.cells.notices(ui);
             if let Some(state) = &mut self.selection {
                 let mut back = false;
-                let url = state.show(ui, path, refresh, &mut back);
+                let url = state.show(ui, path, refresh, &mut back, &mut self.cells);
                 if back {
                     self.selection = None;
                 }
@@ -226,6 +236,7 @@ impl Selection {
             draft: String::new(),
             board: false,
             detail: None,
+            stale: false,
         }
     }
 
@@ -240,7 +251,51 @@ impl Selection {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, path: &Path, refresh: bool, back: &mut bool) -> Option<String> {
+    /// Shows a saved cell. The view is read again only when GitHub's filter may now
+    /// leave the item out, or when the table was read after the change was sent and may
+    /// or may not contain it.
+    fn saved(&mut self, write: &cells::Write) {
+        let (Read::Ready(list), Some(at)) = (&self.views, self.active) else {
+            return;
+        };
+        if !write.belongs_to(&list.project) {
+            return;
+        }
+        let view = &list.views[at];
+        let next = match &self.table {
+            Read::Ready(table) if write.current => {
+                let (item, field) = (&write.edit.item, &write.edit.field);
+                let cell = write.cell.as_ref();
+                let filter = self.filters.get(&view.id).unwrap_or(&table.filter);
+                self.stale |= !filter.trim().is_empty();
+                table.with_cell(&list.project, view, item, field, cell)
+            }
+            Read::Ready(_) | Read::Pending(_) => {
+                self.stale = true;
+                return;
+            }
+            Read::Idle | Read::Failed(_) => return,
+        };
+        let Ok(next) = next else {
+            self.stale = true;
+            return;
+        };
+        // Sorting can move the item whose details are open.
+        if let (Some(open), Read::Ready(old)) = (self.detail, &self.table) {
+            let id = &old.rows[open].id;
+            self.detail = next.rows.iter().position(|row| row.id == *id);
+        }
+        self.table = Read::Ready(next);
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        refresh: bool,
+        back: &mut bool,
+        cells: &mut cells::Cells,
+    ) -> Option<String> {
         // Unsupported layouts can still be opened in GitHub. Refresh their
         // view list too, since there is no local table to refresh.
         let has_table = matches!(&self.views, Read::Ready(list) if self.active
@@ -286,6 +341,7 @@ impl Selection {
                 }
             });
         if *back {
+            cells.leave(ui.ctx(), path);
             return None;
         }
         let Read::Ready(list) = &self.views else {
@@ -303,6 +359,7 @@ impl Selection {
         }
         let picked = render::tabs(ui, list, self.active);
         if let Some(index) = picked {
+            cells.leave(ui.ctx(), path);
             self.select(index);
         }
         let Read::Ready(list) = &self.views else {
@@ -318,7 +375,9 @@ impl Selection {
             self.draft = self.filters.get(&view.id).unwrap_or(&table.filter).clone();
             self.board &= !table.board.is_empty();
         }
-        let mut fetch = matches!(self.table, Read::Idle) || refresh;
+        // Reading again by itself must not take away what the user has open.
+        let free = !cells.editing() && self.detail.is_none() && !egui::Popup::is_any_open(ui.ctx());
+        let mut fetch = matches!(self.table, Read::Idle) || refresh || self.stale && free;
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(12, 6))
             .show(ui, |ui| {
@@ -398,6 +457,9 @@ impl Selection {
             let project = list.project.clone();
             let view = view.clone();
             let filter = self.filters.get(&view.id).cloned();
+            cells.leave(ui.ctx(), path);
+            cells.reread();
+            self.stale = false;
             self.table = Read::start(ui.ctx(), path, move |root| {
                 Table::read(root, &project, &view, filter)
             });
@@ -408,7 +470,12 @@ impl Selection {
         if let Read::Ready(table) = &self.table {
             let url = ui
                 .push_id((&list.project.host, &view.id), |ui| {
-                    render::show(ui, &list.project, view, table, self.board, &mut self.detail)
+                    let place = cells::Place {
+                        path,
+                        project: &list.project,
+                        table,
+                    };
+                    render::show(ui, place, view, self.board, &mut self.detail, cells)
                 })
                 .inner;
             open = url.or(open);

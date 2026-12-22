@@ -382,14 +382,15 @@ set -eu
 prompt=$(cat)
 tid=b5252e3e-5c3c-47a0-b154-142650a05e12
 [ "$1" = --print ] && [ "$2" = --output-format ] && [ "$3" = stream-json ] && [ "$4" = --verbose ]
+[ "$5" = --include-partial-messages ]
 [ -f workspace-marker ]
-if [ "$#" = 4 ]; then
+if [ "$#" = 5 ]; then
  case "$prompt" in
   *'Your name is Test Bot.'*'Summarize the workspace.'*'Review "$HOME"; literally.'*) result=initial ;;
   *'Your name is Test Bot.'*'Summarize the workspace.'*'modified after scheduling'*) result=calendar ;;
   *) exit 42 ;;
  esac
-elif [ "$#" = 6 ] && [ "$5" = --resume ] && [ "$6" = "$tid" ]; then
+elif [ "$#" = 7 ] && [ "$6" = --resume ] && [ "$7" = "$tid" ]; then
  if [ "$prompt" = fail ]; then
   printf '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"provider diagnostic"}\n'
   exit 1

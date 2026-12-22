@@ -184,7 +184,7 @@ Archiving a worktree hides it from the active list and preserves its files, bran
 
 **Settings → Plugins** manages the local profile. With a remote destination selected, **Local only** indicates that the controls still apply to this computer.
 
-In **Settings**, choose **Install theme pack…** to select a theme pack directory in the upstream `orca-plugin.json` v2 format, then apply a theme from **Theme**. Ruca stores installed packs and the selection in its profile. The CLI commands are `ruca plugin install --path <directory>`, `ruca theme list`, and `ruca theme use --id <pack>/<theme>`. Install executable v2 plugins from the CLI to run their commands and events and give them private storage. [Plugin commands and permissions](../crates/ruca-cli/README.md)
+In **Settings**, choose **Install theme pack…** to select a theme pack directory in the upstream `orca-plugin.json` v2 format, then apply a theme from **Theme**. The VS Code default themes and the GitHub themes come with Ruca. Turn them off under **Settings → Plugins**; they cannot be removed. A plugin's page there lists what it adds, with a button to use each theme or run each command while the plugin is on. Ruca stores installed packs and the selection in its profile. The CLI commands are `ruca plugin install --path <directory>`, `ruca theme list`, and `ruca theme use --id <pack>/<theme>`. Install executable v2 plugins from the CLI to run their commands and events and give them private storage. [Plugin commands and permissions](../crates/ruca-cli/README.md)
 
 ## Terminal, chat, and bots
 
@@ -267,6 +267,12 @@ Jump searches loaded issue and review lists for the current workspace. Try a tit
 **Automations** runs a saved prompt on a schedule while the app is open. Choose **Target → Bot** to use an existing bot, or choose **New automation…** from a bot’s menu. Editing a schedule keeps its ID, pause state and execution history. Changing the target leaves past chats in their original workspace.
 
 To keep runs apart, choose **Workspace → New run** in the editor, then a Git project and the branch to create from. Each run makes a worktree named after the automation, such as `auto-repo-audit-20260101T0900-1f3a9c2e`, with a time in UTC, and the agent works there. If the worktree cannot be created, the run fails with the reason and no agent starts. **Open in Chat** on a run opens its worktree. Ruca never removes these worktrees; remove them from the sidebar when you no longer need them. **Workspace options → Hide automation-created** hides them.
+
+Three editor fields control when and how a run starts:
+
+- **Grace** is how late a run may start after Ruca was closed or the computer was asleep. Within it the latest missed run starts once. A later one is recorded as **Skipped**. New automations use 12 hours. Automations saved before this setting show **No limit**.
+- **Precheck** is a shell command that must exit with 0 before the agent starts. Any other exit code or the timeout records the run as **Precheck skipped** with the end of the command's output. It runs in the workspace. For New run it runs in the project before the worktree is made. **Run now** skips it.
+- **Extra agent arguments** are added to the agent's command for each run. Claude accepts `--model`, `--effort` and `--add-dir`. Codex accepts `--model` and `-c model_reasoning_effort=…`.
 
 Open **Automations → Runs** to search recent executions and filter by automation or outcome. The 24-hour and 7-day totals use scheduled times for up to 50 recent records per automation. Select a run to review the original prompt, result, errors and duration. Later conversation replies leave that view unchanged. Use **View runs** on an automation to narrow the list.
 

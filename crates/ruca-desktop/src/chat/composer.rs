@@ -519,6 +519,7 @@ mod tests {
             created_ms: 0,
             steps: vec![],
             finished_ms: None,
+            context_cleared: false,
         });
         let mut width = String::new();
         let mut h = Harness::builder()

@@ -668,7 +668,20 @@ impl Store {
         let mut temp = NamedTempFile::new_in(&self.directory)?;
         serde_json::to_writer_pretty(&mut temp, catalog)?;
         temp.as_file().sync_all()?;
-        temp.persist(self.directory.join("projects.json"))?;
+        let path = self.directory.join("projects.json");
+        // Windows refuses to replace a file while someone reads it, which takes a moment.
+        let mut tries = if cfg!(windows) { 200 } else { 0 };
+        loop {
+            match temp.persist(&path) {
+                Ok(_) => break,
+                Err(e) if tries > 0 && e.error.kind() == ErrorKind::PermissionDenied => {
+                    temp = e.file;
+                    tries -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(e.error),
+            }
+        }
         #[cfg(unix)]
         File::open(&self.directory)?.sync_all()?;
         Ok(())
