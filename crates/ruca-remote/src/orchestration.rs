@@ -1,9 +1,14 @@
 //! Workspace-scoped orchestration requests for Ruca runtimes.
+#[cfg(test)]
+mod lifecycle;
 use serde_json::Value;
 use uuid::Uuid;
 
 pub const HANDOFF: &str = "ruca.runs.handoff.v1";
 pub const TRANSCRIPT: &str = "ruca.runs.transcript.v1";
+pub const BRIEF: &str = "ruca.runs.brief.v1";
+pub const LOCATION: &str = "ruca.runs.partyLocation.v1";
+pub const LIFECYCLE: &str = "ruca.runs.lifecycle.v1";
 #[derive(Clone, Copy, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Part {
@@ -44,6 +49,10 @@ crate::rpc_commands::rpc_commands! {
     RequestShow=>"orchestration.requestShow"{request:Uuid}
     /// Find the conversation of a known local run worker session.
     SessionAddress=>"orchestration.sessionAddress"{session_id:Uuid}
+    /// Find a structured worker by dispatch:TASK, chat:CHAT or session:SESSION.
+    PartyLocation=>"orchestration.partyLocation"{run:Uuid,address:String}
+    /// Read the original task and coordination instructions for this dispatch.
+    Brief=>"orchestration.brief"{run:Uuid,dispatch:Uuid}
     /// List approved handoff workers for the original parent conversation.
     SessionWorkers=>"orchestration.sessionWorkers"{session:Uuid}
     /// Read the recipient's first completed answer by handoff request UUID.
@@ -123,6 +132,19 @@ crate::rpc_commands::rpc_commands! {
     Start => "orchestration.workerStart" {run:Uuid,task:Uuid}
     /// Stop a single task's worker.
     StopWorker => "orchestration.workerStop" {run:Uuid,task:Uuid}
+    /// Read whether this structured worker is protected or scheduled to leave the dock.
+    WorkerAutoClose => "orchestration.workerAutoClose" {session_id:Uuid}
+    /// Protect a worker from stop and release, or allow auto-close again.
+    WorkerKeepOpen => "orchestration.workerKeepOpen" {
+        session_id:Uuid,
+        #[arg(long,action=clap::ArgAction::Set,required=true)] keep:bool,
+    }
+    /// Suspend automatic cleanup. An explicit release is still possible after completion.
+    WorkerRetain => "orchestration.workerRetain" {run:Uuid,#[serde(alias="task")] dispatch:Uuid}
+    /// Remove a finished worker from the dock while preserving its transcript.
+    WorkerRelease => "orchestration.workerRelease" {run:Uuid,#[serde(alias="task")] dispatch:Uuid}
+    /// Abandon a dispatch without signaling its process or satisfying dependencies.
+    WorkerAbandon => "orchestration.workerAbandon" {run:Uuid,#[serde(alias="task")] dispatch:Uuid}
     /// List saved-task approval questions for this bot.
     Gates => "orchestration.gateList" {
         bot:Uuid,

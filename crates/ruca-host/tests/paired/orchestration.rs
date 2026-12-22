@@ -1,3 +1,7 @@
+#[path = "orchestration/brief.rs"]
+mod brief;
+#[path = "orchestration/lifecycle.rs"]
+mod lifecycle;
 use super::{
     bots::{register, result},
     peer::Peer,

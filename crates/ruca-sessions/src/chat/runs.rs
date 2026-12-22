@@ -1,6 +1,9 @@
 //! Owner-directed runs of named bot tasks within one local workspace.
 mod dock;
+mod lifecycle;
+mod location;
 use super::*;
+pub use lifecycle::is_worker_kept_open;
 use rusqlite::Transaction;
 use std::collections::BTreeSet;
 
@@ -28,6 +31,7 @@ impl Chats {
             return Err(invalid("Select a local workspace directory"));
         }
         let workspace = serde_json::to_vec(cwd.as_os_str())?;
+        lifecycle::ensure_schema(&self.db)?;
         Ok(Runs {
             chats: self,
             cwd,
@@ -59,6 +63,12 @@ pub struct Task {
     pub chat: Option<String>,
     pub turn: Option<u64>,
     pub worker_state: Option<String>,
+    #[serde(rename = "sessionId", skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(rename = "resourceState", skip_serializing_if = "Option::is_none")]
+    pub resource_state: Option<String>,
+    #[serde(rename = "keptOpen", skip_serializing_if = "Option::is_none")]
+    pub kept_open: Option<bool>,
 }
 #[derive(Serialize)]
 pub struct Worker {
@@ -91,16 +101,25 @@ fn run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
 }
 const TASK:&str="SELECT k.seq,k.id,k.run,k.bot,k.saved,k.parent,(SELECT json_group_array(needed) FROM
     (SELECT needed FROM run_dependencies WHERE task=k.id ORDER BY needed)),
-    CASE WHEN t.state='completed' THEN 'completed' WHEN t.state IN ('queued','running') THEN 'dispatched'
-         WHEN t.state IS NOT NULL THEN 'failed' WHEN r.state!='active' THEN 'blocked'
-         WHEN EXISTS(SELECT 1 FROM run_dependencies d JOIN run_workers x ON x.task=d.needed JOIN turns y ON y.number=x.turn
-                     WHERE d.task=k.id AND y.state NOT IN ('queued','running','completed')) THEN 'blocked'
-         WHEN EXISTS(SELECT 1 FROM run_dependencies d LEFT JOIN run_workers x ON x.task=d.needed LEFT JOIN turns y ON y.number=x.turn
-                     WHERE d.task=k.id AND coalesce(y.state,'')!='completed') THEN 'pending'
-         ELSE 'ready' END,w.chat,w.turn,t.state
-    FROM run_tasks k JOIN local_runs r ON r.id=k.run LEFT JOIN run_workers w ON w.task=k.id LEFT JOIN turns t ON t.number=w.turn";
+    CASE WHEN l.state='abandoned' THEN 'abandoned'
+         WHEN l.state='stopped' THEN 'failed'
+         WHEN l.turn_state='completed' THEN 'completed' WHEN l.turn_state IN ('queued','running') THEN 'dispatched'
+         WHEN w.turn IS NOT NULL THEN 'failed' WHEN r.state!='active' THEN 'blocked'
+         WHEN EXISTS(SELECT 1 FROM run_dependencies d JOIN run_bound_workers x ON x.task=d.needed AND x.run=k.run
+                     WHERE d.task=k.id AND (x.state IN ('abandoned','stopped') OR x.turn_state NOT IN ('queued','running','completed'))) THEN 'blocked'
+         WHEN EXISTS(SELECT 1 FROM run_dependencies d LEFT JOIN run_bound_workers x ON x.task=d.needed AND x.run=k.run
+                     WHERE d.task=k.id AND coalesce(x.turn_state,'')!='completed') THEN 'pending'
+         ELSE 'ready' END,w.chat,w.turn,CASE WHEN l.state IN ('abandoned','stopped') THEN l.state ELSE l.turn_state END,
+         l.session,l.state,l.kept
+    FROM run_tasks k JOIN local_runs r ON r.id=k.run LEFT JOIN run_workers w ON w.task=k.id
+    LEFT JOIN run_bound_workers l ON l.task=w.task";
 fn task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let required: String = r.get(6)?;
+    let turn = r.get::<_, Option<u64>>(9)?;
+    let resource_state = r.get::<_, Option<String>>(12)?;
+    if turn.is_some() && resource_state.is_none() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     Ok(Task {
         sequence: r.get(0)?,
         id: r.get(1)?,
@@ -113,8 +132,11 @@ fn task_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         })?,
         state: r.get(7)?,
         chat: r.get(8)?,
-        turn: r.get(9)?,
+        turn,
         worker_state: r.get(10)?,
+        session_id: r.get(11)?,
+        resource_state,
+        kept_open: r.get(13)?,
     })
 }
 fn page(limit: u16) -> io::Result<()> {
@@ -195,7 +217,7 @@ impl Runs<'_> {
             .ok_or_else(|| invalid("Unknown task in this run and workspace"))
     }
     fn reconcile_run(&self, run: Uuid) -> io::Result<()> {
-        let mut q=self.db().prepare("SELECT w.chat FROM local_runs r JOIN run_tasks k ON k.run=r.id JOIN run_workers w ON w.task=k.id JOIN turns t ON t.number=w.turn WHERE r.workspace=? AND k.run=? AND t.state IN ('queued','running')").map_err(db_err)?;
+        let mut q=self.db().prepare("SELECT chat FROM run_bound_workers WHERE workspace=? AND run=? AND turn_state IN ('queued','running') AND state!='abandoned'").map_err(db_err)?;
         let ids = q
             .query_map(params![self.workspace, run.to_string()], |r| {
                 r.get::<_, String>(0)
@@ -208,7 +230,7 @@ impl Runs<'_> {
             self.chats
                 .reconcile(id.parse().map_err(io::Error::other)?)?
         }
-        Ok(())
+        self.expire_workers()
     }
     pub fn tasks(
         &self,
@@ -291,13 +313,11 @@ impl Runs<'_> {
         Ok(task)
     }
     pub fn worker(&self, run: Uuid, task: Uuid) -> io::Result<Worker> {
-        let entry = self.read_task(run, task)?;
-        let chat = entry
-            .chat
-            .ok_or_else(|| invalid("This task has no worker yet"))?;
-        self.chats
-            .reconcile(chat.parse().map_err(io::Error::other)?)?;
+        self.reconcile_worker(run, task)?;
         let tx = self.db().unchecked_transaction().map_err(db_err)?;
+        self.read_worker(&tx, run, task)
+    }
+    fn read_worker(&self, tx: &Transaction<'_>, run: Uuid, task: Uuid) -> io::Result<Worker> {
         let entry = self.read_task(run, task)?;
         let (session,started_ms,prompt,answer,error)=tx.query_row("SELECT t.session,w.created,t.prompt,t.answer,t.error FROM run_workers w JOIN turns t ON t.number=w.turn AND t.chat=w.chat WHERE w.task=?",
             [task.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(db_err)?;
@@ -326,6 +346,9 @@ impl Runs<'_> {
         let bot = self
             .chats
             .bot(task.bot.parse().map_err(io::Error::other)?)?;
+        if bot.cwd != self.cwd {
+            return Err(invalid("The selected bot is no longer in this workspace"));
+        }
         let prompt: String = tx
             .query_row(
                 "SELECT prompt FROM run_tasks WHERE id=?",
@@ -349,18 +372,18 @@ impl Runs<'_> {
         self.worker(run, id)
     }
     pub fn stop_worker(&self, run: Uuid, id: Uuid) -> io::Result<Worker> {
-        let row = self.worker(run, id)?;
-        if let Some(turn) = row.task.turn {
-            self.chats
-                .stop_owned_turns(&[turn], "Worker stopped by run owner")?;
-        }
+        self.reconcile_worker(run, id)?;
+        let tx = self.write()?;
+        let active = self.claim_stop(run, id, true)?;
+        tx.commit().map_err(db_err)?;
+        self.stop_claimed(run, active.into_iter())?;
         self.worker(run, id)
     }
     pub fn stop(&self, run: Uuid) -> io::Result<Run> {
         self.reconcile_run(run)?;
         let tx = self.write()?;
         let row = self.show(run)?;
-        if row.state == "stopped" {
+        if matches!(row.state.as_str(), "stopped" | "completed" | "failed") {
             return Ok(row);
         }
         tx.execute(
@@ -373,21 +396,33 @@ impl Runs<'_> {
             params![self.workspace, run.to_string()],
         )
         .map_err(db_err)?;
-        // Block admission in the same transaction, including workers reserved just before Stop.
-        tx.execute("UPDATE turns SET state='canceled',error='Run stopped before launch' WHERE state='queued' AND number IN
-            (SELECT w.turn FROM run_workers w JOIN run_tasks k ON k.id=w.task WHERE k.run=?)",[run.to_string()]).map_err(db_err)?;
-        let mut q=tx.prepare("SELECT w.turn FROM run_workers w JOIN run_tasks k ON k.id=w.task JOIN turns t ON t.number=w.turn WHERE k.run=? AND t.state='running'").map_err(db_err)?;
-        let active = q
-            .query_map([run.to_string()], |r| r.get(0))
+        // Claim the entire set before sending any signal. A protected or mismatched
+        // worker rolls back the run selection, all claims and any queued cancellation.
+        let mut q = tx
+            .prepare(
+                "SELECT w.task FROM run_workers w JOIN run_tasks k ON k.id=w.task WHERE k.run=?",
+            )
+            .map_err(db_err)?;
+        let tasks = q
+            .query_map([run.to_string()], |r| r.get::<_, String>(0))
             .map_err(db_err)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(db_err)?;
         drop(q);
+        let mut active = Vec::new();
+        for task in tasks {
+            if let Some(id) =
+                self.claim_stop(run, task.parse().map_err(io::Error::other)?, false)?
+            {
+                active.push(id);
+            }
+        }
         tx.commit().map_err(db_err)?;
-        self.chats
-            .stop_owned_turns(&active, "Run stopped by owner")?;
+        self.stop_claimed(run, active.into_iter())?;
         self.reconcile_run(run)?;
-        self.db().execute("UPDATE local_runs SET state='stopped',stopped=coalesce(stopped,?) WHERE id=? AND state='stopping'",params![now(),run.to_string()]).map_err(db_err)?;
+        let tx = self.write()?;
+        tx.execute("UPDATE local_runs SET state='stopped',stopped=coalesce(stopped,?) WHERE id=? AND state='stopping'",params![now(),run.to_string()]).map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
         self.show(run)
     }
 }

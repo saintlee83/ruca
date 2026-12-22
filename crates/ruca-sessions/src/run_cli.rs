@@ -108,10 +108,45 @@ pub enum RunCommand {
         run: RunRef,
         task: Uuid,
     },
+    /// Read this dispatch's launch instructions without starting a turn.
+    Brief {
+        run: RunRef,
+        dispatch: Uuid,
+    },
+    /// Locate the chat for dispatch:TASK, chat:CHAT or session:SESSION in one run.
+    PartyLocation {
+        run: RunRef,
+        address: String,
+    },
     /// Stop only the selected task's worker.
     WorkerStop {
         run: RunRef,
         task: Uuid,
+    },
+    /// Read a structured worker's protection and auto-close deadline.
+    WorkerAutoClose {
+        session_id: Uuid,
+    },
+    /// Protect this worker from stop and release, or allow auto-close again.
+    WorkerKeepOpen {
+        session_id: Uuid,
+        #[arg(long, action = clap::ArgAction::Set, required = true)]
+        keep: bool,
+    },
+    /// Suspend automatic cleanup. An explicit release is still possible after completion.
+    WorkerRetain {
+        run: RunRef,
+        dispatch: Uuid,
+    },
+    /// Remove a finished worker from the dock while preserving its transcript.
+    WorkerRelease {
+        run: RunRef,
+        dispatch: Uuid,
+    },
+    /// Abandon a dispatch without signaling its process or satisfying dependencies.
+    WorkerAbandon {
+        run: RunRef,
+        dispatch: Uuid,
     },
 }
 pub fn run(chats: &Chats, cwd: &Path, cmd: RunCommand) -> io::Result<()> {
@@ -174,15 +209,40 @@ pub fn run(chats: &Chats, cwd: &Path, cmd: RunCommand) -> io::Result<()> {
             "{}",
             serde_json::to_string_pretty(&runs.worker(run.resolve(&runs)?, task)?)?
         ),
+        RunCommand::Brief { run, dispatch } => {
+            println!(
+                "{:#}",
+                runs.dispatch_snapshot(run.resolve(&runs)?, dispatch)?.1
+            )
+        }
+        RunCommand::PartyLocation { run, address } => {
+            println!("{:#}", runs.party_location(run.resolve(&runs)?, &address)?)
+        }
         RunCommand::WorkerStop { run, task } => println!(
             "{}",
             serde_json::to_string_pretty(&runs.stop_worker(run.resolve(&runs)?, task)?)?
         ),
+        RunCommand::WorkerAutoClose { session_id } => {
+            println!("{:#}", runs.worker_auto_close(session_id)?)
+        }
+        RunCommand::WorkerKeepOpen { session_id, keep } => {
+            println!("{:#}", runs.worker_keep_open(session_id, keep)?)
+        }
+        RunCommand::WorkerRetain { run, dispatch } => {
+            println!("{:#}", runs.worker_retain(run.resolve(&runs)?, dispatch)?)
+        }
+        RunCommand::WorkerRelease { run, dispatch } => {
+            println!("{:#}", runs.worker_release(run.resolve(&runs)?, dispatch)?)
+        }
+        RunCommand::WorkerAbandon { run, dispatch } => {
+            println!("{:#}", runs.worker_abandon(run.resolve(&runs)?, dispatch)?)
+        }
         RunCommand::Start { run, task, wait } => {
             let run = run.resolve(&runs)?;
             let mut w = runs.start(run, task, &env::current_exe()?)?;
-            if wait && let (Some(chat), Some(turn)) = (&w.task.chat, w.task.turn) {
-                super::wait_turn(chats, chat.parse().map_err(io::Error::other)?, turn)?;
+            // An abandoned dispatch settles independently of the provider.
+            while wait && w.task.state == "dispatched" {
+                std::thread::sleep(std::time::Duration::from_millis(150));
                 w = runs.worker(run, task)?;
             }
             println!("{}", serde_json::to_string_pretty(&w)?);
@@ -192,4 +252,40 @@ pub fn run(chats: &Chats, cwd: &Path, cmd: RunCommand) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: RunCommand,
+    }
+
+    #[test]
+    fn worker_lifecycle_local_arguments() {
+        let session = Uuid::new_v4();
+        let id = session.to_string();
+        let keep = ["run", "worker-keep-open", &id];
+        assert!(Cli::try_parse_from(keep).is_err());
+        for flag in ["false", "true"] {
+            let cmd = Cli::try_parse_from(keep.into_iter().chain(["--keep", flag]))
+                .unwrap()
+                .command;
+            assert!(
+                matches!(cmd, RunCommand::WorkerKeepOpen{session_id,keep} if session_id == session && keep==(flag=="true"))
+            );
+        }
+        let query = Cli::try_parse_from(["run", "worker-auto-close", &id])
+            .unwrap()
+            .command;
+        assert!(matches!(query,RunCommand::WorkerAutoClose{session_id} if session_id==session));
+        for action in ["worker-retain", "worker-release", "worker-abandon"] {
+            assert!(Cli::try_parse_from(["run", action, "current", &id]).is_ok());
+            assert!(Cli::try_parse_from(["run", action, "current"]).is_err());
+        }
+    }
 }

@@ -15,19 +15,7 @@ fn settlement(task: &Task) -> Option<String> {
 impl Runs<'_> {
     /// Resolve an original worker session to its conversation only in this workspace.
     pub fn session_address(&self, session: Uuid) -> io::Result<Uuid> {
-        let id: String = self
-            .db()
-            .query_row(
-                "SELECT w.chat FROM turns t JOIN run_workers w ON w.turn=t.number AND w.chat=t.chat
-             JOIN run_tasks k ON k.id=w.task JOIN local_runs r ON r.id=k.run
-             WHERE t.session=? AND r.workspace=?",
-                params![session.to_string(), self.workspace],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db_err)?
-            .ok_or(io::ErrorKind::NotFound)?;
-        id.parse().map_err(io::Error::other)
+        self.active_address(session)
     }
 
     pub fn worker_dock(&self, run: Uuid, before: Option<u64>, limit: u16) -> io::Result<Value> {
@@ -39,7 +27,7 @@ impl Runs<'_> {
         super::page(limit)?;
         let sql = format!(
             "{} WHERE k.run=?1 AND r.workspace=?2 AND (?3 IS NULL OR k.seq<?3)
-            AND w.turn IS NOT NULL ORDER BY k.seq DESC LIMIT ?4",
+            AND w.turn IS NOT NULL AND l.state!='released' ORDER BY k.seq DESC LIMIT ?4",
             super::TASK
         );
         let mut q = tx.prepare(&sql).map_err(db_err)?;
@@ -75,12 +63,14 @@ impl Runs<'_> {
             let state = match task.worker_state.as_deref() {
                 Some("queued") => "starting",
                 Some("running") => "running",
-                Some("completed" | "canceled") => "idle",
+                Some("completed" | "canceled" | "stopped") => "idle",
                 Some("failed") => "failed",
+                Some("abandoned") => "abandoned",
                 _ => "unexpected",
             };
             rows.push(
                 json!({"kind":"worker","id":task.id,"dispatchId":task.id,"bot":task.bot,
+                "sessionId":task.session_id,"resourceState":task.resource_state,"keptOpen":task.kept_open,
                 "turn":task.turn,"name":task.saved,"state":state,"workerState":task.worker_state,
                 "settlement":settlement,"acknowledged":seen}),
             );
@@ -94,9 +84,12 @@ impl Runs<'_> {
         observed: &str,
         acknowledged: bool,
     ) -> io::Result<()> {
+        self.expire_workers()?;
         let tx = self.write()?;
         let row = self.read_task(run, task)?;
-        if settlement(&row).as_deref() != Some(observed) {
+        if row.resource_state.as_deref() == Some("released")
+            || settlement(&row).as_deref() != Some(observed)
+        {
             return Err(invalid("The observed worker outcome changed"));
         }
         tx.execute_batch(

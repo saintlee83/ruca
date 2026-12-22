@@ -3885,6 +3885,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                         | SessionWorkers { .. }
                         | Outcome { .. } => orchestration::HANDOFF,
                         Transcript { .. } => orchestration::TRANSCRIPT,
+                        Brief { .. } => orchestration::BRIEF,
+                        PartyLocation { .. } => orchestration::LOCATION,
+                        WorkerAutoClose { .. }
+                        | WorkerKeepOpen { .. }
+                        | WorkerRetain { .. }
+                        | WorkerRelease { .. }
+                        | WorkerAbandon { .. } => orchestration::LIFECYCLE,
                         _ => orchestration::CAPABILITY,
                     },
                     "The runtime does not share this run operation",
