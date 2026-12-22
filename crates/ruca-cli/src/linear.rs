@@ -324,7 +324,7 @@ pub fn run(action: Action, path: &std::path::Path, json: bool) -> io::Result<()>
         Action::View(View::Show { id }) => ("view", client.view(&id)?),
         Action::View(View::List { model, page }) => (
             "views",
-            client.views(model.into(), page.limit, page.cursor.as_deref())?,
+            client.views(Some(model.into()), None, page.limit, page.cursor.as_deref())?,
         ),
         Action::View(View::Items { id, model, page }) => (
             "items",
@@ -369,7 +369,7 @@ pub fn run(action: Action, path: &std::path::Path, json: bool) -> io::Result<()>
         }
         Action::Project(Project::List { query, page }) => (
             "projects",
-            client.projects(query.as_deref(), page.limit, page.cursor.as_deref())?,
+            client.projects(query.as_deref(), None, page.limit, page.cursor.as_deref())?,
         ),
         Action::Status(Status::Set { id, to }) => ("issue", client.set_status(&id, &to)?),
         Action::Team(Team::Members { team, page }) => (

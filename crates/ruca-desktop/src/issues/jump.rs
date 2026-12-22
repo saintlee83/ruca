@@ -206,7 +206,7 @@ impl Tasks {
                 self.source = Source::GitLab;
             }
             Destination::Linear(id) => {
-                if !self.linear.pages.jump_to(&id) {
+                if !self.linear.jump_to(&id) {
                     return false;
                 }
                 self.source = Source::Linear;

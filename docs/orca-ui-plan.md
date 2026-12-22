@@ -589,7 +589,7 @@ Last task sources; clients exist, connection by environment-variable accounts un
 - ✓ [L] Add Linear issue list and board — `issues/board.rs` — List and board show the current page. Local calendar dates drive overdue warnings.
 - ◐ [L] Add the Linear issue preview with edits — `issues/board/status.rs` — Open an issue, read its available comments and change status. Editing other fields remains.
 - ✓ [M] Add New Linear issue and project dialogs — `issues/linear/create.rs` — Create an issue or project for a team after checking the destination.
-- [M] Add Linear projects and views lists — `linear view`
+- ✓ [M] Add Linear projects and views lists — `issues/linear/collections.rs` — Switch between issues, projects and views. Opening a project or view lists its issues; a project view lists its projects first.
 - ◐ [M] Create from a Linear issue in the dialog — `issues/linear.rs, workbench.rs` — Start workspace prefills the existing form. Choosing a Linear issue inside New workspace remains.
 - ✓ [L] Add Jira scope, presets and saved JQL filters — `issues/jira.rs` — Enter a project key, select a preset or run a favorite or custom JQL query.
 - ✓ [L] Add Jira list and board with transitions — `issues/board/status.rs` — Choose and confirm a transition from the issue. Use Jira for transitions requiring another screen.

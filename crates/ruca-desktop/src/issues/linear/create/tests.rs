@@ -203,7 +203,7 @@ fn fixture() -> Harness<'static, Fixture> {
                     draft.send(&owner(),|_,id| Ok(json!({"id":id,"identifier":"ENG-9","name":"Launch","url":"https://linear.app/acme/issue/ENG-9"})))
                 })
             });
-            demo.refreshed+=usize::from(refresh);
+            demo.refreshed+=usize::from(refresh == Some(Kind::Issue));
             if link.is_some() {demo.opened=link;}
         },Fixture::default());
     crate::configure_style(&h.ctx);
