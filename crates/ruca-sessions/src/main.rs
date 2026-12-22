@@ -253,6 +253,24 @@ enum ChatAction {
     Approvals {
         id: Uuid,
     },
+    /// List pending single-choice Claude questions on an opted-in turn.
+    Questions {
+        id: Uuid,
+    },
+    /// Choose a displayed answer. Retry with the same request UUID if confirmation is missing.
+    RespondToQuestion {
+        id: Uuid,
+        #[arg(long)]
+        turn_id: Uuid,
+        #[arg(long)]
+        item_id: Uuid,
+        #[arg(long)]
+        expected_revision: u32,
+        #[arg(long)]
+        option_id: String,
+        #[arg(long)]
+        request_id: Uuid,
+    },
     /// Record one of the options displayed by chat approvals.
     RespondToApproval {
         id: Uuid,
@@ -279,6 +297,9 @@ enum ChatAction {
         /// Allow interactive one-time decisions for this Gemini image turn only.
         #[arg(long, requires = "images")]
         interactive_approvals: bool,
+        /// Enable Claude AskUserQuestion for this personal text turn only. Other tool requests are refused.
+        #[arg(long, conflicts_with_all = ["images", "attachments", "interactive_approvals"])]
+        interactive_questions: bool,
         #[arg(long)]
         prompt: Option<String>,
         #[arg(long)]
@@ -520,6 +541,28 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             let offers = chats.pending_approvals(id)?;
             println!("{}", serde_json::json!({"sessionId":id,"approvals":offers}));
         }
+        ChatAction::Questions { id } => {
+            let offers = chats.pending_questions(id)?;
+            println!("{}", serde_json::json!({"sessionId":id,"questions":offers}));
+        }
+        ChatAction::RespondToQuestion {
+            id,
+            turn_id,
+            item_id,
+            expected_revision,
+            option_id,
+            request_id,
+        } => {
+            let receipt = chats.respond_to_question(
+                id,
+                turn_id,
+                item_id,
+                expected_revision,
+                &option_id,
+                request_id,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+        }
         ChatAction::RespondToApproval {
             id,
             turn_id,
@@ -622,10 +665,13 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             attachments,
             images,
             interactive_approvals,
+            interactive_questions,
         } => {
             let prompt = attachment_cli::with_text(&chats, id, read_prompt(prompt)?, &attachments)?;
             let exe = env::current_exe()?;
-            let number = if interactive_approvals {
+            let number = if interactive_questions {
+                chats.send_with_interactive_questions(id, &prompt, &exe)?
+            } else if interactive_approvals {
                 chats.send_with_interactive_approvals(id, &prompt, &exe, &images)?
             } else {
                 chats.send_with_images(id, &prompt, &exe, &images)?

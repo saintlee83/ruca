@@ -3,6 +3,8 @@
 mod batch;
 #[path = "agent_chat/find.rs"]
 mod find;
+#[path = "agent_chat/questions.rs"]
+mod questions;
 use super::{bots::result, peer::Peer, *};
 use ruca_remote::{
     RuntimeRequest,

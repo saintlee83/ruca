@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Offline Claude stream fixture. Records replies without running any tool."""
+import json
+from pathlib import Path
+import select
+import sys
+import time
+
+
+def emit(value):
+    print(json.dumps(value, ensure_ascii=False), flush=True)
+
+
+def read():
+    return json.loads(sys.stdin.readline())
+
+
+def option(name):
+    return sys.argv[sys.argv.index(name) + 1]
+
+
+thread = "dd3bb280-5219-42b7-a181-894a957114fd"
+if "--resume" in sys.argv:
+    assert option("--resume") == thread
+
+
+def finish(text):
+    emit({"type": "result", "subtype": "success", "is_error": False,
+          "session_id": thread, "result": text,
+          "usage": {"input_tokens": 1, "output_tokens": 2}})
+
+
+if "--permission-prompt-tool" not in sys.argv:
+    assert "--input-format" not in sys.argv
+    assert sys.stdin.read() == "ordinary"
+    finish("ordinary reply")
+    sys.exit(0)
+
+assert option("--permission-prompt-tool") == "stdio"
+assert option("--input-format") == option("--output-format") == "stream-json"
+assert option("--permission-mode") == "default"
+assert option("--tools") == "AskUserQuestion"
+start = read()
+assert start["type"] == "user" and start["message"]["role"] == "user"
+mode = start["message"]["content"][0]["text"]
+emit({"type": "system", "subtype": "init", "session_id": thread})
+card = {"questions": [{"header": "Language", "question": "Which language?",
+                       "multiSelect": False, "options": [{"label": "English"},
+                       {"label": "한국어", "description": "한글로 작성"}]}]}
+ask = {"type": "control_request", "request_id": "card-1",
+       "request": {"subtype": "can_use_tool", "tool_use_id": "toolu_123",
+                   "tool_name": "AskUserQuestion", "input": card,
+                   "decision_reason": "provider-private-sentinel"}}
+emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
+      "message": {"role": "assistant", "content": [{"type": "tool_use",
+      "id": "toolu_123", "name": "AskUserQuestion", "input": card}]}})
+if mode == "unrelated":
+    ask["request"]["tool_name"] = "Bash"
+elif mode == "mismatch":
+    card["questions"][0]["options"][0]["label"] = "Switched"
+elif mode == "subagent":
+    ask["request"]["agent_id"] = "subagent"
+emit(ask)
+if mode == "progress":
+    # The sender begins its decision only after this stream is already busy.
+    # With a fresh 25 ms timeout after each frame it never receives a reply.
+    end = time.monotonic() + 10
+    frames = 0
+    while not select.select([sys.stdin], [], [], 0.005)[0]:
+        assert time.monotonic() < end, "No answer during continuous progress"
+        emit({"type": "system", "subtype": "task_progress", "session_id": thread})
+        frames += 1
+        if frames == 10:
+            Path("progress-ready").touch()
+if mode == "withdraw":
+    end = time.time() + 15
+    while not Path("withdraw").exists() and time.time() < end:
+        time.sleep(0.01)
+    emit({"type": "control_cancel_request", "request_id": "card-1"})
+    finish("withdrawn")
+    assert sys.stdin.read() == ""
+    sys.exit(0)
+
+raw = read()
+assert raw["type"] == "control_response"
+assert raw["response"]["request_id"] == "card-1"
+reply = raw["response"]["response"]
+with open("choices.jsonl", "a", encoding="utf-8") as f:
+    print(json.dumps(reply, ensure_ascii=False), file=f)
+assert "updatedPermissions" not in reply
+assert reply["toolUseID"] == "toolu_123"
+if mode in ("unrelated", "mismatch", "subagent"):
+    assert reply["behavior"] == "deny"
+    finish("refused")
+    sys.exit(0)
+assert reply["behavior"] == "allow"
+updated = reply["updatedInput"]
+assert updated["questions"] == card["questions"]
+expected = {"Which language?": "한국어 — 한글로 작성"}
+assert updated["answers"] == expected
+if mode == "disconnect":
+    sys.exit(2)
+if mode != "missing":
+    emit({"type": "user", "session_id": thread, "parent_tool_use_id": None,
+          "message": {"role": "user", "content": [{"type": "tool_result",
+          "tool_use_id": "wrong" if mode == "wrong" else "toolu_123",
+          "content": "answered", "is_error": mode == "failed"}]},
+          "tool_use_result": {"answers": expected}})
+finish("provider reply")
