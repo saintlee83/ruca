@@ -8814,17 +8814,20 @@ mod tests {
                 Desktop::new(Store::new(state.clone()))?,
             );
         configure_style(&reopened.ctx);
+        reopened.state_mut().saved_at -= std::time::Duration::from_secs(1);
         reopened.run_steps(3);
         assert_eq!(reopened.state().page, Page::Automations);
         reopened.get_by_label("Close · Esc");
         // With its project gone there is no workspace for Automations to be about: the window
         // opens on the workspaces. Settings needs none and comes back.
         Store::new(state.clone()).remove(&root.path().join("project"))?;
-        let empty = Desktop::new(Store::new(state.clone()))?;
+        let mut empty = Desktop::new(Store::new(state.clone()))?;
         assert!(empty.workspace.is_none());
         assert_eq!(empty.page, Page::Workbench);
-        harness.state_mut().page = Page::Settings;
-        harness.state_mut().save_state(&ctx);
+        // The reopened window saved a newer activity timestamp. Only the
+        // window that loaded that revision should save the next page.
+        empty.page = Page::Settings;
+        empty.save_state(&ctx);
         assert_eq!(Desktop::new(Store::new(state))?.page, Page::Settings);
         Ok(())
     }
