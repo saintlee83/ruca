@@ -117,13 +117,14 @@ impl Git {
         })
     }
     pub fn policy(&self, pin: &Pinned, common: &Dir) -> Result<Policy, Fault> {
-        self.commit_policy(pin, common, false)
+        self.commit_policy(pin, common, false, &[])
     }
-    pub(super) fn commit_policy(
+    pub(in crate::git_inspection) fn commit_policy(
         &self,
         pin: &Pinned,
         common: &Dir,
         strip_comments: bool,
+        more_hooks: &[&str],
     ) -> Result<Policy, Fault> {
         if [
             "GIT_AUTHOR_NAME",
@@ -139,7 +140,7 @@ impl Git {
             return Err(LOCAL);
         }
         if let Some(hooks) = refs::subdir(common, "hooks").map_err(|_| LOCAL)? {
-            for hook in HOOKS {
+            for hook in HOOKS.iter().chain(more_hooks) {
                 match hooks.symlink_metadata(hook) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                     _ => return Err(LOCAL),
@@ -172,8 +173,10 @@ impl Git {
                     if value.eq_ignore_ascii_case("UTF-8")
                         || value.eq_ignore_ascii_case("UTF8") => {}
                 "extensions.refstorage" if value.eq_ignore_ascii_case("files") => (),
-                k if k.starts_with("hook.") && k.ends_with(".event") && !HOOKS.contains(&value) => {
-                }
+                k if k.starts_with("hook.")
+                    && k.ends_with(".event")
+                    && !HOOKS.contains(&value)
+                    && !more_hooks.contains(&value) => {}
                 _ => return Err(LOCAL),
             }
         }
