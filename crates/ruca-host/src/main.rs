@@ -1,4 +1,5 @@
 mod activity;
+use crate::git_inspection::auto_name;
 mod agent_chat;
 mod agent_path;
 #[cfg(unix)]
@@ -123,6 +124,8 @@ struct Args {
     agent_chats: agent_chat::ChatOptions,
     #[command(flatten)]
     runs: orchestration::RunOptions,
+    #[command(flatten)]
+    auto_name: auto_name::Options,
     /// Share profile-wide terminal capacity and aggregate counts with runtime clients.
     #[arg(long)]
     share_terminal_limit: bool,
@@ -689,6 +692,7 @@ struct Host {
     active_terminals: terminals::active::Grants,
     terminal_files: files::terminal_links::Grants,
     worktree_ps: worktree_ps::Grants,
+    auto_name: auto_name::Grants,
     usage: Option<usage::Grants>,
     agent_settings: settings::AgentAccess,
     quick: Option<settings::quick::Grants>,
@@ -1311,6 +1315,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Err(shares::DENIED)
             } else {
                 host.formatters.request(&host.store, &params).await
+            }
+        } else if auto_name::handles(&method) {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                worker.auto_name.query(&worker.store, &method, params).await
             }
         } else if matches!(method.as_str(), history::READ | history::RELEASE) {
             match (&host.history, caller.is_some()) {
@@ -4149,6 +4159,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("terminal.resetInputModes.v1"),
                         ]);
                     }
+                    if worker.auto_name.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::auto_name::CAPABILITY));
+                    }
                     if worker.history.is_some() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -4963,6 +4979,7 @@ async fn serve_with_token(
     let quick = settings::quick::Grants::open(&store, &args.sessions, credentials)?;
     let usage = usage::Grants::open(&store, &args.sessions.share_workspace_usage, credentials)?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
+    let auto_name = auto_name::Grants::open(&store, args.auto_name, credentials)?;
     let terminals = shares::Shares::open(&store, &args.share_terminals)?;
     let terminal_controls = shares::Shares::open(&store, &args.control_terminals)?;
     let active_terminals =
@@ -5262,6 +5279,7 @@ async fn serve_with_token(
         active_terminals,
         terminal_files,
         worktree_ps,
+        auto_name,
         usage,
         quick,
         agent_settings: settings::AgentAccess::new(
