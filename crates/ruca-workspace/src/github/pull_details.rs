@@ -284,6 +284,30 @@ impl Revision {
         self.origin(path)?;
         Ok(details)
     }
+
+    /// Reruns finished GitHub Actions runs of this head and returns how many were started.
+    /// `reviewed` is the account that read the page.
+    pub fn rerun(
+        &self,
+        path: &Path,
+        reviewed: Option<&Access>,
+        failed_only: bool,
+    ) -> io::Result<usize> {
+        let base = self.origin(path)?;
+        let access = access(path)?;
+        if reviewed != Some(&access) {
+            return Err(invalid(
+                "The GitHub account changed after you opened this pull request, so nothing was rerun. Refresh it and try again.",
+            ));
+        }
+        checks::rerun::reviewed::rerun(
+            &base,
+            self.number,
+            &self.head,
+            failed_only,
+            access.token.as_deref(),
+        )
+    }
 }
 
 #[cfg(test)]

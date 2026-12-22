@@ -1,13 +1,22 @@
 //! Only an explicit run selection can request check output or job logs.
+mod rerun;
+
 use super::summarize;
-use crate::{controls, icons::Icon, job::Job, theme};
+use crate::{controls, icons::Icon, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::github::{
     checks::{Check, Report, details::RunSelection},
     pull_details::Revision,
 };
 use serde_json::Value;
-use std::{io, path::Path};
+use std::{
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+/// How often the visible tab reads unfinished checks again, like the Checks panel.
+const EVERY: Duration = Duration::from_secs(30);
 
 enum Load<T> {
     Pending(Job<T>),
@@ -28,7 +37,17 @@ impl<T: Send + 'static> Load<T> {
 #[derive(Default)]
 pub(super) struct Runs {
     report: Option<Load<Report>>,
-    details: Option<(usize, Load<Value>)>,
+    /// When the shown report arrived, and the read that will replace it.
+    read_at: Option<Instant>,
+    fresh: Option<Job<Report>>,
+    details: Option<(Key, Load<Value>)>,
+}
+
+/// Names a check in every report of one head. A rerun gives its new attempt another ID.
+type Key = (&'static str, u64);
+
+fn key(check: &Check) -> Key {
+    (check.kind, check.id)
 }
 
 fn link(raw: Option<&str>) -> Option<String> {
@@ -81,6 +100,58 @@ impl Runs {
             && matches!(self.details, None | Some((_, Load::Ready(Ok(_)))))
     }
 
+    /// Reads the checks again while some are unfinished or a rerun was just requested.
+    fn refresh(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, rerun: bool) {
+        if let Some(result) = self.fresh.as_ref().and_then(Job::poll) {
+            self.fresh = None;
+            self.accept(ctx, path, rev, result);
+        }
+        let Some(Load::Ready(Ok(report))) = &self.report else {
+            self.read_at = None;
+            return;
+        };
+        let age = self.read_at.get_or_insert_with(Instant::now).elapsed();
+        if self.fresh.is_some()
+            || !rerun
+                && report
+                    .checks
+                    .iter()
+                    .all(|check| check.status == "completed")
+        {
+            return;
+        }
+        if age < EVERY {
+            ctx.request_repaint_after(EVERY - age);
+        } else {
+            let (path, rev) = (path.to_owned(), rev.clone());
+            self.fresh = Some(Job::start(ctx, move || rev.checks(&path)));
+        }
+    }
+
+    fn accept(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        rev: &Revision,
+        result: io::Result<Report>,
+    ) {
+        if let (Some((open, load)), Some(Load::Ready(Ok(old))), Ok(new)) =
+            (&mut self.details, &self.report, &result)
+        {
+            let find = |report: &'_ Report| report.checks.iter().position(|c| key(c) == *open);
+            let row = find(new).map(|at| &new.checks[at]);
+            let outcome = |c: &Check| (c.status, c.conclusion, c.completed_at.clone());
+            if row.map(outcome) != find(old).map(|at| outcome(&old.checks[at])) {
+                match row.and_then(|row| fetch(ctx, path, rev, row)) {
+                    Some(next) => *load = next,
+                    None => self.details = None,
+                }
+            }
+        }
+        self.report = Some(Load::Ready(result));
+        self.read_at = None;
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -89,6 +160,13 @@ impl Runs {
         links: Option<&mut crate::issues::workspaces::Links>,
     ) -> Option<String> {
         let rev = &header.revision;
+        let rerun = rerun::state(ui.ctx(), path, rev);
+        let mut rerun = rerun.lock().unwrap();
+        if rerun.finished() {
+            *self = Self::default();
+        }
+        self.refresh(ui.ctx(), path, rev, rerun.recent());
+        rerun.show_notice(ui);
         let report = self.report.get_or_insert_with(|| {
             let (path, rev) = (path.to_owned(), rev.clone());
             Load::Pending(Job::start(ui.ctx(), move || rev.checks(&path)))
@@ -125,12 +203,13 @@ impl Runs {
                                 .map(|check| (check.name.as_str(), check.conclusion.unwrap_or(check.status))));
                             links.help = Some(super::actions::Request::checks(header, prompt));
                         }
+                        rerun.buttons(ui, path, header, report);
                     });
-                    for (index, check) in report.checks.iter().enumerate() {
+                    for check in &report.checks {
                         ui.separator();
                         if let Some(link) = ui
                             .push_id((check.kind, check.id), |ui| {
-                                row(ui, path, rev, check, index, &mut self.details)
+                                row(ui, path, rev, check, &mut self.details)
                             })
                             .inner
                         {
@@ -151,7 +230,7 @@ impl Runs {
                 summary: Default::default(),
                 checks: vec![],
             }))),
-            details: None,
+            ..Self::default()
         }
     }
 }
@@ -161,8 +240,7 @@ fn row(
     path: &Path,
     rev: &Revision,
     check: &Check,
-    index: usize,
-    details: &mut Option<(usize, Load<Value>)>,
+    details: &mut Option<(Key, Load<Value>)>,
 ) -> Option<String> {
     let p = theme::palette(ui.ctx());
     let status = check.conclusion.unwrap_or(check.status);
@@ -172,8 +250,10 @@ fn row(
         "queued" | "in_progress" | "waiting" | "pending" | "action_required" => p.status_warning,
         _ => p.muted_foreground,
     };
-    let active = details.as_ref().is_some_and(|(at, _)| *at == index);
-    let load = |ui: &Ui| fetch(ui.ctx(), path, rev, check).map(|job| (index, job));
+    let active = details
+        .as_ref()
+        .is_some_and(|(open, _)| *open == key(check));
+    let load = |ui: &Ui| fetch(ui.ctx(), path, rev, check).map(|job| (key(check), job));
     let mut url = None;
     ui.horizontal_wrapped(|ui| {
         ui.colored_label(color, status.replace('_', " "));
@@ -208,8 +288,8 @@ fn row(
         };
         ui.small(format!("{prefix} {}", time.replace('T', " ")));
     }
-    if let Some((at, data)) = details
-        && *at == index
+    if let Some((open, data)) = details
+        && *open == key(check)
     {
         match data.get() {
             None => {
@@ -220,13 +300,15 @@ fn row(
                     *details = load(ui);
                 }
             }
-            Some(Ok(data)) => render(ui, data),
+            Some(Ok(data)) => url = render(ui, data).or(url.take()),
         }
     }
     url
 }
 
-fn render(ui: &mut Ui, data: &Value) {
+/// Everything here is untrusted text. Only checked web links of the check and its jobs open.
+fn render(ui: &mut Ui, data: &Value) -> Option<String> {
+    let mut url = None;
     let p = theme::palette(ui.ctx());
     controls::card(p.card, p.border)
         .inner_margin(10)
@@ -259,22 +341,68 @@ fn render(ui: &mut Ui, data: &Value) {
                 for step in job["steps"].as_array().into_iter().flatten() {
                     ui.small(status_line(step));
                 }
-                if let Some(log) = job["logTail"].as_str() {
-                    ui.collapsing(format!("Log excerpt · job {}", job["id"]), |ui| {
-                        egui::ScrollArea::both().max_height(220.0).show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(RichText::new(log).monospace().size(12.0))
-                                    .extend()
-                                    .selectable(true),
-                            );
-                        });
-                    });
+                if let Some(link) = link(job["url"].as_str())
+                    && ui
+                        .push_id(job["id"].as_u64(), |ui| ui.link("Open job on GitHub"))
+                        .inner
+                        .on_hover_text(&link)
+                        .clicked()
+                {
+                    url = Some(link);
                 }
+                log(ui, job);
             }
             if empty {
                 ui.weak("No additional details reported.");
             }
         });
+    url
+}
+
+fn log(ui: &mut Ui, job: &Value) {
+    if let Some(log) = job["logTail"].as_str() {
+        ui.collapsing(format!("Log excerpt · job {}", job["id"]), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("The end of the log and its earlier errors, up to 16 KB.");
+                if controls::small_icon_button(ui, Icon::Copy, "Copy log excerpt").clicked() {
+                    toast::copy(ui.ctx(), log, "log excerpt");
+                }
+            });
+            egui::ScrollArea::both()
+                .max_height(220.0)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(log).monospace().size(12.0))
+                            .extend()
+                            .selectable(true),
+                    );
+                });
+        });
+        return;
+    }
+    let problem = match (job["logState"].as_str(), job["logError"].as_str()) {
+        (Some("empty"), _) => "No log output was returned.",
+        (_, Some("expired")) => {
+            "This log has expired. GitHub no longer keeps it. Rerun the job to get a new one."
+        }
+        (_, Some("denied")) => {
+            "GitHub refused access to this log. Check that the selected account may read Actions in this repository and is within its API rate limit."
+        }
+        (Some("error"), _) => {
+            "Couldn't load this log. Hide and inspect the run again, or open the job on GitHub."
+        }
+        (Some("not_requested"), _)
+            if matches!(
+                job["conclusion"].as_str(),
+                Some("failure" | "timed_out" | "cancelled")
+            ) =>
+        {
+            "This log was not requested. At most five failed job logs are loaded per check."
+        }
+        _ => return,
+    };
+    ui.weak(problem);
 }
 fn status_line(value: &Value) -> String {
     let name = value["name"].as_str().unwrap_or("Run");
@@ -297,13 +425,16 @@ mod tests {
         assert!(!runs.settled());
         runs.report = None;
         runs.details = Some((
-            2,
+            ("check_run", 2),
             Load::Pending(Job::start(&egui::Context::default(), || Ok(Value::Null))),
         ));
         assert!(!runs.settled());
-        runs.details = Some((2, Load::Ready(Err(io::Error::other("retry")))));
+        runs.details = Some((
+            ("check_run", 2),
+            Load::Ready(Err(io::Error::other("retry"))),
+        ));
         assert!(!runs.settled());
-        runs.details = Some((2, Load::Ready(Ok(Value::Null))));
+        runs.details = Some((("check_run", 2), Load::Ready(Ok(Value::Null))));
         assert!(runs.settled());
     }
     #[test]
@@ -317,7 +448,9 @@ mod tests {
         });
         let mut ui = egui_kittest::Harness::builder()
             .with_size(egui::vec2(700.0, 450.0))
-            .build_ui(move |ui| render(ui, &data));
+            .build_ui(move |ui| {
+                render(ui, &data);
+            });
         ui.get_by_label("src/lib.rs:23");
         ui.get_by_label("Linux · failure");
         ui.get_by_label("Lint · failure");

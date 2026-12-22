@@ -542,7 +542,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Show PR description and review threads with reply — `pulls/conversation.rs`, `pulls/replies.rs` — A reply posts to its thread. Unsent text survives refreshes and failed sends.
 - ◐ [M] Add the Files tab tree, options and Viewed marks — `pulls/files.rs` — The file tree folds, and Viewed marks follow the selected revision in memory. Additional display options remain.
 - [M] Add review comments on diff lines — `pulls.rs, diff.rs note_menu`
-- ◐ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs` — Check results and run details are readable. Reruns and full log access from this tab remain.
+- ✓ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs`, `pulls/runs/rerun.rs` — Finished GitHub Actions runs of the reviewed commit can be rerun. A failed job shows a bounded log excerpt with a link to the full log on GitHub.
 - [M] Request and remove reviewers — `pulls.rs`
 - ◐ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs` — An open PR can be merged at the reviewed commit with Merge, Squash or Rebase. Merge state before the attempt, close, reopen, ready and auto-merge remain.
 - ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
