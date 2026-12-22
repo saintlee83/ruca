@@ -356,7 +356,7 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13 tasks (S 8 · M 4 · L 1)
 
 - ✓ [L] Hold one wry page per browser tab so a workspace can have several — `browser.rs, tabs.rs, main.rs` — macOS embeds each page. Linux and Windows use separate browser windows.
-- ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `workbench/tab_menu.rs`. Favicons and some page menu actions remain.
+- ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `workbench/tab_menu.rs`. Favicons and Mute Tab remain.
 - ✓ [S] Offer Back, Forward, Reload, Stop, Retry and Hard Reload — `browser/commands.rs`, `browser/recovery.rs` on macOS.
 - ✓ [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
 - ✓ [S] Show loading progress and recover after the web content process exits — `browser/native.rs`, `browser/recovery.rs`.
@@ -374,9 +374,9 @@ Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13
 Further visible browser features; platform-specific via wry and page scripts — 10 tasks (S 1 · M 8 · L 1)
 
 - ✓ [M] Add Viewport Size presets — `browser.rs`
-- [M] Add per-site Appearance — `browser.rs`
+- ✓ [M] Add per-site Appearance — `browser/appearance.rs`. Applies to embedded macOS pages and lasts for the current app session. Separate browser windows follow the system.
 - ✓ [M] Open the Web Inspector from the menu — `browser.rs, Cargo.toml (wry devtools feature)`
-- [M] Replace WebKit's page menu with Orca's link, image and search items — `browser.rs`
+- ✓ [M] Replace WebKit's page menu with Orca's link, image and search items — `browser/page_menu.rs`. Covers embedded macOS pages. Separate browser windows keep their system menu.
 - ✓ [M] Explain load failures and offer Retry — `browser/recovery.rs`. A refused loopback connection gets one automatic retry when the local server appears.
 - ✓ [M] Allow downloads with a download list — `browser/downloads.rs`. Files go to Downloads under a free name. The web view adapter reports no progress and offers no cancel, so the list shows neither. Local previews refuse downloads.
 - ✓ [S] Show hovered link URLs in a strip — `browser/link_status.rs`. Covers New Tab and top-level links in embedded macOS pages. Separate Windows and Linux WebViews, iframes and shadow roots are outside this view.

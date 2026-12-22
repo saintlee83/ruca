@@ -6,7 +6,7 @@ use super::{
     tab_closing::Scope,
     theme,
 };
-use crate::{controls::menu_row, tabs::Tabs};
+use crate::{browser::Browser, controls::menu_row, tabs::Tabs};
 use egui::{Id, Response, Sense, WidgetInfo, WidgetType, containers::menu::SubMenuButton, vec2};
 
 pub(super) enum Action {
@@ -15,6 +15,7 @@ pub(super) enum Action {
     SwitchChat(Uuid),
     Pin(bool),
     Duplicate,
+    OpenExternal(String),
     CopyId,
     Close,
     CloseScope(Scope),
@@ -321,6 +322,7 @@ fn colors(ui: &mut Ui, current: Option<&str>) -> Option<Action> {
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     response: &Response,
     workspace: &Path,
@@ -329,6 +331,7 @@ pub(super) fn show(
     place: usize,
     editable_file: bool,
     chords: &Chords,
+    links: &Browser,
 ) -> Option<Action> {
     let index = strip[place];
     let tab = &tabs.list[index];
@@ -385,6 +388,19 @@ pub(super) fn show(
                     && controls::menu_item(ui, Icon::Files, "Duplicate").clicked()
                 {
                     action = Some(Action::Duplicate);
+                }
+                if matches!(tab, Tab::Browser | Tab::BrowserPage(_)) {
+                    // The page's own address as the menu shows, never a draft or a local file.
+                    let address = tabs.web_address(tab, links);
+                    if ui
+                        .add_enabled(
+                            address.is_some(),
+                            menu_row(ui, Icon::ExternalLink, "Open in browser"),
+                        )
+                        .clicked()
+                    {
+                        action = address.map(|url| Action::OpenExternal(url.to_owned()));
+                    }
                 }
                 if controls::menu_item(ui, Icon::Copy, "Copy Tab ID").clicked() {
                     action = Some(Action::CopyId);
@@ -533,6 +549,7 @@ impl Desktop {
             Action::Pin(true) => tabs.pin(index),
             Action::Pin(false) => tabs.unpin(index),
             Action::Duplicate => tabs.duplicate_browser(&tabs.list[index].key(), &self.browser),
+            Action::OpenExternal(url) => crate::browser::open_external(ctx, &url),
             Action::CopyId => {
                 let chat = self
                     .chat_panes

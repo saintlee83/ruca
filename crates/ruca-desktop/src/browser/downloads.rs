@@ -226,15 +226,16 @@ fn forget(path: &Path) {
 }
 
 /// wry's two download handlers for a page, saving to `folder` and reporting to `tell`, which
-/// says whether anyone still listens. A `local` page saves nothing.
+/// says whether anyone still listens. A `local` page saves nothing. A clone shares the page's
+/// limits and names.
 #[allow(clippy::type_complexity)]
 pub(super) fn handlers(
     local: bool,
     folder: Option<PathBuf>,
     tell: impl Fn(Event) -> bool + 'static,
 ) -> (
-    impl FnMut(String, &mut PathBuf) -> bool + 'static,
-    impl Fn(String, Option<PathBuf>, bool) + 'static,
+    impl FnMut(String, &mut PathBuf) -> bool + Clone + 'static,
+    impl Fn(String, Option<PathBuf>, bool) + Clone + 'static,
 ) {
     let starts = Rc::new(RefCell::new(Saver {
         folder,

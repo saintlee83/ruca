@@ -1,6 +1,6 @@
 //! Browser-local commands are eligible only while a browser owns the active
 //! tab and no other editor, overlay or composition owns the keyboard.
-use super::{Browser, Told, address, egui, native};
+use super::{Browser, Told, address, egui, native, open_external, page_menu::Choice};
 use crate::{Desktop, Tab, shortcuts};
 use egui::{Context, Event, Key, Modifiers};
 use std::path::Path;
@@ -201,7 +201,12 @@ impl Browser {
         address(raw).ok()
     }
 
-    pub(super) fn receive(&mut self, ctx: &Context, owner: Option<&Path>) -> (bool, Option<Url>) {
+    /// Also gives the address to open in a new tab, and whether that tab comes to the front.
+    pub(super) fn receive(
+        &mut self,
+        ctx: &Context,
+        owner: Option<&Path>,
+    ) -> (bool, Option<(Url, bool)>) {
         let eligible =
             owner.is_some() && self.page.owner.as_deref() == owner && self.page.shown.is_some();
         let editing = self
@@ -225,9 +230,22 @@ impl Browser {
                     self.apply(ctx, action);
                 }
                 Told::Window(url) if eligible && popup.is_none() => {
-                    popup = self.requested_window(&url);
+                    popup = self.requested_window(&url).map(|url| (url, true));
                 }
-                Told::Shortcut(_) | Told::Window(_) | Told::Focused => (),
+                Told::Chosen(choice) if eligible => match choice {
+                    Choice::Open { url, front } => {
+                        popup = self.requested_window(&url).map(|url| (url, front));
+                    }
+                    Choice::External(url) => open_external(ctx, &url),
+                    Choice::Copy(text, what) => crate::toast::copy(ctx, text, what),
+                    Choice::Save(url) => {
+                        if let (Some(view), Some(native)) = (&self.page.view, &self.page.native) {
+                            native.save_image(view, &url);
+                        }
+                    }
+                    Choice::Go(action) => self.apply(ctx, action),
+                },
+                Told::Shortcut(_) | Told::Window(_) | Told::Chosen(_) | Told::Focused => (),
                 Told::Provisional(url) => {
                     self.page.hover.clear();
                     self.loading = true;
@@ -269,7 +287,7 @@ impl Browser {
     }
 }
 
-fn clean_title(raw: &str) -> Option<String> {
+pub(super) fn clean_title(raw: &str) -> Option<String> {
     let value: String = raw
         .chars()
         .take(384)
@@ -408,17 +426,30 @@ impl Desktop {
                 _ => continue,
             };
             if let Some(native) = &browser.page.native {
-                native.preferences(Overrides::read(&self.settings.shortcuts));
+                native.preferences(
+                    Overrides::read(&self.settings.shortcuts),
+                    &self.settings.search_engine,
+                );
             }
             let (activate, popup) = browser.receive(ctx, owner);
             if activate && tabs.group.is_some() && tabs.front != index {
                 tabs.focus(index);
             }
-            if let Some(url) = popup {
+            if let Some((url, front)) = popup {
+                let shown = tabs.front().map(Tab::key);
                 let id = tabs
                     .browser_pages
                     .restore(super::Uuid::new_v4(), Some(url.as_str()));
                 tabs.insert_in_group(Tab::BrowserPage(id), tabs.in_group(index), Some(index));
+                if !front {
+                    // The page stays in view: in front of its group, or beside the front tab.
+                    if tabs.group.is_some() {
+                        tabs.focus(index);
+                    }
+                    if let Some(at) = shown.and_then(|key| tabs.index_of(&key)) {
+                        tabs.focus(at);
+                    }
+                }
                 ctx.request_repaint();
                 break;
             }

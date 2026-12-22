@@ -1498,6 +1498,7 @@ impl Desktop {
                 place,
                 editable_file,
                 &self.settings.shortcuts,
+                &self.browser,
             ) {
                 menu_action = Some((i, action));
             }
