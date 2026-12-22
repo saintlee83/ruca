@@ -497,6 +497,13 @@ enum Action {
         #[command(subcommand)]
         command: peer_mail::Command,
     },
+    /// Manage a specific owner-approved worker on a reciprocally paired host.
+    Federation {
+        #[arg(long)]
+        environment: String,
+        #[command(subcommand)]
+        command: ruca_remote::federation::Command,
+    },
     /// Sign in to an operator-selected organizational OIDC issuer.
     Auth {
         #[command(subcommand)]
@@ -1891,6 +1898,21 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                         return worker.cleanup.last(&worker.store, &params);
                     }
                     return worker.cleanup.query(&worker.store, true, &params);
+                }
+                if matches!(
+                    method.as_str(),
+                    "orchestration.federationAttachStart"
+                        | "orchestration.federationShow"
+                        | "orchestration.federationFleetSnapshot"
+                        | "orchestration.federationReadOutput"
+                        | "orchestration.federationStop"
+                        | "orchestration.federationRetain"
+                        | "orchestration.federationRelease"
+                ) {
+                    if caller.is_some() || !worker.persistent_identity {
+                        return Err(shares::DENIED);
+                    }
+                    return orchestration::federation::receive(&worker, &method, params);
                 }
                 if matches!(
                     method.as_str(),
@@ -4547,6 +4569,13 @@ async fn main() -> Result<()> {
             Action::Mail { command } => println!(
                 "{}",
                 serde_json::to_string_pretty(&peer_mail::run(command, devices).await?)?
+            ),
+            Action::Federation {
+                environment,
+                command,
+            } => println!(
+                "{:#}",
+                orchestration::federation::run(devices, environment, command).await?
             ),
             Action::Auth { command } => hosted_account::run(command, devices).await?,
             Action::DesktopAccountClaims => println!(

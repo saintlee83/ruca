@@ -31,6 +31,7 @@ pub mod bots;
 mod caller_parent;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod clipboard;
+pub mod federation;
 pub mod github_change;
 pub mod github_items;
 pub mod google;
@@ -648,6 +649,7 @@ pub enum RuntimeRequest {
         operation: ArtifactQuery,
     },
     PeerMail(PeerEnvelope),
+    PeerWorker(federation::Action, PeerEnvelope),
     PeerMailExchange(PeerMailAction, PeerEnvelope),
     IntroduceChat {
         bot: uuid::Uuid,
@@ -1961,6 +1963,9 @@ impl RuntimeRequest {
                 Some(serde_json::json!({"messageId":message,"decision":decision})),
             ),
             Self::PeerMail(envelope) => ("ruca.peerMail", Some(serde_json::json!(envelope))),
+            Self::PeerWorker(action, envelope) => {
+                (action.method(), Some(serde_json::json!(envelope)))
+            }
             Self::PeerMailExchange(action, envelope) => {
                 (action.method(), Some(serde_json::json!(envelope)))
             }
@@ -3758,6 +3763,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::FolderShow(_) => {
                 Some((FOLDER_SHOW, "Host does not share folder records by ID"))
             }
+            RuntimeRequest::PeerWorker(..) => Some((
+                federation::CAPABILITY,
+                "Host does not approve remote workers",
+            )),
             RuntimeRequest::PeerMailExchange(..) => Some((
                 PEER_MAIL_REPLIES,
                 "This host does not support peer mailbox replies",

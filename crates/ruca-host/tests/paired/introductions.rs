@@ -1,3 +1,5 @@
+#[path = "introductions/federation.rs"]
+mod federation;
 #[path = "introductions/peer_replies.rs"]
 mod peer_replies;
 use super::{Host, start};
