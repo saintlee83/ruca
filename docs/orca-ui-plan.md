@@ -561,9 +561,9 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.
 - ✓ [S] Warn about fork PR push permissions on the worktree form — `creation/source.rs`.
 - ✓ [S] Offer a remote base fetch before creating a workspace and identify a cached fallback — `creation/source.rs`.
-- [M] Show opened-PR and CI lines in chat — `chat.rs`
+- ✓ [M] Show opened-PR and CI lines in chat — `chat/github_links.rs`, `ruca-sessions/chat/opened_pulls.rs` — One line per pull request that a Claude or Codex turn opened with `gh pr create`, with its current checks.
 - ✓ [M] Show selected issue and review links and a matching branch PR on the browser New Tab page — `browser/landing.rs`.
-- [M] Show link previews for GitHub links in chat — `chat.rs`
+- ✓ [M] Show link previews for GitHub links in chat — `chat/github_links.rs` — Hover or focus an issue or PR link to see its card.
 - ✓ [M] Add GitHub and GitLab CLI cards to an Integrations page — `settings/integrations.rs` — The Integrations pane shows installed CLI paths and selected account names.
 
 ### 34. GitHub Projects and GitLab

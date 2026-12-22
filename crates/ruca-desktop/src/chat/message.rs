@@ -3,9 +3,12 @@
 pub(crate) mod links;
 use crate::{controls, icons::Icon, theme, toast};
 use eframe::egui::{self, Align, Id, Layout, RichText, Ui};
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const TAG: &str = "ruca-chat-message";
@@ -26,6 +29,7 @@ enum Target {
 
 struct State {
     id: Id,
+    cwd: PathBuf,
     leading: f32,
     palette: theme::Palette,
     block: AtomicUsize,
@@ -69,9 +73,15 @@ impl CodeScroll {
 pub(super) struct Message(Arc<State>);
 
 impl Message {
-    pub fn new(turn: impl std::hash::Hash, leading: f32, palette: theme::Palette) -> Self {
+    pub fn new(
+        turn: impl std::hash::Hash,
+        leading: f32,
+        palette: theme::Palette,
+        cwd: &Path,
+    ) -> Self {
         Self(Arc::new(State {
             id: Id::new(("chat-markdown", turn)),
+            cwd: cwd.to_owned(),
             leading,
             palette,
             block: AtomicUsize::new(0),
@@ -186,6 +196,9 @@ fn render_link(ui: &mut Ui, href: &str, label: egui::text::LayoutJob) {
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Link)
     });
+    if web {
+        super::github_links::peek(ui, &response, &message.0.cwd, href);
+    }
     if response.secondary_clicked() {
         let target = if web {
             Target::Web(href.into())
