@@ -953,6 +953,8 @@ mod forge;
 mod index_edit;
 #[path = "git/local_base_sync.rs"]
 mod local_base_sync;
+#[path = "git/recover.rs"]
+mod recover;
 #[path = "git/resolve_conflict.rs"]
 mod resolve_conflict;
 #[path = "git/sequence.rs"]

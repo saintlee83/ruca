@@ -1,7 +1,7 @@
 //! A foldable path tree next to one file's patch. Viewed marks are local to this
 //! pull request pane and are never sent to GitHub.
 
-use super::detail::Pages;
+use super::{detail::Pages, line_comment};
 use crate::{controls, diff::DiffView, icons::Icon, theme, toast};
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::github::pull_details::{Collection, Header, Revision};
@@ -265,6 +265,7 @@ impl Files {
                 url = Some(format!("{}/files", rev.url()));
             }
         });
+        line_comment::show(ui, path, rev);
         self.data.controls(ui, path, rev, Collection::Files);
         if self.data.loaded && self.data.next.is_none() && total > self.data.rows.len() as u64 {
             ui.weak(format!(
@@ -333,13 +334,22 @@ impl Files {
             .as_ref()
             .is_none_or(|(index, _)| *index != self.selected)
         {
-            self.patch = Some((self.selected, DiffView::new(text.to_owned())));
+            let file = self.data.rows[self.selected]["filename"]
+                .as_str()
+                .unwrap_or_default();
+            let view = DiffView::new(text.to_owned()).commentable(file);
+            self.patch = Some((self.selected, view));
         }
         let (_, patch) = self.patch.as_mut().unwrap();
         patch.split = split.unwrap_or(self.split);
         ui.push_id(("pr-file", self.selected), |ui| {
             patch.show(ui);
         });
+        if let Some(at) = patch.picked.take()
+            && let Some(file) = self.data.rows[self.selected]["filename"].as_str()
+        {
+            line_comment::start(ui.ctx(), rev, file, at);
+        }
         url
     }
 }

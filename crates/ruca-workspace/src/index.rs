@@ -235,6 +235,38 @@ pub enum BranchAction<'a> {
     Abort(SequenceOperation),
 }
 
+/// The Git command that continues or aborts a stopped operation, keeping Git's prepared message.
+pub fn sequence_command(
+    worktree: &Path,
+    kind: SequenceOperation,
+    abort: bool,
+) -> io::Result<Command> {
+    let (operation, expected) = match kind {
+        SequenceOperation::CherryPick => ("cherry-pick", Some("CHERRY_PICK_HEAD")),
+        SequenceOperation::Revert => ("revert", Some("REVERT_HEAD")),
+        SequenceOperation::Merge => ("merge", Some("MERGE_HEAD")),
+        SequenceOperation::Rebase => ("rebase", None),
+    };
+    let mut cmd = checkout(worktree)?;
+    if let Some(marker) = expected {
+        // Resolve the worktree's state file; a user branch may have the same name.
+        let output = git::checked(
+            git::git(worktree)
+                .args(["rev-parse", "--git-path", marker])
+                .output()?,
+        )?;
+        let path = worktree.join(git::git_line(&output)?);
+        if !path.is_file() {
+            return Err(invalid(format!(
+                "No conflicted {operation} to resume or abort"
+            )));
+        }
+    }
+    let step = if abort { "--abort" } else { "--continue" };
+    cmd.env("GIT_EDITOR", "true").args([operation, step]);
+    Ok(cmd)
+}
+
 /// Operate on a registered checkout. Git owns its ref locks, hooks and conflict recovery.
 pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<String> {
     let mut cmd = checkout(worktree)?;
@@ -289,32 +321,8 @@ pub fn change_branch(worktree: &Path, action: BranchAction<'_>) -> io::Result<St
             cmd.args(["rebase", &base]);
         }
         BranchAction::Continue(kind) | BranchAction::Abort(kind) => {
-            let (operation, expected) = match kind {
-                SequenceOperation::CherryPick => ("cherry-pick", Some("CHERRY_PICK_HEAD")),
-                SequenceOperation::Revert => ("revert", Some("REVERT_HEAD")),
-                SequenceOperation::Merge => ("merge", Some("MERGE_HEAD")),
-                SequenceOperation::Rebase => ("rebase", None),
-            };
-            if let Some(marker) = expected {
-                // Resolve the worktree's state file; a user branch may have the same name.
-                let output = git::checked(
-                    git::git(worktree)
-                        .args(["rev-parse", "--git-path", marker])
-                        .output()?,
-                )?;
-                let path = worktree.join(git::git_line(&output)?);
-                if !path.is_file() {
-                    return Err(invalid(format!(
-                        "No conflicted {operation} to resume or abort"
-                    )));
-                }
-            }
-            let step = if matches!(action, BranchAction::Continue(_)) {
-                "--continue"
-            } else {
-                "--abort"
-            };
-            cmd.env("GIT_EDITOR", "true").args([operation, step]);
+            let abort = matches!(action, BranchAction::Abort(_));
+            cmd = sequence_command(worktree, kind, abort)?;
         }
     }
     let _mutation = activity::begin(worktree)?;
