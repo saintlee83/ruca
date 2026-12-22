@@ -4,6 +4,7 @@
 #[cfg(target_os = "macos")]
 mod commands;
 mod creation;
+mod downloads;
 mod external;
 pub(crate) use external::open_external;
 mod landing;
@@ -26,7 +27,7 @@ use ruca_sessions::Uuid;
 use std::{
     borrow::Cow,
     collections::HashMap,
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -331,10 +332,16 @@ pub(crate) const ENGINES: [(&str, &str); 4] = [
     ("kagi", "Kagi"),
 ];
 
-/// A private page that saves nothing to disk, in a view that keeps to the kind of page it is
-/// made for: web addresses for a web page, and its workspace's files for a local one.
-fn private<'a>(url: &Url, root: Option<preview::Root>) -> WebViewBuilder<'a> {
+/// A private page whose session is not kept on disk, in a view that keeps to the kind of page it
+/// is made for: web addresses for a web page, and its workspace's files for a local one. The
+/// downloads of a web page are reported to `tell`, and a local page has none.
+fn private<'a>(
+    url: &Url,
+    root: Option<preview::Root>,
+    tell: impl Fn(downloads::Event) -> bool + 'static,
+) -> WebViewBuilder<'a> {
     let local = url.scheme() == LOCAL;
+    let (starts, ends) = downloads::handlers(local, ruca_workspace::downloads_dir(), tell);
     #[cfg(windows)]
     use wry::WebViewBuilderExtWindows;
     let builder = WebViewBuilder::new();
@@ -358,7 +365,8 @@ fn private<'a>(url: &Url, root: Option<preview::Root>) -> WebViewBuilder<'a> {
             // A web page gets none of it, even one still running beside a local page.
             serve(root.as_ref().filter(|_| local), &request.uri().to_string())
         })
-        .with_download_started_handler(|_, _| false)
+        .with_download_started_handler(starts)
+        .with_download_completed_handler(ends)
 }
 
 /// Takes WebRTC from the page of `view`, which the policy of a local page cannot do. WebKit
@@ -451,6 +459,7 @@ impl Page {
         window: &eframe::Frame,
         place: Option<egui::Rect>,
         root: &mut Option<preview::Root>,
+        downloads: &mut downloads::List,
     ) -> wry::Result<()> {
         // The window's own points are egui's scaled by the zoom.
         let zoom = f64::from(ctx.zoom_factor());
@@ -482,7 +491,13 @@ impl Page {
                     let sink = native::Sink::new(ctx.clone(), at);
                     let (windows, loads, titles, crash) =
                         (sink.clone(), sink.clone(), sink.clone(), sink.clone());
-                    let view = private(&url, root.clone())
+                    let (saves, repaint) = (downloads.source(), ctx.clone());
+                    let saved = move |event| {
+                        let heard = saves.send(event).is_ok();
+                        repaint.request_repaint();
+                        heard
+                    };
+                    let view = private(&url, root.clone(), saved)
                         .with_bounds(bounds(rect))
                         .with_new_window_req_handler(move |url, _| {
                             if !local && address(&url).is_ok() {
@@ -644,6 +659,7 @@ pub struct Browser {
     local_root: Option<preview::Root>,
     error: Option<String>,
     windows: Vec<mpsc::Receiver<io::Result<()>>>,
+    downloads: downloads::List,
     /// An address opened from elsewhere waits in the tab, which has to come to the front.
     reveal: bool,
     /// Orca's Default search engine, for words typed in the address bar.
@@ -684,6 +700,7 @@ impl Browser {
         let mut child = Command::new(std::env::current_exe()?)
             .arg("--workspace-browser")
             .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .spawn()?;
         // A local page's folder goes with it, on a line of its own.
         let folder = self.local_root.as_ref().filter(|_| url.scheme() == LOCAL);
@@ -699,6 +716,23 @@ impl Browser {
             self.url = url.to_string();
             self.committed = Some(url);
         }
+        // The window's downloads come back as lines, and are listed in this tab.
+        let output = io::BufReader::new(child.stdout.take().unwrap());
+        let (saves, repaint) = (self.downloads.source(), ctx.clone());
+        std::thread::spawn(move || {
+            for line in output.split(b'\n').map_while(Result::ok) {
+                let Ok(event) = serde_json::from_slice(&line) else {
+                    continue;
+                };
+                downloads::notice(&repaint, &event);
+                if saves.send(event).is_err() {
+                    break;
+                }
+                repaint.request_repaint();
+            }
+            drop(saves);
+            repaint.request_repaint();
+        });
         let (tx, rx) = mpsc::channel();
         self.windows.push(rx);
         std::thread::spawn(move || {
@@ -772,8 +806,9 @@ impl Browser {
         std::mem::take(&mut self.reveal)
     }
 
-    /// Forgets the windows that closed, keeping what a failed one said.
+    /// Forgets the windows that closed, keeping what a failed one said, and lists downloads.
     fn settle_windows(&mut self) {
+        self.downloads.poll(|_| ());
         self.windows.retain(|rx| match rx.try_recv() {
             Ok(Err(e)) => {
                 self.error = Some(e.to_string());
@@ -794,6 +829,8 @@ impl Browser {
         open: bool,
         hours: Option<u16>,
     ) {
+        // What is left here came to a tab out of view.
+        self.downloads.poll(|event| downloads::notice(ctx, event));
         if !open {
             // A closed tab ends its page, sound and all.
             // A link opened late in this frame can still be waiting to reveal
@@ -827,7 +864,13 @@ impl Browser {
             self.page.hover.clear();
         }
         self.release_if_idle(ctx, drawn.is_some(), hours);
-        if let Err(e) = self.page.settle(ctx, window, place, &mut self.local_root) {
+        if let Err(e) = self.page.settle(
+            ctx,
+            window,
+            place,
+            &mut self.local_root,
+            &mut self.downloads,
+        ) {
             self.page = Page::default();
             self.failed_load(self.committed.clone(), e.to_string(), None, true);
             ctx.request_repaint();
@@ -1094,6 +1137,7 @@ impl Browser {
         if let Some(err) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
+        self.downloads.show(ui);
         if self.failure.is_some() {
             self.page.place = None;
             self.failure_panel(ui);
@@ -1214,6 +1258,7 @@ impl Browser {
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
+            self.downloads.show(ui);
             let place = ui.available_rect_before_wrap();
             egui::ScrollArea::vertical()
                 .id_salt("new-tab-links")
@@ -1259,7 +1304,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .build(&events)?;
     let proxy = events.create_proxy();
-    let builder = private(&url, root)
+    // The app lists the downloads. Once it is gone, or its tab, none start.
+    let tell = |event| {
+        let mut out = io::stdout().lock();
+        serde_json::to_writer(&mut out, &event).is_ok() && writeln!(out).is_ok()
+    };
+    let builder = private(&url, root, tell)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_on_page_load_handler(move |_, s| {
             if let Ok(u) = address(&s) {
