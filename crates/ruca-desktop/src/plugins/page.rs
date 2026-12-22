@@ -59,7 +59,7 @@ fn alert(ui: &mut Ui, icon: Icon, ink: egui::Color32, title: &str, body: &str) {
 }
 
 /// Orca's section of the page: a small heading and its rows in a card.
-fn section(
+pub(super) fn section(
     ui: &mut Ui,
     title: &str,
     count: Option<String>,
@@ -88,20 +88,27 @@ pub(super) struct Shown<'a> {
     pub idle: bool,
     pub log: Option<&'a Log>,
     pub show_log: &'a mut bool,
+    pub now: adds::Now<'a>,
 }
 
 impl Shown<'_> {
     /// What was chosen on the page, and whether to go back to the list.
     pub fn show(self, ui: &mut Ui, edits: &mut settings::Edits) -> (Chosen, bool) {
         let p = theme::palette(ui.ctx());
-        let Listed { kind, plugin } = self.listed;
+        let Listed { kind, plugin, .. } = self.listed;
         let worker = *kind == Kind::Worker;
         let back = ui
             .add(controls::menu_row(ui, Icon::ArrowLeft, "Back to Plugins").frame(false))
             .clicked();
         ui.add_space(8.0);
-        let chosen = self.header(ui);
+        let mut chosen = self.header(ui);
         self.alerts(ui);
+        // Nothing can be tried before the plugin is on, which for a worker takes its consent.
+        let live = matches!(
+            Status::of(plugin, self.system_on),
+            Status::On | Status::Failed
+        );
+        adds::show(ui, self.listed, live, &self.now, &mut chosen);
         section(ui, "Can access", None, |ui| {
             let mut row = |icon: Icon, text: &str| {
                 ui.horizontal(|ui| {
@@ -135,7 +142,7 @@ impl Shown<'_> {
 
     fn header(&self, ui: &mut Ui) -> Chosen {
         let p = theme::palette(ui.ctx());
-        let Listed { kind, plugin } = self.listed;
+        let Listed { kind, plugin, .. } = self.listed;
         let mut chosen = Chosen::default();
         ui.horizontal_top(|ui| {
             let tile = egui::vec2(56.0, 56.0);
@@ -159,7 +166,12 @@ impl Shown<'_> {
                     let facts = [
                         plain(&plugin.publisher),
                         format!("v{}", plain(&plugin.version)),
-                        "Local folder".to_owned(),
+                        if self.listed.bundled {
+                            "Bundled with Ruca"
+                        } else {
+                            "Local folder"
+                        }
+                        .to_owned(),
                     ];
                     let facts: Vec<_> = facts
                         .into_iter()

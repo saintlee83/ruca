@@ -796,7 +796,15 @@ fn run(cli: Cli) -> io::Result<()> {
             }
             while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                 match chats.dispatch_due(&exe) {
-                    Ok(events) => {
+                    Ok(mut events) => {
+                        // Nothing else would start a run whose precheck this pass began.
+                        while once
+                            && chats.precheck_pending()?
+                            && !shutdown.load(std::sync::atomic::Ordering::Relaxed)
+                        {
+                            std::thread::sleep(Duration::from_secs(1));
+                            events.extend(chats.dispatch_checked(&exe)?);
+                        }
                         if once || !events.is_empty() {
                             println!("{}", serde_json::to_string(&events)?);
                         }

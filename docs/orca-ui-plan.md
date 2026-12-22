@@ -411,7 +411,7 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 - [M] Show automation cards in chat — `chat.rs`
 - ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations.rs` — The picker lists installed agents. Opening in a terminal and reusing sessions are pending.
 - ✓ [L] Run each automation in a fresh worktree (New run mode) — `chat/schedule/new_run.rs`, `automations/editor.rs`. Worktrees go to Ruca's default folder and stay until you remove them.
-- [M] Add missed-run grace, precheck and extra arguments — `automations.rs`
+- ✓ [M] Add missed-run grace, precheck and extra arguments — `automations/editor.rs`, `chat/schedule/options.rs`. Paired clients cannot see or set them.
 
 ### 25. Bots, part 1: sidebar and home
 
@@ -455,8 +455,8 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 - ✓ [S] Add the plugin row menu and Remove dialog — `plugins.rs`
 - ✓ [M] Add the plugin page header and alerts — `plugins.rs`
 - ✓ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs`
-- [L] Add the Adds to Orca section with Try it actions — `plugins.rs`
-- [S] Ship VS Code default and GitHub themes as bundled theme packs — `assets, theme.rs`
+- ✓ [L] Add the Adds to Orca section with Try it actions — `plugins/adds.rs` — themes can be used and commands run; the kinds Ruca has no use for are named as not supported.
+- ✓ [S] Ship VS Code default and GitHub themes as bundled theme packs — `ruca-workspace themes/` — app themes only: the GitHub pack's terminal palettes are left out, as Ruca's packs have no terminal themes.
 
 ### 28. Workspace lifecycle features that need new local backend
 
@@ -487,7 +487,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 - ✓ [M] Show the agent todo list card — `chat.rs`
 - ✓ [S] Show Context compacted / cleared and truncation notices — `chat.rs`
 - ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The interim messages, time and tokens of a subagent, the summary row over several, stopping one and the live dock are pending.
-- [M] Name chats and tabs with an agent, with Regenerate name — `chat.rs, workbench.rs`
+- ✓ [M] Name chats and tabs with an agent, with Regenerate name — `chat/naming.rs`, `ruca-sessions chat/titles.rs`. Automatic naming is a setting, off by default. The Source Control agent writes the name.
 - ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
 - ◐ [M] Add the / command and skills picker — `chat.rs` — The picker lists skills. The command list is pending.
 - [L] Offer resuming chats cut off by a quit — `chat.rs, main.rs`

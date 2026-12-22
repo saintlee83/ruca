@@ -252,8 +252,15 @@ impl Chats {
                 if let Some((number, state, why)) = turn {
                     (Some(number), state, why, None)
                 } else {
-                    let state = cancel::unstarted(created_ms, error.is_some(), own_worktree);
-                    (None, state.to_owned(), error, None)
+                    let id = chat.to_string();
+                    let state = match self.run_outcome(&id)? {
+                        Some(outcome) => outcome,
+                        None => {
+                            let wait = self.start_wait(&id, own_worktree)?;
+                            cancel::unstarted(created_ms, error.is_some(), wait).to_owned()
+                        }
+                    };
+                    (None, state, error, None)
                 }
             };
             rows.push(Recorded {
@@ -273,8 +280,8 @@ impl Chats {
         Ok((rows, more))
     }
 
-    /// Admit only this schedule, once for the same request. The regular next
-    /// slot is unchanged. A due or paused scheduler must be handled first.
+    /// Admit only this schedule, once for the same request, without its precheck
+    /// as in Orca. The regular next slot is unchanged. A due or paused scheduler must be handled first.
     pub fn run_schedule_once(
         &self,
         saved: &Schedule,
@@ -321,7 +328,7 @@ impl Chats {
         }
         let bot = self.bot(current.bot)?;
         bot.provider.executable()?;
-        let (chat, worktree) = self.reserve_run(&current, at)?;
+        let (chat, worktree) = self.reserve_run(&current, at, false)?;
         tx.execute(
             "INSERT INTO manual_schedule_runs VALUES(?,?,?)",
             params![request.to_string(), id, chat.to_string()],
