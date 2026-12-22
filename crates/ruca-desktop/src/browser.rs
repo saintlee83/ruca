@@ -2,6 +2,8 @@
 //! elsewhere.
 
 #[cfg(target_os = "macos")]
+mod appearance;
+#[cfg(target_os = "macos")]
 mod commands;
 mod creation;
 mod downloads;
@@ -414,6 +416,8 @@ pub(crate) struct Page {
     pub(crate) place: Option<egui::Rect>,
     /// Where the page was last put; none while it is hidden.
     shown: Option<egui::Rect>,
+    /// The appearance the view was last given.
+    dark: Option<bool>,
 }
 
 /// What the page reports: a link that asked for a window, or an address starting or done
@@ -480,6 +484,7 @@ impl Page {
             if turns(&url, root) {
                 self.native = None;
                 (self.view, self.told, self.shown) = (None, None, None);
+                self.dark = None;
             }
             let local = url.scheme() == LOCAL;
             match (&self.view, place) {
@@ -869,6 +874,7 @@ impl Browser {
             self.failed_load(self.committed.clone(), e.to_string(), None, true);
             ctx.request_repaint();
         }
+        self.page.dress(self.dark(ctx));
         if let (Some(native), Some(view)) = (&mut self.page.native, &self.page.view) {
             native.keys(view, place.is_some(), self.find.open);
         }
@@ -908,6 +914,7 @@ impl Browser {
         let p = crate::theme::palette(ui.ctx());
         use crate::icons::Icon;
         let zoom = self.zoom();
+        let site = self.site().map(str::to_owned);
         let mut action = None;
         let (back, forward) = view.map(native::history).unwrap_or_default();
         let has_page = self.committed.is_some();
@@ -1022,6 +1029,7 @@ impl Browser {
                                 ui.close();
                             }
                         });
+                        appearance::menu(ui, site.as_deref());
                         if ui
                             .add_enabled(view.is_some(), egui::Button::new("DevTools"))
                             .clicked()

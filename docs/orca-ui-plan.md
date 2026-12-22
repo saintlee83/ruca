@@ -374,7 +374,7 @@ Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13
 Further visible browser features; platform-specific via wry and page scripts — 10 tasks (S 1 · M 8 · L 1)
 
 - ✓ [M] Add Viewport Size presets — `browser.rs`
-- [M] Add per-site Appearance — `browser.rs`
+- ✓ [M] Add per-site Appearance — `browser/appearance.rs`. Applies to embedded macOS pages and lasts for the current app session. Separate browser windows follow the system.
 - ✓ [M] Open the Web Inspector from the menu — `browser.rs, Cargo.toml (wry devtools feature)`
 - [M] Replace WebKit's page menu with Orca's link, image and search items — `browser.rs`
 - ✓ [M] Explain load failures and offer Retry — `browser/recovery.rs`. A refused loopback connection gets one automatic retry when the local server appears.
