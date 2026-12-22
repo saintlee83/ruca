@@ -81,9 +81,9 @@ libc = "0.2"
 # The same AppKit and WebKit bindings used by wry.
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppearance", "NSWorkspace", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSCell", "NSScreen", "NSEvent", "NSView", "NSWindow", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppearance", "NSWorkspace", "NSPasteboard", "NSApplication", "NSResponder", "NSRunningApplication", "NSMenu", "NSMenuItem", "NSCell", "NSScreen", "NSEvent", "NSView", "NSWindow", "NSBox", "NSColor", "NSControl", "NSFont", "NSImage", "NSTextField", "block2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSData", "NSArray", "NSValue", "NSDictionary", "NSUserDefaults", "NSError", "NSURLRequest", "NSURLResponse"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebView", "WKNavigationDelegate", "WKNavigation", "WKUIDelegate", "WKDownload", "WKDownloadDelegate", "WKFindConfiguration", "WKFindResult", "WKContentWorld", "WKFrameInfo", "objc2-app-kit", "block2"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebView", "WKNavigationDelegate", "WKNavigation", "WKUIDelegate", "WKDownload", "WKDownloadDelegate", "WKFindConfiguration", "WKFindResult", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "objc2-app-kit", "block2"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 xattr = "1"

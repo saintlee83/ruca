@@ -1,0 +1,267 @@
+//! The page's answers cross the same channel as in the app. No page is loaded.
+use super::*;
+use crate::browser::{
+    Told,
+    commands::Action,
+    embedded_tests::{Window, page},
+};
+use crate::tests::window;
+use egui::{Event, Modifiers, PointerButton};
+use egui_kittest::kittest::Queryable;
+use std::{io, sync::mpsc::Sender};
+
+fn annotate<'a>(h: &'a mut Window, path: &Path, id: Uuid) -> &'a mut Annotate {
+    let tabs = h.state_mut().benches.get_mut(path).unwrap();
+    &mut tabs.browser_pages.open(id).annotate
+}
+
+/// Rows inside the strip are clicked at their centre, one step per pair of events.
+fn press(h: &mut Window, label: &str) {
+    let at = h.get_by_label(label).rect().center();
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerMoved(at));
+        h.input_mut().events.push(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+}
+
+fn click(h: &mut Window, label: &str) {
+    press(h, label);
+    h.run_steps(3);
+}
+
+fn answer(name: &str) -> String {
+    serde_json::json!({
+        "rect": [10, 20, 100, 40], "url": "https://example.org/a#part", "tag": "button",
+        "role": "", "name": name, "selector": "main > button", "text": "Save it",
+    })
+    .to_string()
+}
+
+fn tiff() -> Vec<u8> {
+    let mut out = io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(40, 20)
+        .write_to(&mut out, image::ImageFormat::Tiff)
+        .unwrap();
+    out.into_inner()
+}
+
+/// The user clicks the page, and the page answers.
+fn pick(h: &mut Window, tx: &Sender<Told>, path: &Path, id: Uuid, name: &str) {
+    tx.send(Told::Pick(20.0, 30.0)).unwrap();
+    h.run_steps(2);
+    let request = annotate(h, path, id).request;
+    tx.send(Told::Picked(request, Some(answer(name)), Some(tiff())))
+        .unwrap();
+    h.run_steps(3);
+}
+
+fn note(h: &mut Window, tx: &Sender<Told>, path: &Path, id: Uuid, text: &str) {
+    pick(h, tx, path, id, text);
+    h.input_mut().events.push(Event::Text(text.into()));
+    h.run_steps(2);
+    click(h, "Add note");
+}
+
+fn saved(h: &mut Window, path: &Path, id: Uuid) {
+    for _ in 0..400 {
+        h.run_steps(2);
+        let waiting = |n: &Note| matches!(n.shot, Shot::Saving(_));
+        let annotate = annotate(h, path, id);
+        if !annotate.notes.iter().chain(&annotate.card).any(waiting) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the picture was never saved");
+}
+
+#[test]
+fn only_the_toolbar_starts_the_picker_and_anything_else_ends_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    // Nothing the page's view reports is taken before the user asks.
+    tx.send(Told::Pick(1.0, 1.0)).unwrap();
+    tx.send(Told::Picked(0, Some(answer("Fake")), None))
+        .unwrap();
+    h.run_steps(3);
+    assert!(annotate(&mut h, &path, id).card.is_none());
+
+    let before = h.state().benches[&path].browser_pages.open[&id].page.place;
+    let ends: [fn(&mut Window, &Sender<Told>); 5] = [
+        |h, _| h.key_press(Key::Escape),
+        |_, tx| tx.send(Told::Shortcut(Action::StopPicking)).unwrap(),
+        |_, tx| tx.send(Told::Provisional(None)).unwrap(),
+        |h, _| {
+            // The window's own frame does this for a tab that was not drawn.
+            for tabs in h.state_mut().benches.values_mut() {
+                for page in tabs.browser_pages.open.values_mut() {
+                    page.annotate.stop();
+                }
+            }
+        },
+        |h, _| click(h, "Stop annotating"),
+    ];
+    for end in ends {
+        click(&mut h, "Annotate page element");
+        assert!(annotate(&mut h, &path, id).picking());
+        let place = h.state().benches[&path].browser_pages.open[&id].page.place;
+        assert!(place.unwrap().bottom() < before.unwrap().bottom());
+        tx.send(Told::Pick(20.0, 30.0)).unwrap();
+        h.run_steps(2);
+        assert!(annotate(&mut h, &path, id).waiting);
+        let request = annotate(&mut h, &path, id).request;
+        end(&mut h, &tx);
+        h.run_steps(3);
+        assert!(!annotate(&mut h, &path, id).on);
+        // The answer to the click before that comes too late.
+        tx.send(Told::Picked(request, Some(answer("Late")), None))
+            .unwrap();
+        h.run_steps(3);
+        assert!(annotate(&mut h, &path, id).card.is_none());
+        tx.send(Told::Finished("https://example.org/a".into()))
+            .unwrap();
+        h.run_steps(2);
+    }
+    // An answer that is not the script's leaves the picker on, and says so.
+    click(&mut h, "Annotate page element");
+    tx.send(Told::Pick(20.0, 30.0)).unwrap();
+    h.run_steps(2);
+    let request = annotate(&mut h, &path, id).request;
+    tx.send(Told::Picked(request, Some("[1]".into()), None))
+        .unwrap();
+    h.run_steps(3);
+    h.get_by_label("This element could not be read. Click another one.");
+    assert!(annotate(&mut h, &path, id).picking());
+    Ok(())
+}
+
+#[test]
+fn a_picked_element_is_copied_only_when_asked() -> io::Result<()> {
+    use egui::OutputCommand::{CopyImage, CopyText};
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    click(&mut h, "Annotate page element");
+    pick(&mut h, &tx, &path, id, "Save");
+    saved(&mut h, &path, id);
+    assert!(h.output().platform_output.commands.is_empty());
+    press(&mut h, "Copy contents");
+    let commands = &h.output().platform_output.commands;
+    assert!(
+        matches!(&commands[..], [CopyText(text)] if text.starts_with("Page: https://example.org/a#part\nElement: button \"Save\"") && text.ends_with("Save it\n"))
+    );
+    press(&mut h, "Copy screenshot");
+    for _ in 0..400 {
+        if let [CopyImage(image)] = &h.output().platform_output.commands[..] {
+            assert_eq!(image.size, [40, 20]);
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    }
+    panic!("the screenshot was never copied");
+}
+
+#[test]
+fn notes_outlive_a_tab_switch_and_a_closed_tab_and_go_stale_with_the_page() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    click(&mut h, "Annotate page element");
+    note(&mut h, &tx, &path, id, "First");
+    note(&mut h, &tx, &path, id, "Second");
+    note(&mut h, &tx, &path, id, "Third");
+    assert!(annotate(&mut h, &path, id).picking());
+    click(&mut h, "Remove note 1");
+    h.get_by_label("1. button \"Second\"");
+    // An element that left the page takes its number along.
+    let annotated = annotate(&mut h, &path, id);
+    annotated.tracked = annotated.notes.iter().map(|note| note.id).collect();
+    let turn = annotated.turn;
+    let moved = |turn, json: &str| tx.send(Told::Tracked(turn, Some(json.into()))).unwrap();
+    moved(turn + 1, "[null,null]");
+    moved(turn, "[null]");
+    moved(turn, "\"x\"");
+    h.run_steps(2);
+    let stale = |h: &mut Window| -> Vec<bool> {
+        let notes = &annotate(h, &path, id).notes;
+        notes.iter().map(|note| note.stale).collect()
+    };
+    assert_eq!(stale(&mut h), [false, false]);
+    moved(turn, "[[1,2,3,4],null]");
+    h.run_steps(2);
+    assert_eq!(stale(&mut h), [false, true]);
+
+    // A comment being written stays when the page goes on, too.
+    pick(&mut h, &tx, &path, id, "Fourth");
+    h.input_mut().events.push(Event::Text("unfinished".into()));
+    h.run_steps(2);
+    let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+    let front = tabs.front;
+    tabs.reveal(Tab::Chat);
+    h.run_steps(3);
+    h.state_mut().benches.get_mut(&path).unwrap().focus(front);
+    h.run_steps(3);
+    assert_eq!(stale(&mut h), [false, true]);
+    tx.send(Told::Started("https://example.org/b".into()))
+        .unwrap();
+    tx.send(Told::Finished("https://example.org/b".into()))
+        .unwrap();
+    h.run_steps(3);
+    assert_eq!(stale(&mut h), [true, true]);
+    let card = annotate(&mut h, &path, id).card.as_ref().unwrap();
+    assert!(card.stale && card.comment == "unfinished");
+    assert_eq!(card.element.address, "https://example.org/a#part");
+
+    let pages = &mut h.state_mut().benches.get_mut(&path).unwrap().browser_pages;
+    pages.close(id);
+    let comments: Vec<_> = pages.open(id).annotate.notes.iter().collect();
+    let comments: Vec<_> = comments.iter().map(|n| n.comment.as_str()).collect();
+    assert_eq!(comments, ["Second", "Third", "unfinished"]);
+    Ok(())
+}
+
+#[test]
+fn notes_wait_in_the_chat_s_composer_with_as_many_pictures_as_it_takes() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    click(&mut h, "Annotate page element");
+    for text in ["One", "Two", "Three", "Four", "Five"] {
+        note(&mut h, &tx, &path, id, text);
+    }
+    saved(&mut h, &path, id);
+    // A terminal that is gone gets nothing, and the notes stay unsent.
+    let ctx = h.ctx.clone();
+    let gone = Target::Terminal(Uuid::new_v4());
+    h.state_mut().send_page_notes(&ctx, &path, Some(id), gone);
+    assert!(annotate(&mut h, &path, id).notes.iter().all(|n| !n.sent));
+
+    h.state_mut()
+        .send_page_notes(&ctx, &path, Some(id), Target::Chat);
+    h.run_steps(3);
+    assert!(matches!(h.state().front_tab(), Some(Tab::Chat)));
+    let chat = &h.state().chat_panes[&path];
+    let text = chat.composer();
+    assert!(text.contains("4. button \"Four\""), "{text}");
+    assert!(text.contains("Picture: attached image 4\n   Comment: Four"));
+    assert!(text.contains("5. button \"Five\"\n   Selector: main > button\n   Comment: Five"));
+    assert_eq!(chat.pictures_held(), (4, 4));
+    // Nothing was sent: no conversation exists.
+    assert!(!chat.submitting() && chat.conversation().is_none());
+
+    // The next batch is what came or changed since.
+    let annotate = annotate(&mut h, &path, id);
+    assert!(annotate.notes.iter().all(|note| note.sent));
+    annotate.notes[1].sent = false;
+    let next: Vec<usize> = annotate.outgoing().map(|(number, _)| number).collect();
+    assert_eq!(next, [2]);
+    Ok(())
+}
