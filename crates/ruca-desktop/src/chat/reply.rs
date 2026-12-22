@@ -21,7 +21,7 @@ pub(super) fn command(provider: Provider, text: &str, skills: &[String]) -> bool
         return false;
     };
     let builtins = match provider {
-        Provider::Claude => "clear compact init review usage status config help",
+        Provider::Claude => "clear compact init review context usage status config help",
         Provider::Codex => {
             "model ide permissions keymap vim experimental approve memories skills import hooks review rename new archive delete resume fork app init compact plan goal agent side copy raw diff mention status usage title statusline theme pets mcp plugins logout exit feedback ps stop clear personality subagents"
         }

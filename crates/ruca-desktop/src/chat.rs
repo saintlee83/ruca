@@ -16,6 +16,7 @@ use std::{
 };
 
 pub(crate) mod appearance;
+mod commands;
 mod composer;
 mod context_usage;
 mod continuation;
@@ -105,6 +106,9 @@ pub(super) struct Chat {
     sent: Option<Uuid>,
     creation_queue: Vec<String>,
     continuation: continuation::Continuation,
+    commands: commands::State,
+    /// `/resume` asked for the session history, with what to search it for.
+    pub(crate) history: Option<String>,
     replies: reply::Replies,
     /// Only a live reply selection enables the composer on an older page.
     /// Check the latest turn separately before deciding to queue or send.
@@ -217,7 +221,7 @@ impl Chat {
     }
 
     pub(crate) fn submitting(&self) -> bool {
-        self.pending.is_some() || self.continuation.waiting()
+        self.pending.is_some() || self.continuation.waiting() || self.commands.clearing()
     }
 
     pub(crate) fn focus_after_resume(&mut self) {
@@ -380,6 +384,8 @@ impl Default for Chat {
             sent: None,
             creation_queue: Vec::new(),
             continuation: Default::default(),
+            commands: Default::default(),
+            history: None,
             replies: Default::default(),
             older_active: None,
             updated: None,
@@ -740,7 +746,8 @@ impl Chat {
                 self.restarts = false;
             }
         }
-        let continuing = self.continuation.waiting();
+        self.poll_clear(ui.ctx());
+        let continuing = self.continuation.waiting() || self.commands.clearing();
         let submitting = continuing || self.pending.is_some();
         if self.transcript.begin(ui, self.current)
             || self
@@ -1195,9 +1202,17 @@ impl Chat {
                                 self.files = None;
                             }
                             self.mentioning = mention.is_some();
-                            // Orca's / picker: the skills found for this workspace, while the
-                            // prompt is a command being typed.
+                            // Orca's / picker: the commands this chat can run, then the skills
+                            // found for this workspace, while the prompt is a command being typed.
                             let slash = slash_query(query).map(str::to_lowercase);
+                            if self.prompt.is_empty() {
+                                self.commands.skill = None;
+                            }
+                            let commands = slash.as_ref().map_or_else(Vec::new, |query| {
+                                let mut rows = self.commands(agent, active || submitting, replyable);
+                                rows.retain(|row| row.name.starts_with(query.as_str()));
+                                rows
+                            });
                             let mut picks: Vec<String> = match (&slash, &mention) {
                                 (Some(query), _) => self
                                     .skills(cwd)
@@ -1231,8 +1246,9 @@ impl Chat {
                             picks.truncate(8-bot_picks.len());
                             let bot_start=picks.len();
                             picks.extend(bot_picks.iter().map(|(_,label)|label.clone()));
+                            picks.splice(0..0, commands.iter().map(|row| row.name.to_owned()));
                             if slash.is_some() && picks.is_empty() {
-                                ui.label(RichText::new("No matching skills").size(12.5).weak());
+                                ui.label(RichText::new("No matching commands or skills").size(12.5).weak());
                             }
                             if self.dismissed_picker.as_ref() != Some(&self.prompt) {
                                 self.dismissed_picker = None;
@@ -1272,16 +1288,31 @@ impl Chat {
                                     }
                                 });
                             }
-                            for (index, file) in picks.iter().enumerate() {
-                                let shown = if slash.is_some() { format!("Skill: {file}") } else { file.clone() };
-                                let row = ui.selectable_label(
-                                    index == self.mention_at,
-                                    RichText::new(shown).size(13.0),
-                                );
-                                if row.clicked() {
-                                    picked = Some(index);
-                                }
-                            }
+                            let moved = ui.data_mut(|d| {
+                                let shown = d.get_temp_mut_or(field_id.with("picked-row"), 0);
+                                std::mem::replace(shown, self.mention_at) != self.mention_at
+                            });
+                            egui::ScrollArea::vertical()
+                                .id_salt("composer-picker")
+                                .max_height(240.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for (index, file) in picks.iter().enumerate() {
+                                        let shown: egui::WidgetText = match commands.get(index) {
+                                            Some(command) => Self::command_label(ui, command).into(),
+                                            None if slash.is_some() => RichText::new(format!("Skill: {file}")).size(13.0).into(),
+                                            None => RichText::new(file).size(13.0).into(),
+                                        };
+                                        let on = index == self.mention_at;
+                                        let row = ui.selectable_label(on, shown);
+                                        if on && moved {
+                                            row.scroll_to_me(None);
+                                        }
+                                        if row.clicked() {
+                                            picked = Some(index);
+                                        }
+                                    }
+                                });
                             if let Some((index,file)) = picked.and_then(|index| Some((index,picks.get(index)?))) {
                                 if let Some((id,_))=index.checked_sub(bot_start).and_then(|index|bot_picks.get(index)) {
                                     if let Some(mention)=mention_query(&self.prompt) {
@@ -1289,11 +1320,17 @@ impl Chat {
                                     }
                                     self.start_with_bot(*id);
                                 } else if slash.is_some() {
+                                    self.commands.skill = (index >= commands.len()).then(|| file.to_lowercase());
                                     self.prompt = format!("/{file} ");
                                 } else {
                                     take_mention(&mut self.prompt, file);
                                 }
-                                self.recovery.injected();
+                                if index < commands.len() && editable {
+                                    self.run_command(ui.ctx(), sessions, agent, active || submitting, replyable);
+                                }
+                                if !self.prompt.is_empty() {
+                                    self.recovery.injected();
+                                }
                                 self.mention_at = 0;
                                 // The cursor goes after the file, the field keeps the keys.
                                 if let Some(mut state) =
@@ -1431,6 +1468,7 @@ impl Chat {
                                                 .frame(false),
                                             )
                                             .on_hover_text("What the agent may do without asking");
+                                        let popup = egui::Popup::default_response_id(&chip);
                                         egui::Popup::menu(&chip).show(|ui| {
                                             ui.set_min_width(260.0);
                                             let current = self.permission.clone();
@@ -1460,6 +1498,7 @@ impl Chat {
                                                 }
                                             }
                                         });
+                                        self.commands.open(ui.ctx(), commands::Action::Permissions, popup);
                                     }
                                     // Orca's Goal chip: the next message becomes the goal.
                                     if self.bot.is_none() || self.current.is_some() {
@@ -1513,6 +1552,13 @@ impl Chat {
                                             || (self.current.is_some() && !replyable) {
                                             ui.disable();
                                         }
+                                        // The menus a command opens. A narrow composer holds the effort
+                                        // in the model's.
+                                        let salt = if codex && !compact { model_choice::EFFORT } else { "chat-model" };
+                                        let effort = ui.make_persistent_id(egui::Id::new(salt)).with("popup");
+                                        self.commands.open(ui.ctx(), commands::Action::Effort, effort);
+                                        let model = ui.make_persistent_id(egui::Id::new("chat-model")).with("popup");
+                                        self.commands.open(ui.ctx(), commands::Action::Model, model);
                                         if codex && !compact {
                                             chosen_effort = model_choice::effort_picker(
                                                 ui, self.model.as_deref(), self.reasoning.effort.as_deref(), false,
@@ -1546,11 +1592,14 @@ impl Chat {
                                                         );
                                                     }
                                                     // Orca's Search models….
-                                                    ui.add(
+                                                    let search = ui.add(
                                                         egui::TextEdit::singleline(&mut self.model_query)
                                                             .hint_text("Search models…")
                                                             .desired_width(220.0),
                                                     );
+                                                    if std::mem::take(&mut self.commands.focus_search) {
+                                                        search.request_focus();
+                                                    }
                                                     let wanted = self.model_query.to_lowercase();
                                                     if !models.iter().any(|(id, label)| {
                                                         label.to_lowercase().contains(&wanted) || id.contains(&wanted)
@@ -2067,14 +2116,8 @@ impl Chat {
             return;
         }
 
-        if exit_goal && let Some(id) = self.current {
-            match sessions
-                .chats()
-                .and_then(|c| c.options(id, None, Some(None)))
-            {
-                Ok(_) => self.goal = None,
-                Err(e) => self.error = Some(e.to_string()),
-            }
+        if exit_goal {
+            self.exit_goal(sessions);
         }
         if stop
             && let Some(id) = self.current
@@ -2125,6 +2168,9 @@ impl Chat {
         {
             self.error = Some(error.to_string());
             self.updated = None;
+            return;
+        }
+        if send && self.run_command(ui.ctx(), sessions, agent, active, replyable) {
             return;
         }
         // Exercise real shortcut routing in isolated tests without submitting

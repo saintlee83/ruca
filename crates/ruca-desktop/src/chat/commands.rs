@@ -1,0 +1,258 @@
+//! The commands of the `/` picker. Those Ruca answers itself never reach the agent, whose
+//! one-shot run would read most of them as text; the rest are the ones Claude's run carries out.
+use super::{Chat, Job, Provider, Store, Uuid, egui, io, models, tabs};
+use ruca_sessions::chat::CLAUDE_COMMANDS;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Action {
+    New,
+    Model,
+    Effort,
+    Permissions,
+    Clear,
+    Goal,
+    Resume,
+}
+
+/// What Ruca answers itself, by name.
+const OWN: [(&str, Action); 7] = [
+    ("new", Action::New),
+    ("model", Action::Model),
+    ("effort", Action::Effort),
+    ("permissions", Action::Permissions),
+    ("clear", Action::Clear),
+    ("goal", Action::Goal),
+    ("resume", Action::Resume),
+];
+
+pub(super) struct Row {
+    pub name: &'static str,
+    pub about: String,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    clearing: Option<(Uuid, Job<()>)>,
+    /// The picker to open once its button is drawn.
+    open: Option<Action>,
+    /// The model search takes the keyboard when a command opened it.
+    pub focus_search: bool,
+    /// A skill picked by name goes to the agent, even one named like a command.
+    pub skill: Option<String>,
+}
+
+impl State {
+    pub fn clearing(&self) -> bool {
+        self.clearing.is_some()
+    }
+
+    /// Opens `action`'s menu, whose popup is `popup`, if a command asked for it.
+    pub fn open(&mut self, ctx: &egui::Context, action: Action, popup: egui::Id) {
+        if self.open == Some(action) {
+            self.open = None;
+            egui::Popup::open_id(ctx, popup);
+        }
+    }
+}
+
+impl Chat {
+    /// The commands this chat can run now, in Orca's order.
+    pub(super) fn commands(&self, agent: Provider, busy: bool, replyable: bool) -> Vec<Row> {
+        let open = self.current.is_some();
+        // A bot's chat keeps the bot's own options.
+        let own = self.bot.is_none() && (!open || replyable);
+        let idle = own && !busy;
+        let mut rows = vec![];
+        let mut add = |offered: bool, name, about: &str| {
+            if offered {
+                let about = about.to_owned();
+                rows.push(Row { name, about });
+            }
+        };
+        let efforts = agent == Provider::Codex
+            && !ruca_sessions::chat::codex::efforts(self.model.as_deref()).is_empty();
+        add(
+            open && !self.pinned && !self.submitting(),
+            "new",
+            "Start a new chat",
+        );
+        let about = if efforts {
+            "Choose the model and reasoning effort"
+        } else {
+            "Choose the model"
+        };
+        add(idle && !models(agent).is_empty(), "model", about);
+        add(idle && efforts, "effort", "Choose reasoning effort");
+        add(
+            idle && agent != Provider::OpenCode,
+            "permissions",
+            &format!("Choose what {agent:?} is allowed to do"),
+        );
+        let context = open && self.thread.is_some();
+        add(
+            idle && context && self.queued.is_empty(),
+            "clear",
+            "Clear conversation context",
+        );
+        // With the Goal chip on, the message would become the goal instead.
+        let claude = own && agent == Provider::Claude && !self.goal_mode;
+        for (name, about) in CLAUDE_COMMANDS {
+            let needs_context = matches!(*name, "compact" | "context");
+            add(claude && (context || !needs_context), name, about);
+        }
+        add(idle, "goal", "Set or view the goal");
+        add(true, "resume", "Open Agent Session History");
+        rows
+    }
+
+    /// The command of Ruca's own the composer holds, and what follows it. None goes to the agent.
+    fn own_command(&self, agent: Provider) -> Option<(&'static str, Action, String)> {
+        let prompt = self.prompt.trim_start();
+        let (name, rest) = prompt
+            .split_once(char::is_whitespace)
+            .unwrap_or((prompt, ""));
+        let name = name.strip_prefix('/')?.to_lowercase();
+        if self.commands.skill.as_ref() == Some(&name) {
+            return None;
+        }
+        let (name, action) = OWN.into_iter().find(|(own, _)| *own == name)?;
+        // An option Ruca does not have for this agent may still be one of the agent's.
+        let known = match action {
+            Action::Effort => agent == Provider::Codex,
+            Action::Permissions => agent != Provider::OpenCode,
+            Action::Model => !models(agent).is_empty(),
+            _ => true,
+        };
+        known.then(|| (name, action, rest.trim().to_owned()))
+    }
+
+    /// Runs the command the composer holds. True when nothing is left to send; `/goal` with
+    /// words leaves them as the message to send.
+    pub(super) fn run_command(
+        &mut self,
+        ctx: &egui::Context,
+        sessions: &Store,
+        agent: Provider,
+        busy: bool,
+        replyable: bool,
+    ) -> bool {
+        let Some((name, action, rest)) = self.own_command(agent) else {
+            return false;
+        };
+        ctx.request_repaint();
+        self.error = None;
+        let offered = self.commands(agent, busy, replyable);
+        if !offered.iter().any(|row| row.name == name) {
+            self.error = Some(if action == Action::Clear && !self.queued.is_empty() {
+                "Send or delete the queued messages, then send /clear again.".to_owned()
+            } else if busy {
+                format!("Wait for the agent to finish or stop it, then send /{name} again.")
+            } else if action == Action::Clear && self.thread.is_none() {
+                "This chat has no context to clear.".to_owned()
+            } else {
+                format!("/{name} isn't available in this chat.")
+            });
+            return true;
+        }
+        if !rest.is_empty() && !matches!(action, Action::Goal | Action::Resume) {
+            self.error = Some(format!(
+                "Send /{name} on its own, then write your message. Your text is still here."
+            ));
+            return true;
+        }
+        self.recovery.clear();
+        self.prompt.clear();
+        match action {
+            Action::New => self.open_tab = Some(tabs::Open::New),
+            Action::Resume => self.history = Some(rest),
+            Action::Clear => self.clear_context(ctx, sessions),
+            Action::Goal if rest.eq_ignore_ascii_case("clear") => {
+                self.goal_mode = false;
+                self.exit_goal(sessions);
+            }
+            Action::Goal => {
+                self.goal_mode = true;
+                self.prompt = rest;
+                return self.prompt.is_empty();
+            }
+            Action::Model | Action::Effort | Action::Permissions => {
+                self.commands.open = Some(action);
+                self.commands.focus_search = action == Action::Model;
+            }
+        }
+        true
+    }
+
+    pub(super) fn exit_goal(&mut self, sessions: &Store) {
+        let Some(id) = self.current else { return };
+        match sessions
+            .chats()
+            .and_then(|c| c.options(id, None, Some(None)))
+        {
+            Ok(_) => self.goal = None,
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn clear_context(&mut self, ctx: &egui::Context, sessions: &Store) {
+        let Some(id) = self.current else { return };
+        let seen = self
+            .turns
+            .last()
+            .filter(|_| self.before.is_none() && !self.transcript.off_tail())
+            .map(|turn| turn.number);
+        let sessions = sessions.clone();
+        let work = move || {
+            let chats = sessions.chats()?;
+            let context = chats.chat_context(id)?;
+            if seen.is_some() && context.last_turn != seen {
+                return Err(io::Error::other(
+                    "This chat went on in another window. Check it, then send /clear again.",
+                ));
+            }
+            let version = context.version.ok_or_else(|| {
+                io::Error::other(
+                    "Couldn't clear this chat. Close its CLI if one is open. A bot's chat is cleared by starting a new one.",
+                )
+            })?;
+            chats.clear_chat_context(id, &version, Uuid::new_v4())?;
+            Ok(())
+        };
+        self.commands.clearing = Some((id, Job::start(ctx, work)));
+    }
+
+    /// Takes in a clear that ended. One that failed for a chat left since is still told.
+    pub(super) fn poll_clear(&mut self, ctx: &egui::Context) {
+        let Some(result) = self.commands.clearing.as_ref().and_then(|(_, j)| j.poll()) else {
+            return;
+        };
+        let cleared = self.commands.clearing.take().map(|(id, _)| id);
+        self.updated = None;
+        match result {
+            Err(e) if cleared == self.current => self.error = Some(e.to_string()),
+            Err(e) => crate::toast::info(ctx, e.to_string()),
+            Ok(()) => {}
+        }
+    }
+
+    /// Orca's row: the command, then what it does.
+    pub(super) fn command_label(ui: &egui::Ui, row: &Row) -> egui::text::LayoutJob {
+        let mut job = egui::text::LayoutJob::default();
+        let font = egui::FontId::proportional(13.0);
+        let plain = |color| egui::TextFormat::simple(font.clone(), color);
+        job.append(
+            &format!("/{}", row.name),
+            0.0,
+            plain(ui.visuals().text_color()),
+        );
+        job.append(
+            &format!(" {}", row.about),
+            5.0,
+            plain(ui.visuals().weak_text_color()),
+        );
+        job
+    }
+}
+
+#[cfg(test)]
+mod tests;

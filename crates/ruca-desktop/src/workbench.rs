@@ -2023,6 +2023,7 @@ impl Desktop {
         }
         // Orca's Continue in CLI from a chat, started once the tab is drawn.
         let mut resume = None;
+        let mut history = None;
         let mut file_action = None;
         let here = path.clone();
         let links = self
@@ -2125,6 +2126,7 @@ impl Desktop {
                 });
                 file_action = chat.file_action.take();
                 resume = chat.continue_cli.take();
+                history = chat.history.take();
             }
             Some(Tab::Chat) => {
                 let chat = self.chat_panes.entry(path.clone()).or_default();
@@ -2139,6 +2141,7 @@ impl Desktop {
                 );
                 // Orca's Open in new tab: the conversation in a tab of its own.
                 let opened = chat.take_open_tab();
+                history = chat.history.take();
                 file_action = chat.file_action.take();
                 if let Some(opened) = opened {
                     self.benches.entry(path.clone()).or_default().reveal(opened);
@@ -2163,6 +2166,7 @@ impl Desktop {
                     details.as_ref(),
                 );
                 resume = chat.continue_cli.take();
+                history = chat.history.take();
                 // The tab keeps the chat's name as it changes.
                 if let Some(now) = chat.title()
                     && now != *title
@@ -2292,6 +2296,14 @@ impl Desktop {
         }
         if let Some(action) = file_action {
             self.chat_file_action(ui.ctx(), &here, index, action);
+        }
+        // Orca's /resume: the session history, searched for what followed the command.
+        if let Some(search) = history {
+            self.right_sidebar_open = true;
+            self.show_activity(Activity::Agents);
+            self.agent_search = search;
+            self.agent_list.shown = crate::agent_list::PAGE;
+            ui.ctx().request_repaint();
         }
         if let Some(resume) = resume {
             self.continue_in_cli(ui.ctx(), here, index, resume);
