@@ -5,9 +5,9 @@ use ruca_sessions::{Store, Uuid, chat::Provider};
 use rusqlite::{Connection, params};
 use std::io;
 
-const PATCH: &str = "@@ -7,2 +7,3 @@\n one\n-two\n+2\n+3\n";
+pub(in crate::chat) const PATCH: &str = "@@ -7,2 +7,3 @@\n one\n-two\n+2\n+3\n";
 
-fn edit(path: &str, kind: Kind, patch: &str) -> Step {
+pub(in crate::chat) fn edit(path: &str, kind: Kind, patch: &str) -> Step {
     let count = |sign| patch.lines().filter(|l| l.starts_with(sign)).count();
     Step {
         action: "Edited".into(),
@@ -32,13 +32,16 @@ fn failed(path: &str) -> Step {
     step
 }
 
-struct Window {
-    chat: Chat,
+pub(in crate::chat) struct Window {
+    pub chat: Chat,
     asked: Vec<String>,
 }
 
 /// A conversation whose finished turns took these steps, in a pane of its own.
-fn window(root: &Path, turns: &[Vec<Step>]) -> io::Result<Harness<'static, Window>> {
+pub(in crate::chat) fn window(
+    root: &Path,
+    turns: &[Vec<Step>],
+) -> io::Result<Harness<'static, Window>> {
     let store = Store::at(&root.join("profile"))?;
     let id = store.chats()?.create(root, Provider::Claude)?;
     let db = Connection::open(root.join("profile/sessions/chats.sqlite3")).unwrap();
@@ -75,12 +78,12 @@ fn window(root: &Path, turns: &[Vec<Step>]) -> io::Result<Harness<'static, Windo
     Ok(h)
 }
 
-fn click(h: &mut Harness<'static, Window>, label: &str) {
+pub(in crate::chat) fn click(h: &mut Harness<'static, Window>, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(4);
 }
 
-fn drawn(h: &Harness<'static, Window>, text: &str) -> bool {
+pub(in crate::chat) fn drawn(h: &Harness<'static, Window>, text: &str) -> bool {
     h.query_all_by(|node| {
         node.label().is_some_and(|l| l.contains(text))
             || node.value().is_some_and(|v| v.contains(text))
