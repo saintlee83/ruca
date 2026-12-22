@@ -205,7 +205,10 @@ fn only_finished_actions_runs_offer_a_rerun() {
     ] {
         let (ui, ..) = window(checks);
         let shown = |label| ui.query_by_label(label).is_some();
-        assert_eq!((shown("Rerun unsuccessful"), shown("Rerun all checks")), offers);
+        assert_eq!(
+            (shown("Rerun unsuccessful"), shown("Rerun all checks")),
+            offers
+        );
         assert_eq!(shown(note), noted);
     }
 }
