@@ -27,12 +27,12 @@ pub(super) fn record(db: &Connection, session: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// A logout or restart can end the provider just before its worker. `killed` says that the
-/// worker itself killed the provider, after an error of its own.
+/// A crash, a logout or a restart can end the provider alone, or just before its worker.
+/// `killed` says that the worker stopped reading and killed it, after an error of its own.
 pub(super) fn check(status: std::process::ExitStatus, killed: bool) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status)
-        && (matches!(signal, libc::SIGHUP | libc::SIGTERM) || signal == libc::SIGKILL && !killed)
+        && !(killed && matches!(signal, libc::SIGKILL | libc::SIGPIPE))
     {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,

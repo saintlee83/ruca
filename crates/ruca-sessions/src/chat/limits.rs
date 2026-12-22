@@ -4,7 +4,7 @@ use super::{
     Admission, Chats, Connection, OptionalExtension, Provider, Uuid, codex::has_table, db_err,
     invalid, now, params,
 };
-use jiff::{SignedDuration, Timestamp, Zoned, civil, tz::TimeZone};
+use jiff::{SignedDuration, Span, Timestamp, Zoned, civil, tz::TimeZone};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -199,15 +199,19 @@ fn clock(text: &str, now: &Zoned) -> Option<u64> {
         .filter(|word| !word.is_empty() && *word != "at")
         .peekable();
     let mut date = now.date();
+    // What to add to a time that has passed: a day, or a year to a date without one.
+    let mut next = Some(Span::new().days(1));
     let month = MONTHS.iter().position(|m| words.peek() == Some(m));
     if let Some(month) = month {
         words.next();
         let day = words.next()?.trim_end_matches(char::is_alphabetic);
         let mut year = date.year();
+        next = Some(Span::new().years(1));
         if let Some(given) = words.peek().filter(|word| word.len() == 4)
             && let Ok(given) = given.parse()
         {
             year = given;
+            next = None;
             words.next();
         }
         date = civil::Date::new(year, month as i8 + 1, day.parse().ok()?).ok()?;
@@ -239,8 +243,10 @@ fn clock(text: &str, now: &Zoned) -> Option<u64> {
     // The minute that is running counts as today's.
     let running = now.timestamp() - SignedDuration::from_secs(60);
     let mut at: Timestamp = on(date)?;
-    if at <= running && month.is_none() {
-        at = on(date.tomorrow().ok()?)?;
+    if at <= running
+        && let Some(next) = next
+    {
+        at = on(date.checked_add(next).ok()?)?;
     }
     u64::try_from(at.as_millisecond()).ok()
 }

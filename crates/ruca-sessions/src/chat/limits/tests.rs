@@ -65,6 +65,20 @@ fn limit_lines_name_their_reset_in_the_zone_they_are_written_in() {
         Some(ms("2027-01-02T03:06+09:00[Asia/Seoul]"))
     );
     assert_eq!(codex("You've hit your usage limit. Try again later."), None);
+    // A date without a year is the next one of that name. A year that is given stays.
+    let december = at("2026-12-30T14:00+09:00[Asia/Seoul]");
+    let line = |when: &str| {
+        let text = format!("You've hit your weekly limit · resets {when}");
+        line_reset(Provider::Claude, &text, &december)
+    };
+    assert_eq!(
+        line("Jan 2, 3pm"),
+        Some(ms("2027-01-02T15:00+09:00[Asia/Seoul]"))
+    );
+    assert_eq!(
+        line("Jan 2, 2026 3pm"),
+        Some(ms("2026-01-02T15:00+09:00[Asia/Seoul]"))
+    );
 }
 
 #[test]
