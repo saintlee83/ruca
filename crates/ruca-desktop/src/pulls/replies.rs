@@ -18,7 +18,8 @@ use std::{
 #[derive(Default)]
 struct Draft {
     editor: Editor,
-    focus: bool,
+    /// The view whose Reply opened this. The Checks panel can show the same thread.
+    focus: Option<egui::Id>,
     pending: Option<Job<Outcome>>,
     /// A send GitHub never confirmed. The next send looks for it first.
     attempt: Option<Attempt>,
@@ -99,7 +100,7 @@ impl Drafts {
         let Some(draft) = self.0.get_mut(&root) else {
             if ui.small_button("Reply").clicked() {
                 let draft = Draft {
-                    focus: true,
+                    focus: Some(ui.id()),
                     ..Default::default()
                 };
                 self.0.insert(root, draft);
@@ -116,8 +117,9 @@ impl Drafts {
             })
             .inner;
         if let Some(field) = field
-            && std::mem::take(&mut draft.focus)
+            && draft.focus == Some(ui.id())
         {
+            draft.focus = None;
             field.request_focus();
         }
         if let Some(error) = &draft.error {

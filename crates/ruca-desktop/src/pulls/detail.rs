@@ -203,7 +203,7 @@ impl Detail {
         self.merge.show(ui, &self.header);
         ui.push_id(rev, |ui| match self.tab {
             Tab::Conversation => {
-                if let Some(file) = self.conversation.show(ui, path, &self.header, links) {
+                if let Some((file, _)) = self.conversation.show(ui, path, &self.header, links) {
                     self.files.reveal(file);
                     self.tab = Tab::Files;
                 }

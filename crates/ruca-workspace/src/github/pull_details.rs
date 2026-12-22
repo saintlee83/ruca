@@ -3,6 +3,7 @@
 
 pub mod lifecycle;
 pub mod line_comment;
+pub mod marks;
 mod merge;
 pub use merge::Reviewed;
 pub mod reply;

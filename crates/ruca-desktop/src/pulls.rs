@@ -6,6 +6,7 @@ mod detail;
 mod files;
 mod lifecycle;
 mod line_comment;
+mod marks;
 mod merge;
 mod people;
 mod replies;
