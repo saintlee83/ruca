@@ -68,6 +68,8 @@ impl Chats {
         let info = self.info(chat)?;
         if !job.enabled
             || job.new_run.is_some()
+            // Sending it from here would pass over the command that has to allow it.
+            || job.options.precheck.is_some()
             || job.last_chat != Some(chat)
             || job.prompt.trim().is_empty()
             || job.prompt.len() > PROMPT_LIMIT
@@ -110,21 +112,22 @@ impl Chats {
             &job.schedule,
             &job.timezone,
         );
-        let binding = digest(
-            &SHA256,
-            &serde_json::to_vec(&(
-                run,
-                chat,
-                slot,
-                definition,
-                &bot.role,
-                bot.provider,
-                bot.cwd.as_os_str(),
-                identity.as_slice(),
-                checkout::entry(&self.store, &bot.cwd).map_err(|_| unavailable())?,
-                self.memory_context(&bot.id.to_string())?,
-            ))?,
-        );
+        let mut bound = serde_json::to_vec(&(
+            run,
+            chat,
+            slot,
+            definition,
+            &bot.role,
+            bot.provider,
+            bot.cwd.as_os_str(),
+            identity.as_slice(),
+            checkout::entry(&self.store, &bot.cwd).map_err(|_| unavailable())?,
+            self.memory_context(&bot.id.to_string())?,
+        ))?;
+        if let Some(args) = &job.options.extra_args {
+            bound.extend(args.as_bytes());
+        }
+        let binding = digest(&SHA256, &bound);
         let review = Review {
             bot: bot.id,
             chat,

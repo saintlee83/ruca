@@ -47,7 +47,7 @@ WITH entry(chat,kind,title,created,initial) AS (
     SELECT chat,'thread',name,created,'idle' FROM bot_threads WHERE bot=?1
     UNION ALL
     SELECT chat,'task',title,created,CASE WHEN error IS NULL THEN 'pending' ELSE 'failed' END
-    FROM bot_work WHERE bot=?1
+    FROM bot_work WHERE bot=?1 AND chat NOT IN (SELECT chat FROM ended_unstarted_runs)
 ), activity AS (
     SELECT e.*,t.number,coalesce(t.state,e.initial) AS state,t.finished,t.created AS started,
            coalesce(t.number,0)||'/'||coalesce(t.state,e.initial)||'/'||coalesce(t.finished,0) AS version
