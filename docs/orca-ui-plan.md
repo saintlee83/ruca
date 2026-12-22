@@ -410,7 +410,7 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 - ✓ [M] Add the runs dashboard across automations — `automations/runs.rs`. Filter by schedule, search text or outcome. Totals use the most recent 50 recorded runs per schedule.
 - [M] Show automation cards in chat — `chat.rs`
 - ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations.rs` — The picker lists installed agents. Opening in a terminal and reusing sessions are pending.
-- [L] Run each automation in a fresh worktree (New run mode) — `automations.rs`
+- ✓ [L] Run each automation in a fresh worktree (New run mode) — `chat/schedule/new_run.rs`, `automations/editor.rs`. Worktrees go to Ruca's default folder and stay until you remove them.
 - [M] Add missed-run grace, precheck and extra arguments — `automations.rs`
 
 ### 25. Bots, part 1: sidebar and home
@@ -464,7 +464,7 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 
 - ✓ [M] Record visits, terminal output and chat completion times and offer Recent and Project sorts — `sidebar/sections.rs`, `state/workspaces.rs`.
 - ✓ [L] Group by None, Workspace status, PR status or Project and show Pinned first — `sidebar/sections.rs`. A second display of a pin still has one keyboard position.
-- ◐ [M] Record desktop, CLI and paired creation sources, filter them and show the active filter count — `lineage/origins.rs`, `sidebar/options.rs`. Automatic worktrees and their source filter depend on new-run mode.
+- ✓ [M] Record desktop, CLI, paired and automation creation sources, filter them and show the active filter count — `lineage/origins.rs`, `sidebar/options.rs`.
 - ✓ [M] Choose a card style, layout, agent row density and visible properties — `sidebar/display.rs`.
 - ✓ [L] Sleep a workspace's terminal panes after confirmation, dim the card and start a fresh shell on reopening — `sidebar/sleeping.rs`. Chat and editor tabs stay open. Prior commands are never replayed.
 - ✓ [L] Review worktrees with no recorded Ruca source by directory, keep them hidden or show exceptions — `sidebar/visibility.rs`. This includes older checkouts. Visibility is per project.

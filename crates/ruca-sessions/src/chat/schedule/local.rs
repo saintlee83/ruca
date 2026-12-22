@@ -1,8 +1,8 @@
 //! Owner-side time schedule writes. The schedule owns the prompt snapshot;
 //! a rule with the same name must never replace a bot's reusable prompt.
 use super::{
-    Calendar, Chats, Provider, Schedule, TransactionBehavior, Uuid, bots, db_err, invalid, io, now,
-    params,
+    Calendar, Chats, NewRun, Provider, Schedule, TransactionBehavior, Uuid, bots, db_err, invalid,
+    io, now, params,
 };
 use rusqlite::Transaction;
 use std::path::{Path, PathBuf};
@@ -47,7 +47,16 @@ impl BotTarget {
 }
 
 pub enum Target<'a> {
-    Workspace { cwd: &'a Path, provider: Provider },
+    Workspace {
+        cwd: &'a Path,
+        provider: Provider,
+    },
+    /// Every run gets a new worktree of this Git project, from `base` or the project's own.
+    NewRun {
+        project: &'a Path,
+        provider: Provider,
+        base: Option<&'a str>,
+    },
     Bot(&'a BotTarget),
 }
 
@@ -75,6 +84,7 @@ impl Schedule {
             && self.every_seconds == other.every_seconds
             && self.schedule == other.schedule
             && self.timezone == other.timezone
+            && self.new_run == other.new_run
     }
 }
 
@@ -104,7 +114,12 @@ impl Chats {
                 }
                 Ok(selected.id)
             }
-            Target::Workspace { cwd, provider } => {
+            Target::Workspace { cwd, provider }
+            | Target::NewRun {
+                project: cwd,
+                provider,
+                ..
+            } => {
                 let cwd = cwd.canonicalize()?;
                 if !cwd.is_dir() {
                     return Err(invalid("Choose a workspace directory"));
@@ -171,6 +186,12 @@ impl Chats {
             Save::Edit(previous) => Some(self.checked_schedule(previous)?),
             Save::Create { .. } => None,
         };
+        let new_run = match &target {
+            Target::NewRun { base, .. } => Some(NewRun {
+                base: base.map(str::to_owned),
+            }),
+            _ => None,
+        };
         let bot = self.schedule_target(target, original.as_ref())?;
         let at = now();
         let interval = seconds.map(|s| s * 1000);
@@ -186,12 +207,12 @@ impl Chats {
             at.checked_add(interval.expect("interval cadence"))
                 .ok_or_else(|| invalid("Schedule timestamp overflow"))?
         };
-        let id = match action {
+        let (id, enabled) = match action {
             Save::Create { enabled } => {
                 let id = Uuid::new_v4();
                 tx.execute("INSERT INTO bot_schedules(id,bot,name,prompt,interval_ms,expression,timezone,next_ms,enabled,created)
                     VALUES(?,?,?,?,?,?,?,?,?,?)",params![id.to_string(),bot.to_string(),name,prompt,interval,expression,zone,next,enabled,at]).map_err(db_err)?;
-                id
+                (id, enabled)
             }
             Save::Edit(previous) => {
                 let changed=tx.execute("UPDATE bot_schedules SET bot=?,name=?,prompt=?,interval_ms=?,expression=?,timezone=?,next_ms=? WHERE id=?",
@@ -199,9 +220,10 @@ impl Chats {
                 if changed != 1 {
                     return Err(invalid("The automation is no longer available."));
                 }
-                previous.id
+                (previous.id, original.is_some_and(|job| job.enabled))
             }
         };
+        self.store_new_run(id, new_run.as_ref(), enabled)?;
         let saved = self.schedule_by_id(id)?;
         tx.commit().map_err(db_err)?;
         Ok(saved)

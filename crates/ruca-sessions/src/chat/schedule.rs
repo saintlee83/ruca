@@ -4,11 +4,13 @@ mod calendar;
 pub mod cancel;
 pub mod local;
 mod management;
+pub(super) mod new_run;
 pub use management::{Run, SchedulePlan, preview_calendar};
 pub(crate) mod guard;
 pub(crate) mod pressure;
 use calendar::Calendar;
 pub use guard::{Pause, PauseReason};
+pub use new_run::NewRun;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Schedule {
@@ -25,6 +27,9 @@ pub struct Schedule {
     pub next_ms: u64,
     pub enabled: bool,
     pub last_chat: Option<Uuid>,
+    /// Set when every run gets a worktree of its own instead of the bot's workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_run: Option<NewRun>,
 }
 
 #[derive(Serialize)]
@@ -40,6 +45,7 @@ struct Claim {
     dispatch: Dispatch,
     prompt: String,
     reservation: Option<bots::resend::Reservation>,
+    worktree: Option<new_run::Planned>,
 }
 
 pub(super) fn initialize(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
@@ -216,7 +222,7 @@ impl Chats {
         let id = id.to_string();
         let time_job = tx
             .query_row(
-                "SELECT interval_ms,expression,timezone,enabled FROM bot_schedules WHERE id=?",
+                "SELECT interval_ms,expression,timezone,enabled FROM schedule_states WHERE id=?",
                 [&id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, bool>(3)?)),
             )
@@ -233,10 +239,11 @@ impl Chats {
                 None
             };
             tx.execute(
-                "UPDATE bot_schedules SET next_ms=COALESCE(?1,next_ms),enabled=?2 WHERE id=?3",
-                params![next, enabled, id],
+                "UPDATE bot_schedules SET next_ms=COALESCE(?1,next_ms) WHERE id=?2",
+                params![next, id],
             )
             .map_err(db_err)?;
+            self.store_enabled(&id, enabled)?;
         }
         tx.commit().map_err(db_err)
     }
@@ -272,8 +279,8 @@ impl Chats {
     fn schedule_rows(&self, bot: Option<Uuid>, id: Option<Uuid>) -> io::Result<Vec<Schedule>> {
         let mut q=self.db.prepare("SELECT id,bot,name,prompt,interval_ms/1000,next_ms,enabled,
             (SELECT sw.chat FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat
-             WHERE sw.schedule=bot_schedules.id AND w.bot=bot_schedules.bot ORDER BY sw.slot DESC LIMIT 1), expression, timezone
-            FROM bot_schedules WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR id=?2) ORDER BY created DESC,id").map_err(db_err)?;
+             WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.slot DESC LIMIT 1), expression, timezone, new_run, base
+            FROM schedule_states s WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR id=?2) ORDER BY created DESC,id").map_err(db_err)?;
         let mut rows = q
             .query([bot.map(|id| id.to_string()), id.map(|i| i.to_string())])
             .map_err(db_err)?;
@@ -301,15 +308,24 @@ impl Chats {
                     .map(|s| s.parse())
                     .transpose()
                     .map_err(io::Error::other)?,
+                new_run: if r.get(10).map_err(db_err)? {
+                    Some(NewRun {
+                        base: r.get(11).map_err(db_err)?,
+                    })
+                } else {
+                    None
+                },
             });
         }
         Ok(jobs)
     }
 
     fn prior_job_active(&self, schedule: &str, at: u64) -> io::Result<bool> {
-        let latest=self.db.query_row("SELECT sw.chat,bw.created,bw.error FROM scheduled_work sw JOIN bot_work bw ON bw.chat=sw.chat WHERE schedule=? ORDER BY slot DESC LIMIT 1",
-            [schedule],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,Option<String>>(2)?))).optional().map_err(db_err)?;
-        let Some((id, created, error)) = latest else {
+        let latest=self.db.query_row("SELECT sw.chat,bw.created,bw.error,
+            EXISTS(SELECT 1 FROM chats c JOIN bots b ON b.id=bw.bot WHERE c.id=sw.chat AND c.cwd<>b.cwd)
+            FROM scheduled_work sw JOIN bot_work bw ON bw.chat=sw.chat WHERE schedule=? ORDER BY slot DESC LIMIT 1",
+            [schedule],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,bool>(3)?))).optional().map_err(db_err)?;
+        let Some((id, created, error, own_worktree)) = latest else {
             return Ok(false);
         };
         if let Some(canceled) = self.schedule_cancellation(schedule, &id)?
@@ -338,7 +354,9 @@ impl Chats {
             .map_err(db_err)?;
         Ok(match state {
             Some(s) => matches!(s.as_str(), "queued" | "running"),
-            None => error.is_none() && at.saturating_sub(created) < START_WAIT.as_millis() as u64,
+            None => {
+                error.is_none() && at.saturating_sub(created) < new_run::start_wait(own_worktree)
+            }
         })
     }
 
@@ -347,26 +365,23 @@ impl Chats {
             .map_err(db_err)?;
         let due = tx
             .query_row(
-                "SELECT id,bot,name,prompt,interval_ms,next_ms,expression,timezone
-             FROM bot_schedules WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
+                "SELECT id,interval_ms,next_ms,expression,timezone
+             FROM schedule_states WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
              ORDER BY next_ms,id LIMIT 1",
                 [at],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, Option<u64>>(4)?,
-                        r.get::<_, u64>(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
+                        r.get::<_, Option<u64>>(1)?,
+                        r.get::<_, u64>(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
                     ))
                 },
             )
             .optional()
             .map_err(db_err)?;
-        let Some((id, bot, name, prompt, interval, next, expression, zone)) = due else {
+        let Some((id, interval, next, expression, zone)) = due else {
             return Ok(None);
         };
         let cadence = Cadence::stored(interval, expression, zone)?;
@@ -375,22 +390,17 @@ impl Chats {
             Cadence::Calendar { rule, .. } => rule.latest(at)?.max(next),
         };
         let schedule = id.parse().map_err(io::Error::other)?;
+        let job = self.schedule_by_id(schedule)?;
         tx.execute(
             "UPDATE bot_schedules SET next_ms=? WHERE id=?",
             params![cadence.next(slot)?, id],
         )
         .map_err(db_err)?;
-        let chat = if self.prior_job_active(&id, at)? {
-            None
+        let (chat, worktree) = if self.prior_job_active(&id, at)? {
+            (None, None)
         } else {
-            let bot = self.bot(bot.parse().map_err(io::Error::other)?)?;
-            let chat = self.insert_task(&bot, &name)?;
-            tx.execute(
-                "INSERT INTO scheduled_work(schedule,slot,chat) VALUES(?,?,?)",
-                params![id, slot, chat.to_string()],
-            )
-            .map_err(db_err)?;
-            Some(chat)
+            let (chat, worktree) = self.reserve_run(&job, slot)?;
+            (Some(chat), worktree)
         };
         let reservation = chat.map(|id| self.capture_reservation(schedule, id));
         tx.commit().map_err(db_err)?;
@@ -403,7 +413,8 @@ impl Chats {
                 chat,
                 error: None,
             },
-            prompt,
+            prompt: job.prompt,
+            worktree,
         }))
     }
 
@@ -420,12 +431,13 @@ impl Chats {
                 mut dispatch,
                 prompt,
                 reservation,
+                worktree,
             }) = self.claim_due(at)?
             else {
                 break;
             };
-            if let Some(id) = dispatch.chat
-                && let Err(e) = self.submit_task(id, &prompt, worker, reservation)
+            if let Some((id, reservation)) = dispatch.chat.zip(reservation)
+                && let Err(e) = self.start_run(id, &prompt, worker, reservation, worktree)
             {
                 dispatch.error = Some(e.to_string());
             }
