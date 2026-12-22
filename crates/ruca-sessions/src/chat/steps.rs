@@ -99,7 +99,7 @@ pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
         let id = event["tool_id"].as_str().map(str::to_owned);
         let failed = event["status"] == "error";
         let (outcome, reply) = (edits::Outcome::Unsaid, subagents::reply(&Value::Null, text));
-        let answer = id.map(|id| (id, output(text), failed, outcome, reply));
+        let answer = id.map(|id| (id, text.to_owned(), failed, outcome, reply));
         return answer.into_iter().collect();
     }
     if provider != Provider::Claude || event["type"] != "user" {
@@ -519,12 +519,12 @@ mod tests {
         let call = json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": command}},
             {"type": "tool_use", "id": "2", "name": "Bash", "input": {"command": "ls"}}]}});
-        assert!(observe(&mut steps, Provider::Claude, &call));
+        assert!(observe(&mut steps, Provider::Claude, &call, 1));
         assert_eq!(steps.len(), LIMIT + 1);
         assert!(steps[LIMIT].pulls.is_empty());
         let result = json!({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "1", "content": said}]}});
-        assert!(observe(&mut steps, Provider::Claude, &result));
+        assert!(observe(&mut steps, Provider::Claude, &result, 1));
         assert_eq!(steps[LIMIT].pulls, [url]);
         let codex = json!({"type": "item.completed", "item": {"type": "command_execution",
             "command": format!("/bin/zsh -lc \"{command}\""), "aggregated_output": said,
