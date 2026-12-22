@@ -451,10 +451,10 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 - ✓ [M] Move the worker plugin module into a library and add the Plugins pane with system switch — `settings.rs, main.rs Page`
 - ✓ [S] Add a plugin from a folder after a trust confirmation — `settings.rs`
-- ◐ [M] List installed plugins as cards with enable switch and status — `new plugins.rs` — Runtime status and error indicators are pending.
+- ✓ [M] List installed plugins as cards with enable switch and status — `new plugins.rs`
 - ✓ [S] Add the plugin row menu and Remove dialog — `plugins.rs`
-- [M] Add the plugin page header and alerts — `plugins.rs`
-- ◐ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs` — Covers consent to enable the plugin and the access list. Settings and logs sections are pending.
+- ✓ [M] Add the plugin page header and alerts — `plugins.rs`
+- ✓ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs`
 - [L] Add the Adds to Orca section with Try it actions — `plugins.rs`
 - [S] Ship VS Code default and GitHub themes as bundled theme packs — `assets, theme.rs`
 
@@ -544,7 +544,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Add review comments on diff lines — `pulls/line_comment.rs`, `diff/pick.rs` — Post one comment on a line of the reviewed revision. Line ranges and pending reviews are not included.
 - ✓ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs`, `pulls/runs/rerun.rs` — Finished GitHub Actions runs of the reviewed commit can be rerun. A failed job shows a bounded log excerpt with a link to the full log on GitHub.
 - [M] Request and remove reviewers — `pulls.rs`
-- ◐ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs` — An open PR can be merged at the reviewed commit with Merge, Squash or Rebase. Merge state before the attempt, close, reopen, ready and auto-merge remain.
+- ✓ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs`, `pulls/lifecycle.rs` — An open PR can be merged at the reviewed commit with Merge, Squash or Rebase. A strip under the tabs shows the merge state and what to do about it. It also holds Reopen, Ready for review and auto-merge with a method the repository allows. Close is under More actions. Adding a PR to a merge queue still happens on GitHub.
 - ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
 
 ### 33. Checks panel, PR creation and creating from PRs
@@ -589,7 +589,7 @@ Last task sources; clients exist, connection by environment-variable accounts un
 - ✓ [L] Add Linear issue list and board — `issues/board.rs` — List and board show the current page. Local calendar dates drive overdue warnings.
 - ◐ [L] Add the Linear issue preview with edits — `issues/board/status.rs` — Open an issue, read its available comments and change status. Editing other fields remains.
 - ✓ [M] Add New Linear issue and project dialogs — `issues/linear/create.rs` — Create an issue or project for a team after checking the destination.
-- [M] Add Linear projects and views lists — `linear view`
+- ✓ [M] Add Linear projects and views lists — `issues/linear/collections.rs` — Switch between issues, projects and views. Opening a project or view lists its issues; a project view lists its projects first.
 - ◐ [M] Create from a Linear issue in the dialog — `issues/linear.rs, workbench.rs` — Start workspace prefills the existing form. Choosing a Linear issue inside New workspace remains.
 - ✓ [L] Add Jira scope, presets and saved JQL filters — `issues/jira.rs` — Enter a project key, select a preset or run a favorite or custom JQL query.
 - ✓ [L] Add Jira list and board with transitions — `issues/board/status.rs` — Choose and confirm a transition from the issue. Use Jira for transitions requiring another screen.
@@ -607,7 +607,7 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - [M] System tray / macOS menu bar icon (on by default) with Open Orca, Settings, Check for Updates..., Quit Completely..., Quit; the icon turns amber with the tooltip 'Orca - activity waiting' when agents need attention — There is no tray or menu bar item, no attention tint and no tray menu.
 - ◐ [M] Keep the app in the macOS Dock on close and optionally minimize to the Windows tray — `lifecycle.rs` — A regular Mac app hides to the Dock on window close and restores its workspace when reopened. Minimize to tray on Windows is pending.
 - ✓ [S] Window size, position, maximized and full-screen state come back at launch, with the saved bounds checked against the displays now connected — `window_bounds.rs, state.rs` — At launch, Ruca checks the saved position against live monitor work areas, including mixed DPI and negative origins. Wayland leaves positioning to the compositor.
-- [M] Launching Orca again focuses the running window instead of starting a second instance on the same profile; the second launch hands its arguments (links, files) to the first — A second ruca-desktop starts a second window on the same profile.
+- ◐ [M] Launching Orca again focuses the running window instead of starting a second instance on the same profile; the second launch hands its arguments (links, files) to the first — `single_instance.rs` — A later launch on the same profile brings the running window forward, hands over a folder argument and exits. Single files and links are not handed over yet.
 - [L] Opening a .md, .csv or .tsv file from Finder or Explorer ('Open With', a double-click, or a launch argument) opens it in the floating workspace and turns that on if needed; 'Failed to open the file.' toast — The OS cannot hand Ruca a file to open.
 - [L] orca:// links open in the desktop app: skill share and plugin install links, bot chat and home links ('That conversation isn't open on this computer.'), bot share links, bot access-request links, and GitHub/Linear connector links returning from a browser trip — The desktop app has no protocol registration and no link routing.
 - [M] Clicking a desktop notification brings Orca forward, selects its workspace and focuses the exact terminal pane or chat tab, flashing it and scrolling to the new output — A notification has no click action and does not belong to the app.
@@ -623,7 +623,7 @@ A follow-up review identified these app-wide behaviors outside the original feat
 - ✓ [S] Refresh stale GitHub pull requests and issues when the window becomes visible again — `github_refresh.rs`
 - ◐ [M] Drag Explorer and Source Control files to workbench destinations — `workbench/file_drop.rs, chat/documents.rs` — Drop files on an editor group, a specific terminal pane or a chat input. Browser upload controls and the workspace creation note remain.
 - [L] The orca CLI drives the running app: `orca open` starts it without taking focus, `orca file open/diff [--line --column] [--focus]` opens a tab in a worktree, and `orca terminal send/close/set-pane-title` act on panes — The CLI cannot open tabs or act on panes in the desktop window.
-- [M] Right-click in any text field offers Cut, Copy, Paste, Select All, spelling suggestions and Add to Dictionary; rich Markdown fields add Format (Bold, Italic, headings, lists…) and Insert (Link, Image, Divider) submenus — There is no context menu on chat, search, settings or dialog text fields.
+- ◐ [M] Right-click in any text field offers Cut, Copy, Paste, Select All, spelling suggestions and Add to Dictionary; rich Markdown fields add Format (Bold, Italic, headings, lists…) and Insert (Link, Image, Divider) submenus — `text_menu.rs` — Every text field offers Cut, Copy, Paste and Select All. Spelling suggestions, Add to Dictionary and the rich Markdown Format and Insert submenus remain.
 - ✓ [S] Allow key repeat on macOS while preserving explicit press-and-hold preferences — `lifecycle.rs`
 - [M] Agent terminal tabs take the conversation's title from the agent's session history (Claude and Codex session names) and update as it changes — Ruca does not look up the provider session's own title.
 - [M] Automatic updates show a 'Downloading Orca {version}…' toast, then 'Installing Orca {version}…' with 'Orca will restart automatically.' — There is no background download, no install and restart, and no toasts.
