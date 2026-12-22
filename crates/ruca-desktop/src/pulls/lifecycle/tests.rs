@@ -1,0 +1,283 @@
+use super::*;
+use crate::{
+    github_refresh,
+    pulls::{
+        Read,
+        detail::{Detail, Tab},
+    },
+};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use ruca_workspace::github::{MergeStrategy, pull_details::Revision};
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
+};
+
+fn header(changes: &[(&str, Value)]) -> Header {
+    let mut item = json!({"id":123,"number":7,"title":"Adjust the parser","state":"open",
+        "head":{"sha":"a".repeat(40),"label":"sam:feature"},
+        "base":{"sha":"b".repeat(40),"ref":"main","repo":{"full_name":"owner/repo"}}});
+    for (key, value) in changes {
+        item[*key] = value.clone();
+    }
+    let revision = Revision::from_item("owner/repo", 7, &item).unwrap();
+    Header {
+        revision,
+        item,
+        access: None,
+    }
+}
+
+fn status(state: MergeState) -> Status {
+    Status {
+        state,
+        denied: false,
+        auto_merge: false,
+        auto_methods: vec![],
+    }
+}
+
+fn detail(header: Header, status: Status) -> Detail {
+    let mut detail = Detail::new(header, Tab::Checks);
+    detail.lifecycle.status = Some(Ok(status));
+    detail
+}
+
+type Sent = Arc<Mutex<Vec<Change>>>;
+type Window = Harness<'static, Pulls>;
+
+/// The path does not exist, so every read fails before it could reach GitHub.
+fn window(header: Header, status: Status) -> (Window, Sent, mpsc::Sender<io::Result<()>>) {
+    let sent = Sent::default();
+    let (reply, replies) = mpsc::channel();
+    let (log, replies) = (sent.clone(), Mutex::new(replies));
+    let sender: Sender = Arc::new(move |_, change| {
+        log.lock().unwrap().push(change);
+        replies.lock().unwrap().recv().unwrap()
+    });
+    let pulls = Pulls {
+        path: "offline-project-that-does-not-exist".into(),
+        detail: Some(detail(header, status)),
+        change_sender: Some(sender),
+        ..Pulls::default()
+    };
+    let mut ui = Harness::builder()
+        .with_size(egui::vec2(960.0, 680.0))
+        .build_ui_state(
+            |ui, pulls: &mut Pulls| {
+                pulls.show(ui, false, None);
+            },
+            pulls,
+        );
+    ui.run_steps(3);
+    (ui, sent, reply)
+}
+
+fn press(ui: &mut Window, pos: egui::Pos2) {
+    ui.input_mut().events.push(egui::Event::PointerMoved(pos));
+    ui.run_steps(1);
+    for pressed in [true, false] {
+        ui.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        ui.run_steps(1);
+    }
+    ui.run_steps(2);
+}
+
+fn click(ui: &mut Window, name: &str) -> egui::Pos2 {
+    let pos = ui.get_by_label(name).rect().center();
+    press(ui, pos);
+    pos
+}
+
+fn wait(ui: &mut Window) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ui.state().busy() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        ui.run_steps(1);
+    }
+    ui.run_steps(2);
+}
+
+#[test]
+fn the_strip_says_where_the_merge_stands_and_what_can_be_done() {
+    for (state, label, enabled) in [
+        (MergeState::Checking, "Checking", true),
+        (MergeState::Ready, "Able to merge", true),
+        (MergeState::ChecksFailed, "Checks failed", true),
+        (MergeState::Conflicts, "Conflicts", false),
+        (MergeState::Behind, "Behind", false),
+        (MergeState::Blocked, "Blocked", false),
+        (MergeState::Queue, "Merge when ready", false),
+    ] {
+        let (ui, ..) = window(header(&[]), status(state));
+        ui.get_by_label(label);
+        ui.get_by_label(state_text(state).1);
+        let button = ui.get_by_label("Merge pull request");
+        assert_eq!(!button.accesskit_node().is_disabled(), enabled, "{label}");
+        assert!(ui.query_by_label("Enable auto-merge").is_none());
+    }
+    let denied = Status {
+        denied: true,
+        ..status(MergeState::Ready)
+    };
+    let (ui, ..) = window(header(&[]), denied);
+    ui.get_by_label("Your GitHub account can't merge into this repository");
+    let button = ui.get_by_label("Merge pull request");
+    assert!(button.accesskit_node().is_disabled());
+}
+
+#[test]
+fn an_unreadable_status_says_so_and_leaves_the_merge_to_its_own_check() {
+    let (mut ui, ..) = window(header(&[]), status(MergeState::Ready));
+    ui.state_mut().detail = Some(Detail::new(header(&[]), Tab::Checks));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ui.query_by_label("Merge status unavailable").is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        ui.run_steps(1);
+    }
+    let button = ui.get_by_label("Merge pull request");
+    assert!(!button.accesskit_node().is_disabled());
+}
+
+#[test]
+fn each_standing_offers_only_its_own_changes() {
+    for (change, present) in [
+        (("state", json!("open")), "Merge pull request"),
+        (("draft", json!(true)), "Ready for review"),
+        (("state", json!("closed")), "Reopen"),
+        (("merged", json!(true)), "Merged into main"),
+    ] {
+        let closable = matches!(present, "Merge pull request" | "Ready for review");
+        let (ui, ..) = window(header(&[change]), status(MergeState::Ready));
+        for name in [
+            "Merge pull request",
+            "Ready for review",
+            "Reopen",
+            "Merged into main",
+        ] {
+            assert_eq!(ui.query_by_label(name).is_some(), name == present, "{name}");
+        }
+        assert_eq!(ui.query_by_label("More actions").is_some(), closable);
+    }
+}
+
+#[test]
+fn closing_asks_first_and_one_answer_sends_one_change() {
+    let (mut ui, sent, reply) = window(header(&[]), status(MergeState::Ready));
+    click(&mut ui, "More actions");
+    click(&mut ui, "Close pull request");
+    ui.get_by_label("Close PR #7?");
+    click(&mut ui, "Cancel");
+    assert!(ui.query_by_label("Close PR #7?").is_none());
+    assert!(!ui.state().busy() && sent.lock().unwrap().is_empty());
+
+    click(&mut ui, "More actions");
+    click(&mut ui, "Close pull request");
+    let confirm = click(&mut ui, "Close");
+    // More clicks in the same place, a refresh and a jump all wait.
+    press(&mut ui, confirm);
+    let ctx = ui.ctx.clone();
+    let pulls = ui.state_mut();
+    assert!(!pulls.can_refresh() && !pulls.jump_to(&ctx, "other/repo", 7));
+    assert!(!pulls.submit_palette(&ctx, "is:open".into()));
+    assert!(pulls.busy() && github_refresh::take_merged(&ctx).is_none());
+    reply.send(Ok(())).unwrap();
+    wait(&mut ui);
+    assert_eq!(*sent.lock().unwrap(), [Change::Close]);
+    // The page, the list behind it, the sidebar and the Checks panel are read again.
+    assert!(matches!(ui.state().read, Some(Read::ReturnToPull(7))));
+    assert!(ui.state().list_stale() && github_refresh::take_merged(&ctx).is_some());
+}
+
+#[test]
+fn reopening_ready_and_disabling_auto_merge_send_their_own_change() {
+    let auto = Status {
+        auto_merge: true,
+        ..status(MergeState::Blocked)
+    };
+    let ready = status(MergeState::Ready);
+    for (change, status, clicks, expected) in [
+        (
+            ("state", json!("closed")),
+            ready.clone(),
+            &["Reopen", "Reopen"][..],
+            Change::Reopen,
+        ),
+        (
+            ("draft", json!(true)),
+            ready,
+            &["Ready for review"],
+            Change::Ready,
+        ),
+        (
+            ("state", json!("open")),
+            auto,
+            &["Disable auto-merge"],
+            Change::DisableAutoMerge,
+        ),
+    ] {
+        let (mut ui, sent, reply) = window(header(&[change]), status);
+        for name in clicks {
+            // The question repeats the button's name and is drawn over it.
+            let pos = ui.get_all_by_label(name).last().unwrap().rect().center();
+            press(&mut ui, pos);
+        }
+        reply
+            .send(Err(io::Error::other("GitHub refused it.")))
+            .unwrap();
+        wait(&mut ui);
+        assert_eq!(*sent.lock().unwrap(), [expected]);
+        ui.get_by_label("GitHub refused it.");
+    }
+}
+
+#[test]
+fn auto_merge_offers_the_allowed_methods_and_sends_the_chosen_one() {
+    let blocked = Status {
+        auto_methods: vec![MergeStrategy::Rebase, MergeStrategy::Squash],
+        ..status(MergeState::Blocked)
+    };
+    let (mut ui, sent, reply) = window(header(&[]), blocked);
+    click(&mut ui, "Enable auto-merge");
+    ui.get_by_label("Enable auto-merge for PR #7?");
+    ui.get_by_label("Rebase and merge");
+    assert!(ui.query_by_label("Create merge commit").is_none());
+    click(&mut ui, "Squash and merge");
+    click(&mut ui, "Enable");
+    reply.send(Ok(())).unwrap();
+    wait(&mut ui);
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [Change::EnableAutoMerge(MergeStrategy::Squash)]
+    );
+}
+
+#[test]
+fn a_refresh_reads_the_status_again_and_withdraws_a_question_about_an_older_page() {
+    let (mut ui, sent, _reply) = window(header(&[]), status(MergeState::Ready));
+    click(&mut ui, "More actions");
+    click(&mut ui, "Close pull request");
+    let refresh = |ui: &mut Window, next: Header| {
+        let detail = ui.state_mut().detail.take().unwrap().on_return(next);
+        assert!(detail.lifecycle.status.is_none() && detail.lifecycle.reading.is_none());
+        ui.state_mut().detail = Some(detail);
+        ui.run_steps(3);
+    };
+    refresh(&mut ui, header(&[]));
+    ui.get_by_label("Close PR #7?");
+    refresh(&mut ui, header(&[("state", json!("closed"))]));
+    assert!(ui.query_by_label("Close PR #7?").is_none());
+    ui.get_by_label("The pull request changed. Review it again before changing its state.");
+    assert!(sent.lock().unwrap().is_empty());
+}
