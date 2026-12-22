@@ -739,6 +739,7 @@ pub struct Review {
     offer: create_pull::Offer,
     /// The project's open pull requests, as the workspace list last read them.
     pub(crate) known_pulls: std::sync::Arc<ruca_workspace::github::sidebar::Reviews>,
+    pub(crate) pull_link: Option<ruca_workspace::workspace_meta::PullLink>,
     /// The worktree whose pull request was just sent, for the window to read again.
     pub(crate) pulls_changed: Option<PathBuf>,
     history: Option<History>,
@@ -891,6 +892,7 @@ impl Default for Review {
             unfinished_pulls: HashMap::new(),
             offer: Default::default(),
             known_pulls: Default::default(),
+            pull_link: None,
             pulls_changed: None,
             history: None,
             view: ChangeView::Unstaged,
@@ -977,6 +979,7 @@ impl Review {
             parked: std::mem::take(&mut self.parked),
             unfinished_pulls: std::mem::take(&mut self.unfinished_pulls),
             known_pulls: std::mem::take(&mut self.known_pulls),
+            pull_link: self.pull_link.take(),
             pulls_changed: self.pulls_changed.take(),
             notes: std::mem::take(&mut self.notes),
             comparisons: std::mem::take(&mut self.comparisons),

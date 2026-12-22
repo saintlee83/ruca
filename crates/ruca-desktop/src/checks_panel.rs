@@ -1,6 +1,7 @@
 //! Checks for the GitHub pull request offering the active workspace's branch.
 
 mod details;
+mod link;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,7 @@ use crate::right_sidebar::Activity;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Ui};
 use ruca_workspace::github::{PullAction, checks, lookup, pull_action};
+use ruca_workspace::workspace_meta::PullLink;
 use serde_json::Value;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -33,12 +35,16 @@ struct Branch {
     head: Option<String>,
     /// A different open review on the card invalidates cached data immediately.
     card_pull: Option<u64>,
+    /// The pull request the user linked to the workspace or unlinked from it.
+    link: Option<PullLink>,
 }
 
 struct Pull {
     number: u64,
     title: String,
     state: &'static str,
+    repo: Option<String>,
+    head: String,
     base: String,
     sha: String,
     url: Option<String>,
@@ -78,6 +84,9 @@ pub struct Checks {
     pane_stale: bool,
     /// A comment's file and line to open.
     place: Option<(String, Option<u64>)>,
+    linking: Option<link::Linking>,
+    /// A link or unlink to store.
+    chosen: Option<PullLink>,
 }
 
 /// Only HTTP(S) links without credentials can be opened. Navigation goes
@@ -101,22 +110,28 @@ fn link(value: &Value) -> Option<String> {
 /// Prefer an open review. A closed or merged one only belongs to this
 /// checkout if its commit still matches, since branch names can be reused.
 fn pull_for(branch: &Branch, response: &Value) -> io::Result<Option<Pull>> {
-    let missing = || io::Error::other("GitHub returned incomplete pull request information.");
     let rows = response["items"].as_array().ok_or_else(missing)?;
+    let link = branch.link.as_ref();
+    let hidden = |row: &&Value| {
+        let repo = row["base"]["repo"]["full_name"].as_str();
+        let number = row["number"].as_u64().unwrap_or_default();
+        link.is_some_and(|link| link.hides(repo, number))
+    };
     if rows.iter().any(|row| {
         row["head"]["ref"] != branch.name
             || !matches!(row["state"].as_str(), Some("open" | "closed"))
     }) {
         return Err(missing());
     }
-    let open = rows.iter().find(|row| row["state"] == "open");
+    let mut shown = rows.iter().filter(|row| !hidden(row));
+    let open = shown.clone().find(|row| row["state"] == "open");
     if open.is_none() && response["nextPage"].is_number() {
         return Err(io::Error::other(
             "Too many pull requests for this branch to confirm a match.",
         ));
     }
     let closed = || {
-        rows.iter().find(|row| {
+        shown.find(|row| {
             branch
                 .head
                 .as_deref()
@@ -126,6 +141,14 @@ fn pull_for(branch: &Branch, response: &Value) -> io::Result<Option<Pull>> {
     let Some(pr) = open.or_else(closed) else {
         return Ok(None);
     };
+    parse(pr).map(Some)
+}
+
+fn missing() -> io::Error {
+    io::Error::other("GitHub returned incomplete pull request information.")
+}
+
+fn parse(pr: &Value) -> io::Result<Pull> {
     let state = if pr["merged_at"].is_string() {
         "Merged"
     } else if pr["state"] == "closed" {
@@ -139,17 +162,19 @@ fn pull_for(branch: &Branch, response: &Value) -> io::Result<Option<Pull>> {
         .as_str()
         .filter(|sha| checks::valid_check_head(sha))
         .ok_or_else(missing)?;
-    Ok(Some(Pull {
+    Ok(Pull {
         number: pr["number"]
             .as_u64()
             .filter(|n| *n > 0)
             .ok_or_else(missing)?,
         title: pr["title"].as_str().ok_or_else(missing)?.to_owned(),
         state,
+        repo: pr["base"]["repo"]["full_name"].as_str().map(str::to_owned),
+        head: pr["head"]["ref"].as_str().ok_or_else(missing)?.to_owned(),
         base: pr["base"]["ref"].as_str().ok_or_else(missing)?.to_owned(),
         sha: sha.to_owned(),
         url: link(&pr["html_url"]),
-    }))
+    })
 }
 
 impl From<checks::Report> for Report {
@@ -195,6 +220,23 @@ fn resolve_pull(
     by_number: impl FnOnce(u64) -> io::Result<Value>,
     by_branch: impl FnOnce() -> io::Result<Value>,
 ) -> io::Result<Option<Pull>> {
+    if let Some(link) = branch.link.as_ref().filter(|link| !link.hidden) {
+        // The user chose it, so its branch may have any name.
+        let number = link.number;
+        let pr = by_number(number).map_err(|error| {
+            let text =
+                format!("Could not read PR #{number}, which is linked to this workspace. {error}");
+            io::Error::new(error.kind(), text)
+        })?;
+        let repo = pr["base"]["repo"]["full_name"].as_str();
+        if pr["number"] != number || repo.is_none() || link.linked(repo).is_none() {
+            return Err(io::Error::other(format!(
+                "The linked PR #{number} belongs to {}, which is not the GitHub origin of this workspace now.",
+                link.repo
+            )));
+        }
+        return parse(&pr).map(Some);
+    }
     let mut closed = None;
     if let Some(number) = branch.card_pull {
         let pr = by_number(number)?;
@@ -360,7 +402,13 @@ impl Checks {
     /// publish. Only a known open PR can trigger a read from another tab.
     fn update(&mut self, ctx: &egui::Context, branch: Option<Branch>, active: bool) {
         if self.branch != branch {
+            // A commit or a new card must not close a question about the same checkout.
+            let same =
+                |old: &Branch, new: &Branch| (&old.root, &old.name) == (&new.root, &new.name);
+            let kept = self.branch.as_ref().zip(branch.as_ref());
+            let linking = kept.is_some_and(|(old, new)| same(old, new));
             *self = Self {
+                linking: self.linking.take().filter(|_| linking),
                 branch,
                 ..Self::default()
             };
@@ -465,18 +513,8 @@ impl Desktop {
         let current = self.workspaces.iter().find(|w| w.path == *workspace);
         let branch = current.and_then(|w| {
             let name = w.branch.as_deref().filter(|name| !name.is_empty())?;
-            let card_pull = self
-                .project
-                .as_ref()
-                .and_then(|p| self.listings.get(&p.path))
-                .and_then(|listing| crate::sidebar::pull_for(&listing.pulls.open, Some(name)))
-                .map(|pull| pull.number);
-            Some(Branch {
-                root: workspace.clone(),
-                name: name.to_owned(),
-                head: w.head.clone(),
-                card_pull,
-            })
+            let project = self.project.as_ref()?;
+            Some(self.checked_branch(&project.path, w, name))
         });
         self.checks.update(ctx, branch, active);
         self.checks.indicator()
@@ -488,18 +526,41 @@ impl Desktop {
         item: &ruca_workspace::folders::AttachedWorktree,
     ) -> Option<Status> {
         let ws = &item.workspace;
-        let branch = ws.branch.as_ref().map(|name| Branch {
-            root: ws.path.clone(),
-            name: name.clone(),
-            head: ws.head.clone(),
-            card_pull: self
-                .listings
-                .get(&item.project.path)
-                .and_then(|l| crate::sidebar::pull_for(&l.pulls.open, Some(name)))
-                .map(|pull| pull.number),
-        });
+        let name = ws.branch.as_deref();
+        let branch = name.map(|name| self.checked_branch(&item.project.path, ws, name));
         self.checks.update(ctx, branch, true);
         self.checks.indicator()
+    }
+
+    fn checked_branch(&self, project: &Path, ws: &ruca_workspace::Workspace, name: &str) -> Branch {
+        let reviews = self.listings.get(project).map(|listing| &*listing.pulls);
+        let link = self.pull_link(&ws.path).cloned();
+        Branch {
+            root: ws.path.clone(),
+            name: name.to_owned(),
+            head: ws.head.clone(),
+            card_pull: crate::sidebar::workspace_pull(reviews, Some(name), link.as_ref())
+                .map(|(number, _)| number),
+            link,
+        }
+    }
+
+    /// Stores a link or unlink for the checkout the panel showed when it was chosen.
+    fn link_pull(&mut self, ctx: &egui::Context, root: &Path, link: PullLink) {
+        let owner = self.listed_owner(root);
+        let Some((project, workspace)) = owner.map(|(p, w)| (p.clone(), w.clone())) else {
+            self.error =
+                Some("The workspace is no longer available, so its link did not change.".into());
+            return;
+        };
+        match self.store.set_pull_link(&project, &workspace, link) {
+            Ok(()) => {
+                self.reload_metadata(&project);
+                // A linked pull request that no list names is read with the next one.
+                self.refresh_after_pull(ctx, &project.path);
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
     }
 
     pub(crate) fn checks_panel(&mut self, ui: &mut Ui) -> Option<Activation> {
@@ -507,6 +568,15 @@ impl Desktop {
             && let Err(e) = self.browser.open(&url, ui.ctx())
         {
             self.error = Some(e.to_string());
+        }
+        if let Some(link) = self.checks.chosen.take()
+            && let Some(root) = self
+                .checks
+                .branch
+                .as_ref()
+                .map(|branch| branch.root.clone())
+        {
+            self.link_pull(ui.ctx(), &root, link);
         }
         if let Some((file, line)) = self.checks.place.take()
             && let Some(root) = self.checks.branch.as_ref().map(|branch| &branch.root)
@@ -557,6 +627,14 @@ impl Checks {
             controls::empty_state(ui, "Check out a branch to see pull request checks.");
             return None;
         };
+        if let Some(linking) = &mut self.linking {
+            let (link, stay) = linking.show(ui.ctx(), &branch.root);
+            self.chosen = link;
+            if !stay {
+                self.linking = None;
+            }
+        }
+        let mut choice = None;
         let mut open = None;
         if let Some((_, View::Pull(pull, _))) = &self.observed {
             if self.pane.as_ref().is_none_or(|(n, _)| *n != pull.number) {
@@ -580,15 +658,40 @@ impl Checks {
                         match &mut self.observed {
                             None => controls::empty_state(ui, "Checking pull request status…"),
                             Some((_, View::NoPull)) => {
-                                controls::empty_state(ui, "No pull request found for this branch.")
+                                match branch.link.as_ref().filter(|link| link.hidden) {
+                                    Some(link) => {
+                                        if link::unlinked(ui, link.number) {
+                                            choice = Some(Choice::Store(PullLink {
+                                                hidden: false,
+                                                ..link.clone()
+                                            }));
+                                        }
+                                    }
+                                    None => controls::empty_state(ui, "No pull request found for this branch."),
+                                }
+                                let label = match &branch.link {
+                                    Some(_) => "Link another PR",
+                                    None => "Link PR",
+                                };
+                                if controls::ghost_button(ui, true, label).clicked() {
+                                    choice = Some(Choice::Ask);
+                                }
                             }
                             Some((_, View::Failed(error))) => {
-                                refresh |= error_state(ui, error, loading)
+                                refresh |= error_state(ui, error, loading);
+                                if let Some(link) = branch.link.as_ref().filter(|link| !link.hidden)
+                                    && link::unlink_item(ui, link.number)
+                                {
+                                    choice = Some(Choice::Store(PullLink {
+                                        hidden: true,
+                                        ..link.clone()
+                                    }));
+                                }
                             }
                             Some((_, View::Pull(pull, result))) => {
                                 let mut links = Links::default();
                                 let pane = self.pane.as_mut().map(|(_, pane)| &mut **pane);
-                                pull_header(ui, branch, pull, pane, &mut open);
+                                choice = pull_header(ui, branch, pull, pane, &mut open);
                                 if let Some((_, pane)) = &mut self.pane {
                                     ui.push_id(pull.number, |ui| pane.sidebar_actions(ui));
                                 }
@@ -606,7 +709,7 @@ impl Checks {
                                                 report.rows.iter().map(|r| (r.name.as_str(), r.status))
                                             );
                                             self.help = crate::pulls::actions::Request::sidebar(
-                                                url, pull.number, &pull.sha, &branch.name, &pull.title, prompt
+                                                url, pull.number, &pull.sha, &pull.head, &pull.title, prompt
                                             );
                                             if self.help.is_none() {
                                                 crate::toast::info(ui.ctx(), "Refresh the pull request to verify its GitHub link.");
@@ -631,12 +734,22 @@ impl Checks {
                         }
                     });
             });
+        match choice {
+            Some(Choice::Store(link)) => self.chosen = Some(link),
+            Some(Choice::Ask) => self.linking = Some(Default::default()),
+            None => {}
+        }
         if refresh {
             self.pane_stale = true;
             self.start(ui.ctx());
         }
         open
     }
+}
+
+enum Choice {
+    Ask,
+    Store(PullLink),
 }
 
 fn error_state(ui: &mut Ui, error: &io::Error, loading: bool) -> bool {
@@ -664,7 +777,8 @@ fn pull_header(
     pull: &Pull,
     pane: Option<&mut Pulls>,
     open: &mut Option<String>,
-) {
+) -> Option<Choice> {
+    let mut choice = None;
     let p = theme::palette(ui.ctx());
     let ink = match pull.state {
         "Open" => p.status_success,
@@ -700,22 +814,35 @@ fn pull_header(
         .show(ui, |ui| {
             ui.label(RichText::new(pull.state).size(10.5).strong().color(ink))
         });
-        if let Some(pane) = pane
-            && matches!(pull.state, "Open" | "Draft")
-        {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let more = controls::small_icon_button(ui, Icon::Ellipsis, "More PR actions");
-                egui::Popup::menu(&more).show(|ui| pane.close_item(ui));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let more = controls::small_icon_button(ui, Icon::Ellipsis, "More PR actions");
+            egui::Popup::menu(&more).show(|ui| {
+                if controls::menu_item(ui, Icon::named("Link"), "Link another PR").clicked() {
+                    choice = Some(Choice::Ask);
+                }
+                if let Some(repo) = &pull.repo
+                    && link::unlink_item(ui, pull.number)
+                {
+                    choice = Some(Choice::Store(PullLink {
+                        repo: repo.clone(),
+                        number: pull.number,
+                        hidden: true,
+                    }));
+                }
+                if let Some(pane) = pane {
+                    pane.close_item(ui);
+                }
             });
-        }
+        });
     });
     ui.label(RichText::new(&pull.title).size(13.0).strong());
-    let refs = format!("{} → {} · {}", branch.name, pull.base, &pull.sha[..7]);
+    let refs = format!("{} → {} · {}", pull.head, pull.base, &pull.sha[..7]);
     ui.add(egui::Label::new(RichText::new(&refs).size(11.0).weak()).truncate())
         .on_hover_text(refs);
     if branch.head.as_deref().is_some_and(|sha| sha != pull.sha) {
         ui.small("These checks are for a different commit than your local HEAD.");
     }
+    choice
 }
 
 impl Report {

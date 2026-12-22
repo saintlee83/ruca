@@ -13,13 +13,14 @@ fn branch() -> Branch {
         name: "topic".into(),
         head: Some(HEAD.into()),
         card_pull: None,
+        link: None,
     }
 }
 
 fn item() -> Value {
     json!({
         "number": 23, "title": "Update the guide", "state": "open", "html_url": PR_URL,
-        "base": {"ref": "main"}, "head": {"ref": "topic", "sha": HEAD}
+        "base": {"ref": "main", "repo": {"full_name": "example/demo"}}, "head": {"ref": "topic", "sha": HEAD}
     })
 }
 
@@ -455,4 +456,155 @@ fn a_comment_can_only_open_a_file_of_the_workspace() {
     ] {
         assert_eq!(workspace_file(&inside, file), None, "{file}");
     }
+}
+
+fn chosen(number: u64, hidden: bool) -> Option<PullLink> {
+    Some(PullLink {
+        repo: "example/demo".into(),
+        number,
+        hidden,
+    })
+}
+
+#[test]
+fn a_linked_pull_request_is_shown_for_any_branch_but_only_from_its_repository() {
+    let mut target = branch();
+    target.link = chosen(23, false);
+    target.card_pull = Some(23);
+    let mut other = item();
+    other["head"]["ref"] = json!("another");
+    let resolve = |pr: Value| resolve_pull(&target, |_| Ok(pr), || panic!("it is known"));
+    let pull = resolve(other.clone()).unwrap().unwrap();
+    assert_eq!((pull.number, pull.head.as_str()), (23, "another"));
+    other["base"]["repo"]["full_name"] = json!("moved/demo");
+    assert!(resolve(other.clone()).is_err());
+    other["base"] = json!({"ref": "main"});
+    assert!(resolve(other).is_err());
+}
+
+#[test]
+fn an_unlinked_pull_request_is_hidden_and_another_of_the_branch_is_not() {
+    let mut target = branch();
+    target.link = chosen(23, true);
+    let resolve = |items: Value| {
+        let found = resolve_pull(&target, |_| unreachable!(), || Ok(json!({"items": items})));
+        found.unwrap().map(|pull| pull.number)
+    };
+    assert_eq!(resolve(json!([item()])), None);
+    let mut next = item();
+    next["number"] = json!(24);
+    assert_eq!(resolve(json!([item(), next])), Some(24));
+}
+
+#[test]
+fn the_panel_unlinks_from_its_menu_and_offers_the_link_again() {
+    let mut h = fixture();
+    h.state_mut().checks.accept(failed_view(failure()));
+    h.run_steps(3);
+    h.get_by_label("More PR actions").click();
+    h.run_steps(3);
+    h.get_by_label("Unlink PR from workspace").click();
+    h.run_steps(1);
+    assert_eq!(h.state_mut().checks.chosen.take(), chosen(23, true));
+    // What the catalog then says about the workspace.
+    let mut next = branch();
+    next.link = chosen(23, true);
+    h.state_mut().checks.branch = Some(next);
+    h.state_mut().checks.accept(View::NoPull);
+    h.run_steps(3);
+    h.get_by_label("Pull request unlinked");
+    h.get_by_label("Link PR #23").click();
+    h.run_steps(1);
+    assert_eq!(h.state_mut().checks.chosen.take(), chosen(23, false));
+    // A link whose pull request cannot be read can still be taken away.
+    let mut next = branch();
+    next.link = chosen(23, false);
+    h.state_mut().checks.branch = Some(next);
+    let gone = View::Failed(io::Error::other("Not found."));
+    h.state_mut().checks.accept(gone);
+    h.run_steps(3);
+    h.get_by_label("Unlink PR from workspace").click();
+    h.run_steps(1);
+    assert_eq!(h.state_mut().checks.chosen.take(), chosen(23, true));
+}
+
+#[test]
+fn a_question_for_a_link_outlives_a_commit_but_not_its_checkout() {
+    let ctx = egui::Context::default();
+    let mut panel = Checks {
+        branch: Some(branch()),
+        linking: Some(Default::default()),
+        ..Default::default()
+    };
+    let mut next = branch();
+    next.head = Some("f".repeat(40));
+    panel.update(&ctx, Some(next.clone()), false);
+    assert!(panel.linking.is_some());
+    next.root = "elsewhere".into();
+    panel.update(&ctx, Some(next), false);
+    assert!(panel.linking.is_none());
+}
+
+#[test]
+fn a_link_is_stored_for_its_workspace_and_every_view_follows_it() -> io::Result<()> {
+    use ruca_workspace::github::{PullRequest, pull_details::lifecycle::Standing, sidebar};
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    let git = std::process::Command::new("git")
+        .args(["init", "-q", "-b", "topic"])
+        .current_dir(&repo)
+        .status()?;
+    assert!(git.success());
+    let store = ruca_workspace::Store::new(root.path().join("state"));
+    let project = store.add(&repo)?;
+    let mut app = Desktop::new(store)?;
+    app.select_project(Some(project.clone()), None);
+    let ctx = egui::Context::default();
+    let path = app.workspaces[0].path.clone();
+    app.link_pull(&ctx, &path, chosen(23, false).unwrap());
+    assert_eq!(app.error, None);
+    assert_eq!(app.pull_link(&path), chosen(23, false).as_ref());
+    let kept = app.store.project_metadata(&project)?;
+    assert_eq!(kept[&path].pull, chosen(23, false));
+    let known = app.checked_branch(&project.path, &app.workspaces[0], "topic");
+    assert_eq!(
+        (known.card_pull, &known.link),
+        (Some(23), &kept[&path].pull)
+    );
+
+    let pull = |number, head: &str| PullRequest {
+        number,
+        title: "Work".into(),
+        head_ref_name: head.into(),
+        base_ref_name: "main".into(),
+        is_draft: false,
+    };
+    let reviews = sidebar::Reviews {
+        repo: Some("example/demo".into()),
+        open: vec![pull(7, "topic"), pull(8, "topic")],
+        linked: vec![sidebar::Linked {
+            pull: pull(23, "fork"),
+            standing: Standing::Open,
+        }],
+        ..Default::default()
+    };
+    let shown = |link: Option<PullLink>| {
+        crate::sidebar::workspace_pull(Some(&reviews), Some("topic"), link.as_ref())
+            .map(|(number, pull)| (number, pull.is_some()))
+    };
+    assert_eq!(shown(None), Some((7, true)));
+    assert_eq!(shown(chosen(23, false)), Some((23, true)));
+    assert_eq!(shown(chosen(99, false)), Some((99, false)));
+    assert_eq!(shown(chosen(7, true)), Some((8, true)));
+    // A link made for another origin says nothing about this one.
+    let mut moved = chosen(23, false).unwrap();
+    moved.repo = "old/demo".into();
+    assert_eq!(shown(Some(moved)), Some((7, true)));
+
+    // Another checkout's path changes nothing.
+    app.link_pull(&ctx, &root.path().join("gone"), chosen(5, false).unwrap());
+    assert!(app.error.is_some());
+    assert_eq!(app.pull_link(&path), chosen(23, false).as_ref());
+    Ok(())
 }

@@ -88,7 +88,7 @@ impl Header {
         })
     }
 
-    fn read_at(base: &str, number: u64, token: Option<&str>) -> io::Result<Self> {
+    pub(super) fn read_at(base: &str, number: u64, token: Option<&str>) -> io::Result<Self> {
         let item = PullAction::Show(number).send(&format!("{base}/pulls"), token)?;
         let revision = Revision::from_item(repository(base)?, number, &item)?;
         Ok(Self {

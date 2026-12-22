@@ -1,6 +1,10 @@
 //! Compact review data for the workspace list. A closed PR is evidence for
 //! this checkout only while the local branch still points at its exact tip.
-use super::{ApiPull, PullRequest, api_pulls, repository, token};
+use super::{
+    ApiPull, PullRequest, api_pulls,
+    pull_details::{Header, lifecycle::Standing},
+    repository, token,
+};
 use std::{io, path::Path};
 
 #[derive(Default)]
@@ -9,6 +13,13 @@ pub struct Reviews {
     pub badges: super::badges::Badges,
     pub open: Vec<PullRequest>,
     pub finished: Vec<Finished>,
+    /// Pull requests asked for by number that `open` does not list, such as a fork's.
+    pub linked: Vec<Linked>,
+}
+
+pub struct Linked {
+    pub pull: PullRequest,
+    pub standing: Standing,
 }
 
 pub struct Finished {
@@ -17,12 +28,18 @@ pub struct Finished {
     pub merged: bool,
 }
 
-pub fn reviews(path: &Path, include_finished: bool, branches: &[String]) -> io::Result<Reviews> {
+pub fn reviews(
+    path: &Path,
+    include_finished: bool,
+    branches: &[String],
+    linked: &[u64],
+) -> io::Result<Reviews> {
     read(
         &repository(path)?,
         token(path)?.as_deref(),
         include_finished,
         branches,
+        linked,
     )
 }
 
@@ -41,6 +58,7 @@ fn read(
     token: Option<&str>,
     include_finished: bool,
     branches: &[String],
+    linked: &[u64],
 ) -> io::Result<Reviews> {
     let expected = base
         .strip_suffix("/pulls")
@@ -59,11 +77,30 @@ fn read(
         .into_iter()
         .filter(matches)
         .collect();
-    let requests: Vec<_> = open
+    let mut requests: Vec<_> = open
         .iter()
-        .filter(|pull| branches.contains(&pull.head.r#ref))
+        .filter(|pull| branches.contains(&pull.head.r#ref) || linked.contains(&pull.number))
         .map(|pull| (pull.number, pull.head.sha.clone()))
         .collect();
+    let mut others = vec![];
+    for number in linked {
+        if open.iter().any(|pull| pull.number == *number) {
+            continue;
+        }
+        // One that cannot be read leaves the other cards as they are.
+        if let Some(api) = base.strip_suffix("/pulls")
+            && let Ok(header) = Header::read_at(api, *number, token)
+            && let Ok(pull) = serde_json::from_value::<ApiPull>(header.item.clone())
+        {
+            if requests.len() < 100 {
+                requests.push((pull.number, pull.head.sha.clone()));
+            }
+            others.push(Linked {
+                pull: pull.into(),
+                standing: header.standing(),
+            });
+        }
+    }
     let badges = expected
         .and_then(|repo| super::badges::fetch(base, repo, &requests, token).ok())
         .unwrap_or_default();
@@ -71,6 +108,7 @@ fn read(
         repo: expected.map(str::to_owned),
         badges,
         open: open.into_iter().map(Into::into).collect(),
+        linked: others,
         ..Default::default()
     };
     if include_finished {
@@ -125,7 +163,7 @@ mod tests {
         ]);
         let (rows, requests) = serve(
             vec![(200, open.to_string()), (200, closed.to_string())],
-            |base| read(base, None, true, &[]).unwrap(),
+            |base| read(base, None, true, &[], &[]).unwrap(),
         );
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].target, "/?state=open&per_page=100");
@@ -141,15 +179,44 @@ mod tests {
         assert_eq!(rows.finished[0].commit, sha);
         assert!(!rows.finished[1].merged);
         let (rows, requests) = serve(vec![(200, open.to_string())], |base| {
-            read(base, None, false, &[]).unwrap()
+            read(base, None, false, &[], &[]).unwrap()
         });
         assert_eq!(requests.len(), 1);
         assert_eq!(rows.open.len(), 1);
         assert!(rows.finished.is_empty());
         let (rows, _) = serve(vec![(200, open.to_string()), (403, "{}".into())], |base| {
-            read(base, None, true, &[]).unwrap()
+            read(base, None, true, &[], &[]).unwrap()
         });
         assert_eq!(rows.open.len(), 1);
         assert!(rows.finished.is_empty());
+    }
+
+    #[test]
+    fn a_linked_pull_request_that_is_not_listed_is_read_by_its_number() {
+        let sha = "a".repeat(40);
+        let row = |number, head: &str, repo: &str| {
+            json!({"title":"Test","number":number,"id":number,"state":"open",
+                "head":{"ref":"feature","sha":sha,"repo":{"full_name":head}},
+                "base":{"ref":"main","sha":sha,"repo":{"full_name":repo}}})
+        };
+        let mut merged = row(4, "fork/app", "acme/app");
+        merged["merged_at"] = json!("2026-01-01T00:00:00Z");
+        merged["state"] = json!("closed");
+        let steps = vec![
+            (200, json!([row(1, "acme/app", "acme/app")]).to_string()),
+            (200, merged.to_string()),
+            (404, "{}".into()),
+            (200, row(6, "acme/app", "other/app").to_string()),
+        ];
+        let (rows, requests) = serve(steps, |origin| {
+            let base = format!("{origin}/repos/acme/app/pulls");
+            read(&base, None, false, &[], &[1, 4, 5, 6]).unwrap()
+        });
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[1].target, "/repos/acme/app/pulls/4");
+        assert_eq!(rows.open.len(), 1);
+        assert_eq!(rows.linked.len(), 1);
+        assert_eq!(rows.linked[0].pull.number, 4);
+        assert_eq!(rows.linked[0].standing, Standing::Merged);
     }
 }
