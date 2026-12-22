@@ -139,7 +139,7 @@ pub(super) struct Tasks {
     error: Option<io::Error>,
     initialized: bool,
     mode: Mode,
-    pages: Pages,
+    pub(super) pages: Pages,
     creation: create::Creation,
 }
 

@@ -195,6 +195,71 @@ impl Pulls {
     pub fn tasks(path: &Path, ctx: &egui::Context) -> Self {
         Self::new(path, ctx, Some(Search::new(Kind::PullRequest)))
     }
+    pub(crate) fn selected_task(
+        path: &Path,
+        item: &serde_json::Value,
+        ctx: &egui::Context,
+    ) -> Option<Self> {
+        let row = Row::task(item)?;
+        let number = row.number;
+        let mut pulls = Self::unloaded_tasks(path);
+        pulls.rows.push(row);
+        pulls.load(Read::Pull(number), ctx);
+        Some(pulls)
+    }
+
+    pub(crate) fn unavailable(&self) -> bool {
+        self.detail.is_none() && self.error.is_some()
+    }
+    pub(crate) fn back_to_list(&self) -> bool {
+        self.detail.is_none() && self.pending.is_none() && self.error.is_none()
+    }
+
+    pub(crate) fn unloaded_tasks(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            search: Some(Search::new(Kind::PullRequest)),
+            ..Default::default()
+        }
+    }
+    pub(crate) fn submit_palette(&mut self, ctx: &egui::Context, text: String) -> bool {
+        if self.draft.is_some() {
+            return false;
+        }
+        self.detail = None;
+        if self
+            .search
+            .as_mut()
+            .is_some_and(|search| search.apply(text))
+        {
+            self.load(Read::List, ctx);
+        }
+        true
+    }
+
+    pub(crate) fn palette_rows(&self) -> impl Iterator<Item = (&str, u64, &str)> {
+        self.rows
+            .iter()
+            .filter(|_| !self.busy())
+            .filter_map(|r| Some((r.repo.as_deref()?, r.number, r.title.as_str())))
+    }
+
+    pub(crate) fn jump_to(&mut self, ctx: &egui::Context, repo: &str, n: u64) -> bool {
+        if !self.can_refresh()
+            || !self
+                .palette_rows()
+                .any(|(repository, number, _)| repository == repo && number == n)
+        {
+            return false;
+        }
+        if self.detail.as_ref().is_none_or(|d| {
+            d.revision().number != n || !d.revision().repo.eq_ignore_ascii_case(repo)
+        }) {
+            self.detail = None;
+            self.load(Read::Pull(n), ctx);
+        }
+        true
+    }
     fn new(path: &Path, ctx: &egui::Context, search: Option<Search>) -> Self {
         let mut pane = Self {
             path: path.to_owned(),

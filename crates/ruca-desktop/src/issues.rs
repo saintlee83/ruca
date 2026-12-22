@@ -3,8 +3,10 @@
 mod board;
 mod gitlab;
 mod jira;
+pub(crate) mod jump;
 mod linear;
 mod projects;
+pub(crate) mod scope;
 pub(crate) mod search;
 pub(crate) mod table;
 pub(crate) mod workspaces;

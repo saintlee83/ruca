@@ -786,6 +786,7 @@ struct Desktop {
     review: review::Review,
     /// The task lists for the workspace last shown in Tasks.
     tasks: issues::Tasks,
+    project_tasks: issues::scope::Scope,
     /// The editor's find bar while it is open.
     find: Option<find::Find>,
     quick_open: Option<search::QuickOpen>,
@@ -1087,6 +1088,7 @@ impl Desktop {
             settings,
             keybindings,
             tasks: issues::Tasks::new(saved.task_view, saved.task_source),
+            project_tasks: Default::default(),
             // Orca's onboarding opens by itself once, on the first launch.
             onboarding: (!cfg!(test) && !save_locked && !saved.settings.onboarded)
                 .then(onboarding::Onboarding::new),

@@ -496,6 +496,7 @@ enum Jump {
     /// A tab can move or close before a dirty editor has been saved.
     Tab(TabTarget),
     Bot(crate::bots::Visit),
+    Task(crate::issues::jump::Target),
     MoreTabs,
     Command(Command),
     Settings(crate::settings::Pane),
@@ -3797,6 +3798,20 @@ impl Desktop {
                     );
                 }
                 if !wanted.is_empty() {
+                    if let Some(path) = self.workspace.as_deref()
+                        && self.project.as_ref().is_some_and(git)
+                    {
+                        for hit in self.tasks.palette_hits(path, query) {
+                            add(
+                                &mut rows,
+                                Jump::Task(hit.target),
+                                "Tasks",
+                                hit.title,
+                                hit.detail,
+                                None,
+                            );
+                        }
+                    }
                     let mut bots = self
                         .bot_list
                         .visible(&self.settings)
@@ -3908,6 +3923,7 @@ impl Desktop {
                     self.next = Some(Navigation::Open(project, path));
                 }
             }
+            Some(Jump::Task(target)) => self.open_palette_task(ctx, target),
             Some(Jump::Bot(visit)) => self.request_bot(visit),
             Some(Jump::Tab(target)) => self.request_open_tab(target),
             Some(Jump::Command(command)) => {
