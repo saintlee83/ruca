@@ -1,7 +1,7 @@
 //! Explicit system-browser navigation only. A typed address, a sleeping
 //! tab's old slot, or a workspace file URL cannot substitute for this page.
 use super::{Browser, address, egui, is_local};
-use crate::{Desktop, Page, Tab};
+use crate::{Desktop, Page, Tab, tabs::Tabs};
 use url::Url;
 
 pub(super) fn web_url(raw: &str) -> Option<Url> {
@@ -34,9 +34,16 @@ impl Desktop {
             return None;
         }
         let tabs = self.benches.get(self.workspace.as_ref()?)?;
-        match tabs.front()? {
-            Tab::Browser => self.browser.external_address(),
-            Tab::BrowserPage(id) => tabs.browser_pages.open.get(id)?.external_address(),
+        tabs.web_address(tabs.front()?, &self.browser)
+    }
+}
+
+impl Tabs {
+    /// The address `tab` shows that another browser can open too.
+    pub(crate) fn web_address<'a>(&'a self, tab: &Tab, links: &'a Browser) -> Option<&'a str> {
+        match tab {
+            Tab::Browser => links.external_address(),
+            Tab::BrowserPage(id) => self.browser_pages.open.get(id)?.external_address(),
             _ => None,
         }
     }

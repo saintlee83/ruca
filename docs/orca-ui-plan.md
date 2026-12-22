@@ -356,7 +356,7 @@ Default-visible shell surfaces with existing local backend — 11 tasks (S 4 · 
 Visible in the + menu; needs one wry view per tab (macOS) but no accounts — 13 tasks (S 8 · M 4 · L 1)
 
 - ✓ [L] Hold one wry page per browser tab so a workspace can have several — `browser.rs, tabs.rs, main.rs` — macOS embeds each page. Linux and Windows use separate browser windows.
-- ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `workbench/tab_menu.rs`. Favicons and some page menu actions remain.
+- ◐ [M] Show the page title and a browser tab menu — `browser.rs`, `workbench/tab_menu.rs`. Favicons and Mute Tab remain.
 - ✓ [S] Offer Back, Forward, Reload, Stop, Retry and Hard Reload — `browser/commands.rs`, `browser/recovery.rs` on macOS.
 - ✓ [M] Search plain words with a chosen engine and add Browser settings — `browser.rs typed, settings.rs`
 - ✓ [S] Show loading progress and recover after the web content process exits — `browser/native.rs`, `browser/recovery.rs`.
