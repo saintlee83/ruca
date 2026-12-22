@@ -487,7 +487,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 - ✓ [M] Show the agent todo list card — `chat.rs`
 - ✓ [S] Show Context compacted / cleared and truncation notices — `chat.rs`
 - ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The interim messages, time and tokens of a subagent, the summary row over several, stopping one and the live dock are pending.
-- [M] Name chats and tabs with an agent, with Regenerate name — `chat.rs, workbench.rs`
+- ✓ [M] Name chats and tabs with an agent, with Regenerate name — `chat/naming.rs`, `ruca-sessions chat/titles.rs`. Automatic naming is a setting, off by default. The Source Control agent writes the name.
 - ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
 - ◐ [M] Add the / command and skills picker — `chat.rs` — The picker lists skills. The command list is pending.
 - [L] Offer resuming chats cut off by a quit — `chat.rs, main.rs`
