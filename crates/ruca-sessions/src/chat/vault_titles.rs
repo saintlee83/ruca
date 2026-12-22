@@ -20,7 +20,8 @@ pub struct SessionTitle<'a> {
     kind: &'static str,
 }
 
-pub(super) fn display_title(value: &str) -> Option<String> {
+/// One bounded line without the markup providers wrap around injected context.
+pub fn display_title(value: &str) -> Option<String> {
     display_text(value, 96)
 }
 
