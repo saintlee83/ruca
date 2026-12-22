@@ -50,6 +50,7 @@ pub mod repo_registration;
 pub mod repo_settings;
 pub mod retired_names;
 mod setup_imports;
+pub mod skill_copy;
 mod themes;
 pub mod workspace_meta;
 pub mod worktree_order;

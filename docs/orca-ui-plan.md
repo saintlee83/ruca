@@ -499,11 +499,11 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 Orca hides both entries by default; local discovery and the ruca-artifacts store need no account — 10 tasks (S 2 · M 7 · L 1)
 
 - ✓ [M] Add the Skills page and its hidden-by-default row — `main.rs Page, sidebar.rs, new skills.rs`
-- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace. Plugin and bundled sources are pending.
+- ◐ [L] Discover skills in agent roots and list them with sources — `skills.rs` — Searches `.claude`, `.codex`, and `.agents` in the home directory and workspace, and the skills of enabled Claude plugins. Ruca bundles no skills. The Codex plugin cache is pending.
 - ✓ [S] Add skills views, agent filter and empty/error states — `skills.rs`
-- ◐ [S] Add skill row actions and the details dialog — `skills.rs` — Copy path and Reveal file are available in the details dialog.
-- [M] Add skills selection mode — `skills.rs`
-- [M] Add Manage installs with install targets — `skills.rs`
+- ◐ [S] Add skill row actions and the details dialog — `skills.rs` — View details, Manage installs, Reveal file and Copy path are available. Deleting is on hold, and sharing needs Orca Cloud.
+- ✓ [M] Add skills selection mode — `skills.rs` — Manage installs and Copy paths; deleting is on hold.
+- ✓ [M] Add Manage installs with install targets — `skills/installs.rs`, `skill_copy.rs`
 - ✓ [M] Add the Artifacts page, its row and empty states — `new artifacts.rs, main.rs, Cargo.toml`
 - ✓ [M] Add the artifacts table with search and filters — `artifacts.rs`
 - ✓ [M] Use the artifact row menu, select several rows and confirm deletion of the reviewed versions — `artifacts.rs`.
