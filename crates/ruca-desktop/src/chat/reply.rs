@@ -251,6 +251,7 @@ fn strip(ui: &mut Ui, quote: &Quote, live: bool) -> Strip {
 pub(super) struct Edit {
     pub id: Uuid,
     pub revision: u32,
+    pub lease: Option<super::queue::Lease>,
     words: String,
     quote: Option<Quote>,
 }
@@ -260,6 +261,7 @@ impl Edit {
         Self {
             id: queued.id,
             revision: queued.revision,
+            lease: None,
             words: text.to_owned(),
             quote,
         }
