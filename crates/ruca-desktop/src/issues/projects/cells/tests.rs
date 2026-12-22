@@ -299,16 +299,16 @@ fn a_late_answer_never_lands_on_another_view_and_an_older_read_is_replaced() {
     let write = ui.state_mut().cells.writes.remove(0);
     let state = selection(&mut ui);
     state.saved(&write);
-    assert!(matches!(state.table, Read::Idle));
+    assert!(std::mem::take(&mut state.stale));
     state.table = Read::Pending(Job::start(&ctx, || Ok(table("Other", 2, 1.0))));
     state.saved(&write);
-    assert!(matches!(state.table, Read::Idle));
+    assert!(std::mem::take(&mut state.stale));
     // Another project is left alone, and a later read replaces a saved cell.
     state.table = Read::Ready(table("Other", 2, 1.0));
     let mut foreign = write;
     foreign.edit.number = 13;
     state.saved(&foreign);
-    assert!(matches!(state.table, Read::Ready(_)));
+    assert!(!state.stale);
     state.table = Read::Ready(table("Other", 2, 3.0));
     ui.run_steps(2);
     ui.get_by_label("Estimate: 3");
@@ -344,4 +344,48 @@ fn restricted_items_and_other_fields_have_no_editor() {
     assert_eq!(ui.get_all_by_label("Due: Add date").count(), 2);
     assert_eq!(ui.get_all_by_label_contains("Status: ").count(), 2);
     assert!(ui.query_by_label_contains("Repository: ").is_none());
+}
+
+#[test]
+fn a_refresh_the_board_and_an_opened_item_finish_the_editor() {
+    let leave: [fn(&mut Window); 3] = [
+        |ui| ui.state_mut().refresh = true,
+        |ui| selection(ui).board = true,
+        |ui| selection(ui).detail = Some(0),
+    ];
+    for leave in leave {
+        let (mut ui, sent, reply) = window();
+        click(&mut ui, "Estimate: 5");
+        enter(&mut ui, "8");
+        leave(&mut ui);
+        ui.run_steps(2);
+        assert!(!ui.state().cells.editing());
+        let edits = sent.lock().unwrap().clone();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(value(&edits[0]), json!({"number":8.0}));
+        reply.send(Ok(())).unwrap();
+        settled(&mut ui);
+    }
+}
+
+#[test]
+fn a_filtered_view_is_read_again_once_nothing_is_open_in_it() {
+    let (mut ui, _sent, reply) = window();
+    selection(&mut ui)
+        .filters
+        .insert("Plan".into(), "status:Ready".into());
+    click(&mut ui, "Estimate: 5");
+    enter(&mut ui, "8");
+    key(&mut ui, Key::Enter);
+    click(&mut ui, "Estimate: 1");
+    enter(&mut ui, "2");
+    reply.send(Ok(())).unwrap();
+    settled(&mut ui);
+    // The saved value shows, and the draft of the other item is not cut short.
+    ui.get_by_label("Estimate: 8");
+    assert_eq!(ui.state().cells.editor.as_ref().unwrap().draft, "2");
+    assert!(matches!(selection(&mut ui).table, Read::Ready(_)));
+    key(&mut ui, Key::Escape);
+    ui.run_steps(2);
+    assert!(!matches!(selection(&mut ui).table, Read::Ready(_)));
 }

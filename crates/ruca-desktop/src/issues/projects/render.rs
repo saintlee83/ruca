@@ -56,7 +56,13 @@ pub(super) fn show(
     cells: &mut Cells,
 ) -> Option<String> {
     let Place { project, table, .. } = place;
-    if let Some(item) = selected.and_then(|index| table.rows.get(index)) {
+    let item = selected.and_then(|index| table.rows.get(index));
+    let board = board && !table.board.is_empty();
+    if item.is_some() || board {
+        // The cells are not drawn, so an open editor would never see its focus go.
+        cells.leave(ui.ctx(), place.path);
+    }
+    if let Some(item) = item {
         let mut open = None;
         egui::ScrollArea::vertical()
             .id_salt(("project-item", &item.id))
@@ -115,7 +121,7 @@ pub(super) fn show(
     if view.layout == "ROADMAP_LAYOUT" && !board {
         ui.small("Showing the roadmap as a table. Open the view in GitHub for its timeline.");
     }
-    if board && !table.board.is_empty() {
+    if board {
         *selected = cards(ui, table);
     } else {
         *selected = grid(ui, place, cells);

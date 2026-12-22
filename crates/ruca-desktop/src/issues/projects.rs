@@ -86,6 +86,8 @@ struct Selection {
     draft: String,
     board: bool,
     detail: Option<usize>,
+    /// The table may not hold what a saved change made of it: it is read again.
+    stale: bool,
 }
 
 impl Projects {
@@ -234,6 +236,7 @@ impl Selection {
             draft: String::new(),
             board: false,
             detail: None,
+            stale: false,
         }
     }
 
@@ -248,8 +251,9 @@ impl Selection {
         }
     }
 
-    /// Shows a saved cell without reading the whole view again. A table read
-    /// after the change was sent may or may not contain it, so that one is read again.
+    /// Shows a saved cell. The view is read again only when GitHub's filter may now
+    /// leave the item out, or when the table was read after the change was sent and may
+    /// or may not contain it.
     fn saved(&mut self, write: &cells::Write) {
         let (Read::Ready(list), Some(at)) = (&self.views, self.active) else {
             return;
@@ -257,20 +261,23 @@ impl Selection {
         if !write.belongs_to(&list.project) {
             return;
         }
+        let view = &list.views[at];
         let next = match &self.table {
             Read::Ready(table) if write.current => {
                 let (item, field) = (&write.edit.item, &write.edit.field);
                 let cell = write.cell.as_ref();
-                table.with_cell(&list.project, &list.views[at], item, field, cell)
+                let filter = self.filters.get(&view.id).unwrap_or(&table.filter);
+                self.stale |= !filter.trim().is_empty();
+                table.with_cell(&list.project, view, item, field, cell)
             }
             Read::Ready(_) | Read::Pending(_) => {
-                self.table = Read::Idle;
+                self.stale = true;
                 return;
             }
             Read::Idle | Read::Failed(_) => return,
         };
         let Ok(next) = next else {
-            self.table = Read::Idle;
+            self.stale = true;
             return;
         };
         // Sorting can move the item whose details are open.
@@ -368,7 +375,9 @@ impl Selection {
             self.draft = self.filters.get(&view.id).unwrap_or(&table.filter).clone();
             self.board &= !table.board.is_empty();
         }
-        let mut fetch = matches!(self.table, Read::Idle) || refresh;
+        // Reading again by itself must not take away what the user has open.
+        let free = !cells.editing() && self.detail.is_none() && !egui::Popup::is_any_open(ui.ctx());
+        let mut fetch = matches!(self.table, Read::Idle) || refresh || self.stale && free;
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(12, 6))
             .show(ui, |ui| {
@@ -448,7 +457,9 @@ impl Selection {
             let project = list.project.clone();
             let view = view.clone();
             let filter = self.filters.get(&view.id).cloned();
+            cells.leave(ui.ctx(), path);
             cells.reread();
+            self.stale = false;
             self.table = Read::start(ui.ctx(), path, move |root| {
                 Table::read(root, &project, &view, filter)
             });

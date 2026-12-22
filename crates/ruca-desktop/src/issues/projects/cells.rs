@@ -134,6 +134,10 @@ impl Cells {
         }
     }
 
+    pub(super) fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
     fn saving(&self, item: &str) -> Option<&Write> {
         self.writes.iter().find(|write| write.edit.item == item)
     }
