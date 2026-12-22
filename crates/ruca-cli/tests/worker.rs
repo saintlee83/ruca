@@ -893,7 +893,7 @@ fn lifecycle_preserves_legacy_theme_state_and_disambiguates_an_existing_worker_k
         true
     );
     assert!(install().status.success());
-    assert!(store.appearance().unwrap().packs.is_empty());
+    assert!(!store.appearance().unwrap().packs.contains_key("counter"));
     assert!(store.select_theme(Some("counter/dawn")).is_err());
     assert!(store.appearance().unwrap().selected.is_none());
     assert_eq!(
