@@ -165,13 +165,7 @@ impl Grants {
         let current = |id| -> Result<Schedule, Fault> {
             let pinned = self.selected.get(&id).ok_or(DENIED)?;
             let job = chats.schedule_by_id(id).map_err(|_| DENIED)?;
-            if job.bot != pinned.bot
-                || job.name != pinned.name
-                || job.prompt != pinned.prompt
-                || job.schedule != pinned.schedule
-                || job.timezone != pinned.timezone
-                || job.every_seconds != pinned.every_seconds
-            {
+            if !job.same_definition(pinned) {
                 return Err(DENIED);
             }
             Ok(job)
@@ -215,14 +209,20 @@ impl Grants {
         let job = current(id)?;
         let _guard = hold(job.bot)?;
         match cmd {
-            Show { .. } => Ok(json!({"automation":self.card(&job)})),
-            Runs { before, limit, .. } => chats.schedule_runs(id, before, limit).map_err(fault),
+            Show { .. } => {
+                Ok(json!({"automation":self.card(&job),"owner":{"selector":{"kind":"self"}}}))
+            }
+            Runs { before, limit, .. } => chats
+                .reviewed_schedule_runs(&job, before, limit)
+                .map_err(fault),
             Set { enabled, .. } if self.options.manage_schedule.contains(&id) => {
-                chats.set_schedule_enabled(id, enabled).map_err(fault)?;
+                chats
+                    .set_reviewed_schedule_enabled(&job, enabled)
+                    .map_err(fault)?;
                 Ok(json!({"automation":self.card(&current(id)?)}))
             }
             Remove { .. } if self.options.remove_schedule.contains(&id) => {
-                chats.delete_schedule(id).map_err(fault)?;
+                chats.delete_reviewed_schedule(&job).map_err(fault)?;
                 Ok(json!({"removed":id}))
             }
             RunNow { request_id, .. } if self.options.run_schedule.contains(&id) => {
@@ -230,7 +230,7 @@ impl Grants {
                 let chat = chats
                     .run_schedule_once(&job, request_id, worker)
                     .map_err(fault)?;
-                Ok(json!({"chat":chat,"automationId":id}))
+                Ok(json!({"chat":chat,"runId":chat,"automationId":id}))
             }
             _ => Err(DENIED),
         }

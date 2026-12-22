@@ -1,14 +1,15 @@
 //! Local interval and calendar jobs. Each claimed slot owns one durable chat before dispatch.
 use super::*;
 mod calendar;
+pub mod local;
 mod management;
-pub use management::{SchedulePlan, preview_calendar};
+pub use management::{Run, SchedulePlan, preview_calendar};
 pub(crate) mod guard;
 pub(crate) mod pressure;
 use calendar::Calendar;
 pub use guard::{Pause, PauseReason};
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Schedule {
     pub id: Uuid,
     pub bot: Uuid,
@@ -188,8 +189,28 @@ impl Chats {
     }
 
     pub fn set_schedule_enabled(&self, id: Uuid, enabled: bool) -> io::Result<()> {
+        self.set_schedule_state(id, enabled, None)
+    }
+
+    pub fn set_reviewed_schedule_enabled(
+        &self,
+        expected: &Schedule,
+        enabled: bool,
+    ) -> io::Result<()> {
+        self.set_schedule_state(expected.id, enabled, Some(expected))
+    }
+
+    fn set_schedule_state(
+        &self,
+        id: Uuid,
+        enabled: bool,
+        expected: Option<&Schedule>,
+    ) -> io::Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
             .map_err(db_err)?;
+        if let Some(expected) = expected {
+            self.checked_schedule(expected)?;
+        }
         let id = id.to_string();
         let time_job = tx
             .query_row(
@@ -218,6 +239,14 @@ impl Chats {
         tx.commit().map_err(db_err)
     }
 
+    pub fn delete_reviewed_schedule(&self, expected: &Schedule) -> io::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        self.checked_schedule(expected)?;
+        self.delete_schedule(expected.id)?;
+        tx.commit().map_err(db_err)
+    }
+
     /// Removes a time schedule. The chats it started stay, with the record of which it was.
     pub fn delete_schedule(&self, id: Uuid) -> io::Result<()> {
         let removed = self
@@ -240,7 +269,8 @@ impl Chats {
     }
     fn schedule_rows(&self, bot: Option<Uuid>, id: Option<Uuid>) -> io::Result<Vec<Schedule>> {
         let mut q=self.db.prepare("SELECT id,bot,name,prompt,interval_ms/1000,next_ms,enabled,
-            (SELECT chat FROM scheduled_work WHERE schedule=bot_schedules.id ORDER BY slot DESC LIMIT 1), expression, timezone
+            (SELECT sw.chat FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat
+             WHERE sw.schedule=bot_schedules.id AND w.bot=bot_schedules.bot ORDER BY sw.slot DESC LIMIT 1), expression, timezone
             FROM bot_schedules WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR id=?2) ORDER BY created DESC,id").map_err(db_err)?;
         let mut rows = q
             .query([bot.map(|id| id.to_string()), id.map(|i| i.to_string())])
