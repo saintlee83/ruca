@@ -534,12 +534,12 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 
 - ✓ [S] Complete the issue page header — `issues/details.rs` — The issue header links to GitHub and identifies the issue and author.
 - ✓ [M] Show comments and edit the issue description — `issues/details.rs` — Read comments in pages and save description edits explicitly.
-- ◐ [M] Add the comment composer with preview, images and mentions — `issues/details.rs` — GitHub issue comments have Markdown preview and participant mentions. Image upload and PR thread replies remain.
+- ◐ [M] Add the comment composer with preview, images and mentions — `issues/details.rs` — GitHub issue comments have Markdown preview and participant mentions. PR thread replies use the same composer. Image upload remains.
 - [S] Add reactions on PR comments — `pulls.rs`
 - [M] Edit status, labels and assignees on pages and rows — `issues.rs`
 - ✓ [M] Add the New GitHub issue dialog — `issues/create.rs` — Check the destination and preview the issue before submitting.
 - ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
-- ◐ [M] Show PR description and review threads with reply — `pulls/conversation.rs` — Description and threads are readable. Replying to a thread remains.
+- ✓ [M] Show PR description and review threads with reply — `pulls/conversation.rs`, `pulls/replies.rs` — A reply posts to its thread. Unsent text survives refreshes and failed sends.
 - ◐ [M] Add the Files tab tree, options and Viewed marks — `pulls/files.rs` — The file tree folds, and Viewed marks follow the selected revision in memory. Additional display options remain.
 - [M] Add review comments on diff lines — `pulls.rs, diff.rs note_menu`
 - ◐ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs` — Check results and run details are readable. Reruns and full log access from this tab remain.
