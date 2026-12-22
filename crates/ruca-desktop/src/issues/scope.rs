@@ -244,6 +244,7 @@ impl Batch {
     fn detail(
         &mut self,
         ui: &mut Ui,
+        selected: &[Project],
         markdown: &mut egui_commonmark::CommonMarkCache,
         links: &mut Links,
     ) -> Option<Action> {
@@ -275,6 +276,9 @@ impl Batch {
             .or_else(|| start.map(|start| Action::Create(project.clone(), start)))
             .or_else(|| open.map(Action::Browser));
         if back {
+            if matches!(detail, Detail::Pull(pulls) if pulls.list_stale()) {
+                self.reload(selected);
+            }
             self.detail = None;
             ui.ctx().request_repaint();
         }
@@ -316,7 +320,7 @@ impl Batch {
     ) -> Option<Action> {
         if let Some((project, _)) = &self.detail {
             let owner = links.get_mut(&project.path)?;
-            return self.detail(ui, markdown, owner);
+            return self.detail(ui, selected, markdown, owner);
         }
         self.poll(ui, store);
         let loading = !self.jobs.is_empty() || !self.todo.is_empty();

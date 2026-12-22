@@ -1,7 +1,7 @@
 //! Publish the local catalog before starting optional network reads. A
 //! slow host cannot hold up workspace navigation, links or folder filters.
 use super::{Desktop, Job, Listing, PULLS_FRESH, ProjectKind, egui};
-use std::time::Instant;
+use std::{path::Path, time::Instant};
 
 const READERS: usize = 2;
 
@@ -10,20 +10,6 @@ impl Desktop {
         for row in self.listings.values_mut() {
             if row.pulls_at.is_some_and(|at| at.elapsed() >= PULLS_FRESH) {
                 row.pulls_at = None;
-            }
-        }
-    }
-
-    /// Reads a project's pull requests and checks again after one was sent for `worktree`.
-    fn follow_sent_pull(&mut self) {
-        let Some(worktree) = self.review.pulls_changed.take() else {
-            return;
-        };
-        self.checks = Default::default();
-        for row in self.listings.values_mut() {
-            if row.workspaces.iter().any(|w| w.path == worktree) {
-                row.pulls_at = None;
-                row.pulls_job = None;
             }
         }
     }
@@ -38,8 +24,22 @@ impl Desktop {
             .unwrap_or_default();
     }
 
+    /// Reads a project's cards and the Checks panel again after a pull request was
+    /// created or merged. A read that began before is dropped, since it can be out of date.
+    pub(crate) fn refresh_after_pull(&mut self, ctx: &egui::Context, path: &Path) {
+        for (project, row) in &mut self.listings {
+            if project == path || row.workspaces.iter().any(|w| w.path == path) {
+                row.pulls_job = None;
+                row.pulls_at = None;
+            }
+        }
+        self.checks.restart(ctx);
+    }
+
     pub(crate) fn load_listings(&mut self, ctx: &egui::Context) {
-        self.follow_sent_pull();
+        if let Some(worktree) = self.review.pulls_changed.take() {
+            self.refresh_after_pull(ctx, &worktree);
+        }
         if let Some(result) = self.listings_job.as_ref().and_then(Job::poll) {
             self.listings_job = None;
             match result {
@@ -141,35 +141,40 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{io, path::PathBuf};
 
     #[test]
-    fn a_sent_pull_request_makes_only_its_own_project_read_again() -> std::io::Result<()> {
+    fn a_sent_or_merged_pull_expires_only_its_own_projects_cards_and_drops_older_reads()
+    -> io::Result<()> {
         let root = tempfile::tempdir()?;
-        let mut app = Desktop::new(ruca_workspace::Store::new(root.path().join("state")))?;
-        for name in ["sent", "other"] {
-            let path = root.path().join(name);
-            let listing = Listing {
-                workspaces: vec![ruca_workspace::Workspace {
-                    path: path.clone(),
-                    branch: Some("feature".into()),
-                    head: None,
-                    is_main: false,
-                }],
-                metadata: Default::default(),
-                details: Default::default(),
-                failed: None,
-                pulls: Default::default(),
-                pulls_job: None,
-                pulls_at: Some(Instant::now()),
-                with_history: false,
-            };
-            app.listings.insert(path, listing);
+        let mut app = Desktop::new(ruca_workspace::Store::new(root.path().to_owned()))?;
+        let ctx = egui::Context::default();
+        for name in ["merged", "other"] {
+            app.listings.insert(
+                name.into(),
+                Listing {
+                    workspaces: vec![ruca_workspace::Workspace {
+                        path: format!("{name}-worktree").into(),
+                        branch: None,
+                        head: None,
+                        is_main: false,
+                    }],
+                    metadata: Default::default(),
+                    details: Default::default(),
+                    failed: None,
+                    pulls: Default::default(),
+                    pulls_job: Some(Job::start(&ctx, || Ok(Default::default()))),
+                    pulls_at: Some(Instant::now()),
+                    with_history: false,
+                },
+            );
         }
-        app.review.pulls_changed = Some(root.path().join("sent"));
-        app.follow_sent_pull();
-        let fresh = |name: &str| app.listings[&root.path().join(name)].pulls_at.is_some();
-        assert!(!fresh("sent") && fresh("other"));
+        app.review.pulls_changed = Some("merged-worktree".into());
+        app.load_listings(&ctx);
         assert!(app.review.pulls_changed.is_none());
+        let row = |name: &str| &app.listings[&PathBuf::from(name)];
+        assert!(row("merged").pulls_at.is_none() && row("merged").pulls_job.is_none());
+        assert!(row("other").pulls_at.is_some() && row("other").pulls_job.is_some());
         Ok(())
     }
 }

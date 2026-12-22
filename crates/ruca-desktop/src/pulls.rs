@@ -4,6 +4,8 @@ mod conversation;
 mod create;
 mod detail;
 mod files;
+mod merge;
+mod replies;
 mod runs;
 
 use crate::controls::{self, RowFill};
@@ -170,12 +172,14 @@ pub(super) struct Pulls {
     viewed: files::Viewed,
     draft: Option<Draft>,
     submission: Option<create::Submission>,
-    /// The rows were not read, or not since a pull request was created.
-    list_stale: bool,
     pending: Option<Job<Reply>>,
     error: Option<std::io::Error>,
     /// Only reads can be repeated after an error. In particular, never replay Create.
     read: Option<Read>,
+    /// The rows were not read, or not since a pull request was created or merged here.
+    list_stale: bool,
+    #[cfg(test)]
+    sender: Option<merge::Sender>,
 }
 
 #[derive(Clone, Copy)]
@@ -193,6 +197,8 @@ enum Reply {
     Draft(Draft),
     Start(ruca_workspace::github::push_create::Start),
     Created(u64),
+    /// The outcome of a merge, which is never sent again from here.
+    Merge(std::io::Result<()>),
 }
 
 impl Pulls {
@@ -221,6 +227,9 @@ impl Pulls {
     pub(crate) fn back_to_list(&self) -> bool {
         self.detail.is_none() && self.pending.is_none() && self.error.is_none()
     }
+    pub(crate) fn list_stale(&self) -> bool {
+        self.list_stale
+    }
 
     pub(crate) fn unloaded_tasks(path: &Path) -> Self {
         Self {
@@ -230,7 +239,8 @@ impl Pulls {
         }
     }
     pub(crate) fn submit_palette(&mut self, ctx: &egui::Context, text: String) -> bool {
-        if self.draft.is_some() {
+        // Only reads can be replaced. A write in progress still has to report.
+        if self.draft.is_some() || self.pending.is_some() && self.read.is_none() {
             return false;
         }
         self.detail = None;
@@ -279,9 +289,9 @@ impl Pulls {
     fn load(&mut self, read: Read, ctx: &egui::Context) {
         self.quiet = false;
         if matches!(read, Read::List) {
-            self.list_stale = false;
             self.badges = Default::default();
             self.open_checks = None;
+            self.list_stale = false;
         }
         self.on_return.started(ctx);
         self.error = None;
@@ -421,6 +431,10 @@ impl Pulls {
             self.badges = old;
             self.quiet = self.search.is_some() && (self.detail.is_some() || !self.rows.is_empty());
         }
+        // An error on screen says why nothing was created, so it stays until answered.
+        if self.list_stale && self.detail.is_none() && self.error.is_none() && self.can_refresh() {
+            self.load(Read::List, ui.ctx());
+        }
         let p = theme::palette(ui.ctx());
         if let Some(reply) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
@@ -466,6 +480,10 @@ impl Pulls {
                     self.load(Read::Pull(number), ui.ctx());
                     return None;
                 }
+                Ok(Reply::Merge(result)) => {
+                    self.merge_finished(result, ui.ctx());
+                    return None;
+                }
                 Err(e) => {
                     if self.search.is_some() && matches!(self.read, Some(Read::List)) {
                         self.rows.clear();
@@ -507,6 +525,10 @@ impl Pulls {
                 &mut self.viewed,
                 links,
             );
+            if let Some((reviewed, strategy)) = detail.merge.confirmed.take() {
+                self.merge(reviewed, strategy, ui.ctx());
+                return page;
+            }
             if back {
                 if self.quiet {
                     self.pending = None;
@@ -514,9 +536,7 @@ impl Pulls {
                 }
                 self.detail = None;
                 self.error = None;
-                if self.list_stale {
-                    self.load(Read::List, ui.ctx());
-                }
+                ui.ctx().request_repaint();
             }
             return page;
         }
@@ -567,9 +587,7 @@ impl Pulls {
             } else if cancel {
                 self.draft = None;
                 self.error = None;
-                if self.list_stale {
-                    self.load(Read::List, ui.ctx());
-                }
+                ui.ctx().request_repaint();
             }
             return None;
         }

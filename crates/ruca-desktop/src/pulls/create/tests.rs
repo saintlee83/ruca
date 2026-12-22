@@ -605,3 +605,22 @@ fn a_known_open_pull_request_is_opened_instead() {
     f.wait("Open PR #12");
     assert!(f.window.query_by_label(PUSH).is_none());
 }
+
+#[test]
+fn the_reason_nothing_can_be_created_is_not_replaced_by_the_list() {
+    let pane = Pulls {
+        path: "offline-project-that-does-not-exist".into(),
+        list_stale: true,
+        error: Some(io::Error::other("Commit a change first.")),
+        ..Default::default()
+    };
+    let mut h = Harness::new_ui_state(
+        |ui, pane: &mut Pulls| {
+            pane.show(ui, false, None);
+        },
+        pane,
+    );
+    h.run_steps(4);
+    h.get_by_label_contains("Commit a change first.");
+    assert!(h.state().pending.is_none());
+}
