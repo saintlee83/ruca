@@ -27,7 +27,8 @@ SELECT c.id,c.provider,coalesce(i.provider_id,c.thread,i.source_id,c.id),c.cwd,c
               (SELECT name FROM bot_threads WHERE chat=c.id)),o.model,(i.chat IS NOT NULL OR EXISTS(SELECT 1 FROM bot_group_chats WHERE chat=c.id
                     UNION ALL SELECT 1 FROM run_workers WHERE chat=c.id))
 FROM chats c LEFT JOIN chat_imports i ON i.chat=c.id LEFT JOIN chat_options o ON o.chat=c.id
-WHERE :grants IS NULL OR c.id IN (SELECT value FROM json_each(:grants))
+WHERE (:grants IS NULL OR c.id IN (SELECT value FROM json_each(:grants)))
+  AND c.id NOT IN (SELECT chat FROM ended_unstarted_runs)
 ORDER BY updated DESC,c.id";
 
 impl Chats {

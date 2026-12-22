@@ -411,7 +411,7 @@ Default-visible page; schedules, runs and calendar parsing exist in ruca_session
 - [M] Show automation cards in chat — `chat.rs`
 - ◐ [M] Offer installed agents only, Open in Chat/Terminal and session reuse — `automations.rs` — The picker lists installed agents. Opening in a terminal and reusing sessions are pending.
 - ✓ [L] Run each automation in a fresh worktree (New run mode) — `chat/schedule/new_run.rs`, `automations/editor.rs`. Worktrees go to Ruca's default folder and stay until you remove them.
-- [M] Add missed-run grace, precheck and extra arguments — `automations.rs`
+- ✓ [M] Add missed-run grace, precheck and extra arguments — `automations/editor.rs`, `chat/schedule/options.rs`. Paired clients cannot see or set them.
 
 ### 25. Bots, part 1: sidebar and home
 

@@ -14,6 +14,7 @@ const CHUNK: usize = 16 * 1024;
 struct Content {
     provider: Provider,
     turn: Option<Turn>,
+    precheck: Option<String>,
 }
 
 pub(super) struct Detail {
@@ -74,6 +75,11 @@ impl Detail {
                     .transpose()?;
                 Ok(Content {
                     provider: record.provider,
+                    precheck: if turn.is_none() {
+                        chats.precheck_output(id)?
+                    } else {
+                        None
+                    },
                     turn,
                 })
             }));
@@ -145,7 +151,7 @@ impl Detail {
         ui.horizontal_wrapped(|ui| {
             let state = Status::of(run);
             ui.colored_label(state.ink(&p), state.label());
-            if controls::primary_button(ui, true, "Open in Chat").clicked() {
+            if !state.skipped() && controls::primary_button(ui, true, "Open in Chat").clicked() {
                 action = Some(Ask::OpenRun(run.workspace.clone(), run.chat, run.bot));
             }
             if !self.from_automation && ui.button("Automation details").clicked() {
@@ -167,7 +173,11 @@ impl Detail {
                 ui.weak(format!("Run slot  {}", stamp(run.slot_ms)));
                 ui.weak(format!("Started  {}", stamp(run.created_ms)));
                 if let Some(error) = &run.error {
-                    ui.colored_label(p.destructive, error);
+                    if Status::of(run).skipped() {
+                        ui.label(error);
+                    } else {
+                        ui.colored_label(p.destructive, error);
+                    }
                 }
                 let Some(content) = &self.content else {
                     ui.spinner();
@@ -186,6 +196,14 @@ impl Detail {
                 };
                 ui.weak(format!("Agent  {:?}", data.provider));
                 let Some(turn) = &data.turn else {
+                    if let Some(output) = &data.precheck {
+                        ui.add_space(10.);
+                        ui.label(RichText::new("Precheck output").strong());
+                        ui.add(egui::Label::new(output).wrap().selectable(true));
+                    }
+                    if Status::of(run).skipped() {
+                        return;
+                    }
                     ui.weak("No turn was recorded for this run.");
                     return;
                 };

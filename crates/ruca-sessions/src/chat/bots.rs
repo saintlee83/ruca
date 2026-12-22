@@ -371,7 +371,7 @@ impl Chats {
                 .db
                 .query_row(
                     "SELECT state,error FROM turns WHERE chat=? ORDER BY number DESC LIMIT 1",
-                    [id],
+                    [&id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
@@ -381,9 +381,12 @@ impl Chats {
             } else {
                 None
             };
-            let start_wait = schedule::new_run::start_wait(row.get(8).map_err(db_err)?);
+            let start_wait = self.start_wait(&id, row.get(8).map_err(db_err)?)?;
+            let outcome = self.run_outcome(&id)?;
             let (state, error) = latest.unwrap_or_else(|| {
-                let fallback = if startup_error.is_some() {
+                let fallback = if let Some(outcome) = &outcome {
+                    outcome
+                } else if startup_error.is_some() {
                     "failed"
                 } else if event.is_none() && now().saturating_sub(created_ms) > start_wait {
                     "interrupted"
