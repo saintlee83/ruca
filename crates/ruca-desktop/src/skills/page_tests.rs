@@ -66,6 +66,8 @@ fn a_skill_is_added_to_another_agent_after_its_destination_is_shown() -> io::Res
     assert_eq!(h.query_all_by_label("Installed").count(), 1);
     press(&mut h, "Add to Global · Codex");
     let shown = ruca_workspace::canonical_path(root.path())?.join("home/.codex/skills/pdf");
+    // Joined again, for the separators the system itself writes.
+    let shown: PathBuf = shown.components().collect();
     h.get_by_label(&shown.display().to_string());
     assert!(!dest.exists());
     press(&mut h, "Copy here");
