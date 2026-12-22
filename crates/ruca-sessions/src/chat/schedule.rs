@@ -70,8 +70,8 @@ pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
         return Ok(());
     }
     // One commit for all of it: each waits for the disk.
-    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)
-        .map_err(db_err)?;
+    let tx =
+        rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)?;
     new_run::schema(&tx)?;
     options::schema(&tx)?;
     tx.commit().map_err(db_err)
