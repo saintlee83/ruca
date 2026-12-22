@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -45,7 +46,8 @@ struct Rights {
     remove: BTreeSet<String>,
     install: BTreeSet<(Option<String>, String)>,
 }
-pub(super) struct Grants(Vec<(Grant, Rights)>);
+// One extra reference per in-memory bundle, including a checked bundle awaiting install.
+pub(super) struct Grants(Vec<(Grant, Rights)>, Arc<()>);
 fn valid(hash: &str) -> bool {
     hash.strip_prefix("sha256:").is_some_and(|s| {
         s.len() == 64
@@ -113,7 +115,10 @@ impl Grants {
                 .ok_or_else(|| anyhow::anyhow!("Skill worktree changed"))?;
             entries.push((grant, rights));
         }
-        Ok(Self(entries))
+        Ok(Self(entries, Arc::new(())))
+    }
+    pub(super) fn staged_bundles(&self) -> usize {
+        Arc::strong_count(&self.1) - 1
     }
     pub(super) fn capabilities(&self) -> Vec<Value> {
         let mut caps = Vec::new();
@@ -154,6 +159,7 @@ pub(super) fn handles(method: &str) -> bool {
 }
 
 struct Upload {
+    _staged: Arc<()>,
     id: Uuid,
     worktree: String,
     hash: String,
@@ -311,6 +317,7 @@ impl Session {
                 }
                 let id = Uuid::new_v4();
                 self.0 = Some(Upload {
+                    _staged: Arc::clone(&grants.1),
                     id,
                     worktree,
                     hash: q.hash,

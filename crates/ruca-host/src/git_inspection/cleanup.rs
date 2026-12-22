@@ -82,6 +82,14 @@ impl Grants {
     pub fn enabled(&self) -> bool {
         !self.list.is_empty()
     }
+    /// Reports belong to live connections. Multiple editors can report the same workspace.
+    pub(crate) fn reported_unsaved_workspaces(&self) -> Option<usize> {
+        if !self.enabled() {
+            return None;
+        }
+        let reports = self.reports.try_lock().ok()?;
+        Some(reports.values().flatten().collect::<HashSet<_>>().len())
+    }
     pub fn open(store: &Store, paths: &[PathBuf], credentials: &[Option<&Path>]) -> Result<Self> {
         Self::prepare(store, paths, credentials, true)
     }

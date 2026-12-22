@@ -42,6 +42,7 @@ pub mod managed;
 pub mod orchestration;
 pub mod plugins;
 pub mod preflight;
+pub mod restart_impact;
 mod rpc_commands;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod run_mail;
@@ -584,6 +585,7 @@ pub enum RuntimeRequest {
     CleanupScan(Value),
     CleanupCached,
     CleanupChatHistoryUsage,
+    RestartImpact,
     TaskFolderStatus(task_folder::Status),
     TaskFolderMemberDiff(task_folder::MemberDiff),
     WorkspaceSpace(workspace_space::Command),
@@ -3099,6 +3101,7 @@ impl RuntimeRequest {
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
             Self::CleanupCached => ("workspaceCleanup.getCachedScan", None),
             Self::CleanupChatHistoryUsage => ("workspaceCleanup.orcaChatHistoryDiskUsage", None),
+            Self::RestartImpact => (restart_impact::METHOD, Some(serde_json::json!({}))),
             Self::TaskFolderStatus(request) => request.into_rpc(),
             Self::TaskFolderMemberDiff(request) => request.into_rpc(),
             Self::WorkspaceSpace(command) => command.into_rpc(),
@@ -3862,6 +3865,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     settings::READ
                 },
                 "The runtime does not grant this agent preference operation",
+            )),
+            RuntimeRequest::RestartImpact => Some((
+                restart_impact::CAPABILITY,
+                "Host does not share restart impact",
             )),
             RuntimeRequest::TaskFolderStatus(_) => {
                 Some((TASK_FOLDER_STATUS, "Host does not share task folder status"))

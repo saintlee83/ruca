@@ -70,6 +70,11 @@ impl Plan {
     }
 }
 impl Folders {
+    pub(super) fn receipt_count(&self) -> Option<usize> {
+        let all = self.0.try_lock().ok()?;
+        Some(all.values().filter(|p| p.last.elapsed() < TTL).count())
+    }
+
     pub fn expire(&self) {
         if let Ok(mut all) = self.0.try_lock() {
             all.retain(|_, v| v.last.elapsed() < TTL)
