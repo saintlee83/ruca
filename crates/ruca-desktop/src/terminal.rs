@@ -463,6 +463,10 @@ impl Terminal {
         self.session.session.id()
     }
 
+    pub(crate) fn last_output(&self) -> Option<Instant> {
+        self.session.output_at
+    }
+
     /// Reads what the session printed since the last look, shown or not, and tells whether a
     /// program is at work in it. Reports a session that just went quiet out of sight.
     pub fn poll(&mut self) -> bool {

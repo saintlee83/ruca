@@ -317,6 +317,7 @@ impl Desktop {
                 return;
             }
         };
+        tabs.asleep = false;
         // The setting may have changed while the worker was starting.
         terminal.set_scrollback_rows(self.settings.scrollback_rows);
         if let Some(title) = launch.title {

@@ -19,10 +19,11 @@ struct Source {
     status: Option<String>,
     pinned: bool,
     view: Option<PathBuf>,
-    grouped: bool,
-    sort: (bool, bool),
+    grouped: Group,
+    sort: Sort,
+    repeat_pinned: bool,
     filter: String,
-    sleeping: bool,
+    filters: [bool; 6],
     selected: Vec<String>,
 }
 
@@ -154,10 +155,18 @@ impl<'a> Drag<'a> {
             status: meta.and_then(|m| m.status.clone()),
             pinned: meta.is_some_and(|m| m.pinned),
             view: app.workspace.clone(),
-            grouped: app.settings.group_by_workspace_status,
-            sort: (app.settings.sort_by_name, app.settings.sort_by_activity),
+            grouped: app.settings.view.group,
+            sort: app.settings.view.sort,
+            repeat_pinned: app.settings.cards.repeat_pinned,
             filter: app.filter.clone(),
-            sleeping: app.settings.hide_sleeping_workspaces,
+            filters: [
+                app.settings.hide_sleeping_workspaces,
+                app.settings.keep_primary_workspaces,
+                app.settings.hide_primary_workspaces,
+                app.settings.hide_detached_workspaces,
+                app.settings.hide_cli_workspaces,
+                app.settings.hide_paired_workspaces,
+            ],
             selected: app.settings.project_filter.clone(),
         };
         let grab = if started {
@@ -230,8 +239,17 @@ impl<'a> Drag<'a> {
         released: bool,
     ) -> Option<(Option<Drop>, Hint)> {
         let source = &grab.source;
-        let can_order =
-            source.filter.trim().is_empty() && !source.sleeping && source.selected.is_empty();
+        let can_order = app.active_filters() == 0
+            && !app.projects.iter().any(|project| {
+                app.settings
+                    .external_worktrees
+                    .contains_key(project.path.to_string_lossy().as_ref())
+                    && app
+                        .listed(project)
+                        .0
+                        .iter()
+                        .any(|w| app.hidden_by_source(project, w))
+            });
         let subtree = from..self.end(from);
         let header = self.headers.iter().find(|(_, r)| r.contains(pos));
         let (lane, rect, at) = if let Some((lane, rect)) = header {
@@ -245,6 +263,9 @@ impl<'a> Drag<'a> {
                 return None;
             }
             let row = &self.rows[to];
+            if source.path == row.workspace.path && row.index == self.rows[from].index {
+                return None;
+            }
             let rect = row.rect?;
             let path = &row.workspace.path;
             let middle = rect.shrink2(vec2(0., rect.height() * 0.25)).contains(pos);
@@ -421,9 +442,9 @@ pub(super) fn parents(metadata: &BTreeMap<PathBuf, Metadata>) -> BTreeMap<&Path,
 
 pub(crate) struct Placement {
     view: Option<PathBuf>,
-    grouped: bool,
+    grouped: Group,
     rows: Vec<(CardPosition, Metadata)>,
-    sorted: Option<(bool, bool)>,
+    sorted: Option<Sort>,
     reveal: Option<PathBuf>,
 }
 
@@ -438,11 +459,10 @@ impl Desktop {
         if self.ordering.is_some() {
             return;
         }
-        let sorted =
-            ordered.then_some((self.settings.sort_by_name, self.settings.sort_by_activity));
+        let sorted = ordered.then_some(self.settings.view.sort);
         let store = self.store.clone();
         let view = self.workspace.clone();
-        let grouped = self.settings.group_by_workspace_status;
+        let grouped = self.settings.view.group;
         self.ordering = Some(Job::start(ctx, move || {
             let updated = store.commit_card_drop(&rows, ordered)?;
             Ok(Placement {
@@ -514,9 +534,7 @@ impl Desktop {
             // Its snapshot may predate this commit.
             self.listings_stale = true;
         }
-        if self.workspace != placed.view
-            || self.settings.group_by_workspace_status != placed.grouped
-        {
+        if self.workspace != placed.view || self.settings.view.group != placed.grouped {
             ctx.request_repaint();
             return;
         }
@@ -526,12 +544,12 @@ impl Desktop {
         // A manual position is promised only after the catalog accepted
         // the complete move. Keep a sort the user chose while waiting.
         if let Some(sorted) = placed.sorted
-            && sorted != (false, false)
-            && sorted == (self.settings.sort_by_name, self.settings.sort_by_activity)
+            && sorted != Sort::Manual
+            && sorted == self.settings.view.sort
         {
             self.manual_switch = Some(sorted);
-            (self.settings.sort_by_name, self.settings.sort_by_activity) = (false, false);
-            let label = if sorted.0 { "Name" } else { "Agent Activity" };
+            self.settings.view.sort = Sort::Manual;
+            let label = sorted.label();
             crate::toast::action(
                 ctx,
                 "Sort changed to Manual",

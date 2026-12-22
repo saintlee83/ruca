@@ -68,7 +68,7 @@ pub fn now() -> i64 {
 }
 
 /// Orca's coarse relative time: `just now`, `5 minutes ago`, `3 months ago`.
-fn ago(seconds: i64) -> String {
+pub(crate) fn ago(seconds: i64) -> String {
     let unit = |n: i64, name: &str| format!("{n} {name}{} ago", if n == 1 { "" } else { "s" });
     const DAY: i64 = 86_400;
     match seconds.max(0) {

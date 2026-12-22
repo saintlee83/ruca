@@ -25,8 +25,7 @@ fn tree(root: &Path) -> io::Result<(Desktop, PathBuf)> {
     app.metadata.clear();
     app.listings_stale = false;
     app.listings_job = None;
-    app.settings.sort_by_name = false;
-    app.settings.sort_by_activity = false;
+    app.settings.view.sort = Sort::Manual;
     app.settings.hide_sleeping_workspaces = false;
     for (name, folder, parent) in [
         ("Parent", "", ""),

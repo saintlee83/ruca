@@ -181,6 +181,11 @@ impl Desktop {
             if targets == feed.requested
                 && let Ok(rows) = result
             {
+                for (_, path, snapshot) in &rows {
+                    if let Some(tabs) = self.benches.get_mut(path) {
+                        tabs.last_activity_at = tabs.last_activity_at.max(snapshot.finished_ms);
+                    }
+                }
                 feed.accept(rows, active);
             }
         }

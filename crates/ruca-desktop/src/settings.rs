@@ -5,6 +5,7 @@ mod integrations;
 #[cfg(test)]
 mod jira_case;
 mod scrollback;
+pub(crate) mod setup;
 mod visit;
 pub(crate) mod worktree_base;
 use crate::Desktop;
@@ -232,6 +233,12 @@ impl Pane {
                 "Show skills button",
                 "Show artifacts button",
                 "Worktree cards",
+                "Card style",
+                "Dim read workspaces",
+                "Keep pinned workspaces in their groups",
+                "Activity summary",
+                "Linked issues",
+                "Pull requests and checks",
                 "Left sidebar appearance",
                 "Show Git-ignored files",
                 "Follow symlinked directories",
@@ -611,6 +618,7 @@ impl Desktop {
             return;
         };
         let git = page.project.kind == ruca_workspace::ProjectKind::Git;
+        let mut visibility = None;
         let quiet = |ui: &mut Ui, text: &str| {
             ui.label(RichText::new(text).size(12.5).color(p.muted_foreground));
         };
@@ -626,7 +634,11 @@ impl Desktop {
         // Save stays in reach at the top of a long page.
         let save = ui
             .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                controls::primary_button(ui, true, "Save").clicked()
+                let save = controls::primary_button(ui, true, "Save").clicked();
+                if git && controls::ghost_button(ui, true, "Worktree visibility…").clicked() {
+                    visibility = Some(page.project.clone());
+                }
+                save
             })
             .inner;
         section(ui, "Identity");
@@ -671,30 +683,26 @@ impl Desktop {
                 "The program is not the one that was chosen. Saving chooses it as it is now.";
             ui.colored_label(p.status_warning, changed);
         }
-        if git && let Ok(hooks) = self.store.repo_hooks(&page.project, None) {
-            // Orca's scripts, read from the project's orca.yaml; edited there.
-            for (title, script) in [
-                ("Setup script", &hooks.setup),
-                ("Archive script", &hooks.archive),
-            ] {
-                if let Some(script) = script {
-                    section(ui, title);
-                    quiet(ui, script.source);
-                    egui::ScrollArea::vertical()
-                        .id_salt(title)
-                        .max_height(120.0)
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&script.content)
-                                        .font(theme::mono(12.0))
-                                        .weak(),
-                                )
-                                .wrap(),
-                            );
-                        });
-                }
-            }
+        if git
+            && let Ok(hooks) = self.store.repo_hooks(&page.project, None)
+            && let Some(script) = &hooks.archive
+        {
+            let title = "Archive script";
+            section(ui, title);
+            quiet(ui, script.source);
+            egui::ScrollArea::vertical()
+                .id_salt(title)
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&script.content)
+                                .font(theme::mono(12.0))
+                                .weak(),
+                        )
+                        .wrap(),
+                    );
+                });
         }
         // Orca's Worktree shared paths, saved as each is added or removed.
         let mut shared = None;
@@ -770,6 +778,19 @@ impl Desktop {
                 page.presets.push((String::new(), String::new()));
             }
         }
+        if let Some(index) = self
+            .projects
+            .iter()
+            .position(|p| p.path == page.project.path)
+        {
+            section(ui, "Project icon");
+            let marks = crate::sidebar::project_marks(&self.projects);
+            page.icon.show(ui, &page.project, &marks[index]);
+        }
+        if git {
+            section(ui, "Setup script");
+            page.setup.show(ui, &self.store, &page.project);
+        }
         section(ui, "Remove project");
         quiet(
             ui,
@@ -790,16 +811,27 @@ impl Desktop {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
+        if let Some(project) = visibility {
+            self.worktree_visibility(project);
+        }
         if save && let Some(mut page) = self.settings_project.take() {
-            let saved = self.save_project(
-                &page.project,
-                &page.name,
-                page.base.trim(),
-                &page.formatter,
-                &page.presets,
-            );
+            let saved = page
+                .icon
+                .validate()
+                .and_then(|()| page.setup.validate())
+                .and_then(|()| {
+                    self.save_project(
+                        &page.project,
+                        &page.name,
+                        page.base.trim(),
+                        &page.formatter,
+                        &page.presets,
+                    )
+                });
             match saved {
                 Ok(()) => {
+                    page.setup.apply(&mut self.settings, &page.project);
+                    page.icon.apply(&mut self.settings, &page.project);
                     self.error = None;
                     page.project.name = page.name.trim().to_owned();
                 }
@@ -2758,6 +2790,11 @@ impl Desktop {
                 self.settings.compact_cards = compact;
             }
         });
+        let multiple = crate::sidebar::project_badges::multiple(
+            &self.projects,
+            &self.settings.hidden_projects,
+        );
+        crate::sidebar::display::controls_for_cards(ui, &mut self.settings, multiple, false);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Left sidebar appearance").size(14.0));
             let modes = [(false, "Default"), (true, "Tinted")];

@@ -2,19 +2,25 @@
 
 mod agents;
 mod card_drop;
+pub(crate) mod display;
+mod options;
 mod sections;
+mod visibility;
 pub(crate) use card_drop::Placement;
 use sections::{Lane, Section};
 #[cfg(test)]
 mod child_tests;
 #[cfg(test)]
 mod drop_tests;
+mod folder;
 mod lineage;
+mod listings;
+pub(crate) mod marks;
 pub(crate) mod project_badges;
 mod recent_tabs;
 pub(crate) mod sleeping;
 use lineage::nest;
-use project_badges::{mark, monogram};
+use project_badges::monogram;
 pub(crate) use recent_tabs::{RecentTabs, TabTarget};
 
 use crate::activity::ThreadKey;
@@ -23,6 +29,7 @@ use crate::icons::{self, Icon};
 use crate::job::Job;
 use crate::navigation::Navigation;
 use crate::shortcuts::{self, Command};
+use crate::state::workspaces::{Group, Sort};
 use crate::tabs::Tab;
 use crate::theme::{self, HEADER_HEIGHT, Palette};
 use crate::updates;
@@ -45,6 +52,8 @@ use std::path::{Path, PathBuf};
 /// start from, its formatter and its sparse checkout presets, each name with its directories
 /// one per line.
 pub(crate) struct ProjectPage {
+    pub icon: marks::Editor,
+    pub setup: crate::settings::setup::Editor,
     pub project: Project,
     pub name: String,
     pub base: String,
@@ -101,6 +110,9 @@ impl FormatterFields {
 
 /// A question the sidebar asks before it changes a workspace or a project.
 pub(crate) enum Prompt {
+    Sleep(sleeping::Plan),
+    Folder(Box<folder::FolderForm>),
+    Visibility(Box<visibility::Visibility>),
     Notes(Box<crate::activity::Notes>),
     Details {
         workspace: Workspace,
@@ -297,8 +309,11 @@ pub(crate) struct Listing {
     pub(crate) metadata: BTreeMap<PathBuf, Metadata>,
     /// The open pull requests of the project's GitHub repository and when they were read.
     /// A project without one, or one that could not be asked, has none.
-    pub(crate) pulls: std::sync::Arc<Vec<PullRequest>>,
-    pub(crate) pulls_at: std::time::Instant,
+    pub(crate) pulls: std::sync::Arc<ruca_workspace::github::sidebar::Reviews>,
+    with_history: bool,
+    details: BTreeMap<PathBuf, ruca_workspace::lineage::WorkspaceDetails>,
+    pulls_at: Option<std::time::Instant>,
+    pulls_job: Option<Job<ruca_workspace::github::sidebar::Reviews>>,
     /// Why the project's worktrees could not be read, when they could not.
     failed: Option<String>,
 }
@@ -313,6 +328,29 @@ pub(crate) fn pull_for<'a>(
     pulls
         .iter()
         .find(|pull| pull.head_ref_name == branch && pull.base_ref_name != branch)
+}
+
+fn card_checks(
+    panel: &crate::checks_panel::Checks,
+    workspace: &Workspace,
+    number: u64,
+    badge: Option<&ruca_workspace::github::badges::Badge>,
+) -> Option<crate::checks_panel::Status> {
+    use crate::checks_panel::Status;
+    use ruca_workspace::github::badges::Outcome;
+    panel.for_card(workspace, number).or_else(|| {
+        let badge = badge?;
+        // A branch can advance locally before the sidebar is refreshed.
+        if !badge.head.eq_ignore_ascii_case(workspace.head.as_deref()?) {
+            return None;
+        }
+        match badge.outcome {
+            Outcome::Passing => Some(Status::Passing),
+            Outcome::Failing => Some(Status::Failing),
+            Outcome::Pending => Some(Status::Pending),
+            Outcome::None => None,
+        }
+    })
 }
 
 pub(crate) static NO_METADATA: BTreeMap<PathBuf, Metadata> = BTreeMap::new();
@@ -342,23 +380,41 @@ fn landing(rows: &[Rect], from: usize, y: f32) -> Option<(usize, f32)> {
     (to != from).then_some((to, line))
 }
 
-/// Pinned cards first, then by name, by agent activity (cards that want attention, then those
-/// at work), or in the listed order. The sort is stable, so ties keep the listed order.
-fn arrange<T>(cards: &mut [(T, Card)], by_name: bool, by_activity: bool) {
-    cards.sort_by(|(_, a), (_, b)| {
-        let pins = b.pinned.cmp(&a.pinned);
-        if by_activity {
-            pins.then_with(|| b.unread.cmp(&a.unread))
-                .then_with(|| b.working.cmp(&a.working))
-        } else if by_name {
-            pins.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        } else {
-            pins
-        }
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_millis() as u64)
+}
+
+/// Keep the catalog order for ties and preserve sibling order when nesting.
+fn arrange<'a, T>(cards: &mut [(T, Card)], sort: Sort, project: impl Fn(&T) -> &'a str) {
+    cards.sort_by(|(left, a), (right, b)| {
+        let names = || a.title.to_lowercase().cmp(&b.title.to_lowercase());
+        let recent = || b.last_activity.cmp(&a.last_activity);
+        (b.pinned && !b.repeated)
+            .cmp(&(a.pinned && !a.repeated))
+            .then_with(|| match sort {
+                Sort::Activity => b
+                    .unread
+                    .cmp(&a.unread)
+                    .then_with(|| b.working.cmp(&a.working))
+                    .then_with(recent),
+                Sort::Name => names(),
+                Sort::Recent => recent(),
+                Sort::Project => project(left)
+                    .to_lowercase()
+                    .cmp(&project(right).to_lowercase())
+                    .then_with(names),
+                Sort::Manual => std::cmp::Ordering::Equal,
+            })
     });
 }
 
+#[derive(Clone)]
 struct Card<'a> {
+    repeated: bool,
+    asleep: bool,
+    last_activity: Option<u64>,
     title: &'a str,
     /// The branch under a custom name, or the directory the checkout lives in.
     detail: Option<&'a str>,
@@ -395,6 +451,8 @@ struct Card<'a> {
 /// What a click on one of a card's own controls asked for.
 enum CardHit {
     Project,
+    Link(String),
+    Conflicts,
     Agent(ThreadKey),
     MarkAgent(ThreadKey, bool),
     CopyAgent(ThreadKey),
@@ -412,7 +470,7 @@ enum CardHit {
 
 /// Puts each run of project rows between group headers in order of `rank`, lowest first,
 /// keeping the order of those that rank alike.
-fn by_recency(rows: &mut [ProjectRow], rank: impl Fn(usize) -> usize) {
+fn by_recency(rows: &mut [ProjectRow], rank: impl Fn(usize) -> u64) {
     for run in rows.split_mut(|row| matches!(row, ProjectRow::Group(_))) {
         run.sort_by_key(|row| match row {
             ProjectRow::Project(index) => rank(*index),
@@ -516,6 +574,7 @@ fn children_key(path: &Path) -> PathBuf {
 }
 
 /// An agent session listed under its workspace's card, as Orca's inline agents are.
+#[derive(Clone)]
 struct AgentLine {
     agent: &'static str,
     label: String,
@@ -634,6 +693,7 @@ fn group_items(
 /// What a project's menu asked for.
 enum ProjectAction {
     Settings,
+    Visibility,
     Hide,
     Remove,
     Group(GroupChange),
@@ -648,6 +708,9 @@ fn project_menu(
     let mut chosen = None;
     if ui.button("Project Settings").clicked() {
         chosen = Some(ProjectAction::Settings);
+    }
+    if project.kind == ProjectKind::Git && ui.button("Worktree visibility…").clicked() {
+        chosen = Some(ProjectAction::Visibility);
     }
     if ui.button("Hide from Sidebar").clicked() {
         chosen = Some(ProjectAction::Hide);
@@ -850,6 +913,15 @@ pub(crate) fn card_title<'a>(w: &'a Workspace, meta: Option<&'a Metadata>) -> &'
 }
 
 impl<'a> Card<'a> {
+    fn control_id(&self, key: impl std::hash::Hash) -> egui::Id {
+        let id = egui::Id::new(key);
+        if self.repeated {
+            id.with("in-group")
+        } else {
+            id
+        }
+    }
+
     /// What the card says about a workspace; `live` and `current` are the caller's to set.
     fn of(w: &'a Workspace, meta: Option<&'a Metadata>, git: bool) -> Self {
         let directory = w.path.file_name().and_then(|n| n.to_str());
@@ -873,6 +945,9 @@ impl<'a> Card<'a> {
         });
         Self {
             title,
+            last_activity: None,
+            repeated: false,
+            asleep: false,
             detail,
             note,
             main: w.is_main && git,
@@ -895,28 +970,57 @@ impl<'a> Card<'a> {
     }
 }
 
-/// Draws a workspace's card; the second value is the tab of an agent line that was clicked.
-/// Where Orca's Compact worktree cards setting is kept for the cards to read.
-pub(crate) const COMPACT_CARDS: &str = "ruca-compact-cards";
-
+/// Draw one visible occurrence of the workspace. The optional pinned copy
+/// has its own interaction IDs and shares the underlying workspace state.
 fn worktree_card(
     ui: &mut Ui,
     p: &Palette,
     card: &Card,
     owner: &Path,
     workspace: &Path,
-    project: Option<(&str, &(String, Color32))>,
+    content: display::Content<'_>,
 ) -> (Response, Option<CardHit>) {
-    // Orca's Compact cards keep the title line and leave out the lines under it.
-    let compact = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(egui::Id::new(COMPACT_CARDS)))
-        .unwrap_or(false);
-    let detail = card.detail.filter(|_| !compact);
-    let note = card.note.as_ref().filter(|_| !compact);
+    let compact = content.options.compact_cards;
+    let options = &content.options.cards;
+    let focused = content
+        .pull
+        .filter(|_| options.pulls && options.style == display::Style::Review);
+    let title = focused.map_or(card.title, |pr| pr.title.as_str());
+    let detail = (!compact && options.detail)
+        .then(|| {
+            if focused.is_some() {
+                Some(card.title)
+            } else {
+                card.detail
+            }
+        })
+        .flatten();
+    let project_name = content.project_name.filter(|_| !compact);
+    let note = card.note.as_ref().filter(|_| !compact && options.notes);
+    let activity = (!compact && options.summary)
+        .then(|| display::activity(card))
+        .flatten();
+    let links: Vec<_> = content
+        .links
+        .iter()
+        .filter(|link| {
+            !compact
+                && if link.kind == "issue" {
+                    options.issues
+                } else {
+                    options.pulls
+                }
+        })
+        .collect();
+    let has_detail = detail.is_some() || project_name.is_some();
+    let has_conflicts = content.conflicts > 0 || content.conflicting_pull.is_some();
+    let extra = if has_detail { 17. } else { 0. }
+        + if note.is_some() { 17. } else { 0. }
+        + if activity.is_some() { 17. } else { 0. }
+        + if !links.is_empty() { 21. } else { 0. }
+        + if has_conflicts { 21. } else { 0. };
     let height = 32.0
-        + if detail.is_some() { 17.0 } else { 0.0 }
-        + if note.is_some() { 17.0 } else { 0.0 }
+        + extra
         + if card.notice.is_some() { 20.0 } else { 0.0 }
         + if card.agents.is_empty() { 0.0 } else { 4.0 }
         + AGENT_LINE * agent_lines(card) as f32;
@@ -924,7 +1028,8 @@ fn worktree_card(
     let (_, whole) = ui.allocate_space(vec2(ui.available_width(), height));
     let response = ui.interact(
         whole,
-        ui.id().with(("workspace-card", owner, workspace)),
+        ui.id()
+            .with(("workspace-card", owner, workspace, card.repeated)),
         Sense::click_and_drag(),
     );
     // A child sits under its parent, indented, with Orca's guide at its leading edge.
@@ -948,7 +1053,7 @@ fn worktree_card(
     let lines_top = rect.bottom() - 4.0 - AGENT_LINE * agent_lines(card) as f32;
     // Orca's summary of several agents, which folds their rows, leads them.
     let folded = card.agents.len() > 1 && card.agents_folded;
-    let one_line = compact && folded;
+    let one_line = options.compact_agents(compact) && folded;
     let summary = (card.agents.len() >= 2 && !one_line)
         .then(|| agents_summary(card.agents.iter().map(|a| a.status)));
     let summary_hit = summary.as_ref().map(|text| {
@@ -978,7 +1083,7 @@ fn worktree_card(
         );
         let hit = ui.interact(
             area,
-            egui::Id::new(("more-agents", workspace)),
+            card.control_id(("more-agents", workspace)),
             Sense::click(),
         );
         let label = if count == 1 {
@@ -1013,7 +1118,7 @@ fn worktree_card(
         );
         let hit = ui.interact(
             row,
-            egui::Id::new(("workspace-agent", workspace, line.key)),
+            card.control_id(("workspace-agent", workspace, line.key)),
             Sense::click(),
         );
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &line.label));
@@ -1109,11 +1214,7 @@ fn worktree_card(
         chosen = Some(CardHit::Children);
     }
     // Orca's notice line under the text: what failed, then Retry and Dismiss at its end.
-    let notice_y = rect.top()
-        + 16.0
-        + if detail.is_some() { 18.0 } else { 0.0 }
-        + if note.is_some() { 17.0 } else { 0.0 }
-        + 19.0;
+    let notice_y = rect.top() + 35. + extra;
     let mut notice_end = rect.right() - 10.0;
     let mut notice_hits = vec![];
     if card.notice.is_some() {
@@ -1136,7 +1237,7 @@ fn worktree_card(
             notice_hits.push((at, hit, name));
         }
     }
-    let painter = ui.painter();
+    let painter = ui.painter().clone();
     if card.current || (card.folded && card.children.contains_current()) {
         painter.rect(
             rect,
@@ -1157,7 +1258,7 @@ fn worktree_card(
         } else {
             p.muted_foreground
         };
-        icons::paint(painter, at.shrink(3.0), Icon::Trash2, ink);
+        icons::paint(&painter, at.shrink(3.0), Icon::Trash2, ink);
     }
     if let Some(toggle) = fold {
         toggle.paint(ui, p);
@@ -1168,12 +1269,21 @@ fn worktree_card(
         painter.circle_filled(dot, 3.5, p.unread);
     } else if card.working {
         painter.circle_filled(dot, 3.5, p.status_warning);
+    } else if card.asleep {
+        icons::paint(
+            &painter,
+            Rect::from_center_size(dot, vec2(13., 13.)),
+            Icon::Coffee,
+            p.muted_foreground,
+        );
     } else if card.live {
         painter.circle_filled(dot, 3.5, p.status_success);
     } else {
         painter.circle_stroke(dot, 3.0, (1.2, p.wash(0.35)));
     }
-    if let Some(pull) = &card.pull {
+    if let Some(pull) = &card.pull
+        && right - left > 85.
+    {
         // Orca's pull request chip: the icon and the number, green while open, gray as a draft.
         let draft = pull.starts_with("Draft");
         let ink = if draft {
@@ -1182,12 +1292,30 @@ fn worktree_card(
             p.status_success
         };
         let number = pull.trim_start_matches("Draft ");
-        let text = controls::truncated(ui, number, theme::mono(11.0), ink, f32::INFINITY);
+        let text = controls::truncated(
+            ui,
+            number,
+            theme::mono(11.0),
+            ink,
+            (right - left - 54.).min(70.),
+        );
+        if let Some(checks) = content.checks {
+            let center = pos2(right - 4., y);
+            painter.circle_filled(center, 3.5, checks.color(p));
+            let hit = ui.interact(
+                Rect::from_center_size(center, vec2(12., 16.)),
+                response.id.with("checks"),
+                Sense::hover(),
+            );
+            hit.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, checks.label()));
+            hit.on_hover_text(checks.label());
+            right -= 13.;
+        }
         right -= text.size().x;
         painter.galley(pos2(right, y - text.size().y / 2.0), text, ink);
         right -= 14.0;
         icons::paint(
-            painter,
+            &painter,
             Rect::from_center_size(pos2(right + 5.0, y), vec2(11.0, 11.0)),
             Icon::GitPullRequest,
             ink,
@@ -1196,7 +1324,7 @@ fn worktree_card(
     }
     if card.pinned {
         icons::paint(
-            painter,
+            &painter,
             Rect::from_center_size(pos2(right - 6.0, y), vec2(12.0, 12.0)),
             Icon::Pin,
             p.muted_foreground,
@@ -1205,14 +1333,14 @@ fn worktree_card(
     }
     if card.muted {
         icons::paint(
-            painter,
+            &painter,
             Rect::from_center_size(pos2(right - 6.0, y), vec2(12.0, 12.0)),
             Icon::BellOff,
             p.muted_foreground,
         );
         right -= 18.0;
     }
-    if card.ports > 0 {
+    if card.ports > 0 && right - left > 82. {
         // Orca's live ports: a plug and how many.
         let count = card.ports.to_string();
         let text = controls::truncated(
@@ -1230,14 +1358,14 @@ fn worktree_card(
         );
         right -= 14.0;
         icons::paint(
-            painter,
+            &painter,
             Rect::from_center_size(pos2(right + 5.0, y), vec2(11.0, 11.0)),
             Icon::Plug,
             p.muted_foreground,
         );
         right -= 8.0;
     }
-    let badge = card.main.then(|| {
+    let badge = (card.main && right - left > 92.).then(|| {
         controls::truncated(
             ui,
             "primary",
@@ -1249,11 +1377,11 @@ fn worktree_card(
     let badge_width = badge.as_ref().map_or(0.0, |b| b.size().x + 18.0);
     let mut title_left = left;
     // An indented card with many controls still needs room for its title.
-    if let Some((name, mark)) = project
+    if let Some((name, mark)) = content.project
         && right - left - badge_width >= 48.0
     {
         let tile = Rect::from_min_size(pos2(left, y - 8.0), vec2(16.0, 16.0));
-        if project_badges::icon(ui, &response, tile, name, mark) {
+        if project_badges::icon(ui, &response, tile, name, mark, content.options.mark(owner)) {
             chosen = Some(CardHit::Project);
         }
         title_left += 22.0;
@@ -1262,9 +1390,21 @@ fn worktree_card(
         ui,
         pos2(title_left, y),
         right - title_left - badge_width,
-        card.title,
+        title,
         theme::sans(13.5),
-        p.foreground,
+        if card.asleep && !card.unread && !response.hovered() && !response.has_focus() {
+            p.muted_foreground
+        } else if options.dim_read
+            && !card.unread
+            && !card.current
+            && !card.working
+            && !response.hovered()
+            && !response.has_focus()
+        {
+            theme::mix(p.foreground, 0.73, p.worktree_sidebar)
+        } else {
+            p.foreground
+        },
     );
     if let Some(badge) = badge {
         let size = badge.size() + vec2(10.0, 3.0);
@@ -1277,27 +1417,69 @@ fn worktree_card(
         );
     }
     let width = rect.right() - 10.0 - left;
-    if let Some(detail) = detail {
-        y += 18.0;
+    if has_detail {
+        y += 18.;
+        let row = Rect::from_min_size(pos2(left, y - 8.), vec2(width, 16.));
+        if project_badges::metadata(ui, &response, row, project_name, detail) {
+            chosen = Some(CardHit::Project);
+        }
+    }
+    for line in [note, activity.as_ref()].into_iter().flatten() {
+        y += 17.;
         controls::text(
             ui,
             pos2(left, y),
             width,
-            detail,
-            theme::sans(12.0),
+            line,
+            theme::sans(12.),
             p.muted_foreground,
         );
     }
-    if let Some(note) = note {
-        y += 17.0;
+    if !links.is_empty() {
+        y += 21.;
+        let row = Rect::from_min_size(pos2(left, y - 9.), vec2(width, 18.));
+        chosen = display::links_row(ui, &response, row, &links).or(chosen);
+    }
+    if has_conflicts {
+        y += 21.;
+        let row = Rect::from_min_size(pos2(left, y - 9.), vec2(width, 18.));
+        let hit = ui.interact(
+            row,
+            response.id.with("review-conflicts"),
+            Sense::click_and_drag(),
+        );
+        let label = if content.conflicts > 0 {
+            format!("Review conflicts ({})", content.conflicts)
+        } else {
+            "Branch conflicts · View PR".to_owned()
+        };
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+        painter.rect_filled(
+            row,
+            4,
+            p.status_warning
+                .gamma_multiply(if hit.hovered() { 0.18 } else { 0.09 }),
+        );
         controls::text(
             ui,
-            pos2(left, y),
-            width,
-            note,
-            theme::sans(12.0),
-            p.muted_foreground,
+            pos2(left + 6., y),
+            width - 12.,
+            &label,
+            theme::sans(12.),
+            p.status_warning,
         );
+        if hit.clicked() {
+            chosen = Some(if content.conflicts > 0 {
+                CardHit::Conflicts
+            } else {
+                CardHit::Link(content.conflicting_pull.unwrap())
+            });
+        }
+    }
+    if let Some(pr) = focused {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(format!("PR #{} {}", pr.number, pr.title))
+        });
     }
     if let Some(notice) = card.notice {
         let used = controls::text(
@@ -1338,7 +1520,7 @@ fn worktree_card(
             Icon::ChevronDown
         };
         let mark = Rect::from_center_size(pos2(left + 2.0, middle), vec2(12.0, 12.0));
-        icons::paint(painter, mark, arrow, p.muted_foreground);
+        icons::paint(&painter, mark, arrow, p.muted_foreground);
         controls::text(
             ui,
             pos2(left + 12.0, middle),
@@ -1383,14 +1565,14 @@ fn worktree_card(
             painter.add(egui::Shape::line(points, (1.4, p.status_warning)));
             ui.ctx().request_repaint();
         } else if line.status == "Needs attention" {
-            icons::paint(painter, status, Icon::Bell, p.status_warning);
+            icons::paint(&painter, status, Icon::Bell, p.status_warning);
         } else if line.status == "Idle" {
             painter.circle_stroke(status.center(), 3., (1., p.muted_foreground));
         } else {
-            icons::paint(painter, status, Icon::CircleCheck, p.status_success);
+            icons::paint(&painter, status, Icon::CircleCheck, p.status_success);
         }
         let mark = Rect::from_center_size(pos2(left + 18.0, middle), vec2(14.0, 14.0));
-        icons::paint_agent(painter, mark, line.agent, p.foreground);
+        icons::paint_agent(&painter, mark, line.agent, p.foreground);
         // Orca's cache timer, at the line's end.
         let mut room = rows_end - 6.0 - left - 30.0;
         if line.unread {
@@ -1407,8 +1589,12 @@ fn worktree_card(
                 theme::mono(11.0),
                 p.muted_foreground,
             );
-            ui.interact(shown, ui.id().with(("cache-timer", index)), Sense::hover())
-                .on_hover_text(format!("Prompt cache expires in {clock}"));
+            ui.interact(
+                shown,
+                response.id.with(("cache-timer", index)),
+                Sense::hover(),
+            )
+            .on_hover_text(format!("Prompt cache expires in {clock}"));
             room -= shown.width() + 6.0;
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs(1));
@@ -1922,7 +2108,13 @@ impl Desktop {
         self.sidebar_nav(ui);
 
         ui.add_space(8.0);
-        let can_branch = self.is_git() && self.creation.is_none();
+        let can_branch = self.creation.is_none()
+            && (self.is_git()
+                || self
+                    .project
+                    .as_ref()
+                    .and_then(|p| self.folder_group(p))
+                    .is_some());
         controls::strip(ui, 32.0, 8.0, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -1954,6 +2146,21 @@ impl Desktop {
                     if ui.button("Create new project…").clicked() {
                         self.open_project_step(crate::AddStep::Create);
                     }
+                    if !self.groups.is_empty() {
+                        let mut target = None;
+                        ui.menu_button("New folder workspace", |ui| {
+                            for group in &self.groups {
+                                if ui.button(&group.name).clicked() {
+                                    target = Some(group.id.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                        if let Some(target) = target {
+                            self.new_folder_in(&target);
+                            ui.close();
+                        }
+                    }
                     if ui.button("Remote runtime…").clicked() {
                         self.remote.open(&self.store);
                     }
@@ -1966,187 +2173,8 @@ impl Desktop {
                         self.next = Some(Navigation::Refresh);
                     }
                 });
-                let filtering = !self.filter.trim().is_empty()
-                    || self.settings.hide_sleeping_workspaces
-                    || self.settings.sort_by_name
-                    || self.settings.sort_by_activity
-                    || !self.settings.project_filter.is_empty();
-                let options = controls::small_icon_button(ui, Icon::Sliders, "Workspace options");
-                if filtering {
-                    ui.painter().circle_filled(
-                        options.rect.right_top() + vec2(-3.0, 3.0),
-                        2.5,
-                        p.primary,
-                    );
-                }
-                egui::Popup::menu(&options)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        ui.set_min_width(220.0);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.filter)
-                                .hint_text("Filter workspaces")
-                                .desired_width(f32::INFINITY),
-                        );
-                        let tip = shortcuts::tip(
-                            ui.ctx(),
-                            &self.settings.shortcuts,
-                            "Hide workspaces without a live terminal, chat or browser",
-                            Command::ToggleSleeping,
-                        );
-                        if ui
-                            .checkbox(&mut self.settings.hide_sleeping_workspaces, "Hide sleeping")
-                            .on_hover_text(tip)
-                            .changed()
-                        {
-                            self.scroll_to_current = true;
-                        }
-                        if self.settings.hide_sleeping_workspaces {
-                            ui.indent("primary-workspaces", |ui| {
-                                ui.checkbox(
-                                    &mut self.settings.keep_primary_workspaces,
-                                    "Except default branch",
-                                )
-                                .on_hover_text("Keep each project's primary checkout visible");
-                            });
-                        }
-                        ui.separator();
-                        ui.label(
-                            RichText::new("Group by")
-                                .size(11.0)
-                                .color(p.muted_foreground),
-                        );
-                        ui.selectable_value(
-                            &mut self.settings.group_by_workspace_status,
-                            false,
-                            "Project",
-                        );
-                        ui.selectable_value(
-                            &mut self.settings.group_by_workspace_status,
-                            true,
-                            "Workspace status",
-                        );
-                        ui.separator();
-                        ui.label(
-                            RichText::new("Sort by")
-                                .size(11.0)
-                                .color(p.muted_foreground),
-                        );
-                        let settings = &mut self.settings;
-                        let manual = !settings.sort_by_name && !settings.sort_by_activity;
-                        if ui.selectable_label(settings.sort_by_name, "Name").clicked() {
-                            (settings.sort_by_name, settings.sort_by_activity) = (true, false);
-                        }
-                        if ui
-                            .selectable_label(settings.sort_by_activity, "Agent Activity")
-                            .on_hover_text("Agents that need attention, then most recent activity.")
-                            .clicked()
-                        {
-                            (settings.sort_by_name, settings.sort_by_activity) = (false, true);
-                        }
-                        if ui
-                            .selectable_label(manual, "Manual")
-                            .on_hover_text("Drag workspaces to arrange them within each group.")
-                            .clicked()
-                        {
-                            (settings.sort_by_name, settings.sort_by_activity) = (false, false);
-                        }
-                        let multiple = settings.workspace_board
-                            && project_badges::multiple(&self.projects, &settings.hidden_projects);
-                        ui.menu_button("Card display", |ui| {
-                            project_badges::options(ui, settings, multiple)
-                        });
-                        // Orca's Project order.
-                        ui.separator();
-                        ui.label(
-                            RichText::new("Project order")
-                                .size(11.0)
-                                .color(p.muted_foreground),
-                        );
-                        let recent = settings.project_order_recent;
-                        if ui
-                            .selectable_label(!recent, "Manual")
-                            .on_hover_text("Drag projects to arrange them")
-                            .clicked()
-                        {
-                            settings.project_order_recent = false;
-                        }
-                        if ui
-                            .selectable_label(recent, "Recent")
-                            .on_hover_text("Most recent workspace activity")
-                            .clicked()
-                        {
-                            settings.project_order_recent = true;
-                        }
-                        // Orca's Projects filter: which projects the list shows.
-                        ui.separator();
-                        ui.label(
-                            RichText::new("Projects")
-                                .size(11.0)
-                                .color(p.muted_foreground),
-                        );
-                        let shown = &mut self.settings.project_filter;
-                        let mut all = shown.is_empty();
-                        if ui.checkbox(&mut all, "All projects").changed() && all {
-                            shown.clear();
-                        }
-                        for project in &self.projects {
-                            let key = project.path.to_string_lossy().into_owned();
-                            let mut on = shown.is_empty() || shown.contains(&key);
-                            if ui.checkbox(&mut on, &project.name).changed() {
-                                if shown.is_empty() {
-                                    // From all of them to all but this one.
-                                    shown.extend(
-                                        self.projects
-                                            .iter()
-                                            .map(|p| p.path.to_string_lossy().into_owned()),
-                                    );
-                                }
-                                shown.retain(|k| *k != key);
-                                if on {
-                                    shown.push(key);
-                                }
-                                // Every project picked is the same as no filter.
-                                if shown.len() == self.projects.len() {
-                                    shown.clear();
-                                }
-                            }
-                        }
-                        if filtering {
-                            ui.separator();
-                            if ui.button("Reset filters").clicked() {
-                                self.filter.clear();
-                                self.settings.sort_by_name = false;
-                                self.settings.sort_by_activity = false;
-                                self.settings.project_filter.clear();
-                                self.reset_sleeping_filter();
-                            }
-                        }
-                    });
-                // Orca's toggle says what it will do: expand when every project is folded.
-                let grouped = self.settings.group_by_workspace_status;
-                let folded = if grouped {
-                    let keys = self.card_group_keys();
-                    !keys.is_empty() && keys.iter().all(|key| self.collapsed.contains(key))
-                } else {
-                    !self.projects.is_empty()
-                        && self
-                            .projects
-                            .iter()
-                            .all(|p| self.collapsed.contains(&p.path))
-                };
-                let (icon, label) = if grouped && folded {
-                    (Icon::ChevronsUpDown, "Expand all statuses")
-                } else if grouped {
-                    (Icon::ChevronsDownUp, "Collapse all statuses")
-                } else if folded {
-                    (Icon::ChevronsUpDown, "Expand all projects")
-                } else {
-                    (Icon::ChevronsDownUp, "Collapse all projects")
-                };
-                if controls::small_icon_button(ui, icon, label).clicked() {
-                    self.collapse_projects();
-                }
+                self.workspace_options(ui, &p);
+                self.collapse_button(ui);
                 // Orca's Activity bell: the agents of every workspace in the list's place,
                 // with a dot while some hold something unread.
                 let unread = self.unread_threads();
@@ -2168,9 +2196,13 @@ impl Desktop {
                     ui.add_space(8.0);
                     ui.add(
                         Label::new(
-                            RichText::new("Projects")
-                                .size(12.0)
-                                .color(p.muted_foreground),
+                            RichText::new(if self.settings.view.group == Group::Project {
+                                "Projects"
+                            } else {
+                                "Workspaces"
+                            })
+                            .size(12.0)
+                            .color(p.muted_foreground),
                         )
                         .selectable(false),
                     );
@@ -2254,86 +2286,13 @@ impl Desktop {
         }
     }
 
-    /// Only wake the sidebar's existing reader when a visible Git project
-    /// has outlived its normal PR cache. Never replace an in-flight scan.
-    pub(crate) fn refresh_stale_pull_badges(&mut self) {
-        if self.listings_job.is_none()
-            && self.projects.iter().any(|project| {
-                project.kind == ProjectKind::Git
-                    && self
-                        .listings
-                        .get(&project.path)
-                        .is_some_and(|row| row.pulls_at.elapsed() >= PULLS_FRESH)
-            })
-        {
-            self.listings_stale = true;
-        }
-    }
-
-    /// Reads every project's worktrees off the UI thread, so the list can show them all.
-    pub(crate) fn load_listings(&mut self, ctx: &egui::Context) {
-        if let Some(job) = &self.listings_job
-            && let Some(result) = job.poll()
-        {
-            self.listings_job = None;
-            match result {
-                Ok(listings) => self.listings = listings,
-                Err(e) => self.error = Some(e.to_string()),
-            }
-        }
-        if std::mem::take(&mut self.listings_stale) {
-            let (store, projects) = (self.store.clone(), self.projects.clone());
-            // The lists on screen stay until the new ones arrive.
-            let mut known: std::collections::HashMap<_, _> = self
-                .listings
-                .iter()
-                .filter(|(_, listing)| listing.pulls_at.elapsed() < PULLS_FRESH)
-                .map(|(path, listing)| (path.clone(), (listing.pulls.clone(), listing.pulls_at)))
-                .collect();
-            self.listings_job = Some(Job::start(ctx, move || {
-                Ok(projects
-                    .into_iter()
-                    .map(|project| {
-                        // A project that cannot be read lists nothing, and says why.
-                        let (workspaces, failed) = match store.partition_workspaces(&project) {
-                            Ok((workspaces, _)) => (workspaces, None),
-                            Err(e) => (vec![], Some(e.to_string())),
-                        };
-                        let metadata = store.project_metadata(&project).unwrap_or_default();
-                        // Asked again only when the last answer has aged.
-                        let (pulls, pulls_at) = match known.remove(&project.path) {
-                            Some(read) => read,
-                            None if project.kind == ProjectKind::Git => (
-                                ruca_workspace::github::pulls(&project.path)
-                                    .unwrap_or_default()
-                                    .into(),
-                                std::time::Instant::now(),
-                            ),
-                            None => (Default::default(), std::time::Instant::now()),
-                        };
-                        (
-                            project.path,
-                            Listing {
-                                workspaces,
-                                metadata,
-                                pulls,
-                                pulls_at,
-                                failed,
-                            },
-                        )
-                    })
-                    .collect())
-            }));
-        }
-    }
-
     fn project_list(&mut self, ui: &mut Ui, p: &Palette, fill: RowFill) {
         self.finish_card_drop(ui.ctx());
         let scroll_to_current = std::mem::take(&mut self.scroll_to_current);
         if scroll_to_current {
             self.reveal_card_ancestors();
         }
-        if self.projects.is_empty() {
+        if self.projects.is_empty() && self.groups.is_empty() {
             controls::empty_state(ui, "No projects yet.");
             ui.add_space(10.0);
             ui.vertical_centered(|ui| {
@@ -2346,13 +2305,15 @@ impl Desktop {
         let mut open = None;
         let mut toggle = None;
         let mut order = Vec::new();
+        let mut ordered_paths = std::collections::BTreeSet::new();
+        let mut review_conflicts = None;
+        let mut open_link = None;
         // The toast's Back, unless the sort was changed again since.
         if crate::toast::acted(ui.ctx(), BACK_TO_SORT)
             && let Some(sorted) = self.manual_switch.take()
-            && !self.settings.sort_by_name
-            && !self.settings.sort_by_activity
+            && self.settings.view.sort == Sort::Manual
         {
-            (self.settings.sort_by_name, self.settings.sort_by_activity) = sorted;
+            self.settings.view.sort = sorted;
         }
         let mut drag = card_drop::Drag::default();
         let mut open_workspace = None;
@@ -2362,7 +2323,7 @@ impl Desktop {
         let mut return_to_input = false;
         let mut parent_change: Option<(PathBuf, Option<PathBuf>)> = None;
         let mut child_of: Option<Workspace> = None;
-        let mut sleep: Option<PathBuf> = None;
+        let mut wake = false;
         let mut fold_children: Option<PathBuf> = None;
         let mut dismissed: Option<PathBuf> = None;
         let (mut retry_scan, mut revealed) = (false, false);
@@ -2429,12 +2390,13 @@ impl Desktop {
             }
         }
         let marks = project_marks(&self.projects);
+        let multiple = project_badges::multiple(&self.projects, &self.settings.hidden_projects);
         // Out of `self` while the cards borrow it; put back after them.
         let mut renaming = self.renaming.take();
         let mut stop_renaming = false;
         let mut group_change: Option<GroupChange> = None;
         let mut project_action: Option<(Project, ProjectAction)> = None;
-        let mut create_in = false;
+        let mut create_in = None;
         let mut unhide: Option<String> = None;
         let mut any_card = false;
         // The project headers drawn, by project and place, and the one being dragged.
@@ -2454,16 +2416,16 @@ impl Desktop {
         }
         let mut rows = project_rows(&self.projects, &self.groups, &self.collapsed, &excluded);
         if self.settings.project_order_recent {
-            // The latest workspace visited puts its project first; the rest keep their order.
-            let last_visit = |index: usize| {
-                let path = &self.projects[index].path;
-                let at = self
-                    .visited
+            by_recency(&mut rows, |index| {
+                let latest = self
+                    .listed(&self.projects[index])
+                    .0
                     .iter()
-                    .rposition(|(project, _)| &project.path == path);
-                at.map_or(usize::MAX, |at| self.visited.len() - at)
-            };
-            by_recency(&mut rows, last_visit);
+                    .filter_map(|w| self.last_activity(&w.path))
+                    .max()
+                    .unwrap_or_default();
+                u64::MAX - latest
+            });
         }
         let mut group_rects: Vec<(String, Rect)> = vec![];
         let (mut request_prompt, mut new_subgroup, mut refresh) = (None, None, false);
@@ -2526,6 +2488,11 @@ impl Desktop {
                             });
                             ui.close();
                         }
+                        if ui.button("New folder workspace…").clicked() {
+                            request_prompt =
+                                Some(Prompt::Folder(Box::new(folder::FolderForm::new(group))));
+                            ui.close();
+                        }
                         if ui.button("New subgroup").clicked() {
                             new_subgroup = Some(group.id.clone());
                             ui.close();
@@ -2559,13 +2526,16 @@ impl Desktop {
                 }
                 headers.push((index, rect));
                 let middle = rect.center().y;
-                let (letters, color) = &marks[index];
-                mark(
+                if marks::header(
                     ui,
-                    Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(16.0, 16.0)),
-                    letters,
-                    *color,
-                );
+                    Rect::from_center_size(pos2(rect.left() + 14.0, middle), vec2(16., 16.)),
+                    project,
+                    &marks[index],
+                    self.settings.mark(&project.path),
+                    self.listed(project).0.len(),
+                ) {
+                    request = Some(Request::Settings(project.clone()));
+                }
                 // A failed scan's mark follows the name, clear of the hover actions.
                 let failed = self
                     .listings
@@ -2622,7 +2592,8 @@ impl Desktop {
                     let menu = ui.put(actions, |ui: &mut Ui| {
                         controls::small_icon_button(ui, Icon::Ellipsis, "Project actions")
                     });
-                    let can_create = current && git && self.creation.is_none();
+                    let can_create =
+                        (git || self.folder_group(project).is_some()) && self.creation.is_none();
                     let new = ui.put(create, |ui: &mut Ui| {
                         ui.add_enabled_ui(can_create, |ui| {
                             controls::small_icon_button(ui, Icon::Plus, "Create workspace")
@@ -2630,7 +2601,7 @@ impl Desktop {
                         .inner
                     });
                     if new.clicked() {
-                        create_in = true;
+                        create_in = Some(project.clone());
                     }
                     menu_button = Some(menu);
                 }
@@ -2661,7 +2632,7 @@ impl Desktop {
                         ui.label(RichText::new("Loading workspaces…").size(12.0).weak());
                     });
                 }
-            } else {
+            } else if lane != Lane::All {
                 let key = lane.fold_key(self);
                 let expanded = !self.collapsed.contains(&key);
                 let (rect, response) =
@@ -2695,34 +2666,83 @@ impl Desktop {
                 let current = self.project.as_ref() == Some(project);
                 let git = project.kind == ProjectKind::Git;
                 let (workspaces, metadata) = self.listed(project);
-                let pulls = self.listings.get(&project.path).map(|l| &l.pulls[..]);
+                let pulls = self.listings.get(&project.path).map(|l| &l.pulls.open[..]);
                 row.apply(&mut card);
                 card.deletable = current && git && !w.is_main;
                 card.notice = self.card_notices.get(&w.path).map(String::as_str);
-                let compact = self.settings.compact_cards;
+                let preferences = self.settings.cards;
+                let compact = preferences.compact_agents(self.settings.compact_cards);
                 card.agents_folded =
                     self.collapsed.contains(&agents_key(&w.path, compact)) != compact;
-                card.ports = self.ports.live(&w.path).len();
+                if preferences.ports {
+                    card.ports = self.ports.live(&w.path).len();
+                }
                 let meta = metadata.get(&w.path);
-                order.push((project.clone(), w.path.clone()));
+                let first = ordered_paths.insert((index, w.path.as_path()));
+                if first {
+                    order.push((project.clone(), w.path.clone()));
+                }
                 let selected = card.current;
+                let asleep = self.asleep(&w.path);
+                card.asleep = asleep;
                 card.live = self.has_sessions(&w.path);
                 let pull = pull_for(pulls.unwrap_or_default(), w.branch.as_deref());
-                card.pull = pull.map(|pull| match pull.is_draft {
-                    true => format!("Draft #{}", pull.number),
-                    false => format!("#{}", pull.number),
-                });
+                card.pull = pull
+                    .filter(|_| preferences.pulls)
+                    .map(|pull| match pull.is_draft {
+                        true => format!("Draft #{}", pull.number),
+                        false => format!("#{}", pull.number),
+                    });
                 card.live |= card
                     .agents
                     .iter()
                     .any(|a| matches!(a.key, ThreadKey::Chat(_)));
                 let depth = card.depth;
+                let repeated = card.repeated;
+                if !preferences.activity {
+                    card.agents.clear();
+                }
                 // The owner of a card in a shared lane is independent of the open project.
                 let badge = (self.settings.card_project_icon
                     && !matches!(lane, Lane::Project(_))
-                    && renaming.as_ref().is_none_or(|(path, _)| *path != w.path))
+                    && renaming.as_ref().is_none_or(|(path, occurrence, _)| {
+                        *path != w.path || *occurrence != repeated
+                    }))
                 .then_some((project.name.as_str(), &marks[index]));
-                let (card, hit) = worktree_card(ui, p, &card, &project.path, &w.path, badge);
+                let links = self
+                    .workspace_details(project, &w.path)
+                    .map_or(&[][..], |d| d.links.as_slice());
+                let shared = !matches!(lane, Lane::Project(_))
+                    && multiple
+                    && self.settings.card_project_name;
+                let reviews = self
+                    .listings
+                    .get(&project.path)
+                    .map(|listing| &listing.pulls);
+                let rollup = pull.and_then(|pr| reviews?.badges.get(&pr.number));
+                let checks = pull.and_then(|pr| card_checks(&self.checks, w, pr.number, rollup));
+                let conflicting_pull = rollup
+                    .filter(|result| preferences.pulls && result.conflicting)
+                    .and_then(|_| {
+                        let repo = reviews?.repo.as_ref()?;
+                        Some(format!("https://github.com/{repo}/pull/{}", pull?.number))
+                    });
+                let conflicts = if selected {
+                    self.review.conflict_count(&w.path)
+                } else {
+                    0
+                };
+                let content = display::Content {
+                    options: &self.settings,
+                    project: badge,
+                    project_name: shared.then_some(project.name.as_str()),
+                    links,
+                    pull,
+                    checks,
+                    conflicts,
+                    conflicting_pull,
+                };
+                let (card, hit) = worktree_card(ui, p, &card, &project.path, &w.path, content);
                 let control_clicked = hit.is_some();
                 return_to_input |= matches!(
                     hit,
@@ -2736,6 +2756,8 @@ impl Desktop {
                 );
                 match hit {
                     Some(CardHit::AgentMenuDismissed) => {}
+                    Some(CardHit::Conflicts) => review_conflicts = Some(w.path.clone()),
+                    Some(CardHit::Link(url)) => open_link = Some(url),
                     Some(CardHit::Project) => request = Some(Request::Settings(project.clone())),
                     Some(CardHit::Agent(key)) => {
                         agent_line = Some((w.path.clone(), key));
@@ -2761,10 +2783,11 @@ impl Desktop {
                 // Orca's rename in place: a double-click on the open project's card edits its
                 // title; Enter or leaving the field saves, Escape keeps the old name.
                 if current && !control_clicked && card.double_clicked() {
-                    renaming = Some((w.path.clone(), card_title(w, meta).to_owned()));
+                    renaming = Some((w.path.clone(), repeated, card_title(w, meta).to_owned()));
                 }
-                if let Some((path, text)) = &mut renaming
+                if let Some((path, occurrence, text)) = &mut renaming
                     && *path == w.path
+                    && *occurrence == repeated
                 {
                     let indent = lineage::indent(card.rect, depth);
                     let at = Rect::from_min_max(
@@ -2796,7 +2819,7 @@ impl Desktop {
                         stop_renaming = true;
                     }
                 }
-                if selected && scroll_to_current {
+                if selected && scroll_to_current && !revealed {
                     card.scroll_to_me(Some(Align::Center));
                     revealed = true;
                 }
@@ -2818,7 +2841,7 @@ impl Desktop {
                         ui.ctx().request_repaint();
                     }
                 }
-                if self.list_cursor == Some(order.len() - 1) {
+                if first && self.list_cursor == Some(order.len() - 1) {
                     ui.painter()
                         .rect_stroke(card.rect, 8, (1.5, p.ring), egui::StrokeKind::Inside);
                 }
@@ -2826,8 +2849,23 @@ impl Desktop {
                 let card = card.on_hover_ui(|ui| {
                     ui.set_max_width(320.0);
                     ui.label(RichText::new(card_title(w, meta)).strong());
+                    if asleep {
+                        ui.weak("Sleeping · Open for a fresh shell");
+                    }
                     if w.is_main && git {
                         ui.label(RichText::new("Primary worktree").size(11.5).weak());
+                    }
+                    if let Some(creation) = self
+                        .workspace_details(project, &w.path)
+                        .and_then(|d| d.creation)
+                    {
+                        use ruca_workspace::lineage::CreationSource;
+                        ui.weak(match creation.source {
+                            CreationSource::Desktop => "Created in Ruca",
+                            CreationSource::Cli => "Created with the Ruca CLI",
+                            CreationSource::Paired => "Created by a paired client",
+                            CreationSource::Unknown => "Source unavailable",
+                        });
                     }
                     if let Some(branch) = &w.branch {
                         ui.label(RichText::new(branch).size(12.0));
@@ -2854,10 +2892,18 @@ impl Desktop {
                             ui.label(&m.comment);
                         }
                     }
-                    if let Some(pull) = pull {
+                    if pull.is_some() || !links.is_empty() {
                         ui.separator();
                         ui.label(RichText::new("Linked work").size(11.0).weak());
-                        ui.label(format!("#{} {}", pull.number, pull.title));
+                        if let Some(pull) = pull {
+                            ui.label(format!("#{} {}", pull.number, pull.title));
+                            if let Some(status) = checks {
+                                ui.colored_label(status.color(p), status.label());
+                            }
+                        }
+                        for link in links.iter().take(6) {
+                            ui.label(display::link_label(link));
+                        }
                     }
                     let live = self.ports.live(&w.path);
                     if !live.is_empty() {
@@ -2879,6 +2925,7 @@ impl Desktop {
                 // A card leads back to the workbench, as in Orca.
                 if card.clicked() && !control_clicked {
                     leave_page = true;
+                    wake |= selected && asleep;
                 }
                 // Reopening the current workspace would drop its open editor tabs.
                 if card.clicked() && !control_clicked && !selected {
@@ -2898,14 +2945,17 @@ impl Desktop {
                 // Orca's menu, in its order.
                 card.context_menu(|ui| {
                     let patch = |patch: Patch| Some((w.clone(), patch));
-                    // Orca's Sleep: the workspace's terminals stop, its other tabs stay.
-                    let sleepable = self
-                        .benches
-                        .get(&w.path)
-                        .is_some_and(|tabs| tabs.terminals().next().is_some());
-                    if ui.add_enabled(sleepable, egui::Button::new("Sleep")).clicked() {
-                        sleep = Some(w.path.clone());
-                        ui.close();
+                    if asleep {
+                        if ui.button("Wake workspace").clicked() {
+                            if selected {wake=true;} else {open_workspace=Some(w.path.clone());}
+                            ui.close();
+                        }
+                    }else{
+                        let plan=self.sleep_plan(&w.path);
+                        if ui.add_enabled(plan.is_some(),egui::Button::new("Sleep")).clicked() {
+                            request_prompt=plan.map(Prompt::Sleep);
+                            ui.close();
+                        }
                     }
                     if ui
                         .button(if unread { "Mark Read" } else { "Mark Unread" })
@@ -3067,13 +3117,23 @@ impl Desktop {
                 self.sidebar_extras(ui, p, fill, &self.projects[index], &mut archive_change);
             }
         }
-        if self.settings.group_by_workspace_status
+        if self.settings.view.group != Group::Project
             && let Some(project) = &self.project
             && !excluded.iter().any(|path| Path::new(path) == project.path)
         {
             self.sidebar_extras(ui, p, fill, project, &mut archive_change);
         }
         let placement = drag.finish(ui, p, self);
+        if let Some(url) = open_link
+            && let Err(error) = self.browser.open(&url, ui.ctx())
+        {
+            self.error = Some(error.to_string());
+        }
+        if let Some(path) = review_conflicts {
+            self.conflict_reviews.remove(&path);
+            self.benches.entry(path).or_default().reveal(Tab::Conflicts);
+            leave_page = true;
+        }
         if let Some(group) = delete_group {
             self.deleting_group = Some(group);
         }
@@ -3187,21 +3247,16 @@ impl Desktop {
             }
         }
         // Orca's empty result: nothing matched the filter, with the way back.
-        if !any_card
-            && (!self.filter.trim().is_empty()
-                || !self.settings.project_filter.is_empty()
-                || self.settings.hide_sleeping_workspaces)
-        {
+        if !any_card && self.active_filters() > 0 {
             ui.add_space(16.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("No workspaces found").size(13.0));
                 if ui.button("Clear Filters").clicked() {
-                    self.filter.clear();
-                    self.settings.project_filter.clear();
-                    self.reset_sleeping_filter();
+                    self.clear_workspace_filters();
                 }
             });
         }
+        self.hidden_worktree_rows(ui, &excluded);
         // Orca's Hidden projects, folded at the foot of the list, each with Show in Sidebar.
         if !hidden.is_empty() {
             ui.add_space(6.0);
@@ -3228,12 +3283,13 @@ impl Desktop {
         if let Some(path) = unhide {
             self.settings.hidden_projects.retain(|h| *h != path);
         }
-        if create_in {
-            self.open_worktree_form();
+        if let Some(project) = create_in {
+            self.open_worktree_form_in(Some(project));
         }
         if let Some((project, action)) = project_action {
             match action {
                 ProjectAction::Settings => request = Some(Request::Settings(project)),
+                ProjectAction::Visibility => self.worktree_visibility(project),
                 ProjectAction::Remove => request = Some(Request::RemoveProject(project)),
                 ProjectAction::Hide => self
                     .settings
@@ -3266,8 +3322,8 @@ impl Desktop {
             }
             None => {}
         }
-        if let Some(path) = sleep {
-            self.sleep_workspace(&path);
+        if wake {
+            self.wake_workspace(ui.ctx());
         }
         if let Some(path) = dismissed {
             self.card_notices.remove(&path);
@@ -3408,7 +3464,7 @@ impl Desktop {
     /// `sidebar.projects.toggleCollapse`: folds every project, or unfolds them all when
     /// none is open.
     pub(crate) fn collapse_projects(&mut self) {
-        if self.settings.group_by_workspace_status {
+        if self.settings.view.group != Group::Project {
             let keys = self.card_group_keys();
             if keys.iter().all(|key| self.collapsed.contains(key)) {
                 for key in keys {
@@ -3445,6 +3501,15 @@ impl Desktop {
 
     /// Asks for a new worktree of `project`, which has to be a Git repository.
     pub(crate) fn open_worktree_form_in(&mut self, project: Option<Project>) {
+        if let Some(group) = project
+            .as_ref()
+            .filter(|p| p.kind == ProjectKind::Folder)
+            .and_then(|p| self.folder_group(p))
+            .map(|g| g.id.clone())
+        {
+            self.new_folder_in(&group);
+            return;
+        }
         self.open_worktree_form_with_shell(project, cfg!(unix));
     }
 
@@ -3466,20 +3531,11 @@ impl Desktop {
             .first()
             .filter(|agent| Some(agent.id) == default);
         // A setup script is a shell script, read here so that what runs is what was shown.
-        let project = has_sh.then_some(&target);
-        let hooks = project.and_then(|project| self.store.repo_hooks(project, None).ok());
-        let setup = hooks.and_then(|hooks| hooks.setup).map(|script| {
-            let key = project.and_then(|project| project.path.to_str());
-            // The choice holds for the script it was made for, not for one changed since.
-            let kept = &self.settings.setup_scripts;
-            let trusted = key.is_some_and(|key| kept.get(key) == Some(&script.content));
-            crate::SetupChoice {
-                script: script.content,
-                source: script.source,
-                run: trusted,
-                trust: trusted,
-            }
-        });
+        let setup = has_sh
+            .then(|| {
+                crate::settings::setup::Editor::read(&self.store, &self.settings, &target).choice()
+            })
+            .flatten();
         self.form = Some(Form::Worktree {
             project: target.clone(),
             name: String::new(),
@@ -3865,6 +3921,20 @@ impl Desktop {
                 };
                 // What the affirmative button says, and whether it deletes.
                 let (action, destructive) = match prompt {
+                    Prompt::Sleep(plan) => {
+                        ui.heading("Put workspace to sleep?");
+                        ui.monospace(plan.path.display().to_string());
+                        let count=plan.count();
+                        ui.label(format!("Stop {count} terminal pane{} and any running commands? Other tabs stay open. Reopening starts one fresh shell.", if count==1 {""}else{"s"}));
+                        (Some("Stop and sleep"),true)
+                    }
+                    Prompt::Folder(draft) => {
+                        (draft.show(ui).then_some("Add workspace"),false)
+                    }
+                    Prompt::Visibility(draft) => {
+                        draft.show(ui);
+                        (Some("Save"),false)
+                    }
                     Prompt::Notes(notes) => {
                         notes.show(ui);
                         (Some("Save"),false)
@@ -4113,6 +4183,12 @@ impl Desktop {
         }
         let result = match self.prompt.take() {
             Some(Prompt::Notes(notes)) => self.save_activity_notes(notes),
+            Some(Prompt::Sleep(plan)) => self.confirm_sleep(plan),
+            Some(Prompt::Folder(draft)) => draft.submit(self),
+            Some(Prompt::Visibility(draft)) => {
+                draft.save(self);
+                Ok(())
+            }
             Some(Prompt::Details {
                 workspace,
                 name,
@@ -4168,6 +4244,15 @@ impl Desktop {
                     .map(|groups| self.groups = groups)
             }
             Some(Prompt::RemoveProject(project)) => self.store.remove(&project.path).map(|_| {
+                self.settings
+                    .external_worktrees
+                    .remove(project.path.to_string_lossy().as_ref());
+                let key = project.path.to_string_lossy();
+                self.settings.project_marks.remove(key.as_ref());
+                self.settings.setup_scripts.remove(key.as_ref());
+                self.settings.local_setup.remove(key.as_ref());
+                self.settings.skip_setup.remove(key.as_ref());
+                self.settings.parallel_setup.remove(key.as_ref());
                 self.search.forget(&project.path);
                 self.next = Some(Navigation::Refresh);
             }),
@@ -4192,6 +4277,8 @@ impl Desktop {
             })
             .unwrap_or_default();
         ProjectPage {
+            icon: marks::Editor::read(&self.settings, &project),
+            setup: crate::settings::setup::Editor::read(&self.store, &self.settings, &project),
             shared: base
                 .as_ref()
                 .map(|s| s.symlink_paths.clone())
@@ -4491,6 +4578,9 @@ mod tests {
         let card = |title: &'static str| Card {
             title,
             detail: None,
+            last_activity: None,
+            repeated: false,
+            asleep: false,
             note: None,
             main: false,
             pinned: false,
@@ -4588,6 +4678,39 @@ mod tests {
     }
 
     #[test]
+    fn background_checks_follow_the_card_commit_without_opening_the_checks_panel() {
+        use crate::checks_panel::{Checks, Status};
+        use ruca_workspace::github::badges::{Badge, Outcome};
+        let panel = Checks::default();
+        let mut workspace = Workspace {
+            path: "/background".into(),
+            branch: Some("topic".into()),
+            head: Some("a".repeat(40)),
+            is_main: false,
+        };
+        let mut badge = Badge {
+            head: "A".repeat(40),
+            outcome: Outcome::Failing,
+            conflicting: false,
+        };
+        assert_eq!(card_checks(&panel, &workspace, 7, None), None);
+        for (outcome, expected) in [
+            (Outcome::Failing, Some(Status::Failing)),
+            (Outcome::Passing, Some(Status::Passing)),
+            (Outcome::Pending, Some(Status::Pending)),
+            (Outcome::None, None),
+        ] {
+            badge.outcome = outcome;
+            assert_eq!(card_checks(&panel, &workspace, 7, Some(&badge)), expected);
+        }
+        badge.outcome = Outcome::Passing;
+        for head in [Some("b".repeat(40)), None] {
+            workspace.head = head;
+            assert_eq!(card_checks(&panel, &workspace, 7, Some(&badge)), None);
+        }
+    }
+
+    #[test]
     fn a_branch_finds_its_pull_request_but_not_a_forks_trunk() {
         let pull = |number, head: &str, base: &str| PullRequest {
             number,
@@ -4609,6 +4732,9 @@ mod tests {
         let card = |title: &'static str, pinned| Card {
             title,
             detail: None,
+            last_activity: None,
+            repeated: false,
+            asleep: false,
             note: None,
             main: false,
             pinned,
@@ -4639,15 +4765,15 @@ mod tests {
             cards.iter().map(|(_, c)| c.title).collect()
         }
         let mut cards = listed();
-        arrange(&mut cards, false, false);
+        arrange(&mut cards, Sort::Manual, |_| "");
         assert_eq!(titles(&cards), ["zeta", "main", "Beta", "alpha"]);
-        arrange(&mut cards, true, false);
+        arrange(&mut cards, Sort::Name, |_| "");
         assert_eq!(titles(&cards), ["zeta", "alpha", "Beta", "main"]);
         // Wanting attention outranks being at work; the rest keep their places.
         let mut cards = listed();
         cards[1].1.working = true;
         cards[3].1.unread = true;
-        arrange(&mut cards, false, true);
+        arrange(&mut cards, Sort::Activity, |_| "");
         assert_eq!(titles(&cards), ["zeta", "alpha", "Beta", "main"]);
     }
 }

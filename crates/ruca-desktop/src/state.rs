@@ -10,6 +10,7 @@ use std::io;
 use std::path::Path;
 
 mod saving;
+pub(crate) mod workspaces;
 pub(crate) use saving::{Repair, WindowWrites};
 
 const FILE: &str = "desktop.json";
@@ -64,12 +65,8 @@ pub struct Settings {
     pub terminal_font_size: f32,
     /// Orca's quick commands, which terminal panes and the tab strip offer to run.
     pub quick_commands: Vec<QuickCommand>,
-    /// The sidebar lists each project's workspaces by name instead of in Git's order.
-    pub sort_by_name: bool,
-    pub group_by_workspace_status: bool,
-    /// The sidebar lists first the workspaces whose agents want attention, then those at work,
-    /// as Orca's Agent Activity order does.
-    pub sort_by_activity: bool,
+    #[serde(flatten)]
+    pub(crate) view: workspaces::WorkspaceView,
     /// Diffs show the old and the new side in two columns.
     pub split_diff: bool,
     /// Group changed files by folder in Source Control across all workspaces.
@@ -77,6 +74,12 @@ pub struct Settings {
     /// The setup script a new worktree runs first, by project path: the script as it was
     /// when the user chose to run it, so that a changed one is asked about again.
     pub setup_scripts: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_setup: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub skip_setup: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub parallel_setup: BTreeSet<String>,
     /// Edited files are saved a moment after the last edit.
     pub autosave: bool,
     /// The editor breaks a long line at the pane's edge instead of scrolling sideways.
@@ -135,9 +138,12 @@ pub struct Settings {
     pub sidebar_tint_strength: f32,
     /// Orca's Compact worktree cards: the title line alone.
     pub compact_cards: bool,
+    pub(crate) cards: crate::sidebar::display::Display,
     /// Project identity on pinned cards and the cross-project board.
     pub card_project_icon: bool,
     pub card_project_name: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_marks: BTreeMap<String, crate::sidebar::marks::Mark>,
     /// Orca's chat Width: comfortable, wide or full.
     pub chat_width: String,
     pub chat_appearance: crate::chat::appearance::Preferences,
@@ -257,6 +263,14 @@ pub struct Settings {
     pub project_filter: Vec<String>,
     /// Orca's sleeping sweep hides inactive Git workspaces. It never stops sessions.
     pub hide_sleeping_workspaces: bool,
+    pub hide_primary_workspaces: bool,
+    pub hide_detached_workspaces: bool,
+    pub hide_cli_workspaces: bool,
+    pub hide_paired_workspaces: bool,
+    /// A listed project hides worktrees with no creation record, except
+    /// for the explicit paths in its set.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub external_worktrees: BTreeMap<String, BTreeSet<String>>,
     pub keep_primary_workspaces: bool,
     /// Found editors left out of Orca's Open in menu, by name.
     pub open_in_hidden: Vec<String>,
@@ -413,12 +427,13 @@ impl Default for Settings {
         Self {
             terminal_font_size: 14.0,
             quick_commands: vec![],
-            sort_by_name: false,
-            group_by_workspace_status: false,
-            sort_by_activity: false,
+            view: Default::default(),
             split_diff: false,
             source_control_tree: false,
             setup_scripts: BTreeMap::new(),
+            local_setup: BTreeMap::new(),
+            skip_setup: BTreeSet::new(),
+            parallel_setup: BTreeSet::new(),
             autosave: false,
             word_wrap: false,
             notifications: true,
@@ -447,8 +462,10 @@ impl Default for Settings {
             sidebar_tint: [0x18, 0x18, 0x1b],
             sidebar_tint_strength: 0.08,
             compact_cards: false,
+            cards: Default::default(),
             card_project_icon: true,
             card_project_name: true,
+            project_marks: Default::default(),
             chat_width: "comfortable".to_owned(),
             chat_appearance: Default::default(),
             remember_chat_text: false,
@@ -509,6 +526,11 @@ impl Default for Settings {
             workspace_board: false,
             project_filter: vec![],
             hide_sleeping_workspaces: false,
+            hide_primary_workspaces: false,
+            hide_detached_workspaces: false,
+            hide_cli_workspaces: false,
+            hide_paired_workspaces: false,
+            external_worktrees: BTreeMap::new(),
             keep_primary_workspaces: true,
             open_in_hidden: vec![],
             open_in_apps: vec![],
@@ -554,6 +576,11 @@ impl Default for Settings {
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedTabs {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
+    /// Unix milliseconds, preserving the order of unopened workspaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<u64>,
     pub tabs: Vec<SavedTab>,
     pub front: usize,
     /// One session per split terminal tab, mapped to whether its pane was expanded.
@@ -826,6 +853,8 @@ mod tests {
             workspaces: BTreeMap::from([(
                 "/w".to_owned(),
                 SavedTabs {
+                    last_activity_at: Some(100),
+                    asleep: true,
                     tabs: vec![
                         SavedTab::Terminal(Split::Branch {
                             ratio: Default::default(),

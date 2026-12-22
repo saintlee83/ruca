@@ -147,8 +147,9 @@ pub(crate) fn icon(
     rect: Rect,
     project: &str,
     badge: &(String, Color32),
+    custom: Option<&super::marks::Mark>,
 ) -> bool {
-    mark(ui, rect, &badge.0, badge.1);
+    super::marks::Mark::paint(ui, rect, badge, custom);
     let hit = ui.interact(rect, card.id.with("project-icon"), Sense::click());
     hit.widget_info(|| {
         WidgetInfo::labeled(
@@ -250,10 +251,10 @@ pub(crate) fn multiple(projects: &[ruca_workspace::Project], hidden: &[String]) 
 
 pub(crate) fn options(ui: &mut Ui, settings: &mut crate::state::Settings, multiple: bool) {
     ui.checkbox(&mut settings.card_project_icon, "Project icon")
-        .on_hover_text("Show the project mark on pinned cards and the workspace board.");
+        .on_hover_text("Show project marks on shared lists and the workspace board.");
     if multiple && !settings.compact_cards {
         ui.checkbox(&mut settings.card_project_name, "Project name")
-            .on_hover_text("Show the project name on the workspace board.");
+            .on_hover_text("Show project names on shared lists and the workspace board.");
     }
 }
 

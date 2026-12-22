@@ -130,6 +130,10 @@ impl Tab {
 
 #[derive(Default)]
 pub struct Tabs {
+    /// A deliberate Sleep wakes on navigation, never on a passive restore.
+    pub asleep: bool,
+    /// Last visit, terminal output or completed chat turn in this workspace.
+    pub last_activity_at: Option<u64>,
     pub list: Vec<Tab>,
     /// A first visit awaiting its default terminal, independent of the active workspace.
     pub initial_shell: bool,
@@ -1041,6 +1045,7 @@ impl Tabs {
     }
 
     pub fn open_terminal_in_group(&mut self, terminal: Terminal, second: bool) -> usize {
+        self.asleep = false;
         let tab = Tab::Terminal(Split::Leaf(terminal));
         let second = second && self.group.is_some();
         if let Some(page) = self

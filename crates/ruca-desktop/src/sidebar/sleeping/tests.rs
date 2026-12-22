@@ -160,3 +160,90 @@ fn the_unbound_toggle_and_the_sidebar_menu_share_settings_and_reset_without_clos
     assert_eq!(h.state().workspace.as_ref(), Some(&active));
     Ok(())
 }
+
+#[test]
+fn confirmation_cannot_close_a_replacement_and_sleep_survives_a_restart_without_autorun()
+-> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = crate::tests::window(tmp.path())?;
+    let owner = h.state().workspace.clone().unwrap();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    app.benches.insert(
+        owner.clone(),
+        Tabs::new(vec![Tab::Browser, Tab::Starting(first)], 1),
+    );
+    let plan = app.sleep_plan(&owner).unwrap();
+    app.benches.get_mut(&owner).unwrap().list[1] = Tab::Starting(second);
+    assert!(app.confirm_sleep(plan).is_err());
+    assert!(matches!(app.benches[&owner].list[1],Tab::Starting(id) if id==second));
+    let plan = app.sleep_plan(&owner).unwrap();
+    app.confirm_sleep(plan)?;
+    assert!(app.asleep(&owner));
+    assert_eq!(app.benches[&owner].list.len(), 1);
+    assert!(matches!(app.benches[&owner].front(), Some(Tab::Browser)));
+    let profile = app.store.profile_dir();
+    let saved = app.snapshot(&ctx);
+    assert!(saved.workspace_tabs(&owner).unwrap().asleep);
+    saved.store(profile)?;
+    let mut restored = Desktop::new(Store::new(profile.to_owned()))?;
+    assert!(restored.asleep(&owner));
+    assert!(restored.session_starts.is_empty() && !restored.benches[&owner].initial_shell);
+    // The failed launch supplies an inert record. Never run a real shell.
+    assert!(restored.sessions.start(&owner, &[], &owner).is_err());
+    let fixture = restored.sessions.list()?.remove(0).id;
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("next-test-shell"), fixture));
+    restored.wake_workspace(&ctx);
+    restored.wake_workspace(&ctx);
+    assert_eq!(restored.session_starts.len(), 1);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !restored.session_starts.is_empty() {
+        let _ = ctx.run(Default::default(), |ctx| restored.show(ctx));
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(!restored.asleep(&owner));
+    assert!(
+        restored.benches[&owner]
+            .list
+            .iter()
+            .any(|t| t.has_session(fixture))
+    );
+    assert!(
+        restored.benches[&owner]
+            .list
+            .iter()
+            .any(|t| matches!(t, Tab::Browser))
+    );
+    Ok(())
+}
+
+#[test]
+fn the_sleep_dialog_defaults_to_cancel_and_only_the_confirmed_workspace_is_affected()
+-> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut h = crate::tests::window(tmp.path())?;
+    let path = h.state().workspace.clone().unwrap();
+    let id = Uuid::new_v4();
+    h.state_mut().benches.insert(
+        path.clone(),
+        Tabs::new(vec![Tab::Starting(id), Tab::new_chat()], 1),
+    );
+    for answer in ["Cancel", "Stop and sleep"] {
+        let plan = h.state().sleep_plan(&path).unwrap();
+        h.state_mut().prompt = Some(crate::sidebar::Prompt::Sleep(plan));
+        h.run_steps(3);
+        h.get_by_label(answer).click();
+        h.run_steps(3);
+        let approved = answer != "Cancel";
+        assert_eq!(h.state().asleep(&path), approved);
+        assert_eq!(
+            h.state().benches[&path].list.len(),
+            if approved { 1 } else { 2 }
+        );
+        assert!(h.state().prompt.is_none());
+    }
+    Ok(())
+}

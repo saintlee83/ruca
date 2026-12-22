@@ -687,20 +687,38 @@ impl Desktop {
 
     /// Orca's Sleep: stops the workspace's terminals and closes their tabs; the rest stay.
     pub(crate) fn sleep_workspace(&mut self, workspace: &Path) {
-        let count = self
-            .benches
-            .get(workspace)
-            .map_or(0, |tabs| tabs.list.len());
-        for index in (0..count).rev() {
-            let terminal = self.benches.get(workspace).is_some_and(|tabs| {
-                matches!(
-                    tabs.list.get(index),
-                    Some(Tab::Terminal(_) | Tab::Starting(_))
-                )
-            });
-            if terminal {
-                self.remove_terminal_tab(workspace, index, false);
+        let Some(tabs) = self.benches.get_mut(workspace) else {
+            return;
+        };
+        let mut removed = false;
+        for index in (0..tabs.list.len()).rev() {
+            match &tabs.list[index] {
+                Tab::Terminal(split) => {
+                    let mut failed = false;
+                    for terminal in split.leaves() {
+                        if !terminal.ended
+                            && let Err(error) = terminal.stop()
+                        {
+                            failed = true;
+                            self.error = Some(error.to_string());
+                        }
+                    }
+                    // Keep an unresponsive worker reachable for another try.
+                    if failed {
+                        continue;
+                    }
+                }
+                Tab::Starting(_) => {}
+                _ => continue,
             }
+            tabs.close(index);
+            removed = true;
+        }
+        if removed {
+            tabs.initial_shell = false;
+            let asleep = tabs.terminals().next().is_none();
+            tabs.asleep = asleep;
+            self.history.refresh();
         }
     }
 

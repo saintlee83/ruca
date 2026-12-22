@@ -39,7 +39,10 @@ fn window(root: &Path) -> io::Result<(Window, PathBuf, PathBuf)> {
                 workspaces: app.workspaces.clone(),
                 metadata: app.metadata.clone(),
                 pulls: Default::default(),
-                pulls_at: Instant::now(),
+                pulls_at: Some(Instant::now()),
+                pulls_job: None,
+                with_history: false,
+                details: Default::default(),
                 failed: None,
             },
         );
