@@ -70,7 +70,7 @@ fn valid_name(name: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
-fn folder(root: &Dir, path: &Path) -> io::Result<Dir> {
+pub(super) fn folder(root: &Dir, path: &Path) -> io::Result<Dir> {
     let mut dir = root.try_clone()?;
     for part in path.components() {
         let Component::Normal(name) = part else {
@@ -334,7 +334,7 @@ pub(crate) struct Destination {
     reserved: HashSet<OsString>,
 }
 
-fn same_root(root: &Dir, workspace: &Path) -> io::Result<()> {
+pub(super) fn same_root(root: &Dir, workspace: &Path) -> io::Result<()> {
     let current = Dir::open_ambient_dir(workspace, cap_std::ambient_authority())?;
     if Identity::of(&current.dir_metadata()?) != Identity::of(&root.dir_metadata()?) {
         return Err(io::Error::other("The workspace folder was replaced."));
