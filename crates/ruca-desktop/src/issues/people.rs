@@ -10,6 +10,7 @@ use std::{
     io,
     path::Path,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 #[cfg(test)]
@@ -24,8 +25,8 @@ pub(crate) struct Editor {
     choices: Option<io::Result<Choices>>,
     sending: Option<(Change, Job<Value>)>,
     problem: Option<String>,
-    /// The item GitHub returned after the last change made here.
-    confirmed: Option<Value>,
+    /// The item GitHub returned after the last change made here, and when.
+    confirmed: Option<(Value, Instant)>,
     #[cfg(test)]
     pub fake: Option<Fake>,
 }
@@ -57,20 +58,27 @@ fn done(change: &Change) -> &'static str {
 }
 
 impl Editor {
-    /// Takes a finished answer. Returns the changed item unless the page has read a newer one.
-    pub fn confirmed(&mut self, ctx: &egui::Context, updated: &str) -> Option<&Value> {
+    /// Takes a finished answer. Returns the changed item unless the page, loaded at `loaded`,
+    /// has read a newer one.
+    pub fn confirmed(
+        &mut self,
+        ctx: &egui::Context,
+        updated: &str,
+        loaded: Instant,
+    ) -> Option<&Value> {
         if let Some(result) = self.sending.as_ref().and_then(|(_, job)| job.poll()) {
             self.sending = None;
             match result {
-                Ok(item) => self.confirmed = Some(item),
+                Ok(item) => self.confirmed = Some((item, Instant::now())),
                 Err(error) => self.problem = Some(error.to_string()),
             }
             ctx.request_repaint();
         }
-        // A read that started before the change can still arrive after it.
-        self.confirmed
-            .as_ref()
-            .filter(|item| item["updated_at"].as_str().unwrap_or_default() >= updated)
+        // A read that started before the change can still arrive after it. GitHub's times are in
+        // seconds, so of two equal ones the later arrival counts.
+        let (item, at) = self.confirmed.as_ref()?;
+        let changed = item["updated_at"].as_str().unwrap_or_default();
+        ((changed, *at) > (updated, loaded)).then_some(item)
     }
 
     pub fn send(&mut self, ctx: &egui::Context, path: &Path, item: &Item, change: Change) {

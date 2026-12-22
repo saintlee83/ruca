@@ -13,7 +13,7 @@ use crate::{controls, icons::Icon, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::github::pull_details::{Collection, Header, Page, Revision};
 use serde_json::Value;
-use std::{io, path::Path};
+use std::{io, path::Path, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum Tab {
@@ -30,6 +30,7 @@ pub(super) struct Detail {
     files: Files,
     runs: Runs,
     pub merge: Merge,
+    loaded: Instant,
 }
 
 impl Detail {
@@ -50,6 +51,7 @@ impl Detail {
             files: Files::default(),
             runs: Runs::default(),
             merge: Merge::default(),
+            loaded: Instant::now(),
         }
     }
 
@@ -85,7 +87,7 @@ impl Detail {
         mut links: Option<&mut crate::issues::workspaces::Links>,
     ) -> (bool, Option<String>) {
         let p = theme::palette(ui.ctx());
-        people::apply(ui.ctx(), &mut self.header);
+        people::apply(ui.ctx(), &mut self.header, self.loaded);
         let rev = &self.header.revision;
         let item = &self.header.item;
         if let Some(comment) = line_comment::collect(ui.ctx(), rev) {
@@ -386,6 +388,7 @@ pub(super) mod tests {
             files,
             runs,
             merge: Merge::default(),
+            loaded: Instant::now(),
         }
     }
 

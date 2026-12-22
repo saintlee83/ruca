@@ -235,7 +235,7 @@ impl Details {
         let shared = people::editor(ctx, &item);
         let mut editor = shared.lock().unwrap();
         if let Some(item) = editor
-            .confirmed(ctx, &issue.updated)
+            .confirmed(ctx, &issue.updated, issue.loaded)
             .and_then(Issue::from_item)
         {
             issue.state = item.state;
@@ -917,7 +917,16 @@ mod tests {
         ui.get_by_label("Not planned");
         ui.get_by_label("None yet");
         assert_eq!(*sent.lock().unwrap(), ["Close(NotPlanned)"]);
-        // A newer read wins.
+        // So does one of the same second that arrives later, and any newer one.
+        let mut relabelled = item("Original");
+        relabelled["updated_at"] = "2026-01-01T08:31:00Z".into();
+        let data = ui.state_mut();
+        let read = json!({"issue":relabelled,"items":[]});
+        data.detail
+            .accept(Action::Read(1), read, &mut data.issue)
+            .unwrap();
+        ui.run_steps(2);
+        ui.get_by_label("bug");
         let mut reopened = item("Original");
         reopened["updated_at"] = "2026-01-01T08:32:00Z".into();
         let data = ui.state_mut();

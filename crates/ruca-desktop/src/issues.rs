@@ -24,6 +24,7 @@ use ruca_workspace::github::{
 use search::Search;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 /// The longest prompt an issue turns into: it travels as one argument of the agent's command.
 const PROMPT_LIMIT: usize = 16 * 1024;
@@ -40,6 +41,7 @@ struct Issue {
     updated: String,
     assignees: Vec<String>,
     comments: u64,
+    loaded: Instant,
 }
 
 fn issue_state(item: &Value) -> &'static str {
@@ -80,6 +82,7 @@ impl Issue {
             updated: text(&item["updated_at"]),
             assignees: names(&item["assignees"], "login"),
             comments: item["comments"].as_u64().unwrap_or_default(),
+            loaded: Instant::now(),
         })
     }
 }
@@ -953,6 +956,7 @@ mod tests {
             updated: String::new(),
             assignees: vec![],
             comments: 0,
+            loaded: Instant::now(),
         };
         assert!(start(&long).prompt.len() <= PROMPT_LIMIT);
     }

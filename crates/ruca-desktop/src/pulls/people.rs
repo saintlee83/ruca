@@ -8,14 +8,14 @@ use ruca_workspace::github::{
     pull_details::Header,
 };
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 /// Shows a change made here before the page is read again.
-pub(super) fn apply(ctx: &egui::Context, header: &mut Header) {
+pub(super) fn apply(ctx: &egui::Context, header: &mut Header, loaded: Instant) {
     let shared = editor(ctx, &Item::Pull(header.revision.clone()));
     let mut editor = shared.lock().unwrap();
     let updated = header.item["updated_at"].as_str().unwrap_or_default();
-    if let Some(item) = editor.confirmed(ctx, updated) {
+    if let Some(item) = editor.confirmed(ctx, updated, loaded) {
         for key in [
             "labels",
             "assignees",
