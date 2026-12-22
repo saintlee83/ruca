@@ -1,0 +1,40 @@
+{
+  "manifestVersion": 2,
+  "id": "github-themes",
+  "publisher": "ruca",
+  "name": "GitHub Themes",
+  "version": "1.0.0",
+  "execution": "data",
+  "description": "GitHub's own VS Code themes: Light Default, Dark Default, Dark Dimmed and the high-contrast variants.",
+  "license": "MIT",
+  "contributes": {
+    "themes": [
+      {
+        "id": "github-light-default",
+        "title": "GitHub Light Default",
+        "path": "github-light-default.json"
+      },
+      {
+        "id": "github-light-high-contrast",
+        "title": "GitHub Light High Contrast",
+        "path": "github-light-high-contrast.json"
+      },
+      {
+        "id": "github-dark-default",
+        "title": "GitHub Dark Default",
+        "path": "github-dark-default.json"
+      },
+      {
+        "id": "github-dark-high-contrast",
+        "title": "GitHub Dark High Contrast",
+        "path": "github-dark-high-contrast.json"
+      },
+      {
+        "id": "github-dark-dimmed",
+        "title": "GitHub Dark Dimmed",
+        "path": "github-dark-dimmed.json"
+      }
+    ]
+  },
+  "capabilities": []
+}
