@@ -41,6 +41,7 @@ pub mod schedule;
 pub mod sleep;
 pub mod steps;
 pub mod subagents;
+pub mod timing;
 pub mod titles;
 pub mod usage;
 pub mod vault;
@@ -143,6 +144,9 @@ pub struct Turn {
     /// When the turn completed or failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_ms: Option<u64>,
+    /// The next turn began with a fresh context: it was cleared once this one was over.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub context_cleared: bool,
 }
 enum Admission {
     Queued(Uuid, u32),
@@ -580,7 +584,17 @@ impl Chats {
     pub fn history(&self, id: Uuid, before: Option<u64>, limit: u16) -> io::Result<Vec<Turn>> {
         self.info(id)?;
         self.reconcile(id)?;
-        let mut q=self.db.prepare("SELECT number,session,state,prompt,answer,error,created,image_ids,steps,finished FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?").map_err(db_err)?;
+        // The table is made by the first clear.
+        let cleared = if self
+            .db
+            .table_exists(None, "chat_context_clears")
+            .map_err(db_err)?
+        {
+            "EXISTS(SELECT 1 FROM chat_context_clears c WHERE c.chat=turns.chat AND c.after_turn=turns.number)"
+        } else {
+            "0"
+        };
+        let mut q=self.db.prepare(&format!("SELECT number,session,state,prompt,answer,error,created,image_ids,steps,finished,{cleared} FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?")).map_err(db_err)?;
         let mut rows = q
             .query(params![
                 id.to_string(),
@@ -609,6 +623,7 @@ impl Chats {
                 created_ms: row.get(6).map_err(db_err)?,
                 steps,
                 finished_ms: row.get(9).map_err(db_err)?,
+                context_cleared: row.get(10).map_err(db_err)?,
             });
         }
         turns.reverse();
@@ -1055,8 +1070,10 @@ impl Chats {
             }
             Provider::Claude => {
                 cmd.arg("--print");
-                // Streamed, so the tool calls arrive as steps; the answer is the result's.
+                // Streamed, so the tool calls arrive as steps; the answer is the result's. The
+                // partial messages say when it starts to think.
                 cmd.args(["--output-format", "stream-json", "--verbose"]);
+                cmd.arg("--include-partial-messages");
                 if !image_ids.is_empty() {
                     cmd.args(["--input-format", "stream-json"]);
                 }
@@ -1200,7 +1217,7 @@ impl Chats {
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
                 token_usage.observe(provider, &e);
                 context.observe(provider, &e);
-                if steps::observe(&mut taken, provider, &e) {
+                if steps::observe(&mut taken, provider, &e, crate::now()) {
                     store_steps(&taken)?;
                 }
                 let ty = e["type"].as_str().unwrap_or("");

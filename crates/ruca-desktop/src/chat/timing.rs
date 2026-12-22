@@ -1,0 +1,61 @@
+//! What a step's line says of when it ran: its tense and how long it took. `live` is whether the
+//! turn, and the subagent the step belongs to, still work.
+use super::{span, steps::Step};
+use ruca_sessions::chat::timing::{THOUGHT, wordless};
+
+/// The step's first word, which must not claim what is not done, or was not made.
+pub(super) fn verb(step: &Step, live: bool) -> &str {
+    let edit = step.edit.as_ref().filter(|edit| !edit.landed);
+    let told = step.started_ms.is_some() || edit.is_some();
+    // A step kept before times were, or never seen to start, only says what it was.
+    if !told {
+        return &step.action;
+    }
+    let (doing, tried) = match step.action.as_str() {
+        THOUGHT => ("Thinking", THOUGHT),
+        "Read" => ("Reading", "Tried to read"),
+        "Edited" | "Wrote" | "Created" | "Deleted" => ("Editing", "Tried to edit"),
+        "Ran" => ("Running", "Tried to run"),
+        "Searched" => ("Searching", "Tried to search"),
+        "Fetched" => ("Fetching", "Tried to fetch"),
+        "Called" => ("Calling", "Tried to call"),
+        other => return other,
+    };
+    let open = step.ended_ms.is_none() && !step.failed;
+    // A command that failed did run.
+    match (open, live) {
+        (true, true) => doing,
+        (true, false) => tried,
+        _ if step.failed && step.action != "Ran" => tried,
+        _ => &step.action,
+    }
+}
+
+/// How long the step took, or has taken so far once that is a second.
+pub(super) fn clock(step: &Step, live: bool, now_ms: u64) -> Option<String> {
+    let until = step.ended_ms.unwrap_or(now_ms);
+    let ms = until.saturating_sub(step.started_ms?);
+    match step.ended_ms {
+        Some(_) if ms < 1000 => Some(format!("{ms}ms")),
+        None if !live || ms < 1000 => None,
+        _ => Some(span(ms)),
+    }
+}
+
+/// A thought's heading, with how long it took when the provider told.
+pub(super) fn thought(step: &Step) -> String {
+    match (step.started_ms, step.ended_ms) {
+        (Some(start), Some(end)) => {
+            format!("Thought for {}", span(end.saturating_sub(start).max(1000)))
+        }
+        _ => THOUGHT.to_owned(),
+    }
+}
+
+/// Whether the step is drawn: a thought without words only while it lasts.
+pub(super) fn listed(step: &Step, live: bool) -> bool {
+    !wordless(step) || live && step.ended_ms.is_none()
+}
+
+#[cfg(test)]
+mod tests;

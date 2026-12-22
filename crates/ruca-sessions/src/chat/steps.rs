@@ -5,6 +5,7 @@ use super::{
     Provider,
     edits::{self, Edit},
     subagents::{self, Subagent},
+    timing,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,6 +41,12 @@ pub struct Step {
     /// The subagent the call started, with what it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Box<Subagent>>,
+    /// When the worker saw it begin and end. A step has only what its provider reported, and one
+    /// that began without an end was cut off, or still runs while its turn does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
 }
 
 /// A tool's result: the id of the call it answers, what came back, whether it was an error, and
@@ -67,9 +74,10 @@ fn output(text: &str) -> Option<String> {
     })
 }
 
-/// Keeps what an event adds to a turn's steps. Reports whether anything changed.
-pub(super) fn observe(steps: &mut Vec<Step>, provider: Provider, event: &Value) -> bool {
-    let found = of(provider, event);
+/// Keeps what an event read at `now` adds to a turn's steps. Reports whether anything changed.
+pub(super) fn observe(steps: &mut Vec<Step>, provider: Provider, event: &Value, now: u64) -> bool {
+    let mut found = of(provider, event);
+    timing::date(&mut found, provider, event, now);
     let mut changed = match event["parent_tool_use_id"].as_str() {
         Some(parent) if provider == Provider::Claude => {
             subagents::nest(steps, parent, event, found)
@@ -77,12 +85,22 @@ pub(super) fn observe(steps: &mut Vec<Step>, provider: Provider, event: &Value) 
         _ => merge(steps, found),
     };
     // A tool's result goes onto the step of its call.
-    changed |= answer(steps, results(provider, event));
+    changed |= answer(steps, results(provider, event), now);
+    changed |= timing::think(steps, provider, event, now);
     changed | subagents::report(steps, provider, event)
 }
 
-/// The tool results an event reports. Claude reports them apart from the call.
+/// The tool results an event reports. Claude and Gemini report them apart from the call.
 pub(super) fn results(provider: Provider, event: &Value) -> Vec<Answer> {
+    if provider == Provider::Gemini && event["type"] == "tool_result" {
+        let said = event["output"].as_str();
+        let text = said.or(event["error"]["message"].as_str()).unwrap_or("");
+        let id = event["tool_id"].as_str().map(str::to_owned);
+        let failed = event["status"] == "error";
+        let (outcome, reply) = (edits::Outcome::Unsaid, subagents::reply(&Value::Null, text));
+        let answer = id.map(|id| (id, output(text), failed, outcome, reply));
+        return answer.into_iter().collect();
+    }
     if provider != Provider::Claude || event["type"] != "user" {
         return vec![];
     }
@@ -127,12 +145,19 @@ pub(super) fn merge(steps: &mut Vec<Step>, found: Vec<Step>) -> bool {
         let outcome = [COMPACTED, COMPACTION_FAILED].contains(&step.action.as_str());
         let room = steps.len() < LIMIT;
         match steps.iter_mut().rev().find(|kept| {
-            (kept.id.is_some() && kept.id == step.id) || (outcome && kept.action == COMPACTING)
+            (kept.id.is_some() && kept.id == step.id)
+                || (outcome && kept.action == COMPACTING)
+                || (step.action == timing::THOUGHT && timing::wordless(kept))
         }) {
             Some(kept) => {
                 // What a subagent did so far is not in the call that is told again.
                 let agent = kept.agent.take().or(step.agent);
-                *kept = Step { agent, ..step };
+                *kept = Step {
+                    agent,
+                    started_ms: kept.started_ms.or(step.started_ms),
+                    ended_ms: kept.ended_ms.or(step.ended_ms),
+                    ..step
+                };
             }
             None if room => steps.push(step),
             None => continue,
@@ -213,8 +238,8 @@ pub fn tokens(count: u64) -> String {
     format!("{}{mark}", shown.strip_suffix(".0").unwrap_or(&shown))
 }
 
-/// Puts each result on the step of the call it answers.
-pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>) -> bool {
+/// Puts each result on the step of the call it answers, which ended with it.
+pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>, now: u64) -> bool {
     let mut changed = false;
     for (id, text, failed, outcome, reply) in results {
         if let Some((step, _)) = subagents::find(steps, &id, 0) {
@@ -224,6 +249,7 @@ pub(super) fn answer(steps: &mut [Step], results: Vec<Answer>) -> bool {
                 continue;
             }
             (step.output, step.failed, changed) = (text, failed, true);
+            step.ended_ms.get_or_insert(now);
             if let Some(edit) = &mut step.edit {
                 edit.settle(outcome, failed);
                 // The card says it; Claude's words only repeat the lines.
@@ -256,7 +282,7 @@ fn thought(text: &str) -> Step {
     }
     Step {
         detail: Some(detail),
-        ..step("Thought", "")
+        ..step(timing::THOUGHT, "")
     }
 }
 
@@ -289,10 +315,13 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
         (Provider::Claude, "system") if !event["parent_tool_use_id"].is_string() => {
             compaction(event)
         }
-        (Provider::Gemini, "tool_use") => vec![tool(
-            event["tool_name"].as_str().unwrap_or("Tool"),
-            &event["parameters"],
-        )],
+        (Provider::Gemini, "tool_use") => vec![Step {
+            id: event["tool_id"].as_str().map(str::to_owned),
+            ..tool(
+                event["tool_name"].as_str().unwrap_or("Tool"),
+                &event["parameters"],
+            )
+        }],
         // Codex's task list arrives when it starts and with each update, not only at the end:
         // each comes as the same item, so its step is replaced, not repeated.
         (Provider::Codex, "item.started" | "item.updated" | "item.completed")
@@ -326,12 +355,17 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
             subagents::codex(&event["item"])
         }
         (Provider::OpenCode, "tool_use") => subagents::opencode(&event["part"]),
-        (Provider::Codex, "item.completed") => {
+        // The item that is done takes the place of the one that started, by its id.
+        (Provider::Codex, "item.started" | "item.updated" | "item.completed")
+            if ty == "item.completed" || event["item"]["id"].is_string() =>
+        {
             let item = &event["item"];
+            let id = item["id"].as_str().map(str::to_owned);
             match item["type"].as_str().unwrap_or("") {
                 "command_execution" => {
                     let exit = item["exit_code"].as_i64();
                     vec![Step {
+                        id,
                         output: output(item["aggregated_output"].as_str().unwrap_or("")),
                         exit,
                         failed: exit.is_some_and(|code| code != 0) || item["status"] == "failed",
@@ -346,7 +380,8 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .map(|change| {
+                        .enumerate()
+                        .map(|(index, change)| {
                             let (action, kind) = match change["kind"].as_str() {
                                 Some("add") => ("Created", edits::Kind::Added),
                                 Some("delete") => ("Deleted", edits::Kind::Deleted),
@@ -354,7 +389,8 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                             };
                             let path = change["path"].as_str().unwrap_or("");
                             Step {
-                                failed: !landed,
+                                id: id.as_ref().map(|id| format!("{id}:{index}")),
+                                failed: !landed && ty == "item.completed",
                                 edit: Some(Edit {
                                     landed,
                                     ..Edit::of(path, kind, String::new())
@@ -364,14 +400,21 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                         })
                         .collect()
                 }
-                "web_search" => vec![step("Searched", item["query"].as_str().unwrap_or(""))],
-                "reasoning" => item["text"]
+                "web_search" => vec![Step {
+                    id,
+                    ..step("Searched", item["query"].as_str().unwrap_or(""))
+                }],
+                "reasoning" if ty == "item.completed" => item["text"]
                     .as_str()
                     .filter(|t| !t.trim().is_empty())
                     .map(thought)
                     .into_iter()
                     .collect(),
-                "mcp_tool_call" => vec![step("Called", item["tool"].as_str().unwrap_or(""))],
+                "mcp_tool_call" => vec![Step {
+                    id,
+                    failed: item["status"] == "failed",
+                    ..step("Called", item["tool"].as_str().unwrap_or(""))
+                }],
                 _ => vec![],
             }
         }
@@ -561,7 +604,7 @@ mod tests {
         let result = json!({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "t1", "is_error": true,
              "content": [{"type": "text", "text": "exit 1"}]}]}});
-        assert!(answer(&mut calls, results(Provider::Claude, &result)));
+        assert!(answer(&mut calls, results(Provider::Claude, &result), 0));
         assert_eq!(
             (calls[0].output.as_deref(), calls[0].failed),
             (Some("exit 1"), true)

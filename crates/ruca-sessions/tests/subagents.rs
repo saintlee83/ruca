@@ -48,5 +48,9 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"b5252e
             (&state.into(), &1.into())
         );
         assert_eq!(agent["steps"][0]["target"], "a.rs");
+        // The worker kept when the call began, and it never ended.
+        let read = &agent["steps"][0];
+        assert!(read["started_ms"].as_u64() >= turn["created_ms"].as_u64());
+        assert!(read["started_ms"].is_u64() && read["ended_ms"].is_null());
     }
 }
