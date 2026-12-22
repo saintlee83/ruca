@@ -10,7 +10,9 @@ const shadow = read(Element, 'shadowRoot');
 const host = read(ShadowRoot, 'host');
 const before = read(Element, 'previousElementSibling');
 const visible = read(HTMLElement, 'innerText');
-const attribute = (el, name) => (Element.prototype.getAttribute.call(el, name) ?? '').slice(0, 300);
+// Half a surrogate pair, from the cut or from the page, would make the whole answer unreadable.
+const cut = (text, max) => text.slice(0, max).replace(/[\ud800-\udfff]/gu, '');
+const attribute = (el, name) => cut(Element.prototype.getAttribute.call(el, name) ?? '', 300);
 const bounds = (el) => {
   const r = Element.prototype.getBoundingClientRect.call(el);
   return [r.x, r.y, r.width, r.height];
@@ -38,7 +40,7 @@ const selector = (el) => {
   let joint = '';
   for (let depth = 0; el && depth < 12; depth++) {
     const id = attribute(el, 'id');
-    if (id) return ('#' + CSS.escape(id) + joint + path).slice(0, 700);
+    if (id) return cut('#' + CSS.escape(id) + joint + path, 700);
     const name = tag.call(el);
     let nth = 1;
     for (let s = before.call(el); s && nth < 1000; s = before.call(s)) {
@@ -51,7 +53,7 @@ const selector = (el) => {
     if (root instanceof ShadowRoot) joint = ' >>> ';
     el = root instanceof ShadowRoot ? host.call(root) : up;
   }
-  return path.slice(0, 700);
+  return cut(path, 700);
 };
 
 const changed = () =>
@@ -82,12 +84,12 @@ const picker = {
     const text = (el instanceof HTMLElement ? visible : content).call(el) ?? '';
     return JSON.stringify({
       rect: bounds(el),
-      url: location.href.slice(0, 8193),
-      tag: tag.call(el).slice(0, 100),
+      url: cut(location.href, 8193),
+      tag: cut(tag.call(el), 100),
       role: attribute(el, 'role'),
       name: ['aria-label', 'alt', 'title', 'placeholder'].map((n) => attribute(el, n)).find(Boolean) ?? '',
       selector: selector(el),
-      text: text.slice(0, 20000)
+      text: cut(text, 20000)
     });
   },
   // Answers once an element of `ids` has moved or gone, and at once for a new set.

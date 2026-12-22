@@ -38,8 +38,9 @@ pub(super) struct Annotate {
     folded: bool,
     clearing: bool,
     copying: Option<Job<egui::ColorImage>>,
-    /// The elements whose places the page was last asked for, and which asking it was.
-    tracked: Vec<u64>,
+    /// The elements whose places the page was last asked for, each with the number it shows,
+    /// none for the card's; and which asking it was.
+    tracked: Vec<(u64, Option<usize>)>,
     turn: u64,
     /// The terminals notes can go to.
     pub targets: Vec<(Uuid, String)>,
@@ -71,7 +72,7 @@ impl Annotate {
         for note in self.notes.iter_mut().chain(&mut self.card) {
             note.stale = true;
         }
-        self.tracked.clear();
+        // `tracked` stays, for the next `refresh` to see that its markers have to go.
         self.turn += 1;
     }
 
@@ -138,7 +139,10 @@ impl Annotate {
             return;
         };
         let place = |id| {
-            let at = self.tracked.iter().position(|tracked| *tracked == id)?;
+            let at = self
+                .tracked
+                .iter()
+                .position(|(tracked, _)| *tracked == id)?;
             places[at]
         };
         let mut marks = Vec::new();
@@ -156,7 +160,8 @@ impl Annotate {
         if let Some(native) = &page.native {
             native.mark(&marks, card);
             if !self.tracked.is_empty() {
-                native.track(self.turn, &self.tracked, false);
+                let ids: Vec<u64> = self.tracked.iter().map(|(id, _)| *id).collect();
+                native.track(self.turn, &ids, false);
             }
         }
     }
@@ -166,18 +171,33 @@ impl Annotate {
         let Some(native) = &page.native else {
             return;
         };
-        let live = self.notes.iter().chain(&self.card).filter(|n| !n.stale);
         native.picker(
             self.on,
             self.picking(),
             self.waiting || self.card.as_ref().is_some_and(|card| !card.stale),
         );
-        let ids: Vec<u64> = live.map(|note| note.id).collect();
-        if ids != self.tracked {
-            self.turn += 1;
+        if let Some(ids) = self.refresh() {
+            if ids.is_empty() {
+                native.mark(&[], None);
+            }
             native.track(self.turn, &ids, true);
-            self.tracked = ids;
         }
+    }
+
+    /// The elements to ask the page about anew, once what the markers show has changed.
+    fn refresh(&mut self) -> Option<Vec<u64>> {
+        let notes = (1..).zip(&self.notes).map(|(n, note)| (note, Some(n)));
+        let shown: Vec<_> = notes
+            .chain(self.card.iter().map(|card| (card, None)))
+            .filter(|(note, _)| !note.stale)
+            .map(|(note, number)| (note.id, number))
+            .collect();
+        if shown == self.tracked {
+            return None;
+        }
+        self.turn += 1;
+        self.tracked = shown;
+        Some(self.tracked.iter().map(|(id, _)| *id).collect())
     }
 
     pub fn button(&mut self, ui: &mut Ui, page: &Page, ready: bool) {

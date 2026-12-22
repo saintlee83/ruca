@@ -183,7 +183,7 @@ fn notes_outlive_a_tab_switch_and_a_closed_tab_and_go_stale_with_the_page() -> i
     h.get_by_label("1. button \"Second\"");
     // An element that left the page takes its number along.
     let annotated = annotate(&mut h, &path, id);
-    annotated.tracked = annotated.notes.iter().map(|note| note.id).collect();
+    annotated.refresh();
     let turn = annotated.turn;
     let moved = |turn, json: &str| tx.send(Told::Tracked(turn, Some(json.into()))).unwrap();
     moved(turn + 1, "[null,null]");
@@ -263,5 +263,52 @@ fn notes_wait_in_the_chat_s_composer_with_as_many_pictures_as_it_takes() -> io::
     annotate.notes[1].sent = false;
     let next: Vec<usize> = annotate.outgoing().map(|(number, _)| number).collect();
     assert_eq!(next, [2]);
+    Ok(())
+}
+
+#[test]
+fn markers_are_drawn_anew_when_a_number_changes_and_go_with_the_page() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path())?;
+    let (path, id, tx) = page(&mut h, "https://example.org/a");
+    click(&mut h, "Annotate page element");
+    // What the frame does for a page that is really there.
+    let refresh = |h: &mut Window| annotate(h, &path, id).refresh();
+    pick(&mut h, &tx, &path, id, "First");
+    let first = annotate(&mut h, &path, id).request;
+    assert_eq!(refresh(&mut h), Some(vec![first]));
+    assert_eq!(refresh(&mut h), None);
+    // The card's element is the same one as a note, but now has a number.
+    h.input_mut().events.push(Event::Text("First".into()));
+    h.run_steps(2);
+    click(&mut h, "Add note");
+    assert_eq!(refresh(&mut h), Some(vec![first]));
+    note(&mut h, &tx, &path, id, "Second");
+    note(&mut h, &tx, &path, id, "Third");
+    let ids: Vec<u64> = annotate(&mut h, &path, id)
+        .notes
+        .iter()
+        .map(|note| note.id)
+        .collect();
+    assert_eq!(refresh(&mut h), Some(ids.clone()));
+
+    pick(&mut h, &tx, &path, id, "Not wanted");
+    assert_eq!(refresh(&mut h).unwrap().len(), 4);
+    click(&mut h, "Cancel");
+    assert_eq!(refresh(&mut h), Some(ids.clone()));
+
+    // A note without a marker goes, and the ones after it count down.
+    annotate(&mut h, &path, id).notes[1].stale = true;
+    assert_eq!(refresh(&mut h), Some(vec![ids[0], ids[2]]));
+    click(&mut h, "Remove note 2");
+    assert_eq!(refresh(&mut h), Some(vec![ids[0], ids[2]]));
+    let tracked = &annotate(&mut h, &path, id).tracked;
+    assert_eq!(tracked, &[(ids[0], Some(1)), (ids[2], Some(2))]);
+
+    tx.send(Told::Started("https://example.org/b".into()))
+        .unwrap();
+    h.run_steps(3);
+    assert_eq!(refresh(&mut h), Some(Vec::new()));
+    assert_eq!(refresh(&mut h), None);
     Ok(())
 }
