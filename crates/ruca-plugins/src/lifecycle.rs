@@ -23,6 +23,24 @@ pub(super) fn disabled(db: &Connection, plugin: &str) -> io::Result<bool> {
     .map_err(io::Error::other)
 }
 
+/// Turns an installed worker off, keeping which snapshot its owner had approved: one that
+/// changes while it is off needs another review.
+pub(super) fn turn_off(db: &Connection, plugin: &str) -> io::Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO worker_approvals(worker_id,snapshot_id)
+         SELECT worker_id,snapshot_id FROM worker_packages WHERE worker_id=?1
+         AND NOT EXISTS(SELECT 1 FROM disabled_workers WHERE worker_id=?1)",
+        [plugin],
+    )
+    .map_err(io::Error::other)?;
+    db.execute(
+        "INSERT OR IGNORE INTO disabled_workers(worker_id) SELECT id FROM workers WHERE id=?1",
+        [plugin],
+    )
+    .map_err(io::Error::other)?;
+    Ok(())
+}
+
 fn metadata(id: &str, raw: &Value, fingerprint: &str, modules: usize) -> Value {
     json!({"pluginKey":id,"name":raw["name"],"version":raw["version"],"execution":"trusted-worker",
         "approvalFingerprint":fingerprint,"approvalRequired":true,"moduleCount":modules,
@@ -84,11 +102,7 @@ fn worker(
         .ok_or_else(|| invalid("Unknown worker"))?;
     let was_disabled = disabled(&tx, id)?;
     let mut entry = if change == Some(false) {
-        tx.execute(
-            "INSERT OR IGNORE INTO disabled_workers(worker_id) VALUES(?1)",
-            [id],
-        )
-        .map_err(io::Error::other)?;
+        turn_off(&tx, id)?;
         json!({"pluginKey":id,"execution":"trusted-worker"})
     } else {
         let manifest: Value = serde_json::from_str(&raw)?;
