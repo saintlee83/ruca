@@ -103,8 +103,10 @@ mod window {
         h.run_steps(3);
     }
 
+    #[track_caller]
     fn until(h: &mut App, done: impl Fn(&Desktop) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // macOS can take over 20 seconds to check a new script before its first run.
+        let deadline = Instant::now() + Duration::from_secs(90);
         while !done(h.state()) {
             assert!(Instant::now() < deadline, "the window never got there");
             h.run_steps(1);
