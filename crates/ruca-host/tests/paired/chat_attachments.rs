@@ -1,3 +1,5 @@
+#[path = "chat_attachments/stream.rs"]
+mod stream;
 use super::{peer::Peer, *};
 use base64::engine::general_purpose::STANDARD;
 use ruca_remote::{terminal_follow::Route, upload::attach};

@@ -1,4 +1,5 @@
 //! A paired connection can add attachments only to a chat named by the host owner.
+mod stream;
 use crate::{
     Host,
     shares::{DENIED, Fault, INVALID},
@@ -9,6 +10,7 @@ use ruca_sessions::{
     chat::{Chats, attachments},
 };
 use serde_json::{Value, json};
+use stream::Mode;
 use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
@@ -26,6 +28,8 @@ struct Pending {
     chats: Chats,
     chat: Uuid,
     id: Uuid,
+    size: u64,
+    mode: Mode,
     _slot: OwnedSemaphorePermit,
     finished: bool,
     last_chunk: std::time::Instant,
@@ -39,7 +43,10 @@ impl Drop for Pending {
 }
 
 #[derive(Default)]
-pub(super) struct Session(Option<Pending>);
+pub(super) struct Session {
+    pending: Option<Pending>,
+    aborted: Option<String>,
+}
 
 fn fields(p: &Value, allowed: &[&str]) -> Result<(), Fault> {
     if p.as_object()
@@ -62,16 +69,6 @@ fn fault(e: std::io::Error) -> Fault {
     }
 }
 impl Session {
-    pub(super) fn expire(&mut self) {
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|u| u.last_chunk.elapsed() >= std::time::Duration::from_secs(300))
-        {
-            self.0 = None;
-        }
-    }
-
     pub(super) fn request(&mut self, host: &Host, method: &str, p: &Value) -> Result<Value, Fault> {
         if method == "agentSessionAttachment.uploadStart" {
             fields(p, &["sessionId", "name", "byteLength"])?;
@@ -79,7 +76,7 @@ impl Session {
             if !host.receive_chat_attachments.contains(&chat) {
                 return Err(DENIED);
             }
-            if self.0.is_some() {
+            if self.pending.is_some() {
                 return Err((
                     "upload_in_progress",
                     "An attachment upload is already active on this connection",
@@ -98,10 +95,12 @@ impl Session {
             let attachment = chats
                 .attachment_start(chat, name, length, None)
                 .map_err(fault)?;
-            self.0 = Some(Pending {
+            self.pending = Some(Pending {
                 chats,
                 chat,
                 id: attachment.id,
+                size: attachment.size,
+                mode: Mode::Fresh,
                 _slot: slot,
                 finished: false,
                 last_chunk: std::time::Instant::now(),
@@ -110,13 +109,16 @@ impl Session {
         }
         let id = id(&p["uploadId"])?;
         let pending = self
-            .0
+            .pending
             .as_mut()
             .filter(|upload| upload.id == id)
             .ok_or(DENIED)?;
         match method {
             "agentSessionAttachment.uploadAppend" => {
                 fields(p, &["uploadId", "offset", "contentBase64"])?;
+                if !matches!(pending.mode, Mode::Fresh | Mode::Chunks) {
+                    return Err(stream::STARTED);
+                }
                 let offset = p["offset"].as_u64().ok_or(INVALID)?;
                 let content = p["contentBase64"]
                     .as_str()
@@ -127,15 +129,17 @@ impl Session {
                     .chats
                     .attachment_append(pending.chat, id, offset, &data)
                     .map_err(fault)?;
+                pending.mode = Mode::Chunks;
                 pending.last_chunk = std::time::Instant::now();
                 Ok(json!({"receivedBytes":item.received}))
             }
             "agentSessionAttachment.uploadCommit" => {
                 fields(p, &["uploadId", "expectedSha256"])?;
-                let hash = p
+                let requested = p
                     .get("expectedSha256")
                     .map(|v| v.as_str().ok_or(INVALID))
                     .transpose()?;
+                let hash = pending.commit_hash(requested)?;
                 let item = pending
                     .chats
                     .attachment_commit_verified(pending.chat, id, hash)
@@ -145,7 +149,7 @@ impl Session {
                     "ruca-attachment:/agent-session-attachments/{}/{}/{}",
                     pending.chat, id, item.name
                 );
-                self.0 = None;
+                self.pending = None;
                 Ok(
                     json!({"path":path,"name":item.name,"byteLength":item.size,"attachmentId":id,"sha256":item.sha256}),
                 )
@@ -156,8 +160,9 @@ impl Session {
                     .chats
                     .abort_attachment(pending.chat, id)
                     .map_err(fault)?;
+                self.aborted = pending.stream_id().map(str::to_owned);
                 pending.finished = true;
-                self.0 = None;
+                self.pending = None;
                 Ok(json!({"aborted":true}))
             }
             _ => Err(INVALID),

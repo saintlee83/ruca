@@ -2,6 +2,7 @@
 pub mod folder;
 pub mod resume;
 mod staged;
+mod stream;
 use super::{Connection, Offer, Query, terminal_follow::Route};
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -278,21 +279,37 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
         );
         return Ok(reply);
     }
-    let begin = accepted(timeout(WAIT, conn.call(begin_method, Some(begin_params))).await??)?;
+    let started = timeout(WAIT, conn.call(begin_method, Some(begin_params))).await??;
+    let runtime = started["_meta"]["runtimeId"].as_str().map(str::to_owned);
+    let begin = accepted(started)?;
     let id = begin[id_key]
         .as_str()
         .and_then(|s| uuid::Uuid::parse_str(s).ok())
         .context("Invalid upload ID")?;
-    let data = send_chunks(
-        &mut conn,
-        &destination,
-        id,
-        &mut file,
-        &before,
-        checked.as_deref().or(expected),
-        protocol,
-    )
-    .await;
+    let data = if capability == CHAT_UPLOAD && stream::supported(&status) {
+        stream::send(
+            &mut conn,
+            id,
+            &mut file,
+            &before,
+            expected,
+            runtime
+                .as_deref()
+                .context("Missing attachment runtime ID")?,
+        )
+        .await
+    } else {
+        send_chunks(
+            &mut conn,
+            &destination,
+            id,
+            &mut file,
+            &before,
+            checked.as_deref().or(expected),
+            protocol,
+        )
+        .await
+    };
     let digest = match data {
         Ok(s) => s,
         Err(e) => {

@@ -907,19 +907,19 @@ const LARGE_RPC_FRAME: usize = 6 * 1024 * 1024;
 const EDIT_FRAME: usize = 2 * 1024 * 1024;
 
 async fn receive(ws: &mut Socket, limit: usize) -> Result<String> {
-    match receive_frame(ws, limit).await? {
+    match receive_frame(ws, limit, SMALL_FRAME).await? {
         Message::Text(text) => Ok(text.to_string()),
         _ => bail!("Expected text during authentication"),
     }
 }
-async fn receive_frame(ws: &mut Socket, limit: usize) -> Result<Message> {
+async fn receive_frame(ws: &mut Socket, limit: usize, binary_limit: usize) -> Result<Message> {
     loop {
         match ws.next().await.context("Disconnected")?? {
             Message::Text(text) => {
                 ensure!(text.len() <= limit, "Runtime request is too large");
                 return Ok(Message::Text(text));
             }
-            Message::Binary(frame) if frame.len() <= SMALL_FRAME => {
+            Message::Binary(frame) if frame.len() <= binary_limit => {
                 return Ok(Message::Binary(frame));
             }
             Message::Ping(_) => ws.flush().await?,
@@ -1099,11 +1099,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     loop {
         file_reads.expire();
         upload.expire();
-        chat_upload.expire();
+        chat_upload.poll(&mut ws, &mut channel, &host.id).await?;
         skill_upload.expire();
         image_upload.expire();
+        let (binary_limit, socket_idle) = if chat_upload.streaming() {
+            (ruca_transport::catalog::CHAT_STREAM_BYTES + 256, 65)
+        } else {
+            (SMALL_FRAME, 60)
+        };
         let frame = tokio::select! {
-            frame = timeout(Duration::from_secs(60), receive_frame(&mut ws, limit)) => frame??,
+            frame = timeout(Duration::from_secs(socket_idle), receive_frame(&mut ws, limit,binary_limit)) => frame??,
+            _ = tokio::time::sleep_until(chat_upload.deadline()), if chat_upload.streaming() => continue,
             _ = tick.tick(), if streams.active() || mux.active() => {
                 if mux.active(){mux.poll(&mut ws,&mut channel,&host).await?;}
                 streams.poll(&mut ws, &mut channel, &host).await?;
@@ -1157,6 +1163,15 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             }
         };
         let frame = match frame {
+            Message::Binary(encrypted)
+                if device.is_none() && chat_upload.streaming() && !mux.enabled() =>
+            {
+                let bytes = channel.open_binary(&encrypted)?;
+                chat_upload
+                    .stream_bytes(&mut ws, &mut channel, &host.id, bytes)
+                    .await?;
+                continue;
+            }
             Message::Binary(encrypted) if device.is_none() && mux.enabled() => {
                 let bytes = channel.open_binary(&encrypted)?;
                 mux.receive(&mut ws, &mut channel, &host, &bytes).await?;
@@ -1489,6 +1504,17 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 skill_upload = state;
                 result
             }
+        } else if method == "agentSessionAttachment.uploadStream" {
+            if caller.is_some() || worker.receive_chat_attachments.is_empty() || mux.enabled() {
+                Err(shares::DENIED)
+            } else if let Some(fault) = chat_upload
+                .start_stream(&mut ws, &mut channel, &host.id, id, &params)
+                .await?
+            {
+                Err(fault)
+            } else {
+                continue;
+            }
         } else if matches!(
             method.as_str(),
             "agentSessionAttachment.uploadStart"
@@ -1684,7 +1710,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
             }
         } else if method == "terminal.multiplex" {
-            if caller.is_some() || (host.terminals.is_empty() && host.terminal_controls.is_empty())
+            if caller.is_some()
+                || chat_upload.streaming()
+                || (host.terminals.is_empty() && host.terminal_controls.is_empty())
             {
                 Err(shares::DENIED)
             } else {
@@ -3987,10 +4015,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if !worker.receive_chat_attachments.is_empty()
                         && result["deviceScope"] == "runtime"
                     {
-                        result["capabilities"]
-                            .as_array_mut()
-                            .unwrap()
-                            .push(json!(ruca_transport::catalog::CHAT_UPLOAD));
+                        result["capabilities"].as_array_mut().unwrap().extend([
+                            json!(ruca_transport::catalog::CHAT_UPLOAD),
+                            json!(ruca_transport::catalog::CHAT_UPLOAD_STREAM),
+                        ]);
                     }
                     if worker.resumable_uploads.can_import_folder()
                         && result["deviceScope"] == "runtime"
