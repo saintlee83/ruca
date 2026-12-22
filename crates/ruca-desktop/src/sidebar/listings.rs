@@ -14,9 +14,19 @@ impl Desktop {
         }
     }
 
-    /// Reads the merged project's cards and the Checks panel again. A read that
-    /// began before the merge is dropped, since it can still say the review is open.
-    pub(crate) fn refresh_after_merge(&mut self, ctx: &egui::Context, path: &Path) {
+    /// The open pull requests Source Control can offer to open for this checkout.
+    pub(crate) fn share_known_pulls(&mut self, worktree: &std::path::Path) {
+        self.review.known_pulls = self
+            .listings
+            .values()
+            .find(|row| row.workspaces.iter().any(|w| w.path == worktree))
+            .map(|row| row.pulls.clone())
+            .unwrap_or_default();
+    }
+
+    /// Reads a project's cards and the Checks panel again after a pull request was
+    /// created or merged. A read that began before is dropped, since it can be out of date.
+    pub(crate) fn refresh_after_pull(&mut self, ctx: &egui::Context, path: &Path) {
         for (project, row) in &mut self.listings {
             if project == path || row.workspaces.iter().any(|w| w.path == path) {
                 row.pulls_job = None;
@@ -27,6 +37,9 @@ impl Desktop {
     }
 
     pub(crate) fn load_listings(&mut self, ctx: &egui::Context) {
+        if let Some(worktree) = self.review.pulls_changed.take() {
+            self.refresh_after_pull(ctx, &worktree);
+        }
         if let Some(result) = self.listings_job.as_ref().and_then(Job::poll) {
             self.listings_job = None;
             match result {
@@ -131,11 +144,15 @@ mod tests {
     use std::{io, path::PathBuf};
 
     #[test]
-    fn a_merge_expires_only_the_merged_projects_cards_and_drops_older_reads() -> io::Result<()> {
+    fn a_sent_or_merged_pull_expires_only_its_own_projects_cards_and_drops_older_reads()
+    -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut app = Desktop::new(ruca_workspace::Store::new(root.path().to_owned()))?;
         let ctx = egui::Context::default();
+        let mut unfinished = vec![];
         for name in ["merged", "other"] {
+            let (reading, read) = std::sync::mpsc::channel::<()>();
+            unfinished.push(reading);
             app.listings.insert(
                 name.into(),
                 Listing {
@@ -149,13 +166,18 @@ mod tests {
                     details: Default::default(),
                     failed: None,
                     pulls: Default::default(),
-                    pulls_job: Some(Job::start(&ctx, || Ok(Default::default()))),
+                    pulls_job: Some(Job::start(&ctx, move || {
+                        let _ = read.recv();
+                        Ok(Default::default())
+                    })),
                     pulls_at: Some(Instant::now()),
                     with_history: false,
                 },
             );
         }
-        app.refresh_after_merge(&ctx, Path::new("merged-worktree"));
+        app.review.pulls_changed = Some("merged-worktree".into());
+        app.load_listings(&ctx);
+        assert!(app.review.pulls_changed.is_none());
         let row = |name: &str| &app.listings[&PathBuf::from(name)];
         assert!(row("merged").pulls_at.is_none() && row("merged").pulls_job.is_none());
         assert!(row("other").pulls_at.is_some() && row("other").pulls_job.is_some());
