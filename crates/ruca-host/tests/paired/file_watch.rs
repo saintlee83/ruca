@@ -264,9 +264,17 @@ async fn native_watch_reports_transient_changes_and_omits_unverified_names() -> 
             .is_err()
     );
     let blink = area.join("fleeting.txt");
-    fs::write(&blink, "never sent")?;
-    fs::remove_file(&blink)?;
-    let frame = tokio::time::timeout(Duration::from_secs(6), client.recv()).await??;
+    let frame = loop {
+        fs::write(&blink, "never sent")?;
+        fs::remove_file(&blink)?;
+        let frame = tokio::time::timeout(Duration::from_secs(6), client.recv()).await??;
+        if frame["result"]["events"][0]["kind"] != "create" {
+            break frame;
+        }
+        // A scan ran while the file existed, so it was not transient. Its removal follows.
+        let gone = tokio::time::timeout(Duration::from_secs(6), client.recv()).await??;
+        assert_eq!(gone["result"]["events"][0]["kind"], "delete");
+    };
     assert_eq!(
         frame["result"],
         json!({"type":"changed","worktree":root,"events":[{"kind":"overflow","absolutePath":root.join("src")}]})

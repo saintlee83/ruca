@@ -153,26 +153,7 @@ pub(super) fn guard(
     generation: &str,
     protected: &[Handle],
 ) -> Result<(), Fault> {
-    if !store
-        .repo_settings_grant_active(project, generation)
-        .map_err(|_| DENIED)?
-        || !pin.share.active(store)?.1.is_empty()
-    {
-        return Err(DENIED);
-    }
-    crate::files::check_root(&pin.share)?;
-    let repo = pin.repository()?;
-    let actual = ruca_workspace::canonical_path(repo.path()).map_err(|_| DENIED)?;
-    for entry in store.list().map_err(|_| DENIED)? {
-        if entry.path.starts_with(project.path.join(".git")) {
-            return Err(DENIED);
-        }
-    }
-    for parent in actual.ancestors() {
-        if protected.contains(&identity(parent)?) {
-            return Err(DENIED);
-        }
-    }
+    guard_paused(store, pin, project, generation, protected)?;
     let admin = pin.admin_dir()?;
     for file in [
         "MERGE_HEAD",
@@ -191,6 +172,36 @@ pub(super) fn guard(
             Ok(_) => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(_) => return Err(DENIED),
+        }
+    }
+    Ok(())
+}
+/// The same registration, credential and activity checks, for a checkout paused in an operation.
+pub(super) fn guard_paused(
+    store: &Store,
+    pin: &Pinned,
+    project: &Project,
+    generation: &str,
+    protected: &[Handle],
+) -> Result<(), Fault> {
+    if !store
+        .repo_settings_grant_active(project, generation)
+        .map_err(|_| DENIED)?
+        || !pin.share.active(store)?.1.is_empty()
+    {
+        return Err(DENIED);
+    }
+    crate::files::check_root(&pin.share)?;
+    let repo = pin.repository()?;
+    let actual = ruca_workspace::canonical_path(repo.path()).map_err(|_| DENIED)?;
+    for entry in store.list().map_err(|_| DENIED)? {
+        if entry.path.starts_with(project.path.join(".git")) {
+            return Err(DENIED);
+        }
+    }
+    for parent in actual.ancestors() {
+        if protected.contains(&identity(parent)?) {
+            return Err(DENIED);
         }
     }
     if ruca_sessions::activity::checkout_busy(store.profile_dir(), &pin.share.session_cwd)

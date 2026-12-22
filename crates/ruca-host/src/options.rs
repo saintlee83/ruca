@@ -367,7 +367,7 @@ pub(super) struct GitOptions {
     /// Approve one cherry-pick or revert on the named branch at its reviewed full HEAD.
     #[arg(long,num_args=5,value_names=["WORKTREE","BRANCH","HEAD","ACTION","COMMIT_ID"])]
     pub(super) allow_git_commit_action: Vec<String>,
-    /// Complete only a reviewed merge or a single resolved cherry-pick or revert.
+    /// Complete, continue or abort only the reviewed merge, cherry-pick, revert or rebase.
     #[arg(long,num_args=5,value_names=["WORKTREE","BRANCH","HEAD","ACTION","SOURCE_OID"],action=clap::ArgAction::Append)]
     pub(super) recover_git_operation: Vec<String>,
     /// Approve one local base ref update with a backup and one matching undo.

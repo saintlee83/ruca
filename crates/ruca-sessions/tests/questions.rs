@@ -3,7 +3,7 @@
 
 use ruca_sessions::{
     Store, Uuid,
-    chat::{Chats, Provider, questions::Offer},
+    chat::{Chats, Provider, context_usage::ContextUsage, questions::Offer},
 };
 use serde_json::Value;
 use std::{
@@ -152,6 +152,11 @@ fn questions_require_a_current_offered_choice_and_one_matching_provider_result()
     let done = f.settled()?;
     assert_eq!(done.state, "completed", "{done:?}");
     assert_eq!(done.answer, "provider reply");
+    let context = |used| {
+        let window = 200_000;
+        Some(ContextUsage { used, window })
+    };
+    assert_eq!(f.chats.context_usage(f.chat)?, context(5102));
     let again = Store::at(&f.profile)?.chats()?;
     let choose =
         |option, id| again.respond_to_question(f.chat, q.turn_id, q.item_id, 1, option, id);
@@ -175,6 +180,7 @@ fn questions_require_a_current_offered_choice_and_one_matching_provider_result()
     assert_eq!(f.settled()?.state, "completed");
     f.cli(&["send", &f.chat.to_string(), "--prompt", "ordinary"])?;
     assert_eq!(f.settled()?.answer, "ordinary reply");
+    assert_eq!(f.chats.context_usage(f.chat)?, context(9102));
     assert_eq!(f.choices().len(), 2);
     assert!(f.chats.pending_questions(f.chat)?.is_empty());
     Ok(())

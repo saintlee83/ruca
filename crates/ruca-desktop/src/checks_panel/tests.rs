@@ -386,3 +386,28 @@ fn only_completed_failures_offer_an_agent_prompt_in_the_checks_panel() {
     h.run_steps(3);
     assert!(h.query_by_label("Fix checks with AI").is_none());
 }
+
+#[test]
+fn a_restart_asks_again_and_drops_the_answer_to_the_earlier_read() {
+    let ctx = egui::Context::default();
+    let mut panel = Checks {
+        branch: Some(branch()),
+        ..Default::default()
+    };
+    panel.accept(failed_view(failure()));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    panel.job = Some(Job::start(&ctx, move || {
+        let _ = held.recv();
+        Ok(View::NoPull)
+    }));
+    panel.restart(&ctx);
+    // The earlier worker's receiver is gone, and a fresh observation did not delay the read.
+    let _ = release.send(());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while panel.job.is_some() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+        panel.update(&ctx, Some(branch()), false);
+    }
+    assert!(matches!(panel.observed, Some((_, View::Failed(_)))));
+}

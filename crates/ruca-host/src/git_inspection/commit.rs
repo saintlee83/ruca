@@ -88,6 +88,13 @@ pub(super) fn staged_index(repo: &Repository, admin: &Dir) -> Result<git2::Index
     resolved_index(repo, admin)
 }
 pub(super) fn resolved_index(repo: &Repository, admin: &Dir) -> Result<git2::Index, Fault> {
+    let index = index_copy(repo, admin)?;
+    if index.has_conflicts() || index.iter().any(|e| e.flags_extended != 0) {
+        return Err(LOCAL);
+    }
+    Ok(index)
+}
+pub(super) fn index_copy(repo: &Repository, admin: &Dir) -> Result<git2::Index, Fault> {
     let file = crate::files::single_regular(admin, "index", false)?;
     let size = file.metadata().map_err(|_| BAD)?.len();
     if size > 64 * 1024 * 1024 {
@@ -97,11 +104,7 @@ pub(super) fn resolved_index(repo: &Repository, admin: &Dir) -> Result<git2::Ind
     if io::copy(&mut file.take(size + 1), &mut copy).map_err(|_| BAD)? != size {
         return Err(STALE);
     }
-    let index = git2::Index::open_ext(copy.path(), repo.object_format()).map_err(|_| LOCAL)?;
-    if index.has_conflicts() || index.iter().any(|e| e.flags_extended != 0) {
-        return Err(LOCAL);
-    }
-    Ok(index)
+    git2::Index::open_ext(copy.path(), repo.object_format()).map_err(|_| LOCAL)
 }
 fn location(
     root: &Dir,
@@ -228,7 +231,7 @@ impl Entry {
             let common = pin.common_dir()?;
             let admin = pin.admin_dir()?;
             let git = Git::open(&pin)?;
-            let policy = git.commit_policy(&pin, &common, request.is_some())?;
+            let policy = git.commit_policy(&pin, &common, request.is_some(), &[])?;
             let branch = current(&admin)?;
             let parent = target(&repo, &common, &branch)?;
             let _lock = GitLock::acquire(&admin, "index.lock".into(), BUSY)?;
@@ -327,7 +330,7 @@ impl Entry {
                 || target(&repo, &common, &self.branch)? != self.parent
                 || self
                     .git
-                    .commit_policy(&self.pin, &common, self.sequence.is_some())?
+                    .commit_policy(&self.pin, &common, self.sequence.is_some(), &[])?
                     != self.policy
                 || dir_id(&refdir)? != dir_id(&directory(&common, &parts, false, &self.protected)?)?
                 || !hlock.owns_name().unwrap_or(false)

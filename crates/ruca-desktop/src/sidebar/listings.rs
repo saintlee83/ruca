@@ -1,7 +1,7 @@
 //! Publish the local catalog before starting optional network reads. A
 //! slow host cannot hold up workspace navigation, links or folder filters.
 use super::{Desktop, Job, Listing, PULLS_FRESH, ProjectKind, egui};
-use std::time::Instant;
+use std::{path::Path, time::Instant};
 
 const READERS: usize = 2;
 
@@ -12,6 +12,18 @@ impl Desktop {
                 row.pulls_at = None;
             }
         }
+    }
+
+    /// Reads the merged project's cards and the Checks panel again. A read that
+    /// began before the merge is dropped, since it can still say the review is open.
+    pub(crate) fn refresh_after_merge(&mut self, ctx: &egui::Context, path: &Path) {
+        for (project, row) in &mut self.listings {
+            if project == path || row.workspaces.iter().any(|w| w.path == path) {
+                row.pulls_job = None;
+                row.pulls_at = None;
+            }
+        }
+        self.checks.restart(ctx);
     }
 
     pub(crate) fn load_listings(&mut self, ctx: &egui::Context) {
@@ -110,5 +122,43 @@ impl Desktop {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io, path::PathBuf};
+
+    #[test]
+    fn a_merge_expires_only_the_merged_projects_cards_and_drops_older_reads() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut app = Desktop::new(ruca_workspace::Store::new(root.path().to_owned()))?;
+        let ctx = egui::Context::default();
+        for name in ["merged", "other"] {
+            app.listings.insert(
+                name.into(),
+                Listing {
+                    workspaces: vec![ruca_workspace::Workspace {
+                        path: format!("{name}-worktree").into(),
+                        branch: None,
+                        head: None,
+                        is_main: false,
+                    }],
+                    metadata: Default::default(),
+                    details: Default::default(),
+                    failed: None,
+                    pulls: Default::default(),
+                    pulls_job: Some(Job::start(&ctx, || Ok(Default::default()))),
+                    pulls_at: Some(Instant::now()),
+                    with_history: false,
+                },
+            );
+        }
+        app.refresh_after_merge(&ctx, Path::new("merged-worktree"));
+        let row = |name: &str| &app.listings[&PathBuf::from(name)];
+        assert!(row("merged").pulls_at.is_none() && row("merged").pulls_job.is_none());
+        assert!(row("other").pulls_at.is_some() && row("other").pulls_job.is_some());
+        Ok(())
     }
 }

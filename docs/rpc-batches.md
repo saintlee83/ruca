@@ -1,6 +1,6 @@
 # RPC progress by implementation batch
 
-The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **677 (49.7%)** and has **686** without a matching route.
+The [current reference](https://github.com/stablyai/orca/blob/d0c61eb25f5b90493bde38a128ef994621b69212/src/shared/rpc-contract/rpc-params-catalog.generated.ts) declares **1,363 RPC names**. The Ruca host routes **681 (50.0%)** and has **682** without a matching route.
 
 Each upstream method belongs to one batch. An existing route can still have a smaller scope, a different request shape or additional operator approval requirements. See the [implementation plan](backend-plan.md) for tested outcomes.
 
@@ -10,10 +10,10 @@ Change compares the same upstream catalog at the start of this work (Ruca `e9815
 
 | Scope | Routed | Declared | Missing | Coverage | Change |
 | --- | --- | --- | --- | --- | --- |
-| Headless | 597 | 931 | 334 | 64.1% | +72 |
+| Headless | 601 | 931 | 330 | 64.6% | +76 |
 | Shared | 80 | 414 | 334 | 19.3% | +9 |
 | App | 0 | 18 | 18 | 0.0% | +0 |
-| **Total** | 677 | 1363 | 686 | 49.7% | +81 |
+| **Total** | 681 | 1363 | 682 | 50.0% | +85 |
 
 The headless scope covers tasks usable without a GUI. Shared methods coordinate client displays, devices or session state. App methods manage windows and UI actions. Names retained from the earlier catalog keep their [workflow scope](remaining-features.md). The generator assigns a planning scope to each new name and checks for omissions or duplicates. New names still need a separate workflow review.
 
@@ -24,7 +24,7 @@ The headless scope covers tasks usable without a GUI. Shared methods coordinate 
 | 1 | Runs, workers and schedules | 65 | 73 | 8 | 89.0% | +27 |
 | 2 | Terminals and worktrees | 53 | 84 | 31 | 63.1% | +5 |
 | 3 | Native agents and conversation tools | 67 | 102 | 35 | 65.7% | +8 |
-| 4 | Git, projects and files | 147 | 175 | 28 | 84.0% | +19 |
+| 4 | Git, projects and files | 151 | 175 | 24 | 86.3% | +23 |
 | 5 | Bot conversations, activity and the sidebar | 71 | 213 | 142 | 33.3% | +11 |
 | 6 | Hosting services and connectors | 174 | 220 | 46 | 79.1% | +2 |
 | 7 | Host management, pairing and updates | 47 | 82 | 35 | 57.3% | +6 |
@@ -33,22 +33,22 @@ The headless scope covers tasks usable without a GUI. Shared methods coordinate 
 | 10 | Desktop windows, layout and settings | 5 | 55 | 50 | 9.1% | +0 |
 | 11 | Browser integration | 0 | 141 | 141 | 0.0% | +0 |
 | 12 | Computer, emulator and speech | 0 | 47 | 47 | 0.0% | +0 |
-|  | **Total** | 677 | 1363 | 686 | 49.7% | +81 |
+|  | **Total** | 681 | 1363 | 682 | 50.0% | +85 |
 
 ## Comparison with the earlier reference
 
-Orca added 209 names and removed 5. Ruca routes 47 of the additions and retains 4 routes removed from Orca. Both rows below use the same current Rust sources.
+Orca added 209 names and removed 5. Ruca routes 48 of the additions and retains 4 routes removed from Orca. Both rows below use the same current Rust sources.
 
 | Catalog | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
-| `d0c61eb25f5b` | 677 | 1363 | 686 | 49.7% |
-| `5340578cddee` | 634 | 1159 | 525 | 54.7% |
+| `d0c61eb25f5b` | 681 | 1363 | 682 | 50.0% |
+| `5340578cddee` | 637 | 1159 | 522 | 55.0% |
 
 The [workflow audit](remaining-features.md) classifies the earlier catalog `5340578cddee`. The following scope counts use that catalog.
 
 | Earlier scope | Routed | Declared | Missing | Coverage |
 | --- | --- | --- | --- | --- |
-| Headless | 559 | 783 | 224 | 71.4% |
+| Headless | 562 | 783 | 221 | 71.8% |
 | Shared | 75 | 367 | 292 | 20.4% |
 | App | 0 | 9 | 9 | 0.0% |
 
@@ -74,7 +74,7 @@ The method suffixes below are grouped by namespace. For example, `run` in `orche
 ### 4. Git, projects and files
 
 - **files** (2) — `open`, `openDiff`
-- **git** (10) — `abortMerge`, `abortRebase`, `continueRebase`, `forkSync`, `push`, `rebaseAutoStash`, `rebaseFromBase`, `sequencerAbort`, `taskFolderCommitMember`, `taskFolderPushMember`
+- **git** (6) — `forkSync`, `push`, `rebaseAutoStash`, `rebaseFromBase`, `taskFolderCommitMember`, `taskFolderPushMember`
 - **project** (6) — `checkSecretsReadiness`, `deleteSecretBinding`, `listSecretBindings`, `readInlineIcons`, `setSecretBinding`, `update`
 - **projectHostSetup** (5) — `clone`, `create`, `delete`, `setupExistingFolder`, `update`
 - **repo** (2) — `cloneCancel`, `cloneCancellable`

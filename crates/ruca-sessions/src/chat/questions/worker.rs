@@ -4,7 +4,7 @@ use super::{
     Chats, Instant, LIFETIME, Offer, POLL, Provider, Uuid, current, db_err, denied, invalid, io,
     params, protocol, thread,
 };
-use crate::chat::{Conversation, RESULT_LIMIT, steps, usage};
+use crate::chat::{Conversation, RESULT_LIMIT, context_usage, steps, usage};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -233,6 +233,7 @@ impl Turn<'_> {
         self.send(&json!({"type":"user","parent_tool_use_id":null,
             "message":{"role":"user","content":[{"type":"text","text":prompt}]}}))?;
         let mut capture = usage::Capture::default();
+        let mut context = context_usage::Tracker::new(&self.chats.db, self.chat);
         let mut taken = Vec::new();
         loop {
             let frame = self.next()?;
@@ -246,6 +247,7 @@ impl Turn<'_> {
                     return Err(invalid("Claude returned a different session"));
                 }
                 self.native = Some(session.to_owned());
+                context.observe(Provider::Claude, &frame);
                 continue;
             }
             if (matches!(kind, "assistant" | "user" | "result")
@@ -254,6 +256,7 @@ impl Turn<'_> {
             {
                 return Err(invalid("Claude frame belongs to another session"));
             }
+            context.observe(Provider::Claude, &frame);
             match kind {
                 "control_request" => self.request(&frame)?,
                 "control_cancel_request"
