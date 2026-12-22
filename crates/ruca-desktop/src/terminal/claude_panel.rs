@@ -219,16 +219,9 @@ struct Preference {
     diff_sidebar_open: Option<bool>,
 }
 
-// Read only regular local files, ignore unrelated fields and don't retain or
-// log raw JSON. Unreadable preferences suppress the optional hint.
-fn read(path: &Path) -> io::Result<Preference> {
-    const LIMIT: u64 = 2 * 1024 * 1024;
-    let meta = match path.symlink_metadata() {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Preference::default()),
-        Err(err) => return Err(err),
-    };
-    if !meta.is_file() || meta.len() > LIMIT {
+/// Opens a regular local file, never a link, a pipe or a device.
+pub(super) fn open_regular(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    if !path.symlink_metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut options = fs::File::options();
@@ -239,9 +232,22 @@ fn read(path: &Path) -> io::Result<Preference> {
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
     let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok((file, meta))
+}
+
+// Read only regular local files, ignore unrelated fields and don't retain or
+// log raw JSON. Unreadable preferences suppress the optional hint.
+fn read(path: &Path) -> io::Result<Preference> {
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let file = match open_regular(path) {
+        Ok((file, _)) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Preference::default()),
+        Err(err) => return Err(err),
+    };
     let mut bytes = Vec::new();
     file.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT {

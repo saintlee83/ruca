@@ -8,7 +8,7 @@ use ruca_workspace::github::{
     MergeStrategy,
     pull_details::{Header, Reviewed},
 };
-use std::io;
+use std::{io, path::Path};
 
 #[cfg(test)]
 pub(super) type Sender =
@@ -20,7 +20,7 @@ const METHODS: [MergeStrategy; 3] = [
     MergeStrategy::Rebase,
 ];
 
-fn label(method: MergeStrategy) -> &'static str {
+pub(super) fn label(method: MergeStrategy) -> &'static str {
     match method {
         MergeStrategy::Merge => "Create merge commit",
         MergeStrategy::Squash => "Squash and merge",
@@ -32,8 +32,8 @@ fn label(method: MergeStrategy) -> &'static str {
 pub(super) struct Merge {
     asking: Option<(Reviewed, MergeStrategy)>,
     pub confirmed: Option<(Reviewed, MergeStrategy)>,
-    /// Why the last merge did not happen. It stays while the page is read again.
-    notice: Option<String>,
+    /// Why the last merge or state change did not happen. It stays while the page is read again.
+    pub(super) notice: Option<String>,
 }
 
 impl Merge {
@@ -45,17 +45,22 @@ impl Merge {
         self
     }
 
-    pub(super) fn button(&mut self, ui: &mut Ui, header: &Header) {
+    /// `why` says what holds the merge back while the button is off.
+    pub(super) fn button(&mut self, ui: &mut Ui, header: &Header, enabled: bool, why: &str) {
         let Some(reviewed) = header.reviewed() else {
             self.asking = None;
             return;
         };
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if controls::primary_button(ui, true, "Merge pull request").clicked() {
-                self.notice = None;
-                self.asking = Some((reviewed, MergeStrategy::Merge));
-            }
-        });
+        if !enabled && self.asking.take().is_some() {
+            self.notice = Some(format!("The merge was not sent. {why}"));
+        }
+        if controls::primary_button(ui, enabled, "Merge pull request")
+            .on_disabled_hover_text(why)
+            .clicked()
+        {
+            self.notice = None;
+            self.asking = Some((reviewed, MergeStrategy::Merge));
+        }
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, header: &Header) {
@@ -119,27 +124,38 @@ impl Merge {
 
 impl Pulls {
     pub(super) fn merge(&mut self, reviewed: Reviewed, method: MergeStrategy, ctx: &egui::Context) {
+        let name = format!("{} #{}", reviewed.revision.repo, reviewed.revision.number);
+        let failed = format!("The merge of {name} was not confirmed");
+        #[cfg(test)]
+        let sender = self.sender.clone();
+        self.write(format!("Merged {name}"), failed, ctx, move |path| {
+            #[cfg(not(test))]
+            return reviewed.merge(path, method);
+            #[cfg(test)]
+            {
+                let _ = path;
+                sender.expect("a test must not reach GitHub")(&reviewed, method)
+            }
+        });
+    }
+
+    /// Sends one merge or state change, then reads the page and the lists again.
+    pub(super) fn write(
+        &mut self,
+        done: String,
+        failed: String,
+        ctx: &egui::Context,
+        send: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+    ) {
         self.error = None;
         self.read = None;
         // The page is out of reach until the reply, unlike during a quiet refresh.
         self.quiet = false;
         let (path, worker) = (self.path.clone(), ctx.clone());
-        #[cfg(test)]
-        let sender = self.sender.clone();
         self.pending = Some(Job::start(ctx, move || {
-            #[cfg(not(test))]
-            let result = reviewed.merge(&path, method);
-            #[cfg(test)]
-            let result = sender.expect("a test must not reach GitHub")(&reviewed, method);
+            let result = send(&path);
             // Reported from here because the user may have left this page.
-            let name = format!("{} #{}", reviewed.revision.repo, reviewed.revision.number);
-            toast::info(
-                &worker,
-                match &result {
-                    Ok(()) => format!("Merged {name}"),
-                    Err(_) => format!("The merge of {name} was not confirmed"),
-                },
-            );
+            toast::info(&worker, if result.is_ok() { done } else { failed });
             github_refresh::merged(&worker, &path);
             Ok(Reply::Merge(result))
         }));

@@ -42,3 +42,53 @@ fn informational_and_unknown_options_leave_the_profile_unopened() -> io::Result<
     }
     Ok(())
 }
+
+/// The running window is played by this test: it holds the lock and answers.
+#[test]
+fn a_second_start_hands_over_its_folder_and_exits_without_a_window() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().join("profile");
+    ruca_sessions::Store::at(&profile)?;
+    let requests = ruca_sessions::owner_directory(&profile.join("desktop-launches"))?;
+    let lock = std::fs::File::create(requests.join("lock"))?;
+    lock.lock()?;
+    let folder = temp.path().join("folder");
+    std::fs::create_dir(&folder)?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ruca-desktop"))
+        .env("RUCA_HOME", &profile)
+        .current_dir(&folder)
+        .stdin(Stdio::null())
+        .arg("inner")
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut open = None;
+    let status = loop {
+        for entry in std::fs::read_dir(&requests)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                let request: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+                open = request["open"].as_str().map(std::path::PathBuf::from);
+                std::fs::remove_file(path)?;
+            }
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the second start did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(status.code(), Some(0));
+    let open = open.expect("a request with a folder");
+    assert!(open.is_absolute());
+    assert_eq!(open.file_name(), Some("inner".as_ref()));
+    // The system may spell the temporary folder through a link.
+    assert_eq!(
+        open.parent().unwrap().canonicalize()?,
+        folder.canonicalize()?
+    );
+    Ok(())
+}

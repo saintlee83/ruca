@@ -4,9 +4,9 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, io};
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub enum SettingKind {
     String,
     Boolean,
     Integer,
@@ -19,7 +19,7 @@ pub(super) struct Declaration {
     pub key: String,
     title: String,
     #[serde(rename = "type")]
-    kind: Kind,
+    kind: SettingKind,
     #[serde(default, deserialize_with = "present_default")]
     default: Option<Value>,
     #[serde(rename = "enum")]
@@ -28,6 +28,37 @@ pub(super) struct Declaration {
     minimum: Option<f64>,
     maximum: Option<f64>,
     max_length: Option<usize>,
+    // Display hints: one of the wrong type is ignored, so an installed manifest keeps loading.
+    #[serde(default)]
+    description: Value,
+    #[serde(default)]
+    placeholder: Value,
+    #[serde(default)]
+    multiline: Value,
+    /// Anything but false hides the value from every reader except the plugin.
+    #[serde(default)]
+    secret: Value,
+}
+
+/// A declared setting as its owner edits it. Its text is the plugin's own, as written.
+pub struct Setting {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub placeholder: String,
+    pub kind: SettingKind,
+    /// The allowed values with their labels, when only some are.
+    pub choices: Vec<(Value, String)>,
+    pub max_length: Option<usize>,
+    pub multiline: bool,
+    pub secret: bool,
+    pub default: Option<Value>,
+    /// What the plugin reads; never given for a secret, or when `invalid`.
+    pub value: Option<Value>,
+    /// Whether the owner or the plugin saved a value other than the default.
+    pub changed: bool,
+    /// Whether the saved value no longer fits the declaration, as after an update.
+    pub invalid: bool,
 }
 
 fn present_default<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
@@ -35,36 +66,100 @@ fn present_default<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::
 }
 
 impl Declaration {
+    /// Why `value` cannot be this setting's, in Orca's words, leaving its choices aside.
+    fn issue(&self, value: &Value) -> Option<String> {
+        let number = value.as_f64();
+        let (fits, wanted) = match self.kind {
+            SettingKind::String => (value.is_string(), "a string"),
+            SettingKind::Boolean => (value.is_boolean(), "a boolean"),
+            SettingKind::Number => (number.is_some(), "a number"),
+            SettingKind::Integer => (number.is_some_and(|n| n.fract() == 0.0), "an integer"),
+        };
+        if !fits {
+            return Some(format!("must be {wanted}"));
+        }
+        if let Some(min) = self.minimum.filter(|min| number.is_some_and(|n| n < *min)) {
+            return Some(format!("must be at least {min}"));
+        }
+        if let Some(max) = self.maximum.filter(|max| number.is_some_and(|n| n > *max)) {
+            return Some(format!("must be at most {max}"));
+        }
+        let longest = self.max_length.unwrap_or(10_000);
+        value
+            .as_str()
+            .is_some_and(|v| v.encode_utf16().count() > longest)
+            .then(|| format!("must be at most {longest} characters"))
+    }
+
     fn accepts(&self, value: &Value) -> bool {
-        match self.kind {
-            Kind::String => value
-                .as_str()
-                .is_some_and(|v| v.encode_utf16().count() <= self.max_length.unwrap_or(10_000)),
-            Kind::Boolean => value.is_boolean(),
-            Kind::Number | Kind::Integer => value.as_f64().is_some_and(|n| {
-                (!matches!(self.kind, Kind::Integer) || n.fract() == 0.0)
-                    && self.minimum.is_none_or(|min| n >= min)
-                    && self.maximum.is_none_or(|max| n <= max)
-            }),
+        self.issue(value).is_none()
+    }
+
+    /// The reason never quotes the value, which can be a secret.
+    pub fn validate(&self, value: &Value) -> io::Result<()> {
+        let issue = self.issue(value).or_else(|| {
+            let choices = self.choices.as_ref()?;
+            (!choices.iter().any(|c| same(c, value)))
+                .then(|| "must be one of its choices".to_owned())
+        });
+        match issue {
+            None => Ok(()),
+            Some(issue) => {
+                // The command line prints this as it is.
+                let title = self.title.replace(char::is_control, " ");
+                Err(invalid(&format!("{title} {issue}.")))
+            }
         }
     }
 
-    pub fn validate(&self, value: &Value) -> io::Result<()> {
-        if self.accepts(value)
-            && self.choices.as_ref().is_none_or(|choices| {
-                choices
-                    .iter()
-                    .any(|c| c == value || c.is_number() && c.as_f64() == value.as_f64())
-            })
-        {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Invalid value for setting {}", self.key),
-            ))
+    fn secret(&self) -> bool {
+        !matches!(self.secret, Value::Null | Value::Bool(false))
+    }
+
+    fn shown(self, saved: Option<Value>) -> Setting {
+        let secret = self.secret();
+        let invalid = saved.as_ref().is_some_and(|v| self.validate(v).is_err());
+        let changed = saved
+            .as_ref()
+            .is_some_and(|v| self.default.as_ref().is_none_or(|d| !same(d, v)));
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let choices = match (self.choices, self.kind) {
+            (Some(choices), _) => {
+                let labels = self.enum_labels.unwrap_or_else(|| {
+                    let label = |c: &Value| c.as_str().map_or_else(|| c.to_string(), str::to_owned);
+                    choices.iter().map(label).collect()
+                });
+                choices.into_iter().zip(labels).collect()
+            }
+            // A switch would have to show which way a secret is set.
+            (None, SettingKind::Boolean) if secret => {
+                vec![(true.into(), "On".into()), (false.into(), "Off".into())]
+            }
+            _ => vec![],
+        };
+        Setting {
+            description: text(&self.description),
+            placeholder: text(&self.placeholder),
+            multiline: self.multiline == true,
+            value: saved
+                .or_else(|| self.default.clone())
+                .filter(|_| !secret && !invalid),
+            default: self.default.filter(|_| !secret),
+            key: self.key,
+            title: self.title,
+            kind: self.kind,
+            max_length: self.max_length,
+            choices,
+            secret,
+            changed,
+            invalid,
         }
     }
+}
+
+/// Equal as the plugin compares them: 1 and 1.0 are one number.
+fn same(a: &Value, b: &Value) -> bool {
+    a == b || a.is_number() && a.as_f64() == b.as_f64()
 }
 
 pub(super) fn validate_declarations(declared: &[Declaration], permitted: bool) -> io::Result<()> {
@@ -154,6 +249,22 @@ pub(super) fn read(db: &Connection, id: &str) -> io::Result<Map<String, Value>> 
     Ok(serde_json::from_str(raw.as_deref().unwrap_or("{}"))?)
 }
 
+/// The declared settings with what `id` saved for each.
+pub(super) fn shown(
+    db: &Connection,
+    id: &str,
+    declared: Vec<Declaration>,
+) -> io::Result<Vec<Setting>> {
+    let mut saved = read(db, id)?;
+    Ok(declared
+        .into_iter()
+        .map(|d| {
+            let value = saved.remove(&d.key);
+            d.shown(value)
+        })
+        .collect())
+}
+
 pub(super) fn save(db: &Connection, id: &str, overrides: &Value) -> io::Result<()> {
     let text = bounded_map(overrides)?;
     db.execute(
@@ -200,7 +311,9 @@ pub(super) fn owner(
     }
     let mut visible = defaults(&declared);
     for d in declared {
-        if let Some(v) = overrides.remove(&d.key) {
+        if d.secret() {
+            visible.remove(&d.key);
+        } else if let Some(v) = overrides.remove(&d.key) {
             visible.insert(d.key, v);
         }
     }

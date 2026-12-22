@@ -232,6 +232,41 @@ pub fn switch_row(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         *on = !*on;
         response.mark_changed();
     }
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), p.hairline());
+    let ink = if ui.is_enabled() {
+        p.foreground
+    } else {
+        p.foreground.gamma_multiply(0.5)
+    };
+    text(
+        ui,
+        egui::pos2(rect.left(), rect.center().y),
+        rect.width() - 52.0,
+        label,
+        theme::sans(14.0),
+        ink,
+    );
+    let track = Rect::from_center_size(egui::pos2(rect.right() - 16.0, rect.center().y), SWITCH);
+    switch_track(ui, &response, track, *on, label);
+    response
+}
+
+const SWITCH: egui::Vec2 = vec2(32.0, 18.0);
+
+/// Orca's switch by itself, for a row that lays out its own label.
+pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(SWITCH, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    switch_track(ui, &response, rect, *on, label);
+    response
+}
+
+fn switch_track(ui: &Ui, response: &Response, track: Rect, on: bool, label: &str) {
+    let p = theme::palette(ui.ctx());
     let ink = |color: Color32| {
         if ui.is_enabled() {
             color
@@ -239,36 +274,20 @@ pub fn switch_row(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
             color.gamma_multiply(0.5)
         }
     };
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom(), p.hairline());
-    text(
-        ui,
-        egui::pos2(rect.left(), rect.center().y),
-        rect.width() - 52.0,
-        label,
-        theme::sans(14.0),
-        ink(p.foreground),
-    );
-    let track = Rect::from_center_size(
-        egui::pos2(rect.right() - 16.0, rect.center().y),
-        egui::vec2(32.0, 18.0),
-    );
-    let t = ui.ctx().animate_bool_responsive(response.id, *on);
-    let fill = if *on { p.primary } else { p.input };
+    let t = ui.ctx().animate_bool_responsive(response.id, on);
+    let fill = if on { p.primary } else { p.input };
     ui.painter().rect_filled(track, 9.0, ink(fill));
     let x = egui::lerp(track.left() + 9.0..=track.right() - 9.0, t);
-    let thumb = if *on {
+    let thumb = if on {
         p.primary_foreground
     } else {
         p.background
     };
     ui.painter()
         .circle_filled(egui::pos2(x, track.center().y), 7.0, ink(thumb));
-    let on = *on;
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, label)
     });
-    response
 }
 
 /// A category label: 11px uppercase with wide tracking.
