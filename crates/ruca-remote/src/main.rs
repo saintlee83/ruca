@@ -935,6 +935,18 @@ enum Action {
         #[arg(long, value_name = "FULL_OBJECT_ID")]
         start: String,
     },
+    /// Complete one owner-approved, fully resolved two-parent merge.
+    GitCompleteMerge {
+        #[arg(long)]
+        worktree: String,
+    },
+    /// Finish a single owner-approved cherry-pick or revert after resolving conflicts.
+    GitSequencerContinue {
+        #[arg(long)]
+        worktree: String,
+        #[arg(long, value_parser = ["cherry-pick", "revert"])]
+        operation: String,
+    },
     /// Commit the exact staged snapshot that the owner approved.
     GitCommit {
         #[arg(long)]
@@ -2475,7 +2487,10 @@ async fn run(cli: Cli) -> Result<bool> {
     };
 
     use ruca_remote::GitOperation;
-    let git_commit = matches!(&cli.query, Action::GitCommit { .. });
+    let git_commit = matches!(
+        &cli.query,
+        Action::GitCommit { .. } | Action::GitCompleteMerge { .. }
+    );
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let jira_output = match &cli.query {
         Action::JiraTasks(ruca_remote::jira_tasks::Request {
@@ -2845,6 +2860,17 @@ async fn run(cli: Cli) -> Result<bool> {
         },
         Action::GitCherryPick(args) => args.request(false),
         Action::GitRevert(args) => args.request(true),
+        Action::GitCompleteMerge { worktree } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::CompleteMerge,
+        },
+        Action::GitSequencerContinue {
+            worktree,
+            operation,
+        } => RuntimeRequest::Git {
+            worktree,
+            operation: GitOperation::SequencerContinue { operation },
+        },
         Action::GitFastForward(args) => args.request(false),
         Action::GitPull(args) => args.request(true),
         Action::GitSwitchBranch { worktree, name } => RuntimeRequest::Git {

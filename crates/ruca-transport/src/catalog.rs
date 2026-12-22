@@ -228,6 +228,7 @@ pub const APPROVED_TERMINAL_LINKS: &str = "files.resolveTerminalPath.approved.v1
 pub const SESSION_RESUME: &str = "ruca.session.resumeArgs.v1";
 pub const REMOVE_IMPORT: &str = "ruca.session.removeImport.v1";
 pub const APPROVED_COMMIT_ACTION: &str = "ruca.git.commitAction.v1";
+pub const GIT_SEQUENCE: &str = "ruca.git.sequence.v1";
 pub const APPROVED_TERMINAL_SET_STOP: &str = "ruca.terminal.stopSet.v1";
 pub const APPROVED_TERMINAL_CREATE: &str = "terminal.create.approved.v1";
 

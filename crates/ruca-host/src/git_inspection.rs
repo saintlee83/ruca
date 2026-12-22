@@ -21,6 +21,7 @@ mod index_edit;
 mod local;
 mod lockfile;
 mod objects;
+pub(crate) mod sequence;
 pub(crate) mod source_links;
 mod status;
 mod upstream;

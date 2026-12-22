@@ -951,6 +951,8 @@ mod branch_create;
 mod index_edit;
 #[path = "git/resolve_conflict.rs"]
 mod resolve_conflict;
+#[path = "git/sequence.rs"]
+mod sequence;
 #[path = "git/staged_commit.rs"]
 mod staged_commit;
 
