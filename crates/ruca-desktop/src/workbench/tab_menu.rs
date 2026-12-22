@@ -6,7 +6,7 @@ use super::{
     tab_closing::Scope,
     theme,
 };
-use crate::{controls::menu_row, tabs::Tabs};
+use crate::{browser::Browser, controls::menu_row, tabs::Tabs};
 use egui::{Id, Response, Sense, WidgetInfo, WidgetType, containers::menu::SubMenuButton, vec2};
 
 pub(super) enum Action {
@@ -15,10 +15,12 @@ pub(super) enum Action {
     SwitchChat(Uuid),
     Pin(bool),
     Duplicate,
+    OpenExternal(String),
     CopyId,
     Close,
     CloseScope(Scope),
     Rename,
+    RegenerateName,
     Preview,
     Browser,
     Beside(bool),
@@ -321,6 +323,7 @@ fn colors(ui: &mut Ui, current: Option<&str>) -> Option<Action> {
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     response: &Response,
     workspace: &Path,
@@ -329,6 +332,7 @@ pub(super) fn show(
     place: usize,
     editable_file: bool,
     chords: &Chords,
+    links: &Browser,
 ) -> Option<Action> {
     let index = strip[place];
     let tab = &tabs.list[index];
@@ -386,6 +390,19 @@ pub(super) fn show(
                 {
                     action = Some(Action::Duplicate);
                 }
+                if matches!(tab, Tab::Browser | Tab::BrowserPage(_)) {
+                    // The page's own address as the menu shows, never a draft or a local file.
+                    let address = tabs.web_address(tab, links);
+                    if ui
+                        .add_enabled(
+                            address.is_some(),
+                            menu_row(ui, Icon::ExternalLink, "Open in browser"),
+                        )
+                        .clicked()
+                    {
+                        action = address.map(|url| Action::OpenExternal(url.to_owned()));
+                    }
+                }
                 if controls::menu_item(ui, Icon::Copy, "Copy Tab ID").clicked() {
                     action = Some(Action::CopyId);
                 }
@@ -419,6 +436,12 @@ pub(super) fn show(
                         action = Some(Action::Rename);
                     }
                 }
+                if matches!(tab, Tab::Conversation(..) | Tab::Chat)
+                    && controls::menu_item(ui, Icon::Refresh, crate::chat::naming::REGENERATE)
+                        .clicked()
+                {
+                    action = Some(Action::RegenerateName);
+                }
                 ui.separator();
                 action = moves(ui, tabs, strip, place).or(action);
                 ui.separator();
@@ -433,7 +456,13 @@ pub(super) fn show(
     let ctx = &response.ctx;
     let passive = matches!(
         reply.inner,
-        Some(Action::Pin(_) | Action::CopyId | Action::Color(_) | Action::Move(_))
+        Some(
+            Action::Pin(_)
+                | Action::CopyId
+                | Action::RegenerateName
+                | Action::Color(_)
+                | Action::Move(_)
+        )
     ) || (reply.inner.is_none()
         && reply.response.should_close()
         && ctx.input(|i| {
@@ -533,6 +562,7 @@ impl Desktop {
             Action::Pin(true) => tabs.pin(index),
             Action::Pin(false) => tabs.unpin(index),
             Action::Duplicate => tabs.duplicate_browser(&tabs.list[index].key(), &self.browser),
+            Action::OpenExternal(url) => crate::browser::open_external(ctx, &url),
             Action::CopyId => {
                 let chat = self
                     .chat_panes
@@ -544,6 +574,16 @@ impl Desktop {
             Action::Close => self.close_or_ask(workspace, index),
             Action::CloseScope(scope) => self.close_scope(workspace, scope, strip),
             Action::Rename => self.rename_menu_tab(workspace, index),
+            Action::RegenerateName => {
+                let chat = match &tabs.list[index] {
+                    Tab::Conversation(id, _) => Some(*id),
+                    _ => self
+                        .chat_panes
+                        .get(workspace)
+                        .and_then(|chat| chat.conversation()),
+                };
+                self.regenerate_chat_name(ctx, chat);
+            }
             Action::Preview => {
                 if let Tab::File(path) = &tabs.list[index] {
                     self.previews.insert(path.clone());

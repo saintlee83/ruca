@@ -4,6 +4,7 @@ use super::{
     Told,
     commands::{Action, Overrides},
     egui,
+    page_menu::RucaBrowserMenus,
 };
 use block2::RcBlock;
 use objc2::{
@@ -18,7 +19,8 @@ use objc2_web_kit::{
     WKFindConfiguration, WKFindResult, WKNavigation, WKNavigationDelegate, WKWebView,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    path::PathBuf,
     ptr::NonNull,
     rc::Rc,
     sync::mpsc::Sender,
@@ -37,6 +39,7 @@ struct Input {
     // new tab shortly after a real primary click or keyboard activation.
     gesture: Cell<Option<Instant>>,
     overrides: Cell<Overrides>,
+    engine: RefCell<String>,
 }
 
 impl Input {
@@ -67,6 +70,11 @@ impl Sink {
         if self.input.claim(Instant::now()) {
             self.tell(Told::Window(url));
         }
+    }
+
+    /// The search engine a menu names.
+    pub fn engine(&self) -> String {
+        self.input.engine.borrow().clone()
     }
 
     pub fn tell(&self, event: Told) {
@@ -152,12 +160,19 @@ impl RucaBrowserNavigation {
 /// local keyboard monitor alive only while the native surface is visible.
 pub(super) struct Native {
     _observer: Retained<RucaBrowserNavigation>,
+    menus: Option<Retained<RucaBrowserMenus>>,
     keys: Option<Monitor>,
     sink: Sink,
 }
 
 impl Native {
-    pub fn install(view: &wry::WebView, sink: Sink) -> Option<Self> {
+    pub fn install(
+        view: &wry::WebView,
+        sink: Sink,
+        local: bool,
+        starts: impl FnMut(String, &mut PathBuf) -> bool + 'static,
+        ends: impl Fn(String, Option<PathBuf>, bool) + 'static,
+    ) -> Option<Self> {
         let web = view.webview();
         // SAFETY: These are the original weak delegate and its replacement
         // for this exact WKWebView. Both have strong owners until teardown.
@@ -171,6 +186,7 @@ impl Native {
         unsafe { web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*observer))) };
         Some(Self {
             _observer: observer,
+            menus: RucaBrowserMenus::install(view, sink.clone(), local, starts, ends),
             keys: None,
             sink,
         })
@@ -200,8 +216,15 @@ impl Native {
         self.sink.input.interacted.get()
     }
 
-    pub fn preferences(&self, overrides: Overrides) {
+    pub fn save_image(&self, view: &wry::WebView, url: &str) {
+        if let Some(menus) = &self.menus {
+            menus.save(view, url);
+        }
+    }
+
+    pub fn preferences(&self, overrides: Overrides, engine: &str) {
         self.sink.input.overrides.set(overrides);
+        engine.clone_into(&mut self.sink.input.engine.borrow_mut());
     }
 
     pub fn find(

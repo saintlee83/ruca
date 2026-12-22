@@ -289,4 +289,20 @@ mod tests {
         assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         Ok(())
     }
+
+    #[test]
+    fn the_catalog_is_replaced_while_it_is_being_read() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("profile"));
+        store.set_plugin_system_enabled(true)?;
+        let reader = std::fs::File::open(root.path().join("profile/projects.json"))?;
+        let reading = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(reader);
+        });
+        store.set_plugin_system_enabled(false)?;
+        reading.join().unwrap();
+        assert!(!store.plugin_system_enabled()?);
+        Ok(())
+    }
 }

@@ -116,6 +116,8 @@ icons! {
     WholeWord = "WholeWord",
     Regex = "Regex",
     ListFilter = "ListFilter",
+    House = "House",
+    Chats = "MessagesSquare",
     CircleAlert = "CircleAlert",
     Info = "Info",
     Hash = "Hash",

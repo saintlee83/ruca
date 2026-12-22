@@ -133,6 +133,7 @@ impl Fields {
             } else {
                 self.project.map(Some)
             },
+            ..Default::default()
         })
     }
 }

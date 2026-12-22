@@ -91,15 +91,6 @@ fn omitted(steps: &[Step]) -> bool {
     agents.any(|agent| agent.omitted || omitted(&agent.steps))
 }
 
-/// A step's first word, which must not claim an edit that was not made.
-pub(super) fn verb(step: &Step) -> &str {
-    match &step.edit {
-        Some(edit) if !edit.landed && step.failed => "Tried to edit",
-        Some(edit) if !edit.landed => "Editing",
-        _ => &step.action,
-    }
-}
-
 fn name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }

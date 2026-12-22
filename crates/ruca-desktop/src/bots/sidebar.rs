@@ -242,13 +242,7 @@ impl Desktop {
                 }
             }
         }
-        let current_chat = match self.front_tab() {
-            Some(crate::tabs::Tab::Conversation(id, _)) => Some(*id),
-            Some(crate::tabs::Tab::Chat) => {
-                active.and_then(|path| self.chat_panes.get(path)?.conversation())
-            }
-            _ => None,
-        };
+        let current_chat = self.front_chat();
         let Catalog {
             rows,
             expanded,
