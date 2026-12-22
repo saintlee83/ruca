@@ -483,7 +483,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 
 - ◐ [M] Keep and show reasoning — `chat.rs` — Thought is collapsible. Time spent thinking is pending.
 - ◐ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line` — Shows output, failures, and exit codes. In-progress wording and elapsed time are pending.
-- [M] Show per-edit diff cards and a changed-files rollup — `chat.rs, settings.rs`
+- ◐ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs` — Claude's edits show their diff. Codex reports only paths, so its cards have none. Gemini and OpenCode cards and the setting to hide the rollup are pending.
 - ✓ [M] Show the agent todo list card — `chat.rs`
 - ◐ [S] Show Context compacted / cleared and truncation notices — `chat.rs` — Shows Context compacted and a notice for omitted steps. Context cleared is pending.
 - [L] Show subagent rows and a subagent sheet — `chat.rs`

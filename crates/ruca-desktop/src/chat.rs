@@ -19,6 +19,7 @@ mod continuation;
 mod creation;
 mod documents;
 pub(crate) mod drafts;
+mod edit_cards;
 mod find;
 pub(crate) mod hidden;
 mod message;
@@ -110,6 +111,7 @@ pub(super) struct Chat {
     pub(crate) file_action: Option<FileAction>,
     /// The finished turns whose steps are unfolded.
     unfolded: std::collections::HashSet<u64>,
+    edit_cards: edit_cards::EditCards,
     /// The model the conversation runs on; none is the agent's own default.
     model: Option<String>,
     reasoning: model_choice::Reasoning,
@@ -376,6 +378,7 @@ impl Default for Chat {
             markdown: Default::default(),
             file_action: None,
             unfolded: Default::default(),
+            edit_cards: Default::default(),
             model: None,
             reasoning: Default::default(),
             // A new conversation starts in Full access, Orca's default.
@@ -1860,7 +1863,17 @@ impl Chat {
                                         for (index, step) in t.steps.iter().enumerate() {
                                             if listed(step, t) {
                                                 ui.push_id((t.number, index), |ui| {
-                                                    step_line(ui, step)
+                                                    match edit_cards::landed(step) {
+                                                        Some(edit) => {
+                                                            let card = ((t.number, index), false);
+                                                            let open = self
+                                                                .edit_cards
+                                                                .card(ui, card, edit, cwd);
+                                                            self.file_action =
+                                                                open.or(self.file_action.take());
+                                                        }
+                                                        None => step_line(ui, step),
+                                                    }
                                                 });
                                             }
                                         }
@@ -1947,6 +1960,10 @@ impl Chat {
                                             }
                                         });
                                     }
+                                }
+                                if !running {
+                                    let open = self.edit_cards.rollup(ui, t, cwd);
+                                    self.file_action = open.or(self.file_action.take());
                                 }
                                 if let Some(e) = &t.error
                                     && !t.was_interrupted()
@@ -2474,7 +2491,7 @@ fn step_line(ui: &mut egui::Ui, step: &steps::Step) {
             p.muted_foreground
         };
         ui.label(
-            RichText::new(&step.action)
+            RichText::new(edit_cards::verb(step))
                 .font(appearance::activity_font(ui))
                 .color(ink),
         );
