@@ -281,8 +281,9 @@ async fn continue_rebase_reports_each_stop_and_never_skips_one() -> Result<()> {
 
     fs::write(f.repo.join("selected"), "second resolution\n")?;
     f.git(&["add", "selected"])?;
-    let r = send(&f, proceed(&second["stop"])).await?["result"].clone();
-    assert_eq!(r, json!({"outcome":"completed","branch":"topic"}));
+    let r = send(&f, proceed(&second["stop"])).await?;
+    let done = json!({"outcome":"completed","branch":"topic"});
+    assert_eq!(r["result"], done, "{r}");
     assert_eq!(f.git(&["symbolic-ref", "HEAD"])?, "refs/heads/topic");
     assert_eq!(f.git(&["log", "-3", "--format=%s"])?, "two\none\nours");
     assert_eq!(f.git(&["status", "--porcelain"])?, "");

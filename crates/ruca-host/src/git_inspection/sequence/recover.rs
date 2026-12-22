@@ -611,6 +611,8 @@ impl Entry {
         }
         writable(&self.pin, &repo, &index, &paths)?;
         built_in_merge(&repo, &paths)?;
+        // The last step removes this folder, which Windows refuses while a handle to it is open.
+        drop(rebase);
         let output = self.git(store, &admin)?;
         let text = [output.stdout, output.stderr].concat();
         let message: String = String::from_utf8_lossy(&text)
