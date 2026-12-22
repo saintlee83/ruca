@@ -107,3 +107,35 @@ fn general_settings_a_narrow_window_keeps_the_folder_picker_and_app_controls_rea
     assert!(add.right() <= 760. && add.left() > 280.);
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn browser_memory_saver_is_opt_in_searchable_and_persisted_without_site_data() -> io::Result<()> {
+    use crate::browser::idle::LABEL;
+    let root = tempfile::tempdir()?;
+    let mut h = panel(root.path(), 1280.)?;
+    assert_eq!(h.state().settings.browser_idle_hours, None);
+    choose(&mut h, "memory saver", LABEL);
+    h.state_mut().settings_search.clear();
+    h.run_steps(3);
+    h.get_by_label(LABEL).scroll_to_me();
+    h.run_steps(4);
+    h.get_by_label(LABEL).click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.browser_idle_hours, Some(4));
+    h.get_by_label_contains("Temporary site data and sign-ins may be lost");
+    let profile = h.state().store.profile_dir();
+    h.state().snapshot(&h.ctx).store(profile)?;
+    assert_eq!(
+        crate::state::Saved::load(profile)
+            .0
+            .settings
+            .browser_idle_hours,
+        Some(4)
+    );
+    h.get_by_label(LABEL).click();
+    h.run_steps(3);
+    assert_eq!(h.state().settings.browser_idle_hours, None);
+    assert!(!serde_json::to_string(&h.state().settings)?.contains("browser_idle_hours"));
+    Ok(())
+}

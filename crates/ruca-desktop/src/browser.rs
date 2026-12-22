@@ -1,7 +1,25 @@
 //! The browser tab: a page inside the window where that is tried, and a window of its own
 //! elsewhere.
 
+#[cfg(target_os = "macos")]
+mod commands;
 mod creation;
+mod external;
+pub(crate) use external::open_external;
+mod landing;
+mod link_status;
+mod preview;
+pub(crate) use preview::html;
+#[cfg(target_os = "macos")]
+mod find;
+#[cfg(target_os = "macos")]
+pub(crate) mod idle;
+#[cfg(target_os = "macos")]
+mod native;
+#[cfg(target_os = "macos")]
+mod recovery;
+#[cfg(target_os = "macos")]
+use commands::Action;
 
 use eframe::egui;
 use ruca_sessions::Uuid;
@@ -24,6 +42,7 @@ use wry::{NewWindowResponse, WebViewBuilder};
 fn address(input: &str) -> io::Result<Url> {
     let parsed = Url::parse(input.trim()).map_err(io::Error::other)?;
     if input.len() > 8192
+        || input.chars().any(char::is_control)
         || !matches!(parsed.scheme(), "http" | "https")
         || parsed.host().is_none()
         || !parsed.username().is_empty()
@@ -104,8 +123,15 @@ fn content_type(file: &Path) -> Option<&'static str> {
 /// Whether the file at `inside`, a path within the workspace, may be served: of a kind a page
 /// is made of, and neither hidden nor in a hidden folder such as `.git`.
 fn servable(inside: &Path) -> bool {
-    let hidden = |part: std::path::Component| part.as_os_str().to_string_lossy().starts_with('.');
-    content_type(inside).is_some() && !inside.components().any(hidden)
+    content_type(inside).is_some()
+        && inside.components().all(|part| {
+            let std::path::Component::Normal(segment) = part else {
+                return false;
+            };
+            segment.to_str().is_some_and(|s| {
+                !s.starts_with('.') && !s.contains([':', '\\']) && !s.chars().any(char::is_control)
+            })
+        })
 }
 
 /// A part of an address with its `%XX` escapes read back, or none when they are not text.
@@ -128,6 +154,9 @@ fn unescaped(part: &str) -> Option<String> {
 /// `root`: `ruca-file://workspace/docs/a.html`.
 fn local_url(root: &Path, file: &Path) -> io::Result<Url> {
     let refused = || io::Error::other("That file is not a page in the open workspace.");
+    if !file.is_file() || file.strip_prefix(root).is_ok_and(|path| !servable(path)) {
+        return Err(refused());
+    }
     let (root, file) = (root.canonicalize()?, file.canonicalize()?);
     let inside = file.strip_prefix(&root).map_err(|_| refused())?;
     if !servable(inside) {
@@ -146,7 +175,7 @@ fn local_url(root: &Path, file: &Path) -> io::Result<Url> {
 /// itself a path. A symlink is followed and judged by where it leads, so none leads out of
 /// the workspace or to a file that is not served.
 fn local_file(root: &Path, url: &Url) -> Option<PathBuf> {
-    if url.scheme() != LOCAL || url.host_str() != Some("workspace") {
+    if !local_origin(url) {
         return None;
     }
     let root = root.canonicalize().ok()?;
@@ -166,11 +195,8 @@ fn local_file(root: &Path, url: &Url) -> Option<PathBuf> {
 /// Answers a request on the local scheme with the file it names in `root`, under the local
 /// policy, or with Not found when the workspace does not serve such a file, or none is served.
 // shortcut: the whole file is read into memory, upgrade to ranges if large media is opened.
-fn serve(root: Option<&Path>, address: &str) -> wry::http::Response<Cow<'static, [u8]>> {
-    let found = Url::parse(address)
-        .ok()
-        .and_then(|url| local_file(root?, &url))
-        .and_then(|file| Some((content_type(&file)?, std::fs::read(file).ok()?)));
+fn serve(root: Option<&preview::Root>, address: &str) -> wry::http::Response<Cow<'static, [u8]>> {
+    let found = Url::parse(address).ok().and_then(|url| root?.read(&url));
     let (status, kind, body) = match found {
         Some((kind, body)) => (200, kind, body),
         None => (404, "text/plain; charset=utf-8", b"Not found".to_vec()),
@@ -184,12 +210,20 @@ fn serve(root: Option<&Path>, address: &str) -> wry::http::Response<Cow<'static,
         .expect("a status and headers make a response")
 }
 
+fn local_origin(url: &Url) -> bool {
+    url.scheme() == LOCAL
+        && url.host_str() == Some("workspace")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+}
+
 /// Whether `url` is a local address as the page reports it: one of the scheme, or where the
 /// platform shows the scheme's pages under another address (`rewritten`), one at that address.
 /// Elsewhere that address is a web one like any other.
 fn is_local(url: &Url, rewritten: bool) -> bool {
     let shown = url.as_str().strip_prefix(SHOWN);
-    url.scheme() == LOCAL || rewritten && shown.is_some_and(|rest| rest.starts_with('/'))
+    local_origin(url) || rewritten && shown.is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Whether a page may go to `target`, in a view made for a `local` page or for a web one. A
@@ -209,7 +243,7 @@ fn may_visit(target: &str, local: bool) -> bool {
 /// share a view, since a view keeps the rules it was made with. Going to a web address also
 /// ends the serving of local files.
 #[cfg(target_os = "macos")]
-fn turns(url: &Url, root: &mut Option<PathBuf>) -> bool {
+fn turns<T>(url: &Url, root: &mut Option<T>) -> bool {
     url.scheme() == LOCAL || root.take().is_some()
 }
 
@@ -272,7 +306,7 @@ pub(crate) fn search_address(input: &str, engine: &str) -> Url {
 #[cfg(target_os = "macos")]
 fn entered(input: &str, engine: &str, served: bool) -> io::Result<Url> {
     match Url::parse(input.trim()) {
-        Ok(url) if served && url.scheme() == LOCAL => Ok(url),
+        Ok(url) if served && local_origin(&url) => Ok(url),
         _ => typed(input, engine),
     }
 }
@@ -299,7 +333,7 @@ pub(crate) const ENGINES: [(&str, &str); 4] = [
 
 /// A private page that saves nothing to disk, in a view that keeps to the kind of page it is
 /// made for: web addresses for a web page, and its workspace's files for a local one.
-fn private<'a>(url: &Url, root: Option<PathBuf>) -> WebViewBuilder<'a> {
+fn private<'a>(url: &Url, root: Option<preview::Root>) -> WebViewBuilder<'a> {
     let local = url.scheme() == LOCAL;
     #[cfg(windows)]
     use wry::WebViewBuilderExtWindows;
@@ -310,13 +344,19 @@ fn private<'a>(url: &Url, root: Option<PathBuf>) -> WebViewBuilder<'a> {
     builder
         .with_url(url.as_str())
         .with_incognito(true)
+        // WebKit's permission default is not the same as wry's implicit
+        // approval. Let the platform ask and deny workspace file pages.
+        .with_permission_handler(move |_| {
+            if local {
+                wry::PermissionResponse::Deny
+            } else {
+                wry::PermissionResponse::Default
+            }
+        })
         .with_navigation_handler(move |s| may_visit(&s, local))
         .with_custom_protocol(LOCAL.to_owned(), move |_, request| {
             // A web page gets none of it, even one still running beside a local page.
-            serve(
-                root.as_deref().filter(|_| local),
-                &request.uri().to_string(),
-            )
+            serve(root.as_ref().filter(|_| local), &request.uri().to_string())
         })
         .with_download_started_handler(|_, _| false)
 }
@@ -353,7 +393,11 @@ fn without_peers(view: &wry::WebView) {
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(crate) struct Page {
+    hover: link_status::Status,
+    native: Option<native::Native>,
     view: Option<wry::WebView>,
+    /// Workspace last presenting this view, for the shared link tab too.
+    owner: Option<PathBuf>,
     /// What the page reports.
     told: Option<mpsc::Receiver<Told>>,
     /// The address to load once the page has a place in the window.
@@ -369,8 +413,19 @@ pub(crate) struct Page {
 #[cfg(target_os = "macos")]
 enum Told {
     Window(String),
+    Shortcut(Action),
+    Focused,
+    Provisional(Option<String>),
     Started(String),
     Finished(String),
+    Title(String),
+    Found(u64, Option<bool>),
+    Failed {
+        url: Option<String>,
+        domain: String,
+        code: isize,
+    },
+    Crashed,
 }
 
 /// Whether a menu, a dialog or a floating window lies over `place`. The page is a native view
@@ -395,7 +450,7 @@ impl Page {
         ctx: &egui::Context,
         window: &eframe::Frame,
         place: Option<egui::Rect>,
-        root: &mut Option<PathBuf>,
+        root: &mut Option<preview::Root>,
     ) -> wry::Result<()> {
         // The window's own points are egui's scaled by the zoom.
         let zoom = f64::from(ctx.zoom_factor());
@@ -414,6 +469,7 @@ impl Page {
         if let Some(url) = self.wanted.take() {
             // Asked for by the user or the app, never by the page in view.
             if turns(&url, root) {
+                self.native = None;
                 (self.view, self.told, self.shown) = (None, None, None);
             }
             let local = url.scheme() == LOCAL;
@@ -422,29 +478,35 @@ impl Page {
                 // The page is made where it first shows.
                 (None, Some(rect)) => {
                     let (at, asked) = mpsc::channel();
-                    let (loaded, wakes, woken) = (at.clone(), ctx.clone(), ctx.clone());
+                    use wry::WebViewBuilderExtDarwin;
+                    let sink = native::Sink::new(ctx.clone(), at);
+                    let (windows, loads, titles, crash) =
+                        (sink.clone(), sink.clone(), sink.clone(), sink.clone());
                     let view = private(&url, root.clone())
                         .with_bounds(bounds(rect))
                         .with_new_window_req_handler(move |url, _| {
-                            // A local page may not send the window to the web, whatever is
-                            // in view by the time the request is read.
-                            if !local {
-                                let _ = at.send(Told::Window(url));
-                                wakes.request_repaint();
+                            if !local && address(&url).is_ok() {
+                                windows.window(url);
                             }
                             NewWindowResponse::Deny
                         })
+                        .with_document_title_changed_handler(move |title| {
+                            titles.tell(Told::Title(title))
+                        })
+                        .with_on_web_content_process_terminate_handler(move || {
+                            crash.tell(Told::Crashed)
+                        })
                         .with_on_page_load_handler(move |event, url| {
-                            let _ = loaded.send(match event {
+                            loads.tell(match event {
                                 wry::PageLoadEvent::Started => Told::Started(url),
                                 wry::PageLoadEvent::Finished => Told::Finished(url),
                             });
-                            woken.request_repaint();
                         })
                         .build_as_child(window)?;
                     if local {
                         without_peers(&view);
                     }
+                    self.native = native::Native::install(&view, sink);
                     (self.view, self.told, self.shown) = (Some(view), Some(asked), place);
                 }
                 (None, None) => self.wanted = Some(url),
@@ -528,7 +590,18 @@ impl Pages {
     }
 
     pub fn title(&self, id: Uuid) -> Option<String> {
-        let url = self.open.get(&id)?.committed.as_ref()?;
+        let browser = self.open.get(&id)?;
+        if let Some(url) = &browser.committed
+            && url.scheme() == LOCAL
+        {
+            let name = unescaped(url.path_segments()?.next_back()?)?;
+            return Some(format!("{name} · Preview"));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(title) = &browser.title {
+            return Some(title.clone());
+        }
+        let url = browser.committed.as_ref()?;
         (url.scheme() != LOCAL)
             .then(|| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
     }
@@ -546,9 +619,9 @@ impl Pages {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn embed(&mut self, ctx: &egui::Context, window: &eframe::Frame) {
+    pub fn embed(&mut self, ctx: &egui::Context, window: &eframe::Frame, hours: Option<u16>) {
         for browser in self.open.values_mut() {
-            browser.embed(ctx, window, true);
+            browser.embed(ctx, window, true, hours);
         }
     }
 }
@@ -562,7 +635,7 @@ pub struct Browser {
     pub(crate) address_input: Option<egui::Id>,
     /// A local file grant belongs to one browser only. Each native view captures
     /// its own copy, so later navigation cannot grant it another workspace.
-    local_root: Option<PathBuf>,
+    local_root: Option<preview::Root>,
     error: Option<String>,
     windows: Vec<mpsc::Receiver<io::Result<()>>>,
     /// An address opened from elsewhere waits in the tab, which has to come to the front.
@@ -570,9 +643,24 @@ pub struct Browser {
     /// Orca's Default search engine, for words typed in the address bar.
     pub(crate) engine: String,
     /// The ports the workspace serves, for the New Tab page.
+    #[cfg(target_os = "macos")]
     pub(crate) servers: Vec<u16>,
     /// Browser Settings… was chosen from the menu.
     pub(crate) wants_settings: bool,
+    #[cfg(target_os = "macos")]
+    title: Option<String>,
+    #[cfg(target_os = "macos")]
+    find: find::Find,
+    #[cfg(target_os = "macos")]
+    idle: idle::Idle,
+    #[cfg(target_os = "macos")]
+    failure: Option<recovery::Failure>,
+    #[cfg(target_os = "macos")]
+    pending: Option<Url>,
+    #[cfg(target_os = "macos")]
+    explicit: Option<Url>,
+    #[cfg(target_os = "macos")]
+    address_composing: bool,
     /// The page is loading; each site's zoom, by host.
     #[cfg(target_os = "macos")]
     loading: bool,
@@ -593,7 +681,7 @@ impl Browser {
             .spawn()?;
         // A local page's folder goes with it, on a line of its own.
         let folder = self.local_root.as_ref().filter(|_| url.scheme() == LOCAL);
-        let folder = folder.map_or_else(String::new, |root| root.display().to_string());
+        let folder = folder.map_or_else(String::new, |root| root.path.display().to_string());
         let result = writeln!(child.stdin.take().unwrap(), "{url}\n{folder}");
         if let Err(err) = result {
             let _ = child.kill();
@@ -628,14 +716,6 @@ impl Browser {
         self.go(address(url)?, ctx)
     }
 
-    /// Orca's Open in Orca Browser for a page among the workspace's own files: `file`, which
-    /// must lie in the workspace at `root`, served with the files beside it and no others.
-    pub fn open_file(&mut self, root: &Path, file: &Path, ctx: &egui::Context) -> io::Result<()> {
-        let url = local_url(root, file)?;
-        self.local_root = Some(root.canonicalize()?);
-        self.go(url, ctx)
-    }
-
     fn go(&mut self, url: Url, ctx: &egui::Context) -> io::Result<()> {
         #[cfg(target_os = "macos")]
         {
@@ -661,6 +741,14 @@ impl Browser {
         self.url = url.to_string();
         #[cfg(target_os = "macos")]
         {
+            self.explicit = Some(url.clone());
+            self.page.hover.clear();
+            self.idle = idle::Idle::default();
+            self.pending = None;
+            self.failure = None;
+            self.find.changed_page();
+            self.title = None;
+            self.error = None;
             self.page.wanted = Some(url.clone());
         }
         self.committed = Some(url);
@@ -693,7 +781,13 @@ impl Browser {
     /// Puts the page where the tab drew its space, hides it when the tab is out of view or
     /// something lies over it, and ends it once no workspace has the tab `open`.
     #[cfg(target_os = "macos")]
-    pub fn embed(&mut self, ctx: &egui::Context, window: &eframe::Frame, open: bool) {
+    pub fn embed(
+        &mut self,
+        ctx: &egui::Context,
+        window: &eframe::Frame,
+        open: bool,
+        hours: Option<u16>,
+    ) {
         if !open {
             // A closed tab ends its page, sound and all.
             // A link opened late in this frame can still be waiting to reveal
@@ -707,6 +801,10 @@ impl Browser {
                 ..Page::default()
             };
             self.loading = false;
+            self.failure = None;
+            self.find = Default::default();
+            self.title = None;
+            self.pending = None;
             return;
         }
         let drawn = self.page.place.take();
@@ -715,31 +813,67 @@ impl Browser {
             // Nothing else may draw the frame in which what covers the page is gone.
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        if drawn.is_none() {
+            // Do not replay new-window requests or keys on a future visit.
+            self.receive(ctx, None);
+        }
+        if place.is_none() {
+            self.page.hover.clear();
+        }
+        self.release_if_idle(ctx, drawn.is_some(), hours);
         if let Err(e) = self.page.settle(ctx, window, place, &mut self.local_root) {
-            self.error = Some(e.to_string());
+            self.page = Page::default();
+            self.failed_load(self.committed.clone(), e.to_string(), None, true);
+            ctx.request_repaint();
+        }
+        if let (Some(native), Some(view)) = (&mut self.page.native, &self.page.view) {
+            native.keys(view, place.is_some(), self.find.open);
         }
     }
 
     #[cfg(target_os = "macos")]
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        workspace: &Path,
+        focused: bool,
+        landing: &mut landing::Landing,
+    ) {
         use crate::controls;
+        if self.page.owner.as_deref() != Some(workspace)
+            || self.loading
+            || self.failure.is_some()
+            || self.page.wanted.is_some()
+            || self.page.shown.is_none()
+            || !ui.input(|i| i.focused)
+        {
+            self.page.hover.clear();
+        } else if let (Some(view), Some(native)) = (&self.page.view, &self.page.native) {
+            self.page.hover.sample(
+                ui.ctx(),
+                view,
+                self.local_root.is_some(),
+                native.take_motion(),
+            );
+        }
+        self.page.owner = Some(workspace.to_owned());
         self.settle_windows();
         // The page starts right under the bar.
         ui.spacing_mut().item_spacing.y = 0.0;
         let view = self.page.view.as_ref();
-        let (mut go, mut window, mut editing) = (false, false, false);
-        let mut failed = None;
+        let (mut go, mut window) = (false, false);
         let p = crate::theme::palette(ui.ctx());
         use crate::icons::Icon;
-        let host = Url::parse(&self.url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned));
-        let zoom = host
-            .as_ref()
-            .and_then(|h| self.zooms.get(h))
-            .copied()
-            .unwrap_or(1.0);
-        let mut zoomed = None;
+        let zoom = self.zoom();
+        let mut action = None;
+        let (back, forward) = view.map(native::history).unwrap_or_default();
+        let has_page = self.committed.is_some();
+        let default_address = self.external_address().map(str::to_owned);
+        let retry = self.failure.is_some();
+        let owns_address = self
+            .address_input
+            .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
+        let composing = controls::ime_navigation(ui, &mut self.address_composing, owns_address);
         // Orca's E′ browser toolbar takes the tab strip's tint inside the pane card: the app
         // canvas, rounded with the card's top corners, over a strip-border line.
         let (canvas, line, field_fill) = p.strip_toolbar();
@@ -761,34 +895,31 @@ impl Browser {
         );
         controls::strip(ui, crate::theme::TOOLBAR_HEIGHT, 12.0, |ui| {
             // Orca's arrows, and Reload that turns Stop while the page loads.
-            for (icon, label, script) in [
-                (Icon::ArrowLeft, "Back", "history.back()"),
-                (Icon::ArrowRight, "Forward", "history.forward()"),
+            for (icon, label, enabled, direction) in [
+                (Icon::ArrowLeft, "Back", back, Action::Back),
+                (Icon::ArrowRight, "Forward", forward, Action::Forward),
             ] {
-                let pressed = ui
-                    .add_enabled_ui(view.is_some(), |ui| {
-                        controls::small_icon_button(ui, icon, label)
-                    })
+                if ui
+                    .add_enabled_ui(enabled, |ui| controls::small_icon_button(ui, icon, label))
                     .inner
-                    .clicked();
-                if pressed && let Some(view) = view {
-                    failed = view.evaluate_script(script).err();
+                    .clicked()
+                {
+                    action = Some(direction);
                 }
             }
-            let (icon, label) = if self.loading {
-                (Icon::Close, "Stop")
+            let (icon, label, command) = if self.loading {
+                (Icon::Close, "Stop", Action::Stop)
+            } else if retry {
+                (Icon::Refresh, "Retry page", Action::Reload)
             } else {
-                (Icon::Refresh, "Reload")
+                (Icon::Refresh, "Reload", Action::Reload)
             };
-            if controls::small_icon_button(ui, icon, label).clicked()
-                && let Some(view) = view
+            if ui
+                .add_enabled_ui(has_page, |ui| controls::small_icon_button(ui, icon, label))
+                .inner
+                .clicked()
             {
-                failed = if self.loading {
-                    self.loading = false;
-                    view.evaluate_script("window.stop()").err()
-                } else {
-                    view.reload().err()
-                };
+                action = Some(command);
             }
             // A narrow tab keeps its width for the address.
             let roomy = ui.available_width() >= 320.0;
@@ -799,24 +930,38 @@ impl Browser {
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
                         if ui
-                            .add_enabled(view.is_some(), egui::Button::new("Hard Reload"))
+                            .add_enabled(
+                                has_page && !retry,
+                                egui::Button::new("Find in page…").shortcut_text(
+                                    crate::shortcuts::shared_keys(
+                                        ui.ctx(),
+                                        crate::shortcuts::Command::Find,
+                                    ),
+                                ),
+                            )
                             .clicked()
-                            && let Some(view) = view
                         {
-                            failed = view.evaluate_script("location.reload()").err();
+                            action = Some(Action::Find);
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                has_page,
+                                egui::Button::new("Hard Reload").shortcut_text("⇧⌘R"),
+                            )
+                            .clicked()
+                        {
+                            action = Some(Action::HardReload);
                             ui.close();
                         }
                         ui.separator();
-                        for (label, to) in [
-                            ("Zoom in", zoom + 0.1),
-                            ("Zoom out", zoom - 0.1),
-                            ("Reset zoom", 1.0),
+                        for (label, command) in [
+                            ("Zoom in", Action::ZoomIn),
+                            ("Zoom out", Action::ZoomOut),
+                            ("Reset zoom", Action::ZoomReset),
                         ] {
-                            if ui
-                                .add_enabled(view.is_some(), egui::Button::new(label))
-                                .clicked()
-                            {
-                                zoomed = Some(to.clamp(0.3, 3.0));
+                            if ui.add_enabled(has_page, egui::Button::new(label)).clicked() {
+                                action = Some(command);
                             }
                         }
                         // Orca's Viewport Size presets.
@@ -854,12 +999,14 @@ impl Browser {
                         // means nothing to another browser.
                         if ui
                             .add_enabled(
-                                address(&self.url).is_ok(),
+                                default_address.is_some(),
                                 egui::Button::new("Open Page In Default Browser"),
                             )
                             .clicked()
                         {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(self.url.clone()));
+                            if let Some(url) = &default_address {
+                                open_external(ui.ctx(), url);
+                            }
                             ui.close();
                         }
                         ui.separator();
@@ -874,7 +1021,7 @@ impl Browser {
                         .on_hover_text("Reset zoom")
                         .clicked()
                 {
-                    zoomed = Some(1.0);
+                    action = Some(Action::ZoomReset);
                 }
                 // Orca's address field: filled a step off the canvas, rounded 10, with an edge
                 // only while it has the keyboard.
@@ -900,64 +1047,31 @@ impl Browser {
                     })
                     .inner;
                 self.address_input = Some(field.id);
-                if std::mem::take(&mut self.focus_address) {
-                    field.request_focus();
+                ui.ctx().accesskit_node_builder(field.id, |node| {
+                    node.set_label("Search or enter address")
+                });
+                controls::keep_ime_focus(&field, self.address_composing);
+                if focused && std::mem::take(&mut self.focus_address) {
+                    select_all(ui.ctx(), &field, &self.url);
                 }
-                go = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                editing = field.has_focus();
+                go = !composing
+                    && field.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if !composing
+                    && field.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    self.url = self
+                        .committed
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
+                    self.error = None;
+                }
             });
         });
-        if let (Some(to), Some(host)) = (zoomed, &host) {
-            self.zooms.insert(host.clone(), to);
-            if let Some(view) = &self.page.view {
-                failed = view.zoom(to).err();
-            }
-        }
-        let told: Vec<Told> = self
-            .page
-            .told
-            .iter()
-            .flat_map(|told| told.try_iter())
-            .collect();
-        for told in told {
-            match told {
-                // A link that asks for a window of its own opens here instead.
-                // Not for a local page, which may not send the window to the web.
-                Told::Window(url) => {
-                    if self.local_root.is_none()
-                        && let Ok(url) = address(&url)
-                    {
-                        self.navigate(url);
-                    }
-                }
-                Told::Started(url) => {
-                    self.committed = address(&url).ok();
-                    self.loading = true;
-                    if !editing {
-                        self.url = url;
-                    }
-                }
-                Told::Finished(url) => {
-                    self.committed = address(&url).ok();
-                    self.loading = false;
-                    // Each site keeps the zoom it was given.
-                    let site = Url::parse(&url)
-                        .ok()
-                        .and_then(|u| u.host_str().map(str::to_owned));
-                    let kept = site
-                        .and_then(|h| self.zooms.get(&h).copied())
-                        .unwrap_or(1.0);
-                    if let Some(view) = &self.page.view {
-                        failed = view.zoom(kept).err();
-                    }
-                    if !editing {
-                        self.url = url;
-                    }
-                }
-            }
-        }
-        if let Some(e) = failed {
-            self.error = Some(e.to_string());
+        if let Some(action) = action {
+            self.apply(ui.ctx(), action);
         }
         if go || window {
             let served = self.local_root.is_some();
@@ -974,8 +1088,17 @@ impl Browser {
         if let Some(err) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
+        if self.failure.is_some() {
+            self.page.place = None;
+            self.failure_panel(ui);
+            return;
+        }
+        if let Some(address) = self.address_input {
+            self.find
+                .show(ui, &self.page, address.with("page-find"), focused);
+        }
         // Orca's load progress: a line running along the page's top edge.
-        let place = ui.available_rect_before_wrap();
+        let mut place = ui.available_rect_before_wrap();
         if self.loading {
             let run = (ui.input(|i| i.time) * 0.8).fract() as f32;
             let line = egui::Rect::from_min_size(
@@ -983,7 +1106,14 @@ impl Browser {
                 egui::vec2(place.width() * 0.3, 2.0),
             );
             ui.painter().rect_filled(line, 0, p.link);
+            // The native view is composited above all egui paint.
+            place.set_top(line.bottom());
             ui.ctx().request_repaint();
+        }
+        if has_page {
+            self.page
+                .hover
+                .strip(ui, &mut place, self.local_root.is_some());
         }
         // A viewport size draws the page at it, centered, as far as the tab has room.
         let place = match self.viewport {
@@ -995,35 +1125,53 @@ impl Browser {
             }
             None => place,
         };
-        self.page.place = Some(place);
-        if self.page.view.is_none() && self.page.wanted.is_none() {
+        self.page.place = place.is_positive().then_some(place);
+        if !has_page && self.page.view.is_none() && self.page.wanted.is_none() {
             // Orca's New Tab page, with what the workspace serves.
-            ui.vertical_centered(|ui| {
-                ui.add_space(48.0);
-                ui.heading("New Tab");
-                ui.label(
-                    egui::RichText::new("Search or enter a web address to open its page here.")
-                        .weak(),
-                );
-                if !self.servers.is_empty() {
-                    ui.add_space(16.0);
-                    ui.label(egui::RichText::new("Dev servers").size(12.0).weak());
-                    for port in &self.servers {
-                        let at = format!("localhost:{port}");
-                        if ui.link(&at).clicked()
-                            && let Ok(url) = address(&format!("http://{at}"))
-                        {
-                            self.navigate(url);
-                            break;
+            egui::ScrollArea::vertical()
+                .id_salt("new-tab-links")
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(48.0);
+                        ui.heading("New Tab");
+                        ui.label(
+                            egui::RichText::new(
+                                "Search or enter a web address to open its page here.",
+                            )
+                            .weak(),
+                        );
+                        landing.show(ui);
+                        if !self.servers.is_empty() {
+                            ui.add_space(16.0);
+                            ui.label(egui::RichText::new("Dev servers").size(12.0).weak());
+                            for port in &self.servers {
+                                let at = format!("localhost:{port}");
+                                let link = ui.link(&at);
+                                if link.hovered() {
+                                    landing.hovered = address(&format!("http://{at}")).ok();
+                                }
+                                if link.clicked()
+                                    && let Ok(url) = address(&format!("http://{at}"))
+                                {
+                                    self.navigate(url);
+                                    break;
+                                }
+                            }
                         }
-                    }
-                }
-            });
+                    })
+                });
+            link_status::start_page(ui, place, landing.hovered.as_ref());
         }
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        _workspace: &Path,
+        focused: bool,
+        landing: &mut landing::Landing,
+    ) {
         self.settle_windows();
         egui::Frame::new().inner_margin(24).show(ui, |ui| {
             // Clamped: a bare maximum would widen the pane past the space it has.
@@ -1046,8 +1194,8 @@ impl Browser {
                 )
                 .labelled_by(label.id);
             self.address_input = Some(field.id);
-            if std::mem::take(&mut self.focus_address) {
-                field.request_focus();
+            if focused && std::mem::take(&mut self.focus_address) {
+                select_all(ui.ctx(), &field, &self.url);
             }
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let open = crate::controls::primary_button(ui, true, "Open browser window").clicked();
@@ -1060,7 +1208,24 @@ impl Browser {
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             }
+            let place = ui.available_rect_before_wrap();
+            egui::ScrollArea::vertical()
+                .id_salt("new-tab-links")
+                .show(ui, |ui| landing.show(ui));
+            link_status::start_page(ui, place, landing.hovered.as_ref());
         });
+    }
+}
+
+fn select_all(ctx: &egui::Context, field: &egui::Response, text: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    field.request_focus();
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, field.id) {
+        state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(0),
+            CCursor::new(text.chars().count()),
+        )));
+        state.store(ctx, field.id);
     }
 }
 
@@ -1075,7 +1240,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // A local page comes with the folder it is served from.
     let folder = lines.next().filter(|folder| !folder.is_empty());
     let (url, root) = match (Url::parse(first), folder) {
-        (Ok(url), Some(folder)) if url.scheme() == LOCAL => (url, Some(PathBuf::from(folder))),
+        (Ok(url), Some(folder)) if local_origin(&url) => {
+            (url, Some(preview::Root::open(Path::new(folder))?))
+        }
         _ => (address(first)?, None),
     };
     let events = EventLoopBuilder::<String>::with_user_event().build();
@@ -1152,6 +1319,7 @@ mod tests {
         let page = local_url(&root, &root.join("docs/my page.html"))?;
         assert_eq!(page.as_str(), "ruca-file://workspace/docs/my%20page.html");
         let held = root.canonicalize()?;
+        let grant = preview::Root::open(&root)?;
         assert_eq!(
             local_file(&root, &page),
             Some(held.join("docs/my page.html"))
@@ -1196,7 +1364,7 @@ mod tests {
         ] {
             let url = Url::parse(&address).map_err(io::Error::other)?;
             assert_eq!(local_file(&root, &url), None, "{address}");
-            assert_eq!(serve(Some(&root), &address).status(), 404, "{address}");
+            assert_eq!(serve(Some(&grant), &address).status(), 404, "{address}");
         }
         // Nor is such a file opened as a page in the first place.
         for kept in [".env", "notes.txt", ".git/config", "docs/.cache/page.html"] {
@@ -1205,7 +1373,7 @@ mod tests {
         assert!(local_url(&root, &dir.path().join("outside.html")).is_err());
 
         // What is served goes under the policy: no network, no file read as data, no frames.
-        let served = serve(Some(&root), page.as_str());
+        let served = serve(Some(&grant), page.as_str());
         assert_eq!(served.status(), 200);
         assert_eq!(served.headers()["Content-Type"], "text/html; charset=utf-8");
         assert_eq!(&served.body()[..], b"<p>hi</p>");
@@ -1326,3 +1494,6 @@ mod tests {
         assert!(typed("", "google").is_err());
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod embedded_tests;

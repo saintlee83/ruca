@@ -3612,9 +3612,11 @@ impl eframe::App for Desktop {
         {
             let mut tabs = self.benches.values().flat_map(|tabs| &tabs.list);
             let open = tabs.any(|tab| matches!(tab, Tab::Browser));
-            self.browser.embed(ctx, frame, open);
+            self.browser
+                .embed(ctx, frame, open, self.settings.browser_idle_hours);
             for tabs in self.benches.values_mut() {
-                tabs.browser_pages.embed(ctx, frame);
+                tabs.browser_pages
+                    .embed(ctx, frame, self.settings.browser_idle_hours);
             }
             self.window_close.finish_frame();
             self.sync_mac_menu(ctx);
@@ -4950,11 +4952,16 @@ mod tests {
             harness.run_steps(3);
             let app = harness.state();
             assert_eq!(app.error, None);
+            let Some(Tab::BrowserPage(id)) = app.front_tab() else {
+                panic!("Expected a workspace-owned HTML preview");
+            };
+            let tabs = &app.benches[app.workspace.as_ref().unwrap()];
             assert_eq!(
-                app.browser.address(),
-                Some("ruca-file://workspace/page.html")
+                tabs.browser_pages.title(*id).as_deref(),
+                Some("page.html · Preview")
             );
-            assert!(matches!(app.front_tab(), Some(Tab::Browser)));
+            assert!(tabs.browser_pages.saved_address(*id).is_none());
+            assert!(app.browser.address().is_none());
         }
         menu(&mut harness, "gone.md");
         harness.get_by_label("Copy Relative Path");
@@ -5001,7 +5008,15 @@ mod tests {
             harness.run_steps(3);
             let app = harness.state();
             assert_eq!(app.error, None);
-            assert!(matches!(app.front_tab(), Some(Tab::Browser)) && diff_beside(app));
+            assert!(matches!(app.front_tab(), Some(Tab::BrowserPage(_))) && diff_beside(app));
+            assert_eq!(
+                app.benches[&workspace]
+                    .list
+                    .iter()
+                    .filter(|tab| matches!(tab, Tab::BrowserPage(_)))
+                    .count(),
+                1
+            );
         }
         Ok(())
     }

@@ -259,3 +259,56 @@ fn a_second_view_of_the_same_turn_cannot_clear_the_first_views_menu() -> io::Res
     copied(&mut h, "https://example.invalid/same");
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn explicit_workspace_previews_from_chat_stay_in_the_originating_group() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (mut h, path, _) = window(
+        temp.path(),
+        "[html](site%20preview.HTML) [md](guide.md#L1) [hidden](.hidden/page.html) [external](https://example.org/index.html)",
+    )?;
+    fs::write(path.join("site preview.HTML"), "<p>Hello</p>")?;
+    fs::write(path.join("guide.md"), "# Hello")?;
+    fs::create_dir(path.join(".hidden"))?;
+    fs::write(path.join(".hidden/page.html"), "private")?;
+    for label in ["hidden", "external"] {
+        h.get_by_role_and_label(Role::Link, label).click_secondary();
+        h.run_steps(3);
+        assert!(h.query_by_label("Open in Ruca Browser").is_none());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
+    h.get_by_role_and_label(Role::Link, "html")
+        .click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Open in Ruca Browser").click();
+    h.run_steps(3);
+    let tabs = &h.state().benches[&path];
+    let Some(Tab::BrowserPage(id)) = tabs.front() else {
+        panic!("expected local browser")
+    };
+    assert!(tabs.in_group(tabs.front));
+    assert_eq!(
+        tabs.browser_pages.title(*id).as_deref(),
+        Some("site preview.HTML · Preview")
+    );
+    assert!(tabs.browser_pages.saved_address(*id).is_none());
+    assert!(h.state().browser.address().is_none());
+    let at = tabs
+        .list
+        .iter()
+        .position(|t| matches!(t, Tab::Conversation(..)))
+        .unwrap();
+    h.state_mut().benches.get_mut(&path).unwrap().focus(at);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Link, "md").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Open Markdown Preview").click();
+    h.run_steps(3);
+    let tabs = &h.state().benches[&path];
+    assert!(tabs.in_group(tabs.front));
+    assert!(matches!(tabs.front(),Some(Tab::File(file)) if file==Path::new("guide.md")));
+    assert!(h.state().previews.contains(Path::new("guide.md")));
+    Ok(())
+}

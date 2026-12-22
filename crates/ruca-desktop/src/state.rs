@@ -165,6 +165,9 @@ pub struct Settings {
     pub hidden_bots: Vec<String>,
     /// Orca's Default search engine for the browser's address bar.
     pub search_engine: String,
+    /// Optional idle interval for releasing untouched, hidden macOS pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_idle_hours: Option<u16>,
     /// Orca's action recipes: a command template per Source Control AI action, by its key,
     /// with `{basePrompt}` where Orca's prompt goes.
     pub action_recipes: BTreeMap<String, String>,
@@ -477,6 +480,7 @@ impl Default for Settings {
             onboarded: false,
             checklist_hidden: false,
             search_engine: "google".to_owned(),
+            browser_idle_hours: None,
             bots_folded: false,
             hidden_bots: Vec::new(),
             terminal_first: false,

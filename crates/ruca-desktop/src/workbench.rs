@@ -887,6 +887,8 @@ impl Desktop {
         let p = theme::palette(ctx);
         self.finish_session_start();
         self.check_create_menu(ctx);
+        #[cfg(target_os = "macos")]
+        self.receive_browser_events(ctx);
         self.shortcuts(ctx);
         // An address opened from a link shows in the browser tab.
         if self.browser.wants_front()
@@ -1676,14 +1678,6 @@ impl Desktop {
     }
 
     /// Opens an address in Ruca's browser tab, or in the system's browser.
-    /// Orca's Open in Orca Browser for a page among the open workspace's own files.
-    pub(crate) fn open_page(&mut self, file: &Path, ctx: &egui::Context) {
-        let Some(root) = &self.workspace else { return };
-        if let Err(e) = self.browser.open_file(root, file, ctx) {
-            self.error = Some(e.to_string());
-        }
-    }
-
     fn open_url(&mut self, ctx: &egui::Context, url: &str, in_ruca: bool) {
         if in_ruca {
             if let Err(e) = self.browser.open(url, ctx) {
@@ -2119,21 +2113,11 @@ impl Desktop {
                 file_action = chat.file_action.take();
             }
             Some(Tab::Browser | Tab::BrowserPage(_)) => {
-                let (browser, id) = match front {
-                    Some(Tab::BrowserPage(id)) => {
-                        let id = *id;
-                        let tabs = self.benches.get_mut(&path).expect("the tab's workspace");
-                        (tabs.browser_pages.open(id), Some(id))
-                    }
-                    _ => (&mut self.browser, None),
+                let id = match front {
+                    Some(Tab::BrowserPage(id)) => Some(*id),
+                    _ => None,
                 };
-                browser.engine = self.settings.search_engine.clone();
-                // shortcut: the ports as the Ports panel last read them, scan here too if the page should list them unasked.
-                browser.servers = self.ports.live(&path).iter().map(|l| l.port).collect();
-                ui.push_id(("browser", &path, id), |ui| browser.show(ui));
-                if std::mem::take(&mut browser.wants_settings) {
-                    self.open_settings(ui.ctx(), Some(crate::settings::Pane::General));
-                }
+                self.browser_panel(ui, &path, id, focused);
             }
             Some(Tab::Conflicts) => {
                 let review = self
@@ -2222,12 +2206,12 @@ impl Desktop {
                     Some(crate::review::Ask::Preview(file)) => {
                         // Orca's preview to the side: the diff stays in view beside what opens.
                         // It is this tab, which is not the front one once a preview has opened.
-                        if let Some(tabs) = self.benches.get_mut(&path) {
-                            tabs.side = Some(index);
-                        }
                         if crate::diff::preview_of(&file) == Some(crate::diff::Preview::Page) {
-                            self.open_page(&path.join(&file), ui.ctx());
+                            self.preview_page(ui.ctx(), &path, &path.join(&file), index, true);
                         } else {
+                            if let Some(tabs) = self.benches.get_mut(&path) {
+                                tabs.side = Some(index);
+                            }
                             self.previews.insert(file.clone());
                             self.next = Some(Navigation::File(file));
                         }
@@ -2263,7 +2247,7 @@ impl Desktop {
         action: crate::chat::FileAction,
     ) {
         use crate::chat::FileAction;
-        let (FileAction::Copy(href) | FileAction::Open(href)) = &action;
+        let (FileAction::Copy(href) | FileAction::Open(href) | FileAction::Preview(href)) = &action;
         let Some(explorer) = self
             .explorer
             .as_ref()
@@ -2287,6 +2271,29 @@ impl Desktop {
                 .benches
                 .get(workspace)
                 .is_some_and(|tabs| tabs.in_group(index));
+            if matches!(action, FileAction::Preview(_)) {
+                match crate::diff::preview_of(&file.path) {
+                    Some(crate::diff::Preview::Page) if crate::browser::html(&file.path) => {
+                        self.preview_page(
+                            ctx,
+                            workspace,
+                            &workspace.join(&file.path),
+                            index,
+                            false,
+                        );
+                    }
+                    Some(crate::diff::Preview::Markdown) => {
+                        self.previews.insert(file.path.clone());
+                        self.next = Some(Navigation::FileInGroup {
+                            workspace: workspace.to_owned(),
+                            path: file.path,
+                            second,
+                        });
+                    }
+                    _ => self.error = Some("This file cannot be previewed.".into()),
+                }
+                return;
+            }
             self.next = Some(Navigation::TerminalFile {
                 workspace: workspace.to_owned(),
                 second,
@@ -2375,6 +2382,8 @@ impl Desktop {
             .map(|w| w.join(&doc.path))
             .unwrap_or_default();
         let (mut header_rename, mut header_renamed) = (None::<String>, None::<bool>);
+        let mut show_html = false;
+        let html = crate::browser::html(&doc.path);
         let title = controls::toolbar(ui, p.card, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = controls::primary_button(ui, doc.dirty() || untitled, "Save").clicked();
@@ -2403,6 +2412,11 @@ impl Desktop {
                             requested = Some(false);
                         }
                     }
+                }
+                if html {
+                    show_html = controls::small_icon_button(ui, Icon::Globe, "Preview HTML")
+                        .on_hover_text("Open the saved page in Ruca Browser")
+                        .clicked();
                 }
                 let label = if preview { "Source" } else { "Preview" };
                 if markdown {
@@ -2544,6 +2558,10 @@ impl Desktop {
                             );
                             ui.close();
                         }
+                        if html && ui.button("Open in Ruca Browser").clicked() {
+                            show_html = true;
+                            ui.close();
+                        }
                         if markdown && ui.button("Open Markdown Preview").clicked() {
                             toggle = !preview;
                             ui.close();
@@ -2561,6 +2579,17 @@ impl Desktop {
             })
             .inner
         });
+        if show_html
+            && let Some(workspace) = self.workspace.clone()
+            && let Some(source) = tabs.as_deref().and_then(|tabs| {
+                tabs.list
+                    .iter()
+                    .position(|t| matches!(t,Tab::File(path) if path == &doc.path))
+            })
+        {
+            self.preview_page(ui.ctx(), &workspace, &full, source, false);
+            return;
+        }
         if focused && header_rename.is_some() {
             self.header_rename = header_rename;
         }
@@ -3276,6 +3305,10 @@ impl Desktop {
         {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if self.browser_shortcuts(ctx) {
+            return;
+        }
         self.zoom_keys(ctx);
         let terminal = self.terminal_has_keyboard();
         // A terminal on another page is not drawn and does not have the keys.
@@ -3643,6 +3676,10 @@ impl Desktop {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        if command == Command::Find && self.find_in_browser(ctx) {
+            return;
+        }
         if command == Command::QuickOpen {
             // The front file, the other open ones, then those closed lately.
             let mut recent: Vec<PathBuf> = vec![];

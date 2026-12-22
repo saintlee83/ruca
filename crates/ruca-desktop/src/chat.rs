@@ -1810,7 +1810,7 @@ impl Chat {
                                                     && t.state != "queued"
                                                     && !body.trim().is_empty();
                                                 let (reply, find) = reply::menu(
-                                                    ui, &message, body, can_reply, None,
+                                                    ui, &message, body, can_reply, None, None,
                                                 );
                                                 open_find |= find;
                                                 if reply {
@@ -1923,6 +1923,7 @@ impl Chat {
                                         &t.answer,
                                         can_reply,
                                         Some(&message),
+                                        assets.and_then(|scope| scope.files),
                                     );
                                     if let Some(action) = message.file() {
                                         self.file_action = Some(action);

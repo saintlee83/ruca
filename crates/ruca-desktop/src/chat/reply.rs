@@ -309,6 +309,7 @@ pub(super) fn menu(
     text: &str,
     enabled: bool,
     message: Option<&super::message::Message>,
+    files: Option<crate::terminal::LinkWorkspace<'_>>,
 ) -> (bool, bool) {
     let mut reply = false;
     let mut find = false;
@@ -326,7 +327,7 @@ pub(super) fn menu(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             if let Some(message) = message {
-                message.menu(ui, target_id);
+                message.menu(ui, target_id, files);
             }
             if enabled && controls::menu_item(ui, Icon::Reply, "Reply").clicked() {
                 reply = true;

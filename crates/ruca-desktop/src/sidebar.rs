@@ -191,12 +191,6 @@ pub(crate) fn reveal(path: &Path) {
     std::thread::spawn(move || drop(command.status()));
 }
 
-/// Opens a web address in the system's browser.
-fn browse(url: &str) {
-    // The same helpers open an address as open a folder.
-    reveal(Path::new(url));
-}
-
 /// The editors a location can be opened in, each by the name of its command-line launcher.
 const EDITORS: [(&str, &str); 3] = [("VS Code", "code"), ("Cursor", "cursor"), ("Zed", "zed")];
 
@@ -1992,13 +1986,16 @@ impl Desktop {
         ui.separator();
         // Orca's links, to Ruca's own pages.
         if ui.button("Docs").clicked() {
-            browse("https://github.com/saintlee83/ruca#readme");
+            crate::browser::open_external(ui.ctx(), "https://github.com/saintlee83/ruca#readme");
         }
         if ui.button("Changelog").clicked() {
-            browse("https://github.com/saintlee83/ruca/commits/main");
+            crate::browser::open_external(
+                ui.ctx(),
+                "https://github.com/saintlee83/ruca/commits/main",
+            );
         }
         if ui.button("GitHub").clicked() {
-            browse("https://github.com/saintlee83/ruca");
+            crate::browser::open_external(ui.ctx(), "https://github.com/saintlee83/ruca");
         }
         ui.separator();
         if updates::Updates::configured() && ui.button("Check for Updates").clicked() {
@@ -2056,6 +2053,19 @@ impl Desktop {
                 }
                 if controls::small_icon_button(ui, Icon::ChevronsUp, "Jump to top").clicked() {
                     self.jump_to_top = true;
+                }
+                if let Some(url) = self.active_page_address() {
+                    ui.push_id(("open-web-page", url), |ui| {
+                        if controls::small_icon_button(
+                            ui,
+                            Icon::ExternalLink,
+                            "Open page in default browser",
+                        )
+                        .clicked()
+                        {
+                            crate::browser::open_external(ui.ctx(), url);
+                        }
+                    });
                 }
             });
         });

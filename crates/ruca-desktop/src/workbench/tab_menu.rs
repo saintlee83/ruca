@@ -20,6 +20,7 @@ pub(super) enum Action {
     CloseScope(Scope),
     Rename,
     Preview,
+    Browser,
     Beside(bool),
     Move(usize),
     Color(Option<&'static str>),
@@ -220,6 +221,12 @@ fn file_actions(ui: &mut Ui, workspace: &Path, path: &Path) -> Option<Action> {
         ui.separator();
     }
     let absolute = workspace.join(path);
+    if crate::browser::html(path) && absolute.is_file() {
+        if controls::menu_item(ui, Icon::Globe, "Open in Ruca Browser").clicked() {
+            action = Some(Action::Browser);
+        }
+        ui.separator();
+    }
     if controls::menu_item(ui, Icon::Copy, "Copy Path").clicked() {
         crate::toast::copy(ui.ctx(), absolute.display().to_string(), "path");
         ui.close();
@@ -541,6 +548,12 @@ impl Desktop {
                 if let Tab::File(path) = &tabs.list[index] {
                     self.previews.insert(path.clone());
                     tabs.focus(index);
+                }
+            }
+            Action::Browser => {
+                if let Tab::File(path) = &tabs.list[index] {
+                    let file = workspace.join(path);
+                    self.preview_page(ctx, workspace, &file, index, false);
                 }
             }
             Action::Beside(true) => tabs.show_beside(index),

@@ -14,6 +14,7 @@ const TAG: &str = "ruca-chat-message";
 #[derive(Clone)]
 pub(crate) enum FileAction {
     Open(String),
+    Preview(String),
     Copy(String),
 }
 
@@ -126,10 +127,29 @@ impl Message {
         });
     }
 
-    pub fn menu(&self, ui: &mut Ui, id: Id) {
+    pub fn menu(&self, ui: &mut Ui, id: Id, files: Option<crate::terminal::LinkWorkspace<'_>>) {
         let Some(target) = ui.data(|data| data.get_temp::<Target>(id)) else {
             return;
         };
+        if let Target::File(raw) = &target
+            && let Some(file) = files.and_then(|workspace| links::resolve(raw, workspace))
+        {
+            let preview = match crate::diff::preview_of(&file.path) {
+                Some(crate::diff::Preview::Page) if crate::browser::html(&file.path) => {
+                    Some((Icon::Globe, "Open in Ruca Browser"))
+                }
+                Some(crate::diff::Preview::Markdown) => {
+                    Some((Icon::named("Eye"), "Open Markdown Preview"))
+                }
+                _ => None,
+            };
+            if let Some((icon, label)) = preview
+                && controls::menu_item(ui, icon, label).clicked()
+            {
+                let _ = self.0.file.set(FileAction::Preview(raw.clone()));
+                ui.close();
+            }
+        }
         let label = match target {
             Target::Code(_) => "Copy code",
             Target::Web(_) => "Copy link",
