@@ -1,0 +1,383 @@
+//! Review local owner requests in a side popover. A reply writes one item
+//! event using the revision on display. It never starts a bot or posts to a connector.
+use super::{Ask, Desktop, controls, theme};
+use crate::job::Job;
+use eframe::egui::{self, Context, Pos2, RichText, Ui};
+use ruca_sessions::{
+    Store, Uuid,
+    chat::items::{Change, Detail, Items, Status},
+};
+use std::io;
+
+pub(super) struct Needs {
+    bot: Uuid,
+    name: String,
+    at: Pos2,
+    cursors: Vec<u64>,
+    loading: Option<Job<Items>>,
+    page: Option<io::Result<Items>>,
+    selected: Option<Selected>,
+}
+
+struct Selected {
+    number: u64,
+    read: Option<Job<Detail>>,
+    detail: Option<io::Result<Detail>>,
+    draft: String,
+    request: Uuid,
+    saving: Option<Job<()>>,
+    error: Option<String>,
+}
+
+impl Selected {
+    fn new(number: u64) -> Self {
+        Self {
+            number,
+            read: None,
+            detail: None,
+            draft: String::new(),
+            request: Uuid::new_v4(),
+            saving: None,
+            error: None,
+        }
+    }
+
+    fn load(&mut self, ctx: &Context, sessions: &Store, bot: Uuid, revision: u64) {
+        let store = sessions.clone();
+        let number = self.number;
+        self.detail = None;
+        self.error = None;
+        self.read = Some(Job::start(ctx, move || {
+            let chats = store.chats()?;
+            let mut detail = chats.item_detail(bot, number, revision.saturating_sub(12), 12)?;
+            if detail.next_after.is_some() {
+                detail =
+                    chats.item_detail(bot, number, detail.item.revision.saturating_sub(12), 12)?;
+            }
+            Ok(detail)
+        }));
+    }
+
+    fn poll(&mut self, ctx: &Context) -> bool {
+        if let Some(result) = self.read.as_ref().and_then(Job::poll) {
+            self.read = None;
+            self.detail = Some(result);
+            ctx.request_discard("size the bot reply form after its local item arrives");
+        }
+        if let Some(result) = self.saving.as_ref().and_then(Job::poll) {
+            self.saving = None;
+            match result {
+                Ok(()) => return true,
+                Err(error) => self.error = Some(error.to_string()),
+            }
+        }
+        false
+    }
+
+    fn body(&mut self, ui: &mut Ui, bot: Uuid, sessions: &Store) {
+        let p = theme::palette(ui.ctx());
+        let Some(result) = &self.detail else {
+            ui.spinner();
+            return;
+        };
+        let detail = match result {
+            Ok(detail) => detail,
+            Err(error) => {
+                ui.colored_label(p.destructive, error.to_string());
+                if ui.button("Retry").clicked() {
+                    self.load(ui.ctx(), sessions, bot, 0);
+                }
+                return;
+            }
+        };
+        let item = &detail.item;
+        // Keep the composer and its actions outside the scrollable history.
+        // Reloading a competing comment must never move Save under the cursor.
+        let room = (ui.ctx().screen_rect().height() - 394.).clamp(90., 268.);
+        egui::ScrollArea::vertical()
+            .id_salt(("bot-updates", bot, item.number))
+            .auto_shrink([false, false])
+            .max_height(room)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(format!("#{} · {}", item.number, item.title)).strong());
+                if !item.description.is_empty() {
+                    ui.label(&item.description);
+                }
+                if !item.done_means.is_empty() {
+                    ui.weak("Done when");
+                    ui.label(&item.done_means);
+                }
+                for event in &detail.events {
+                    let change = &event.operation["change"];
+                    let label = match change["kind"].as_str() {
+                        Some("owner_comment") => "You",
+                        Some("comment") => "Comment",
+                        _ => "Update",
+                    };
+                    if let Some(text) = change["text"].as_str().or_else(|| change["note"].as_str())
+                    {
+                        ui.separator();
+                        ui.label(RichText::new(label).weak().size(11.));
+                        ui.label(text);
+                    }
+                }
+            });
+        ui.separator();
+        let actionable = item.status == "needs_you"
+            && item
+                .snoozed_until_ms
+                .is_none_or(|until| until <= crate::sidebar::now_ms());
+        if !actionable {
+            ui.weak("This item is no longer waiting for a reply.");
+        }
+        ui.weak("Saving adds a local comment. Bot execution and item status stay unchanged.");
+        let caption = ui.label("Your reply");
+        let field = egui::ScrollArea::vertical()
+            .id_salt(("bot-draft", bot, item.number))
+            .max_height(96.)
+            .show(ui, |ui| {
+                ui.add_enabled(
+                    self.saving.is_none(),
+                    egui::TextEdit::multiline(&mut self.draft)
+                        .id_salt(("bot-reply", bot, self.number))
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(8000),
+                )
+                .labelled_by(caption.id)
+            })
+            .inner;
+        if field.changed() {
+            self.request = Uuid::new_v4();
+        }
+        if self.saving.is_some() {
+            ui.spinner();
+            return;
+        }
+        let revision = item.revision;
+        let text = self.draft.trim();
+        let valid = actionable && !text.is_empty() && text.encode_utf16().count() <= 8000;
+        let (save, reload) = ui
+            .horizontal(|ui| {
+                let save = controls::primary_button(ui, valid, "Save reply").clicked();
+                let reload = ui
+                    .button("Reload item")
+                    .on_hover_text("Keep your draft and review the latest changes.")
+                    .clicked();
+                (save, reload)
+            })
+            .inner;
+        if save {
+            let (request, number, text) = (self.request, self.number, text.to_owned());
+            let store = sessions.clone();
+            self.saving = Some(Job::start(ui.ctx(), move || {
+                store
+                    .chats()?
+                    .change_item(
+                        bot,
+                        request,
+                        Some(revision),
+                        Change::OwnerComment { number, text },
+                    )
+                    .map(drop)
+            }));
+        } else if reload {
+            self.request = Uuid::new_v4();
+            self.load(ui.ctx(), sessions, bot, revision);
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(p.destructive, error);
+        }
+    }
+}
+
+impl Needs {
+    #[cfg(test)]
+    pub(super) fn failure(&self) -> Option<&str> {
+        self.selected.as_ref()?.error.as_deref()
+    }
+
+    pub(super) fn open(bot: Uuid, name: String, at: Pos2, ctx: &Context, sessions: &Store) -> Self {
+        let mut needs = Self {
+            bot,
+            name,
+            at,
+            cursors: Vec::new(),
+            loading: None,
+            page: None,
+            selected: None,
+        };
+        needs.load(ctx, sessions);
+        needs
+    }
+
+    fn load(&mut self, ctx: &Context, sessions: &Store) {
+        let store = sessions.clone();
+        let (bot, before) = (self.bot, self.cursors.last().copied());
+        self.page = None;
+        self.loading = Some(Job::start(ctx, move || {
+            store
+                .chats()?
+                .items(bot, None, Some(Status::NeedsYou), false, before, 25)
+        }));
+    }
+
+    fn list(&mut self, ui: &mut Ui, sessions: &Store) {
+        let mut next = None;
+        match &self.page {
+            Some(Ok(page)) => {
+                if page.items.is_empty() {
+                    ui.weak("No items need you.");
+                }
+                for item in &page.items {
+                    let title = format!("#{} · {}", item.number, item.title);
+                    if ui
+                        .add(egui::Button::new(&title).frame(false).truncate())
+                        .on_hover_text(&title)
+                        .clicked()
+                    {
+                        let mut selected = Selected::new(item.number);
+                        selected.load(ui.ctx(), sessions, self.bot, item.revision);
+                        self.selected = Some(selected);
+                    }
+                }
+                next = page.next_before;
+            }
+            Some(Err(error)) => {
+                ui.colored_label(theme::palette(ui.ctx()).destructive, error.to_string());
+                if ui.button("Retry").clicked() {
+                    self.load(ui.ctx(), sessions);
+                }
+            }
+            None => {
+                ui.spinner();
+            }
+        }
+        if !self.cursors.is_empty() || next.is_some() {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!self.cursors.is_empty(), egui::Button::new("Previous"))
+                    .clicked()
+                {
+                    self.cursors.pop();
+                    self.load(ui.ctx(), sessions);
+                }
+                if ui
+                    .add_enabled(next.is_some(), egui::Button::new("Next"))
+                    .clicked()
+                    && let Some(next) = next
+                {
+                    self.cursors.push(next);
+                    self.load(ui.ctx(), sessions);
+                }
+            });
+        }
+    }
+
+    pub(super) fn show(&mut self, ctx: &Context, sessions: &Store) -> bool {
+        if let Some(result) = self.loading.as_ref().and_then(Job::poll) {
+            self.loading = None;
+            self.page = Some(result);
+            ctx.request_discard("size the bot item list after loading");
+        }
+        if let Some(selected) = &mut self.selected
+            && selected.poll(ctx)
+        {
+            crate::toast::info(ctx, "Reply saved on the bot item.");
+            return true;
+        }
+        let id = egui::Id::new(("bot-needs", self.bot));
+        let area = egui::Area::new(id)
+            .kind(egui::UiKind::Modal)
+            .order(egui::Order::Foreground)
+            .fixed_pos(self.at + egui::vec2(10., 0.))
+            .constrain(true)
+            .sense(egui::Sense::hover());
+        let mut explicit = false;
+        let modal = egui::Modal::new(id)
+            .area(area)
+            .backdrop_color(egui::Color32::from_black_alpha(36))
+            .frame(controls::dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 72.).clamp(240., 420.));
+                ui.label(
+                    RichText::new(format!("Needs you · {}", self.name))
+                        .strong()
+                        .size(15.),
+                );
+                if let Some(selected) = &mut self.selected {
+                    selected.body(ui, self.bot, sessions);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("bot-question", self.bot, self.cursors.last()))
+                        .max_height((ctx.screen_rect().height() - 175.).clamp(120., 530.))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            self.list(ui, sessions);
+                        });
+                }
+                ui.horizontal(|ui| {
+                    let can_exit = self.selected.as_ref().is_none_or(|s| s.saving.is_none());
+                    let clean = self.selected.as_ref().is_none_or(|s| s.draft.is_empty());
+                    if self.selected.is_some()
+                        && controls::ghost_button(ui, can_exit && clean, "Back").clicked()
+                    {
+                        self.selected = None;
+                        self.load(ctx, sessions);
+                    }
+                    explicit = controls::ghost_button(
+                        ui,
+                        can_exit,
+                        if clean { "Close" } else { "Discard reply" },
+                    )
+                    .clicked();
+                });
+            });
+        explicit
+            || (modal.should_close()
+                && self
+                    .selected
+                    .as_ref()
+                    .is_none_or(|s| s.draft.is_empty() && s.saving.is_none()))
+    }
+}
+
+impl Desktop {
+    pub(crate) fn bot_needs_activity(&mut self, ui: &mut Ui) -> bool {
+        if !self.settings.bots.enabled {
+            return false;
+        }
+        self.bot_list.refresh(ui.ctx(), &self.sessions);
+        let mut action = None;
+        let shown = self
+            .bot_list
+            .visible(&self.settings)
+            .filter(|row| row.needs > 0)
+            .collect::<Vec<_>>();
+        if shown.is_empty() {
+            return false;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("needs-you-bots")
+            .max_height((ui.available_height() * 0.35).max(52.))
+            .show(ui, |ui| {
+                ui.weak("Needs you");
+                for row in shown {
+                    let label = format!("{} · {}", row.bot.role.name, row.needs);
+                    let button = ui
+                        .add(egui::Button::new(&label).frame(false).truncate())
+                        .on_hover_text(label);
+                    if button.clicked() {
+                        action = Some(Ask::Needs(row.bot.id, button.rect.right_top()));
+                    }
+                }
+            });
+        ui.separator();
+        if let Some(ask) = action {
+            self.bot_action(ui.ctx(), ask);
+        }
+        true
+    }
+}

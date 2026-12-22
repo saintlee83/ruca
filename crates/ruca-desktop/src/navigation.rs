@@ -27,6 +27,7 @@ pub enum Navigation {
     ),
     Activity(PathBuf, Option<ruca_sessions::Uuid>),
     ChatActivity(PathBuf, ChatTarget),
+    Bot(crate::bots::Visit),
     OpenTab(crate::sidebar::TabTarget),
     /// A workspace of any project.
     Open(Project, PathBuf),
@@ -327,6 +328,7 @@ impl Desktop {
                 Navigation::CloseFile { .. }
                     | Navigation::ResumeConversation(..)
                     | Navigation::ChatActivity(..)
+                    | Navigation::Bot(..)
                     | Navigation::OpenTab(..)
             ) {
                 self.explorer.as_mut().unwrap().active = i;
@@ -373,6 +375,7 @@ impl Desktop {
                     Some(
                         Navigation::ResumeConversation(..)
                             | Navigation::ChatActivity(..)
+                            | Navigation::Bot(..)
                             | Navigation::OpenTab(..)
                             | Navigation::CloseFile { .. }
                     )
@@ -397,6 +400,7 @@ impl Desktop {
             Navigation::ChatActivity(path, ChatTarget::Terminal(source)) => {
                 self.visit_chat_terminal(ctx, path, source)
             }
+            Navigation::Bot(visit) => self.visit_bot(visit),
             Navigation::OpenTab(target) => self.visit_open_tab(target),
             Navigation::ResumeConversation(path, chat, target) => {
                 self.visit_agent_session(path, chat, target)

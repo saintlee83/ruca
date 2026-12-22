@@ -86,6 +86,7 @@ impl Tabs {
 }
 
 impl Desktop {
+    #[cfg(test)]
     pub(crate) fn open_chat_draft(&mut self, workspace: PathBuf) -> &mut Chat {
         let second = self
             .benches

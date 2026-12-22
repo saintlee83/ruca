@@ -154,6 +154,7 @@ impl Desktop {
         });
         let view = *view;
         view.search_field(ui, &mut self.inbox, search_focus);
+        let needs_you = self.inbox.query.trim().is_empty() && self.bot_needs_activity(ui);
         let places = view::Places::new(self);
         let filtered = view.prepare(&mut self.inbox, &mut threads, &places);
         if read_all {
@@ -167,7 +168,7 @@ impl Desktop {
                     .collect(),
             ));
         }
-        if threads.is_empty() {
+        if threads.is_empty() && !needs_you {
             let said = if filtered {
                 "No matching activity."
             } else if any {

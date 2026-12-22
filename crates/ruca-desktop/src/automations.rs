@@ -308,6 +308,15 @@ fn next_run(row: &Row, now: u64) -> String {
 }
 
 impl Desktop {
+    pub(crate) fn automation_for_bot(&mut self, bot: Uuid) {
+        if self.workspace.is_some() && self.automations.editor.is_none() {
+            self.page = crate::Page::Automations;
+            self.automations.view = View::Automations;
+            self.automations.requested_bot = Some(bot);
+            self.automations.listed = None;
+        }
+    }
+
     pub(crate) fn automations_page(&mut self, ui: &mut Ui, workspace: &Path) {
         let p = theme::palette(ui.ctx());
         let chats = match self.sessions.chats() {
