@@ -300,6 +300,44 @@ fn preview_note_source_context_menu_never_keeps_a_draft_for_new_text() -> io::Re
 }
 
 #[test]
+fn source_context_menu_edits_the_selection_it_was_opened_on() -> io::Result<()> {
+    use crate::text_menu::tests::{asked_to_paste, choose, right_click};
+    let temp = tempfile::tempdir()?;
+    let mut h = split(
+        temp.path(),
+        [
+            ("other.txt", "other"),
+            ("source.md", "first\nsecond\nthird"),
+        ],
+        false,
+    )?;
+    let text = |h: &Window| {
+        h.state().explorer.as_ref().unwrap().documents[1]
+            .text
+            .clone()
+    };
+    click_source(&mut h, "source.md");
+    let first = source_cursor(&h, "second");
+    let end = source_cursor(&h, "third");
+    drag(&mut h, first, end);
+    right_click(&mut h, first + vec2(5., 0.));
+    // One menu holds both the editor's own entries and the clipboard's.
+    h.get_by_label("Add to chat");
+    assert_eq!(h.get_all_by_label_contains("Select All").count(), 1);
+    choose(&mut h, "Cut");
+    h.run_steps(2);
+    assert_eq!(text(&h), "first\nthird");
+    let at = source_cursor(&h, "third");
+    right_click(&mut h, at);
+    choose(&mut h, "Paste");
+    assert!(asked_to_paste(&h));
+    h.input_mut().events.push(Event::Paste("second\n".into()));
+    h.run_steps(3);
+    assert_eq!(text(&h), "first\nsecond\nthird");
+    Ok(())
+}
+
+#[test]
 fn preview_note_offscreen_duplicates_links_images_and_callouts_keep_original_lines()
 -> io::Result<()> {
     let temp = tempfile::tempdir()?;

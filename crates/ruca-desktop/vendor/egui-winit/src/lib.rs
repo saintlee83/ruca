@@ -760,6 +760,29 @@ impl State {
             physical_key
         );
 
+        // Ruca: egui has no Menu key. In a text field it asks for the same menu as Shift+F10.
+        // Elsewhere it stays unknown, so a terminal does not send F10 to its program.
+        if pressed
+            && matches!(
+                winit_logical_key,
+                winit::keyboard::Key::Named(winit::keyboard::NamedKey::ContextMenu)
+            )
+        {
+            let focused = self.egui_ctx.memory(|m| m.focused());
+            if focused.is_some_and(|id| egui::TextEdit::load_state(&self.egui_ctx, id).is_some()) {
+                self.egui_input
+                    .events
+                    .extend([true, false].map(|pressed| egui::Event::Key {
+                        key: egui::Key::F10,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::SHIFT,
+                    }));
+            }
+            return;
+        }
+
         // "Logical OR physical key" is a fallback mechanism for keyboard layouts without Latin characters: it lets them
         // emit events as if the corresponding keys from the Latin layout were pressed. In this case, clipboard shortcuts
         // are mapped to the physical keys that normally contain C, X, V, etc.
@@ -848,9 +871,7 @@ impl State {
             request_discard_reasons: _, // `egui::Context::run` handles this
         } = platform_output;
 
-        if clipboard::uses_wayland(&self.egui_ctx) {
-            clipboard::capture_requested_text(&self.egui_ctx, || self.clipboard.get());
-        }
+        clipboard::capture_requested_text(&self.egui_ctx, || self.clipboard.get());
 
         for command in commands {
             match command {
