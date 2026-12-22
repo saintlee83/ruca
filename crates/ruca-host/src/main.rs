@@ -1104,7 +1104,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
     let mut presence = host.peer_desktops.as_ref().map(|r| r.session());
     let mut account_installation = None;
     let mut update_events: Option<(String, tokio::sync::broadcast::Receiver<&'static str>)> = None;
-    let cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
+    let mut cleanup_session = git_inspection::cleanup::Connection::new(&host.cleanup);
     let mut observation = observations::Connection::default();
     let mut draft = git_inspection::drafts::Connection::default();
     let mut history_reads = history::Connection::default();
@@ -1140,7 +1140,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 streams.poll(&mut ws, &mut channel, &host).await?;
                 continue;
             }
-            _ = heartbeat.tick(), if observation.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() || space.active() => {
+            _ = heartbeat.tick(), if observation.active() || mux.enabled() || watch.is_some() || history_reads.active() || draft.active() || update_events.is_some() || space.active() || cleanup_session.active() => {
                 timeout(Duration::from_secs(10),send(&mut ws,&mut channel,json!({"_keepalive":true}))).await??;
                 continue;
             }
@@ -1170,6 +1170,10 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 continue;
             }
             event = space.next(), if space.active() => {
+                send_scan_frame(&mut ws,&mut channel,&host.id,event).await?;
+                continue;
+            }
+            event = cleanup_session.next(), if cleanup_session.active() => {
                 send_scan_frame(&mut ws,&mut channel,&host.id,event).await?;
                 continue;
             }
@@ -1255,7 +1259,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 || (host.cleanup.enabled()
                     && matches!(
                         method.as_str(),
-                        "workspaceCleanup.scan" | "workspaceCleanup.reportUnsavedEditors"
+                        "workspaceCleanup.scan"
+                            | "workspaceCleanup.scanStream"
+                            | "workspaceCleanup.reportUnsavedEditors"
                     )),
             "RPC frame too large"
         );
@@ -1365,6 +1371,16 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 Err(shares::DENIED)
             } else {
                 host.ssh_targets.inspect(&method, &params).await
+            }
+        } else if git_inspection::cleanup::handles(&method) {
+            if caller.is_some() {
+                Err(shares::DENIED)
+            } else {
+                match cleanup_session.request(&host, id, &method, &params).await {
+                    Ok(None) => continue,
+                    Ok(Some(value)) => Ok(value),
+                    Err(fault) => Err(fault),
+                }
             }
         } else if method == "workspaceCleanup.reportUnsavedEditors" {
             if caller.is_some() {
@@ -1839,8 +1855,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
             tokio::task::spawn_blocking(move || {
                 if matches!(
                     method.as_str(),
-                    "workspaceCleanup.scan"
-                        | "workspaceCleanup.preview"
+                    "workspaceCleanup.preview"
                         | "workspaceCleanup.runNow"
                         | "workspaceCleanup.report"
                 ) {
@@ -1853,11 +1868,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     if method == "workspaceCleanup.report" {
                         return worker.cleanup.last(&worker.store, &params);
                     }
-                    return worker.cleanup.query(
-                        &worker.store,
-                        method == "workspaceCleanup.preview",
-                        &params,
-                    );
+                    return worker.cleanup.query(&worker.store, true, &params);
                 }
                 if matches!(
                     method.as_str(),
@@ -3638,6 +3649,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             if bot_admin.can_remove_bots() {
                                 caps.push(json!(ruca_remote::bot_admin::REMOVE_EMPTY));
                             }
+                        }
+                        if worker.cleanup.enabled() {
+                            caps.push(json!(ruca_remote::cleanup::SCANS));
                         }
                         if worker.task_folders.status_enabled() {
                             caps.push(json!(ruca_remote::TASK_FOLDER_STATUS));

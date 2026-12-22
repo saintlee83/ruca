@@ -10,7 +10,7 @@ use ruca_workspace::{
     cleanup_policy::{Override, Rules},
 };
 use same_file::Handle;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -21,6 +21,13 @@ use std::{
 mod evidence;
 mod local;
 mod runner;
+mod scans;
+pub(crate) const STREAM: &str = "workspaceCleanup.scanStream";
+pub(crate) const CACHED: &str = "workspaceCleanup.getCachedScan";
+
+pub(crate) fn handles(method: &str) -> bool {
+    matches!(method, "workspaceCleanup.scan" | STREAM | CACHED)
+}
 pub(crate) use local::{Owner, owner};
 
 enum Root {
@@ -51,9 +58,10 @@ impl Choice {
         self.share().registered(store, true)
     }
 }
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Scan {
+    #[serde(skip_serializing_if = "Option::is_none")]
     worktree_ids: Option<Vec<String>>,
     skip_git_worktree_ids: Vec<String>,
     include_all_workspaces: bool,
@@ -65,6 +73,7 @@ pub(crate) struct Grants {
     history: Mutex<runner::History>,
     report_revision: std::sync::atomic::AtomicU64,
     slot: Mutex<()>,
+    scans: Mutex<scans::State>,
     list: Vec<Choice>,
     protected: Vec<Handle>,
     reports: Mutex<HashMap<(uuid::Uuid, String), HashSet<usize>>>,
@@ -137,6 +146,7 @@ impl Grants {
             history: Default::default(),
             report_revision: Default::default(),
             slot: Mutex::new(()),
+            scans: Mutex::default(),
             list,
             protected,
             reports: Mutex::default(),
@@ -216,6 +226,16 @@ impl Grants {
         self.review(store, preview, params)
     }
     fn review(&self, store: &Store, preview: bool, params: &Value) -> Result<Value, Fault> {
+        self.review_observed(store, preview, params, None)
+    }
+
+    fn review_observed(
+        &self,
+        store: &Store,
+        preview: bool,
+        params: &Value,
+        observer: Option<&scans::Job>,
+    ) -> Result<Value, Fault> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let revision = self
             .report_revision
@@ -267,6 +287,10 @@ impl Grants {
         // This headless service always consults current liveness, including for an explicit refresh.
         let _ = scan.refresh_activity;
         let at = evidence::millis(SystemTime::now());
+        if let Some(job) = observer {
+            job.begin(store, &choices, at, revision, &catalog)?;
+        }
+        let mut tick = std::time::Instant::now();
         let mut found = Vec::new();
         let mut errors = Vec::new();
         let dirs: Vec<_> = choices
@@ -277,6 +301,9 @@ impl Grants {
         let mut checked = Vec::new();
         let mut output_bytes = 0usize;
         for (index, choice) in choices.into_iter().enumerate() {
+            if let Some(job) = observer {
+                job.check()?
+            }
             if std::time::Instant::now() >= deadline {
                 return Err((
                     "cleanup_scan_limit",
@@ -453,8 +480,18 @@ impl Grants {
                 ));
             }
             found.push(shared);
+            if let Some(job) = observer {
+                job.check()?;
+                if tick.elapsed() >= std::time::Duration::from_millis(100) {
+                    job.progress(at, &found, &errors)?;
+                    tick = std::time::Instant::now();
+                }
+            }
         }
         for (choice, row, archived, nested) in checked {
+            if let Some(job) = observer {
+                job.check()?
+            }
             if choice.current(store)? != (row, archived, nested) {
                 return Err(DENIED);
             }
@@ -482,17 +519,20 @@ impl Grants {
 pub(crate) struct Connection<'a> {
     pub service: &'a Grants,
     pub id: uuid::Uuid,
+    pending: Vec<scans::Pending>,
 }
 impl<'a> Connection<'a> {
     pub fn new(service: &'a Grants) -> Self {
         Self {
             service,
             id: uuid::Uuid::new_v4(),
+            pending: Vec::new(),
         }
     }
 }
 impl Drop for Connection<'_> {
     fn drop(&mut self) {
+        self.pending.clear();
         self.service.release(self.id);
     }
 }

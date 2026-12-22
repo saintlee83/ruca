@@ -545,6 +545,7 @@ pub enum RuntimeRequest {
         mutations: Value,
     },
     CleanupScan(Value),
+    CleanupCached,
     TaskFolderStatus(task_folder::Status),
     TaskFolderMemberDiff(task_folder::MemberDiff),
     WorkspaceSpace(workspace_space::Command),
@@ -1834,6 +1835,7 @@ impl RuntimeRequest {
                 self,
                 Self::CleanupPreview { .. }
                     | Self::CleanupScan(_)
+                    | Self::CleanupCached
                     | Self::GithubPrCheckDetails { .. }
                     | Self::GithubPrChecks { .. }
                     | Self::GithubPrMergeQueue { .. }
@@ -3025,6 +3027,7 @@ impl RuntimeRequest {
             ),
             Self::CleanupReport => ("workspaceCleanup.report", None),
             Self::CleanupScan(params) => ("workspaceCleanup.scan", Some(params)),
+            Self::CleanupCached => ("workspaceCleanup.getCachedScan", None),
             Self::TaskFolderStatus(request) => request.into_rpc(),
             Self::TaskFolderMemberDiff(request) => request.into_rpc(),
             Self::WorkspaceSpace(command) => command.into_rpc(),
@@ -3758,6 +3761,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
             RuntimeRequest::TaskFolderMemberDiff(_) => {
                 Some((TASK_FOLDER_DIFF, "Host does not share task folder changes"))
+            }
+            RuntimeRequest::CleanupCached => {
+                Some((cleanup::SCANS, "Host does not offer cached cleanup reviews"))
             }
             RuntimeRequest::WorkspaceSpace(_) => Some((
                 workspace_space::CAPABILITY,
