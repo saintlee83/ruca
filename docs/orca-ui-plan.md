@@ -432,10 +432,10 @@ Orca shows a Bots section by default and ChatStore bots exist; local only, no co
 
 Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 · M 7 · L 5)
 
-- ◐ [M] Show Needs you in the sidebar and Activity — `bots/needs.rs`. Separate bot tabs in the right sidebar remain open.
-- ◐ [M] Start an automation from a bot — `bots/sidebar.rs`. A dedicated Automations section in the bot panel remains open.
-- ◐ [L] Read and reply to bot items in Needs you — `bots/needs.rs`. The full board and item management UI remain open.
-- ◐ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`. A dedicated right sidebar panel remains open.
+- ✓ [M] Show Needs you in the sidebar and Activity — `bots/needs.rs`, `bots/panel.rs`. A bot chat adds Home and Chats tabs to the right sidebar.
+- ✓ [M] Start an automation from a bot — `bots/sidebar.rs`, `bots/panel.rs`. Home lists the bot’s automations with their next run.
+- ◐ [L] Read and reply to bot items in Needs you — `bots/needs.rs`. `bots/panel.rs` groups all items by status, with replies, closing and reopening. Snoozing, editing fields, setting other statuses and bulk changes remain open.
+- ✓ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`, also as the Chats tab beside a bot chat.
 - ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
 - [M] Add memory tidy-up review and undo — `bots.rs`
 - [L] Add bot groups and group rooms — `bots.rs`

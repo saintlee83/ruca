@@ -116,6 +116,8 @@ icons! {
     WholeWord = "WholeWord",
     Regex = "Regex",
     ListFilter = "ListFilter",
+    House = "House",
+    Chats = "MessagesSquare",
 }
 
 /// Paints `icon` to fill `rect`, which should be square.

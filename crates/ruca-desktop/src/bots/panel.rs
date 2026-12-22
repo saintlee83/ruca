@@ -1,0 +1,451 @@
+//! The right sidebar's Home and Chats tabs beside a bot's chat, as on Orca's bot page.
+//! Every read runs in the background. Each bot keeps its own state here, so an
+//! answer that arrives late and a half-typed reply stay with the bot they belong to.
+use super::{
+    Ask, Desktop, Icon,
+    catalog::{Listed, POLL},
+    controls,
+    history::History,
+    needs::Selected,
+    theme,
+};
+use crate::{
+    job::Job,
+    right_sidebar::{Activity, BOT_ITEMS},
+};
+use eframe::egui::{self, Context, RichText, Ui};
+use ruca_sessions::{
+    Store, Uuid,
+    chat::{Chats, schedule::Schedule},
+};
+use std::{collections::HashMap, io, time::Instant};
+
+/// Orca's groups in its order, and whether each starts open.
+const GROUPS: [(&str, bool); 6] = [
+    ("Needs you", true),
+    ("In progress", true),
+    ("Waiting", true),
+    ("Planned", false),
+    ("Snoozed", false),
+    ("Closed", false),
+];
+const PAGE: u16 = 50;
+
+#[derive(Default)]
+pub(super) struct Panel {
+    /// The chat in front, and its bot once `looking` has answered.
+    front: Option<Uuid>,
+    owner: Option<Uuid>,
+    looking: Option<Job<Option<Uuid>>>,
+    /// The bot whose tabs show.
+    bot: Option<Uuid>,
+    /// The workspace's own tab, shown again beside anything but a bot's chat.
+    before: Activity,
+    /// The tab last shown for each bot.
+    places: HashMap<Uuid, Activity>,
+    homes: HashMap<Uuid, Home>,
+    chats: HashMap<Uuid, History>,
+}
+
+struct Row {
+    number: u64,
+    title: String,
+    group: &'static str,
+}
+
+struct Board {
+    items: Vec<Row>,
+    /// More open items, and more closed ones, than were read.
+    more: [bool; 2],
+    schedules: Vec<Schedule>,
+}
+
+struct Home {
+    /// Pages read of the open and the closed items.
+    pages: [usize; 2],
+    reading: Option<Job<Board>>,
+    read: Option<Instant>,
+    board: Option<Board>,
+    error: Option<String>,
+    /// Items opened here that still hold a draft or an unfinished write, and the one on show.
+    opened: HashMap<u64, Selected>,
+    shown: Option<u64>,
+}
+
+fn rows(
+    chats: &Chats,
+    bot: Uuid,
+    closed: bool,
+    pages: usize,
+    items: &mut Vec<Row>,
+) -> io::Result<bool> {
+    let mut before = None;
+    for _ in 0..pages {
+        let board = chats.owner_board(bot, &[], closed, before, PAGE)?;
+        for item in board["items"].as_array().into_iter().flatten() {
+            let group = match item["status"].as_str() {
+                _ if closed => "Closed",
+                _ if !item["snoozedUntilMs"].is_null() => "Snoozed",
+                Some("needs_you") => "Needs you",
+                Some("working") => "In progress",
+                Some("waiting") => "Waiting",
+                _ => "Planned",
+            };
+            items.push(Row {
+                number: item["item"].as_u64().unwrap_or_default(),
+                title: item["title"].as_str().unwrap_or_default().to_owned(),
+                group,
+            });
+        }
+        before = board["nextBefore"].as_u64();
+        if before.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn read(store: &Store, bot: Uuid, pages: [usize; 2]) -> io::Result<Board> {
+    let chats = store.chats()?;
+    let mut items = Vec::new();
+    let more = [
+        rows(&chats, bot, false, pages[0], &mut items)?,
+        rows(&chats, bot, true, pages[1], &mut items)?,
+    ];
+    let mut schedules = chats.schedules(Some(bot))?;
+    schedules.sort_by_key(|schedule| (!schedule.enabled, schedule.next_ms));
+    Ok(Board {
+        items,
+        more,
+        schedules,
+    })
+}
+
+impl Home {
+    fn new() -> Self {
+        Self {
+            pages: [1, 1],
+            reading: None,
+            read: None,
+            board: None,
+            error: None,
+            opened: HashMap::new(),
+            shown: None,
+        }
+    }
+
+    /// Reads again now. An answer still under way predates the change and is dropped.
+    fn reload(&mut self) {
+        self.reading = None;
+        self.read = None;
+    }
+
+    /// True after a write, so the counts elsewhere can follow it.
+    fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) -> bool {
+        let mut wrote = false;
+        for item in self.opened.values_mut() {
+            if item.poll(ctx) {
+                item.saved(ctx, sessions, bot);
+                wrote = true;
+            }
+        }
+        let shown = self.shown;
+        self.opened
+            .retain(|number, item| shown == Some(*number) || !item.idle());
+        if wrote {
+            self.reload();
+        }
+        if let Some(result) = self.reading.as_ref().and_then(Job::poll) {
+            self.reading = None;
+            self.read = Some(Instant::now());
+            match result {
+                Ok(board) => {
+                    self.board = Some(board);
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(error.to_string()),
+            }
+        }
+        if self.reading.is_none() {
+            let wait = self
+                .read
+                .map_or(Default::default(), |at| POLL.saturating_sub(at.elapsed()));
+            if wait.is_zero() {
+                let (store, pages) = (sessions.clone(), self.pages);
+                self.reading = Some(Job::start(ctx, move || read(&store, bot, pages)));
+            } else {
+                ctx.request_repaint_after(wait);
+            }
+        }
+        wrote
+    }
+
+    fn open(&mut self, ctx: &Context, sessions: &Store, bot: Uuid, number: u64) {
+        self.shown = Some(number);
+        let item = self
+            .opened
+            .entry(number)
+            .or_insert_with(|| Selected::new(number));
+        if !item.unsettled() {
+            item.load(ctx, sessions, bot, 0);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, sessions: &Store, listed: &Listed) -> Option<Ask> {
+        let bot = listed.bot.id;
+        if let Some(item) = self.shown.and_then(|number| self.opened.get_mut(&number)) {
+            let room = (ui.available_height() - 290.).max(90.);
+            let back = controls::ghost_button(ui, true, "Back")
+                .on_hover_text("An unsent reply stays with its item.")
+                .clicked();
+            egui::ScrollArea::vertical()
+                .id_salt(("bot-item", bot, self.shown))
+                .auto_shrink([false, false])
+                .show(ui, |ui| item.body(ui, bot, sessions, room, true));
+            if back {
+                self.shown = None;
+            }
+            return None;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt(("bot-home", bot))
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.list(ui, sessions, listed))
+            .inner
+    }
+
+    fn list(&mut self, ui: &mut Ui, sessions: &Store, listed: &Listed) -> Option<Ask> {
+        let bot = listed.bot.id;
+        let mut asked = None;
+        if let Some(error) = &self.error {
+            let ink = theme::palette(ui.ctx()).destructive;
+            ui.colored_label(ink, format!("Couldn’t read this bot’s items. {error}"));
+            if ui.button("Retry").clicked() {
+                self.read = None;
+            }
+        }
+        let Some(board) = &self.board else {
+            if self.error.is_none() {
+                ui.spinner();
+            }
+            return None;
+        };
+        if board.items.is_empty() {
+            ui.weak(format!(
+                "No items yet. When {} takes something on, it shows up here.",
+                listed.bot.role.name
+            ));
+        }
+        let mut open = None;
+        let mut more = None;
+        for (group, start) in GROUPS {
+            let items = board.items.iter().filter(|item| item.group == group);
+            let count = items.clone().count();
+            if count == 0 {
+                continue;
+            }
+            let part = usize::from(group == "Closed");
+            let plus = if board.more[part] { "+" } else { "" };
+            egui::CollapsingHeader::new(format!("{group} · {count}{plus}"))
+                .id_salt((bot, group))
+                .default_open(start)
+                .show_unindented(ui, |ui| {
+                    for item in items {
+                        let draft = self.opened.contains_key(&item.number);
+                        let draft = if draft { " · Draft" } else { "" };
+                        let title = format!("#{} · {}{draft}", item.number, item.title);
+                        let row = egui::Button::new(&title).frame(false).truncate();
+                        if ui.add(row).on_hover_text(&title).clicked() {
+                            open = Some(item.number);
+                        }
+                    }
+                    if part == 1 && board.more[1] && ui.button("Show more closed").clicked() {
+                        more = Some(1);
+                    }
+                });
+        }
+        if board.more[0] && ui.button("Show more items").clicked() {
+            more = Some(0);
+        }
+        ui.add_space(8.);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Automations").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if controls::small_icon_button(ui, Icon::Plus, "New automation").clicked() {
+                    asked = Some(Ask::Automation(bot));
+                }
+            });
+        });
+        if board.schedules.is_empty() {
+            ui.weak("No automations yet.");
+        }
+        let now = crate::sidebar::now_ms();
+        for schedule in &board.schedules {
+            let row = egui::Button::new(&schedule.name).frame(false).truncate();
+            let row = ui.add(row).on_hover_text("Open on Automations page");
+            if row.clicked() {
+                asked = Some(Ask::OpenAutomation(schedule.id));
+            }
+            let next = crate::automations::next_run_of(schedule, now);
+            ui.weak(if schedule.enabled {
+                format!("Next run: {next}")
+            } else {
+                next
+            });
+        }
+        if let Some(part) = more {
+            self.pages[part] += 1;
+            self.reload();
+        }
+        if let Some(number) = open {
+            self.open(ui.ctx(), sessions, bot, number);
+        }
+        asked
+    }
+}
+
+impl Desktop {
+    pub(super) fn front_chat(&self) -> Option<Uuid> {
+        match self.front_tab()? {
+            crate::tabs::Tab::Conversation(id, _) => Some(*id),
+            crate::tabs::Tab::Chat => self
+                .chat_panes
+                .get(self.workspace.as_ref()?)?
+                .conversation(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn bot_shown(&self) -> bool {
+        self.bot_list.panel.bot.is_some()
+    }
+
+    fn shown_bot(&self) -> Option<&Listed> {
+        let bot = self.bot_list.panel.bot?;
+        self.bot_list.rows.iter().find(|row| row.bot.id == bot)
+    }
+
+    pub(crate) fn bot_needs(&self) -> u64 {
+        self.shown_bot().map_or(0, |row| row.needs)
+    }
+
+    /// The tab the workspace shows without a bot's chat in front.
+    pub(crate) fn workspace_activity(&self) -> Activity {
+        if self.activity.of_bot() {
+            self.bot_list.panel.before
+        } else {
+            self.activity
+        }
+    }
+
+    /// Opens a bot's tabs when its chat comes to the front, on the tab last picked there,
+    /// and goes back to the workspace's own tab when it leaves.
+    pub(crate) fn follow_bot_chat(&mut self, ctx: &Context) {
+        let front = self.front_chat().filter(|_| self.settings.bots.enabled);
+        let panel = &mut self.bot_list.panel;
+        if panel.front != front {
+            panel.front = front;
+            panel.owner = None;
+            panel.looking = front.map(|chat| {
+                let store = self.sessions.clone();
+                Job::start(ctx, move || store.chats()?.bot_of_chat(chat))
+            });
+        }
+        if let Some(job) = &panel.looking {
+            let Some(found) = job.poll() else {
+                return;
+            };
+            panel.looking = None;
+            // Unreadable counts as no bot: the workspace's tabs work without the answer.
+            panel.owner = found.ok().flatten();
+        }
+        let owner = panel.owner;
+        if owner.is_some() {
+            self.bot_list.refresh(ctx, &self.sessions);
+        }
+        // The Automations page's own helpers are not listed and get no tabs.
+        let bot = owner.filter(|id| self.bot_list.rows.iter().any(|row| row.bot.id == *id));
+        if self.bot_list.panel.bot == bot {
+            return;
+        }
+        let before = self.workspace_activity();
+        let panel = &mut self.bot_list.panel;
+        panel.before = before;
+        if let Some(left) = panel.bot {
+            panel.places.insert(left, self.activity);
+        }
+        panel.bot = bot;
+        let hidden = &self.settings.activity_hidden;
+        let first = || {
+            BOT_ITEMS
+                .iter()
+                .find(|item| !hidden.iter().any(|key| key == item.4))
+                .map(|item| item.0)
+        };
+        self.activity = bot
+            .and_then(|bot| panel.places.get(&bot).copied().or_else(first))
+            .unwrap_or(before);
+    }
+
+    pub(crate) fn bot_home(&mut self, ui: &mut Ui) {
+        self.bot_tab(ui, |app, ui, at| {
+            let listed = &app.bot_list.rows[at];
+            let bot = listed.bot.id;
+            let homes = &mut app.bot_list.panel.homes;
+            let home = homes.entry(bot).or_insert_with(Home::new);
+            let wrote = home.poll(ui.ctx(), &app.sessions, bot);
+            let asked = home.ui(ui, &app.sessions, listed);
+            if wrote {
+                app.bot_list.invalidate();
+            }
+            asked
+        });
+    }
+
+    pub(crate) fn bot_chats(&mut self, ui: &mut Ui) {
+        let current = self.front_chat();
+        self.bot_tab(ui, |app, ui, at| {
+            let bot = &app.bot_list.rows[at].bot;
+            app.bot_list
+                .panel
+                .chats
+                .entry(bot.id)
+                .or_insert_with(|| History::open(bot, ui.ctx(), &app.sessions))
+                .panel(ui, &app.sessions, current)
+                .map(Ask::Visit)
+        });
+    }
+
+    fn bot_tab(
+        &mut self,
+        ui: &mut Ui,
+        show: impl FnOnce(&mut Self, &mut Ui, usize) -> Option<Ask>,
+    ) {
+        let bot = self.bot_list.panel.bot;
+        let Some(at) = self
+            .bot_list
+            .rows
+            .iter()
+            .position(|row| Some(row.bot.id) == bot)
+        else {
+            return;
+        };
+        let asked = egui::Frame::new()
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.;
+                ui.set_width(ui.available_width());
+                let name = RichText::new(&self.bot_list.rows[at].bot.role.name).strong();
+                ui.add(egui::Label::new(name).truncate());
+                ui.push_id(bot, |ui| show(self, ui, at)).inner
+            })
+            .inner;
+        if let Some(asked) = asked {
+            self.bot_action(ui.ctx(), asked);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

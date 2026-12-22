@@ -1980,7 +1980,7 @@ impl Desktop {
             sidebar_hidden: !self.sidebar_open,
             right_sidebar_hidden: !self.right_sidebar_open,
             browser_url: self.browser.saved_address().map(str::to_owned),
-            source_control: self.activity == right_sidebar::Activity::SourceControl,
+            source_control: self.workspace_activity() == right_sidebar::Activity::SourceControl,
             sidebar_width: width("project-navigation").or(self.saved.sidebar_width),
             right_sidebar_width: width("right-sidebar").or(self.saved.right_sidebar_width),
             zoom: Some(zoom),
@@ -3505,6 +3505,7 @@ impl Desktop {
         if self.page == Page::Workbench {
             self.board_drawer(ctx);
         }
+        self.follow_bot_chat(ctx);
         if self.right_sidebar_open && self.workspace.is_some() && self.page == Page::Workbench {
             self.right_sidebar(ctx);
         }
@@ -5212,6 +5213,8 @@ mod tests {
         );
         let tabs = &harness.state().benches[harness.state().workspace.as_ref().unwrap()];
         assert!(tabs.front < tabs.pinned);
+        // The bot's panel names it too; this test follows its sidebar row.
+        harness.state_mut().right_sidebar_open = false;
         wait_for(&mut harness, "Code reviewer");
         assert_eq!(made.len(), 1);
         harness.get_by_label("Code reviewer").click_secondary();
