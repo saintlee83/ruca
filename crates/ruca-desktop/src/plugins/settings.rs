@@ -114,6 +114,10 @@ impl Edits {
                     saved = true;
                     self.settled.push(write);
                 }
+                // A newer edit of the same setting makes this failure out of date.
+                Err(_)
+                    if self.drafts.contains_key(&write.at)
+                        || self.queue.iter().any(|newer| newer.at == write.at) => {}
                 Err(e) => {
                     let why = if e.kind() == io::ErrorKind::InvalidInput {
                         plain(&e.to_string())
@@ -123,9 +127,8 @@ impl Edits {
                     if on_page != Some(&write.at.0) {
                         failed = Some(why.clone());
                     }
-                    // What was typed since stays.
                     if let Some(typed) = write.typed {
-                        self.drafts.entry(write.at.clone()).or_insert(typed);
+                        self.drafts.insert(write.at.clone(), typed);
                     }
                     self.errors.insert(write.at, why);
                 }
@@ -178,8 +181,12 @@ impl Edits {
                 let label = ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - beside).max(80.0));
                     let label = ui.horizontal(|ui| {
-                        // Without a default, emptying the field is the way back.
-                        let known = setting.default.is_some() || setting.secret || invalid;
+                        // Without a default, emptying a plain field is the way back.
+                        let known = setting.default.is_some()
+                            || setting.secret
+                            || invalid
+                            || !setting.choices.is_empty()
+                            || setting.kind == SettingKind::Boolean;
                         let resets = changed && known;
                         let width = ui.available_width() - if resets { 28.0 } else { 0.0 };
                         let label = ui.scope(|ui| {
@@ -304,5 +311,52 @@ impl Edits {
         if !self.queue.is_empty() {
             ui.ctx().request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_does_not_replace_a_newer_edit_of_the_same_setting() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path().join("profile"));
+        let ctx = egui::Context::default();
+        for queued in [true, false] {
+            let at: At = ("acme.counter".into(), "count".into());
+            let write = |text: &str| Write {
+                at: at.clone(),
+                value: Some(text.into()),
+                typed: Some((SettingKind::Integer, text.into())),
+            };
+            let mut edits = Edits::default();
+            let failing = Job::start(&ctx, || Err(io::ErrorKind::InvalidInput.into()));
+            edits.saving = Some((write("12"), failing));
+            if queued {
+                edits.queue.push_back(write("7"));
+            } else {
+                edits
+                    .drafts
+                    .insert(at.clone(), (SettingKind::Integer, "7".into()));
+            }
+            while edits
+                .saving
+                .as_ref()
+                .is_some_and(|(w, _)| w.value == Some("12".into()))
+            {
+                edits.poll(&ctx, &store, Some("acme.counter"));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(edits.errors.is_empty());
+            let draft = edits.drafts.get(&at).map(|(_, text)| text.as_str());
+            assert_eq!(draft, (!queued).then_some("7"));
+            if let Some((_, job)) = &edits.saving {
+                while job.poll().is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        }
+        Ok(())
     }
 }

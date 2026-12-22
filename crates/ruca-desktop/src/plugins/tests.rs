@@ -23,6 +23,7 @@ fn write(folder: &Path, code: &str) -> io::Result<()> {
         {"key":"count","title":"Count","type":"integer","default":1,"maximum":9,
          "description":"How many\nto count"},
         {"key":"loud","title":"Loud","type":"boolean","default":false},
+        {"key":"quiet","title":"Quiet","type":"boolean"},
         {"key":"mode","title":"Order","type":"string","enum":["first","last"],
          "enumLabels":["First","Last"],"default":"first"},
         {"key":"token","title":"Token","type":"string","secret":true},
@@ -203,6 +204,16 @@ fn a_setting_is_saved_when_left_refused_with_a_reason_and_reset() -> io::Result<
     assert_eq!(saved("mode"), "last");
     h.get_by_role_and_label(Role::CheckBox, "Loud").click();
     until(&mut h, |_| saved("loud") == true);
+    // Neither position of a switch without a default is "not set".
+    assert!(h.query_by_label("Reset Quiet to default").is_none());
+    h.get_by_role_and_label(Role::CheckBox, "Quiet").click();
+    until(&mut h, |h| {
+        h.query_by_label("Reset Quiet to default").is_some()
+    });
+    h.get_by_label("Reset Quiet to default").click();
+    until(&mut h, |h| {
+        h.query_by_label("Reset Quiet to default").is_none()
+    });
     h.get_by_label("Reset Count to default").click();
     until(&mut h, |_| saved("count") == 1);
     until(&mut h, |h| {
@@ -234,7 +245,14 @@ fn an_edit_left_behind_is_saved_and_a_secret_is_never_shown() -> io::Result<()> 
     });
     let token = h.get_by_role_and_label(Role::PasswordInput, "Token");
     assert!(token.value().is_none_or(|text| text.is_empty()));
-    assert!(ruca_plugins::overview(&store)?[0].settings[3].changed);
+    // The page shows an edit before it is saved.
+    until(&mut h, |_| {
+        let worker = ruca_plugins::overview(&store).unwrap().remove(0);
+        worker
+            .settings
+            .iter()
+            .any(|s| s.key == "token" && s.changed)
+    });
     Ok(())
 }
 
