@@ -1,5 +1,7 @@
 //! A home host can start one already planned worker. Its authority is bound
 //! to the original registration, approved inputs and durable dispatch row.
+pub mod relay;
+
 use super::{
     Connection, OptionalExtension, Path, Runs, Uuid, Worker, coordinator, db_err, invalid, io,
     params,

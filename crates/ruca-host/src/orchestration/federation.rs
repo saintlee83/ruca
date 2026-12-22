@@ -1,6 +1,8 @@
 //! Explicitly granted structured workers on a second Ruca host.
 //! Only the named, reciprocally pinned home may use a dispatch. Control
 //! and final answer access are separate decisions by the worker host.
+mod relay;
+
 use super::{
     BTreeMap, BTreeSet, Chats, DENIED, Fault, Grants, INVALID, Scope, Store, UNAVAILABLE, Uuid,
     Value, ensure, failure, json,
@@ -30,12 +32,20 @@ pub(super) struct Options {
     /// Also share the completed answer of this exact task with its approved home.
     #[arg(long, value_name = "TASK", requires = "allow_peer_worker")]
     share_peer_worker_output: Vec<Uuid>,
+    /// Share this exact dispatch's mailbox questions with its approved home.
+    #[arg(long, value_name = "TASK", requires = "allow_peer_worker")]
+    share_peer_worker_mail: Vec<Uuid>,
+    /// Let the home answer this dispatch's questions. Never launches a provider.
+    #[arg(long, value_name = "TASK", requires = "share_peer_worker_mail")]
+    allow_peer_worker_replies: Vec<Uuid>,
 }
 impl Options {
     pub(super) fn empty(&self) -> bool {
         self.allow_peer_worker.is_empty()
             && self.manage_peer_worker.is_empty()
             && self.share_peer_worker_output.is_empty()
+            && self.share_peer_worker_mail.is_empty()
+            && self.allow_peer_worker_replies.is_empty()
     }
 }
 
@@ -46,6 +56,14 @@ pub(super) struct Grant {
     worker: Approval,
     output: bool,
     control: bool,
+    mail: bool,
+    replies: bool,
+}
+
+impl Grant {
+    pub(super) fn shares_mail(&self) -> bool {
+        self.mail
+    }
 }
 
 pub(super) fn open(
@@ -95,6 +113,8 @@ pub(super) fn open(
                 worker,
                 output: o.share_peer_worker_output.contains(&task),
                 control: o.manage_peer_worker.contains(&task),
+                mail: o.share_peer_worker_mail.contains(&task),
+                replies: o.allow_peer_worker_replies.contains(&task),
             });
             break;
         }
@@ -107,13 +127,22 @@ pub(super) fn open(
             "Approve one home per remote task"
         );
     }
-    for tasks in [&o.manage_peer_worker, &o.share_peer_worker_output] {
+    for tasks in [
+        &o.manage_peer_worker,
+        &o.share_peer_worker_output,
+        &o.share_peer_worker_mail,
+        &o.allow_peer_worker_replies,
+    ] {
         ensure!(
             tasks.iter().collect::<BTreeSet<_>>().len() == tasks.len()
                 && tasks.iter().all(|t| out.contains_key(t)),
-            "Select each approved dispatch at most once for control and output"
+            "Select each approved dispatch at most once per worker permission"
         );
     }
+    ensure!(
+        out.values().all(|g| !g.replies || g.mail),
+        "Share the same dispatch's mail before allowing replies"
+    );
     Ok(out)
 }
 
@@ -146,6 +175,7 @@ fn valid(command: &Command) -> bool {
         | Command::Stop { dispatch }
         | Command::Retain { dispatch }
         | Command::Release { dispatch } => !dispatch.is_nil(),
+        _ => relay::valid(command),
     }
 }
 
@@ -187,6 +217,12 @@ impl Grants {
             })
         };
         match command {
+            command @ (Command::Pull { .. } | Command::Ack { .. } | Command::Import { .. }) => {
+                let target = relay::address(&command).ok_or(INVALID)?;
+                self.with_peer(store, key, target.dispatch, |grant, runs| {
+                    relay::receive(host, grant, runs, target, command)
+                })
+            }
             Command::Fleet { dispatches } => {
                 let environments = store.environments().map_err(|_| UNAVAILABLE)?;
                 if !self.peers.values().any(|g| {
@@ -263,15 +299,21 @@ pub(crate) fn receive(host: &Host, method: &str, params: Value) -> Result<Value,
     ))
 }
 
-pub(crate) async fn run(db: Devices, environment: String, command: Command) -> Result<Value> {
+pub(crate) async fn run(db: Devices, environment: String, mut command: Command) -> Result<Value> {
     ensure!(
-        valid(&command),
+        command.action().is_relay() || valid(&command),
         "Select nonzero dispatch and request IDs, up to 16 distinct workers"
     );
     let remote = peer_box::environment(&environment)?;
     let target = remote.host_key.clone();
     let key = db.identity()?.1;
     let action = command.action();
+    let delivery = if action.is_relay() {
+        Some(relay::prepare(&key, &target, &mut command)?)
+    } else {
+        None
+    };
+    ensure!(valid(&command), "Select a valid peer worker mail request");
     let request = Uuid::new_v4();
     let proof = peer_box::seal(
         &key,
@@ -279,6 +321,10 @@ pub(crate) async fn run(db: Devices, environment: String, command: Command) -> R
         REQUEST,
         &Packet { request, command },
     )?;
+    ensure!(
+        proof.ciphertext.len() <= 16_384,
+        "This worker request exceeds the transport limit"
+    );
     let response = peer_box::exchange(remote, RuntimeRequest::PeerWorker(action, proof)).await?;
     if response["ok"] != true {
         bail!(match response["error"]["code"].as_str() {
@@ -291,10 +337,22 @@ pub(crate) async fn run(db: Devices, environment: String, command: Command) -> R
     }
     let result: PeerEnvelope = serde_json::from_value(response["result"].clone())?;
     ensure!(result.sender_key == target, "Unexpected worker host");
-    let receipt: Receipt = peer_box::open(&key, RESPONSE, &result)?;
+    let receipt: Receipt = if action == Action::Pull {
+        peer_box::open_relay(&key, RESPONSE, &result)?
+    } else {
+        peer_box::open(&key, RESPONSE, &result)?
+    };
     ensure!(
         receipt.request == request,
         "The reply belongs to another request"
     );
-    Ok(receipt.value)
+    if let Some(delivery) = delivery {
+        ensure!(
+            peer_box::environment(&environment)?.host_key == target,
+            "The worker host changed during delivery"
+        );
+        delivery.finish(receipt.value)
+    } else {
+        Ok(receipt.value)
+    }
 }

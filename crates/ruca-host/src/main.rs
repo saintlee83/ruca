@@ -1938,6 +1938,9 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "orchestration.federationAttachStart"
+                        | "orchestration.federationPull"
+                        | "orchestration.federationImport"
+                        | "orchestration.federationAck"
                         | "orchestration.federationShow"
                         | "orchestration.federationFleetSnapshot"
                         | "orchestration.federationReadOutput"

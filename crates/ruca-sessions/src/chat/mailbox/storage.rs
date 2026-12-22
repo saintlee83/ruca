@@ -5,7 +5,7 @@ const PAGE_LIMIT: usize = 128 * 1024;
 
 /// Install once per profile. Existing runs and saved prompts are untouched.
 /// The single-answer constraint lives in SQLite so it also covers other hosts.
-pub(super) fn install(db: &Connection) -> io::Result<()> {
+pub(in crate::chat) fn install(db: &Connection) -> io::Result<()> {
     if db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='run_mail')",
@@ -30,7 +30,12 @@ pub(super) fn install(db: &Connection) -> io::Result<()> {
     tx.commit().map_err(db_err)
 }
 
-pub(super) fn binding(db: &Connection, run: Uuid, task: Uuid, active: bool) -> io::Result<Uuid> {
+pub(in crate::chat) fn binding(
+    db: &Connection,
+    run: Uuid,
+    task: Uuid,
+    active: bool,
+) -> io::Result<Uuid> {
     let session: String = db
         .query_row(
             "SELECT session FROM run_bound_workers WHERE run=? AND task=?
@@ -59,7 +64,7 @@ pub(super) fn reply_target(db: &Connection, run: Uuid, id: Uuid) -> io::Result<U
     task.parse().map_err(io::Error::other)
 }
 
-pub(super) struct Mailbox<'a> {
+pub(in crate::chat) struct Mailbox<'a> {
     pub db: &'a Connection,
     pub run: Uuid,
     pub active: bool,
@@ -263,7 +268,21 @@ impl Mailbox<'_> {
     }
 
     pub fn reply(&self, id: Uuid, body: &str) -> io::Result<Value> {
+        self.reply_with_id(id, body, Uuid::new_v4())
+    }
+
+    /// A peer relay commits the original answer ID and its delivery receipt
+    /// in the same transaction. Local replies still choose a fresh UUID.
+    pub(in crate::chat) fn reply_with_id(
+        &self,
+        id: Uuid,
+        body: &str,
+        answer: Uuid,
+    ) -> io::Result<Value> {
         validate_text(body)?;
+        if answer.is_nil() || answer == id {
+            return Err(invalid("Choose a distinct answer ID"));
+        }
         let question = self.get(id)?;
         if question.parent.is_some() || self.worker.is_some() {
             return Err(unavailable());
@@ -280,7 +299,6 @@ impl Mailbox<'_> {
                 let task = question.task.parse().map_err(io::Error::other)?;
                 let session = question.session.parse().map_err(io::Error::other)?;
                 self.ensure_active(task, session)?;
-                let answer = Uuid::new_v4();
                 self.db.execute(
                     "INSERT INTO run_mail(id,run,dispatch,session,parent,body,options,created) VALUES(?,?,?,?,?,?,'[]',?)",
                     params![answer.to_string(),self.run.to_string(),question.task,question.session,question.id,body,now()],
