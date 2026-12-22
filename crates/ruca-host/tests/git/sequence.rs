@@ -3,17 +3,18 @@ use super::*;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
-struct Fixture {
-    temp: TempDir,
-    repo: PathBuf,
-    profile: PathBuf,
+pub(super) struct Fixture {
+    pub(super) temp: TempDir,
+    pub(super) repo: PathBuf,
+    pub(super) profile: PathBuf,
     op: &'static str,
-    marker: &'static str,
-    action: &'static str,
-    source: String,
-    head: String,
+    pub(super) marker: &'static str,
+    pub(super) action: &'static str,
+    pub(super) source: String,
+    pub(super) head: String,
+    pub(super) branch: &'static str,
 }
-fn isolated(exe: &str, home: &Path) -> Command {
+pub(super) fn isolated(exe: &str, home: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.env("HOME", home)
         .env("XDG_CONFIG_HOME", home)
@@ -27,7 +28,7 @@ fn isolated(exe: &str, home: &Path) -> Command {
 }
 
 impl Fixture {
-    fn git(&self, args: &[&str]) -> Result<String> {
+    pub(super) fn git(&self, args: &[&str]) -> Result<String> {
         let out = isolated("git", self.temp.path())
             .current_dir(&self.repo)
             .args(args)
@@ -40,7 +41,7 @@ impl Fixture {
         Ok(String::from_utf8(out.stdout)?.trim().to_owned())
     }
 
-    fn new(op: &'static str, format: &str) -> Result<Self> {
+    pub(super) fn new(op: &'static str, format: &str) -> Result<Self> {
         let temp = tempdir()?;
         let (marker, action) = match op {
             "merge" => ("MERGE_HEAD", "complete-merge"),
@@ -55,6 +56,7 @@ impl Fixture {
             op,
             marker,
             action,
+            branch: "main",
             head: String::new(),
             source: String::new(),
         };
@@ -100,20 +102,20 @@ impl Fixture {
         Ok(s)
     }
 
-    fn admin(&self, name: &str) -> PathBuf {
+    pub(super) fn admin(&self, name: &str) -> PathBuf {
         self.repo.join(".git").join(name)
     }
 
-    fn resolve(&self) -> Result<()> {
+    pub(super) fn resolve(&self) -> Result<()> {
         fs::write(self.repo.join("selected"), "reviewed resolution\n")?;
         self.git(&["add", "selected"])?;
         Ok(())
     }
 
-    fn command(&self) -> Command {
+    pub(super) fn command(&self) -> Command {
         let mut cmd = isolated(env!("CARGO_BIN_EXE_ruca-host"), self.temp.path());
         cmd.arg("--recover-git-operation").arg(&self.repo).args([
-            "main",
+            self.branch,
             &self.head,
             self.action,
             &self.source,
@@ -121,7 +123,7 @@ impl Fixture {
         cmd
     }
 
-    fn start(&self) -> Result<Host> {
+    pub(super) fn start(&self) -> Result<Host> {
         start_command(
             &self.profile,
             &self.profile.join("runtime.link"),

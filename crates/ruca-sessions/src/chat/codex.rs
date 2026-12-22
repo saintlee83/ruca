@@ -60,7 +60,7 @@ impl Selection {
 
 // Create the extension only for an explicit picker write. A legacy profile
 // has neither remembered choices nor an effort for any existing chat.
-fn has_table(db: &Connection, name: &str) -> io::Result<bool> {
+pub(super) fn has_table(db: &Connection, name: &str) -> io::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
         [name],

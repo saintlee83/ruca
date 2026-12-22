@@ -24,15 +24,24 @@ if "--resume" in sys.argv:
     assert option("--resume") == thread
 
 
+def usage(cached):
+    return {"input_tokens": 2, "cache_creation_input_tokens": 100,
+            "cache_read_input_tokens": cached, "output_tokens": 2}
+
+
 def finish(text):
     emit({"type": "result", "subtype": "success", "is_error": False,
           "session_id": thread, "result": text,
-          "usage": {"input_tokens": 1, "output_tokens": 2}})
+          "usage": {"input_tokens": 1, "output_tokens": 2},
+          "modelUsage": {"claude-opus-5-5": {"contextWindow": 200000}}})
 
 
 if "--permission-prompt-tool" not in sys.argv:
     assert "--input-format" not in sys.argv
     assert sys.stdin.read() == "ordinary"
+    emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
+          "message": {"role": "assistant", "model": "claude-opus-5-5",
+          "content": [{"type": "text", "text": "ordinary reply"}], "usage": usage(9000)}})
     finish("ordinary reply")
     sys.exit(0)
 
@@ -53,7 +62,8 @@ ask = {"type": "control_request", "request_id": "card-1",
                    "decision_reason": "provider-private-sentinel"}}
 emit({"type": "assistant", "session_id": thread, "parent_tool_use_id": None,
       "message": {"role": "assistant", "content": [{"type": "tool_use",
-      "id": "toolu_123", "name": "AskUserQuestion", "input": card}]}})
+      "id": "toolu_123", "name": "AskUserQuestion", "input": card}],
+      "model": "claude-opus-5-5", "usage": usage(5000)}})
 if mode == "unrelated":
     ask["request"]["tool_name"] = "Bash"
 elif mode == "mismatch":
