@@ -4,6 +4,7 @@ mod conversation;
 mod create;
 mod detail;
 mod files;
+mod line_comment;
 mod merge;
 mod replies;
 mod runs;

@@ -2929,7 +2929,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 }
                 if matches!(
                     method.as_str(),
-                    "git.completeMerge" | "git.sequencerContinue"
+                    "git.completeMerge"
+                        | "git.sequencerContinue"
+                        | "git.abortMerge"
+                        | "git.abortRebase"
+                        | "git.continueRebase"
+                        | "git.sequencerAbort"
                 ) {
                     if caller.is_some() {
                         return Err(shares::DENIED);

@@ -4,6 +4,7 @@
 use super::{
     conversation::Conversation,
     files::{Files, Viewed},
+    line_comment,
     merge::Merge,
     runs::Runs,
 };
@@ -85,6 +86,9 @@ impl Detail {
         let p = theme::palette(ui.ctx());
         let rev = &self.header.revision;
         let item = &self.header.item;
+        if let Some(comment) = line_comment::collect(ui.ctx(), rev) {
+            self.conversation.add_thread(comment);
+        }
         let mut url = None;
         let back = controls::toolbar(ui, p.card, |ui| {
             let back = controls::ghost_button(ui, true, "Pull requests").clicked();
@@ -293,7 +297,7 @@ impl Pages {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
@@ -350,7 +354,7 @@ mod tests {
         url: Option<String>,
     }
 
-    fn sample(head: char) -> Detail {
+    pub(in crate::pulls) fn sample(head: char) -> Detail {
         let item = json!({
             "title":"Adjust the parser","number":7,"id":123,
             "body":"Read the parser changes.","user":{"login":"sam"},
