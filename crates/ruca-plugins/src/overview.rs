@@ -209,6 +209,10 @@ mod tests {
         assert_eq!(only(&store)?.review, Some(Review::New));
         turn(&store, true)?;
         assert_eq!(only(&store)?.review, None);
+        write(&folder, json!([]), &format!("{WORKS}\n// update"))?;
+        install_folder(&store, &folder)?;
+        assert_eq!(only(&store)?.review, Some(Review::Changed));
+        turn(&store, true)?;
         // Turned off by its owner, and added again as it was: the approval stands.
         turn(&store, false)?;
         assert_eq!(only(&store)?.review, None);
