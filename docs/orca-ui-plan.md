@@ -378,7 +378,7 @@ Further visible browser features; platform-specific via wry and page scripts —
 - ✓ [M] Open the Web Inspector from the menu — `browser.rs, Cargo.toml (wry devtools feature)`
 - [M] Replace WebKit's page menu with Orca's link, image and search items — `browser.rs`
 - ✓ [M] Explain load failures and offer Retry — `browser/recovery.rs`. A refused loopback connection gets one automatic retry when the local server appears.
-- [M] Allow downloads with a download list — `browser.rs private()`
+- ✓ [M] Allow downloads with a download list — `browser/downloads.rs`. Files go to Downloads under a free name. The web view adapter reports no progress and offers no cancel, so the list shows neither. Local previews refuse downloads.
 - ✓ [S] Show hovered link URLs in a strip — `browser/link_status.rs`. Covers New Tab and top-level links in embedded macOS pages. Separate Windows and Linux WebViews, iframes and shadow roots are outside this view.
 - [M] Drop workspace files onto page file inputs — `browser.rs`
 - ◐ [M] Handle media permission requests and JavaScript dialogs — `browser/native.rs`. Local previews deny media requests. Web pages use WebKit’s default permission handling. Custom dialog handling remains open.
