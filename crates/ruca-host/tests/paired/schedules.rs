@@ -244,3 +244,81 @@ async fn editing_the_owner_schedule_keeps_its_id_but_revokes_old_definition_gran
     assert!(chats.list()?.is_empty());
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_now_creates_the_worktree_of_a_new_run() -> Result<()> {
+    use ruca_sessions::chat::{
+        Provider,
+        schedule::local::{Save, Target, Timing},
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempdir()?;
+    let work = temp.path().canonicalize()?.join("work");
+    let profile = temp.path().join("profile");
+    fs::create_dir(&work)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "initial"],
+    ] {
+        let status = Command::new("git")
+            .current_dir(&work)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .status()?;
+        anyhow::ensure!(status.success(), "git {args:?}");
+    }
+    let catalog = Store::new(profile.clone());
+    let project = catalog.add(&work)?;
+    let chats = ruca_sessions::Store::at(&profile)?.chats()?;
+    let job = chats.save_local_schedule(
+        Save::Create { enabled: true },
+        Target::NewRun {
+            project: &work,
+            provider: Provider::Claude,
+            base: None,
+        },
+        "Audit",
+        "PRIVATE_INSTRUCTIONS",
+        Timing::Interval(3600),
+    )?;
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin)?;
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700))?;
+    let worker = bin.join("ruca-session");
+    fs::copy(std::env::current_exe()?, &worker)?;
+    let agent = bin.join("claude");
+    fs::write(&agent, "#!/bin/sh\ncat >/dev/null\nexit 7\n")?;
+    for file in [&worker, &agent] {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+    command
+        .env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(bin.clone())
+                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+            )?,
+        )
+        .arg("--run-schedule")
+        .arg(job.id.to_string())
+        .arg("--schedule-worker")
+        .arg(&worker);
+    let link = profile.join("link");
+    let _host = start_command(command, &profile, "127.0.0.1:0", &link, None, &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let params = json!({"id":job.id,"requestId":Uuid::new_v4()});
+    let first = result(&mut peer, "automation.runNow", params.clone()).await?;
+    assert_eq!(first, result(&mut peer, "automation.runNow", params).await?);
+    let made = catalog.workspaces(&project, false)?;
+    assert_eq!(made.len(), 2);
+    let chat = first["chat"].as_str().unwrap().parse()?;
+    assert_eq!(chats.info(chat)?.cwd, made[1].path);
+    Ok(())
+}

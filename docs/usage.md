@@ -266,6 +266,8 @@ Jump searches loaded issue and review lists for the current workspace. Try a tit
 
 **Automations** runs a saved prompt on a schedule while the app is open. Choose **Target → Bot** to use an existing bot, or choose **New automation…** from a bot’s menu. Editing a schedule keeps its ID, pause state and execution history. Changing the target leaves past chats in their original workspace.
 
+To keep runs apart, choose **Workspace → New run** in the editor, then a Git project and the branch to create from. Each run makes a worktree named after the automation, such as `auto-repo-audit-20260101T0900-1f3a9c2e`, with a time in UTC, and the agent works there. If the worktree cannot be created, the run fails with the reason and no agent starts. **Open in Chat** on a run opens its worktree. Ruca never removes these worktrees; remove them from the sidebar when you no longer need them. **Workspace options → Hide automation-created** hides them.
+
 Open **Automations → Runs** to search recent executions and filter by automation or outcome. The 24-hour and 7-day totals use scheduled times for up to 50 recent records per automation. Select a run to review the original prompt, result, errors and duration. Later conversation replies leave that view unchanged. Use **View runs** on an automation to narrow the list.
 
 ### Settings

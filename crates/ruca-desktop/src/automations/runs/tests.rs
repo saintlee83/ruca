@@ -436,3 +436,175 @@ fn narrow_viewports_leave_the_run_and_its_actions_inside_the_screen() -> io::Res
     assert!(h.query_by_label("Open in Chat").is_none());
     Ok(())
 }
+
+/// Runs Git with an identity of its own.
+fn git(repo: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .current_dir(repo)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+}
+
+/// Two projects: `docs`, a folder and the one that is open, and `app`, a Git project.
+fn with_git(root: &Path) -> io::Result<(Desktop, ruca_workspace::Project)> {
+    let store = ruca_workspace::Store::new(root.join("profile"));
+    let docs = root.join("docs");
+    fs::create_dir(&docs)?;
+    store.add(&docs)?;
+    let repo = root.join("app");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+    let project = store.add(&repo)?;
+    let mut app = Desktop::new(store)?;
+    app.page = Page::Automations;
+    Ok((app, project))
+}
+
+/// The sidebar reads the other projects' worktrees in the background.
+fn listed(h: &mut Window, project: &Path) {
+    let until = Instant::now() + Duration::from_secs(12);
+    while !h.state().listings.contains_key(project) {
+        assert!(Instant::now() < until, "the project was not listed");
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_editor_offers_new_run_and_reopens_it_with_its_project_and_base() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let (mut app, project) = with_git(root.path())?;
+    git(&project.path, &["branch", "release"]);
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin)?;
+    fs::write(bin.join("codex"), "#!/bin/sh\nexit 7\n")?;
+    fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755))?;
+    app.installed_agents = ruca_terminal::agents::installed_on(bin.as_os_str());
+    let mut h = view(app, 1280.);
+    // A Modal's row takes pointer presses, not accessibility clicks.
+    let press = |h: &mut Window, label: &str| {
+        let pos = h.get_by_label(label).rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+    };
+    listed(&mut h, &project.path);
+    click(&mut h, "Weekday repo audit");
+    press(&mut h, "New run");
+    h.get_by_label("Create from");
+    h.get_by_label("Project default");
+    for field in h.get_all_by_role(egui::accesskit::Role::TextInput) {
+        assert!(field.rect().width() <= 520., "{:?}", field.rect());
+    }
+    let editor = h.state_mut().automations.editor.as_mut().unwrap();
+    editor.base_picker.query = "release".into();
+    wait(&mut h, "release");
+    press(&mut h, "release");
+    h.get_by_label("Use project default");
+    press(&mut h, "Create paused");
+    press(&mut h, "Create");
+    let problem = |h: &Window| {
+        let editor = h.state().automations.editor.as_ref();
+        editor.and_then(|e| e.error.clone())
+    };
+    assert!(h.state().automations.editor.is_none(), "{:?}", problem(&h));
+    let chats = h.state().sessions.chats()?;
+    let saved = chats.schedules(None)?.pop().unwrap();
+    assert!(!saved.enabled);
+    assert_eq!(
+        saved.new_run.as_ref().unwrap().base.as_deref(),
+        Some("refs/heads/release")
+    );
+    assert_eq!(chats.bot(saved.bot)?.cwd, project.path);
+    assert_eq!(h.state().store.workspaces(&project, false)?.len(), 1);
+
+    click(&mut h, "Weekday repo audit");
+    h.get_by_label("New worktree from release");
+    click(&mut h, "Edit");
+    h.get_by_label("Use project default");
+    press(&mut h, "Worktree");
+    assert!(h.query_by_label("Create from").is_none());
+    press(&mut h, "Save Changes");
+    assert!(h.state().automations.editor.is_none(), "{:?}", problem(&h));
+    let after = chats.schedule_by_id(saved.id)?;
+    assert!(after.new_run.is_none() && !after.enabled);
+    Ok(())
+}
+
+#[test]
+fn a_new_run_opens_the_worktree_it_made_or_says_that_it_is_gone() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (app, project) = with_git(root.path())?;
+    let schedule = app.sessions.chats()?.save_local_schedule(
+        Save::Create { enabled: false },
+        Target::NewRun {
+            project: &project.path,
+            provider: Provider::Codex,
+            base: None,
+        },
+        "Audit",
+        "Audit",
+        Timing::Interval(3600),
+    )?;
+    let made = record(&app, &schedule, 1000, 2000, Some("Made here"))?;
+    let failed = record(&app, &schedule, 5000, 6000, None)?;
+    let mut h = view(app, 1280.);
+    listed(&mut h, &project.path);
+    // Another process makes the worktree after the sidebar was read.
+    let worktree = h
+        .state()
+        .store
+        .create_worktree(&project, "auto-audit-1", None)?;
+    let db =
+        Connection::open(h.state().store.profile_dir().join("sessions/chats.sqlite3")).unwrap();
+    for (chat, folder) in [
+        (made, worktree.path.canonicalize()?),
+        (failed, worktree.path.with_file_name("auto-audit-2")),
+    ] {
+        db.execute(
+            "UPDATE chats SET cwd=? WHERE id=?",
+            params![
+                serde_json::to_vec(folder.as_os_str()).unwrap(),
+                chat.to_string()
+            ],
+        )
+        .unwrap();
+    }
+    h.state_mut().automations.listed = None;
+    h.run_steps(3);
+    click(&mut h, "Runs");
+    click(&mut h, &title("Audit", failed));
+    click(&mut h, "Open in Chat");
+    let error = h.state().automations.error.clone().unwrap();
+    assert!(
+        error.starts_with("This run’s worktree is not available"),
+        "{error}"
+    );
+    assert_ne!(h.state().workspace.as_ref(), Some(&project.path));
+    click(&mut h, "Back to runs");
+    click(&mut h, &title("Audit", made));
+    wait(&mut h, "Made here");
+    click(&mut h, "Open in Chat");
+    assert_eq!(h.state().workspace.as_ref(), Some(&worktree.path));
+    assert!(matches!(h.state().front_tab(),Some(Tab::Conversation(id,_)) if *id==made));
+    Ok(())
+}
