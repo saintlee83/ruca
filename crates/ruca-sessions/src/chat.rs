@@ -1,6 +1,7 @@
 //! User-initiated local provider turns. A resumed turn uses the provider's own native thread ID.
 pub mod accounts;
 pub mod activity;
+pub mod agent_delivery;
 pub mod approvals;
 pub mod attachments;
 pub mod bots;
@@ -896,17 +897,30 @@ pub(super) fn run_turn_if_requested() -> bool {
                 chats
                     .db
                     .execute(
-                        "UPDATE turns SET state='completed',finished=? WHERE session=?",
+                        "UPDATE turns SET state='completed',finished=? WHERE session=? AND state='running'",
                         params![now(), sid.to_string()],
                     )
                     .map_err(db_err)?;
             }
             Err(e) => {
+                // Stopping the PTY can close the provider pipe before
+                // the session supervisor writes its terminal state. Keep
+                // that intentional stop distinct from a provider failure.
+                let stopping = chats
+                    .store
+                    .open(sid)
+                    .and_then(|session| session.stop_requested())
+                    .unwrap_or(false);
+                let (state, error) = if stopping {
+                    ("interrupted", "Session stopped by owner".to_owned())
+                } else {
+                    ("failed", e.to_string())
+                };
                 chats
                     .db
                     .execute(
-                        "UPDATE turns SET state='failed',error=?,finished=? WHERE session=?",
-                        params![e.to_string(), now(), sid.to_string()],
+                        "UPDATE turns SET state=?,error=?,finished=? WHERE session=? AND state='running'",
+                        params![state,error,now(),sid.to_string()],
                     )
                     .map_err(db_err)?;
             }

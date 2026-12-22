@@ -1,5 +1,6 @@
 //! The agent catalog is projected from independently scoped chat and
 //! terminal grants. A launch permission alone never grants transcript access.
+mod waiting;
 use crate::{
     Host,
     shares::{DENIED, Fault, INVALID, Share},
@@ -13,6 +14,7 @@ use ruca_sessions::{State, Store as Sessions};
 use serde_json::{Value, json};
 use std::{cmp::Reverse, io};
 use uuid::Uuid;
+pub(super) use waiting::Waits;
 pub(super) const MISSING: Fault = (
     "agent_launch_not_found",
     "No matching launch is available for replay",
@@ -47,6 +49,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "agent.list"
             | "agent.show"
             | "agent.read"
+            | "agent.send"
             | "agent.launch"
             | "agent.launchReplay"
     )
@@ -61,6 +64,13 @@ pub(super) fn capabilities(host: &Host) -> Vec<Value> {
     }
     if host.agent_chats.as_ref().is_some_and(|g| g.can_create()) {
         out.push(json!(agents::CHAT));
+    }
+    if host
+        .agent_chats
+        .as_ref()
+        .is_some_and(|g| g.has_agent_delivery())
+    {
+        out.push(json!(agents::DELIVERY));
     }
     if host
         .terminal_start
@@ -190,6 +200,28 @@ pub(super) fn query(host: &Host, method: &str, params: Value) -> Result<Value, F
         }
         Read { id, limit } if (1..=100).contains(&limit) => record(host, id, Some(limit)),
         Read { .. } => Err(INVALID),
+        Send {
+            id,
+            request_id,
+            text,
+            now,
+        } => {
+            if now {
+                return Err((
+                    "agent_unavailable",
+                    "Live steering is not supported. Nothing was sent.",
+                ));
+            }
+            host.agent_chats.as_ref().ok_or(DENIED)?.send_agent_message(
+                &host.store,
+                &host.id,
+                id,
+                request_id,
+                &text,
+            )
+        }
+        // Waits are registered on their owning socket before blocking dispatch.
+        Wait { .. } => Err(INVALID),
         Pane {
             pane_key,
             worktree_id,

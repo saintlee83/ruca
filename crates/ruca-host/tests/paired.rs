@@ -1513,6 +1513,8 @@ mod skills;
 mod activity_marks;
 #[path = "paired/agent_chat.rs"]
 mod agent_chat;
+#[path = "paired/agent_delivery.rs"]
+mod agent_delivery;
 #[cfg(unix)]
 #[path = "paired/auto_name.rs"]
 mod auto_name;

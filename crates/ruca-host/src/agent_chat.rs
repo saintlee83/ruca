@@ -1,6 +1,7 @@
 //! Exact conversation grants. An open desktop can dispatch pending prompts, so
 //! even edits to a queue require full send permission.
 mod accounts;
+mod delivery;
 mod find;
 mod recovery;
 use crate::{
@@ -366,6 +367,7 @@ impl Grants {
                 method,
                 None | Some(
                     "agentSession.send"
+                        | "agent.send"
                         | "agentSession.queuedMessagesSendAll"
                         | "ruca.agentSession.enqueue"
                         | "agentSession.queuedMessageEditHold"
