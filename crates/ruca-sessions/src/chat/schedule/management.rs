@@ -321,8 +321,9 @@ impl Chats {
             params![request.to_string(), id, chat.to_string()],
         )
         .map_err(db_err)?;
+        let reservation = self.capture_reservation(current.id, chat);
         tx.commit().map_err(db_err)?;
-        self.submit_task(chat, &current.prompt, worker, Some(current.id))?;
+        self.submit_task(chat, &current.prompt, worker, Some(reservation))?;
         Ok(chat)
     }
 }

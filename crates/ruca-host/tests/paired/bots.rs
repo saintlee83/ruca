@@ -4,6 +4,9 @@ use ruca_sessions::chat::{Chats, Provider, bots::Role};
 use serde_json::json;
 use uuid::Uuid;
 
+#[path = "bots/resend.rs"]
+mod resend;
+
 pub(super) fn register(chats: &Chats, root: &Path, name: &str) -> Result<Uuid> {
     Ok(chats.register_bot(
         root,

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const START_SESSION: &str = "ruca.bots.newSession.v1";
+pub const SEND_RUN_AGAIN: &str = "ruca.bots.sendRunAgain.v1";
 pub const CAPABILITY: &str = "ruca.bots.v1";
 
 #[derive(Clone, Copy, Serialize, Deserialize, ValueEnum)]
@@ -118,6 +119,12 @@ crate::rpc_commands::rpc_commands! {
     Work => "bots.work.list" {
         #[arg(long="bot")] bot_id: Uuid,
         #[arg(long, default_value_t=page())] #[serde(default="page")] limit: u16,
+    }
+    /// Send a host-approved unstarted time slot once, in the original task chat.
+    SendRunAgain => "bots.sendRunAgain" {
+        #[arg(long="bot")] bot_id: Uuid,
+        #[arg(long)] session_id: Uuid,
+        #[arg(long)] run_id: Uuid,
     }
     /// Page through open or closed item summaries with counts and the board revision.
     Board=>"bots.items.owner.list"{
@@ -284,4 +291,45 @@ crate::rpc_commands::rpc_commands! {
 }
 fn posts() -> u16 {
     5
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use serde_json::json;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: Command,
+    }
+
+    #[test]
+    fn send_run_again_accepts_only_the_three_reviewed_identifiers() {
+        let bot = Uuid::new_v4().to_string();
+        let chat = Uuid::new_v4().to_string();
+        let run = Uuid::new_v4().to_string();
+        let args = [
+            "bot",
+            "send-run-again",
+            "--bot",
+            &bot,
+            "--session-id",
+            &chat,
+            "--run-id",
+            &run,
+        ];
+        assert!(Cli::try_parse_from(&args[..6]).is_err());
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--prompt", "other"])).is_err());
+        let command = Cli::try_parse_from(args).unwrap().command;
+        let request = crate::RuntimeRequest::Bot(Box::new(command));
+        assert_eq!(
+            request.rpc(),
+            (
+                "bots.sendRunAgain",
+                Some(json!({"botId":bot,"sessionId":chat,"runId":run}))
+            ),
+        );
+    }
 }

@@ -4,6 +4,7 @@ pub mod avatar;
 pub mod inbox;
 pub mod lifecycle;
 mod profile;
+pub mod resend;
 pub mod suggestions;
 mod tools;
 
@@ -77,6 +78,9 @@ pub struct Bot {
 
 #[derive(Debug, Serialize)]
 pub struct Task {
+    /// A time slot that failed before its first turn and has not been retried.
+    #[serde(rename = "runId", skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<Uuid>,
     pub schedule: Option<Uuid>,
     pub slot_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -328,22 +332,19 @@ impl Chats {
         chat: Uuid,
         prompt: &str,
         worker: &Path,
-        schedule: Option<Uuid>,
+        schedule: Option<resend::Reservation>,
     ) -> io::Result<u64> {
         match self.send_turn(
             chat,
             prompt,
             worker,
-            schedule.map_or(Admission::Manual, Admission::Schedule),
+            schedule
+                .as_ref()
+                .map_or(Admission::Manual, |r| Admission::Schedule(r.schedule)),
         ) {
             Ok(turn) => Ok(turn),
             Err(e) => {
-                self.db
-                    .execute(
-                        "UPDATE bot_work SET error=? WHERE chat=?",
-                        params![e.to_string(), chat.to_string()],
-                    )
-                    .map_err(db_err)?;
+                self.record_task_failure(chat, &e, schedule)?;
                 Err(e)
             }
         }
@@ -374,6 +375,11 @@ impl Chats {
                 )
                 .optional()
                 .map_err(db_err)?;
+            let run_id = if latest.is_none() && startup_error.is_some() {
+                self.unstarted_run(bot, chat)?
+            } else {
+                None
+            };
             let (state, error) = latest.unwrap_or_else(|| {
                 let fallback = if startup_error.is_some() {
                     "failed"
@@ -387,6 +393,7 @@ impl Chats {
                 (fallback.to_owned(), startup_error)
             });
             work.push(Task {
+                run_id,
                 schedule: row
                     .get::<_, Option<String>>(4)
                     .map_err(db_err)?

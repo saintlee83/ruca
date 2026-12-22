@@ -1,7 +1,9 @@
 //! Exact local bot and group grants for desktop runtime callers.
+mod resend;
+
 use crate::{
     chat_store::Pinned,
-    shares::{DENIED, Fault, INVALID},
+    shares::{DENIED, Fault, INVALID, Shares},
 };
 use anyhow::{Result, ensure};
 use ruca_remote::bots::{
@@ -15,7 +17,11 @@ use ruca_sessions::chat::{
     items::{self, Change, LinkKind},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, io, path::Path};
+use std::{
+    collections::BTreeSet,
+    io,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 #[derive(clap::Args)]
@@ -26,6 +32,13 @@ pub(super) struct BotOptions {
     /// Share and edit a bot's board and open named chats. Never launches tasks.
     #[arg(long, value_name = "BOT_UUID")]
     edit_bot_board: Vec<Uuid>,
+    /// Permit one send of this unstarted time slot in its original bot chat.
+    #[arg(long, num_args=3, value_names=["BOT_UUID","SESSION_UUID","RUN_UUID"],
+          action=clap::ArgAction::Append, requires="bot_run_worker")]
+    send_bot_run_again: Vec<Uuid>,
+    /// Installed ruca-session for approved bot run recovery.
+    #[arg(long, value_name = "PATH", requires = "send_bot_run_again")]
+    bot_run_worker: Option<PathBuf>,
     /// Share this bot's uploaded PNG and avatar version.
     #[arg(long, value_name = "BOT_UUID")]
     share_bot_avatar: Vec<Uuid>,
@@ -47,10 +60,11 @@ pub(super) struct BotOptions {
 }
 
 pub(super) struct Grants {
-    store: Pinned,
+    store: std::sync::Arc<Pinned>,
     options: BotOptions,
     bots: BTreeSet<Uuid>,
     groups: BTreeSet<Uuid>,
+    resends: Option<resend::Access>,
 }
 
 const UNAVAILABLE: Fault = ("bots_unavailable", "The selected bot store is unavailable");
@@ -77,6 +91,7 @@ pub(super) fn handles(method: &str) -> bool {
             | "bots.suggestions.dismiss"
             | "bots.chat.open"
             | "bots.work.list"
+            | "bots.sendRunAgain"
             | "bots.items.owner.list"
             | "bots.items.owner.show"
             | "bots.items.owner.opened"
@@ -105,7 +120,12 @@ pub(super) fn handles(method: &str) -> bool {
 }
 
 impl Grants {
-    pub(super) fn open(profile: &Path, options: BotOptions) -> Result<Option<Self>> {
+    pub(super) fn open(
+        catalog: &ruca_workspace::Store,
+        options: BotOptions,
+        credentials: &[Option<&Path>],
+        writes: [&Shares; 4],
+    ) -> Result<Option<Self>> {
         let bots = options
             .share_bot_board
             .iter()
@@ -122,14 +142,14 @@ impl Grants {
             .chain(&options.annotate_bot_group)
             .copied()
             .collect::<BTreeSet<_>>();
-        if bots.is_empty() && groups.is_empty() {
+        if bots.is_empty() && groups.is_empty() && options.send_bot_run_again.is_empty() {
             return Ok(None);
         }
         ensure!(
-            bots.len() + groups.len() <= 128,
-            "Select at most 128 bots and groups"
+            bots.len() + groups.len() + options.send_bot_run_again.len() / 3 <= 128,
+            "Select at most 128 bot, group and run grants"
         );
-        let mut store = Pinned::open(profile)?;
+        let mut store = Pinned::open(catalog.profile_dir())?;
         let chats = store.initial();
         for id in &bots {
             chats.bot(*id)?;
@@ -137,11 +157,13 @@ impl Grants {
         for id in &groups {
             chats.group(*id)?;
         }
+        let resends = resend::Access::open(catalog, chats, &options, credentials, writes)?;
         Ok(Some(Self {
-            store,
+            store: std::sync::Arc::new(store),
             options,
             bots,
             groups,
+            resends,
         }))
     }
 
@@ -168,7 +190,13 @@ impl Grants {
     }
 
     pub(super) fn capabilities(&self) -> Vec<Value> {
-        let mut caps = vec![json!(ruca_remote::bots::CAPABILITY)];
+        let mut caps = vec![];
+        if !self.bots.is_empty() || !self.groups.is_empty() {
+            caps.push(json!(ruca_remote::bots::CAPABILITY));
+        }
+        if self.resends.is_some() {
+            caps.push(json!(ruca_remote::bots::SEND_RUN_AGAIN));
+        }
         let o = &self.options;
         if !o.edit_bot_board.is_empty() {
             caps.push(json!(ruca_remote::bots::START_SESSION));
@@ -193,6 +221,14 @@ impl Grants {
         let o = &self.options;
         match cmd {
             List {} => !self.bots.is_empty(),
+            SendRunAgain {
+                bot_id,
+                session_id,
+                run_id,
+            } => self
+                .resends
+                .as_ref()
+                .is_some_and(|a| a.contains((*bot_id, *session_id, *run_id))),
             Avatar { bot_id, .. } => {
                 o.share_bot_avatar.contains(bot_id) || o.edit_bot_avatar.contains(bot_id)
             }
@@ -256,6 +292,16 @@ impl Grants {
         }
         let chats = self.store.lock(UNAVAILABLE)?;
         let result = self.execute(&chats, cmd).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists if method == "bots.sendRunAgain" => {
+                ("bot_run_already_sent", "This run was already sent again.")
+            }
+            io::ErrorKind::WouldBlock if method == "bots.sendRunAgain" => {
+                ("bot_run_busy", "The schedule is paused or due")
+            }
+            io::ErrorKind::Other if method == "bots.sendRunAgain" => (
+                "bot_run_failed",
+                "Could not send this run. Check the original task chat.",
+            ),
             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => DENIED,
             io::ErrorKind::InvalidInput => (
                 "bot_change_invalid",
@@ -353,6 +399,15 @@ impl Grants {
                 json!(chats.start_bot_session(bot_id, request_id)?)
             }
             Open { bot_id, name } => json!({"chat":chats.open_bot_thread(bot_id,&name)?}),
+            SendRunAgain {
+                bot_id,
+                session_id,
+                run_id,
+            } => {
+                let access = self.resends.as_ref().ok_or_else(invalid)?;
+                let id = access.send(chats, &self.store, (bot_id, session_id, run_id))?;
+                json!({"sessionId": id})
+            }
             Work { bot_id, limit } => {
                 if !(1..=100).contains(&limit) {
                     return Err(invalid());
@@ -361,9 +416,18 @@ impl Grants {
                     .work(bot_id, limit)?
                     .into_iter()
                     .map(|t| {
-                        json!({
+                        let mut row = json!({
                             "chat":t.chat,"title":t.title,"state":t.state,"createdMs":t.created_ms
-                        })
+                        });
+                        if let Some(id) = t.run_id
+                            && self
+                                .resends
+                                .as_ref()
+                                .is_some_and(|a| a.contains((bot_id, t.chat, id)))
+                        {
+                            row["runId"] = json!(id);
+                        }
+                        row
                     })
                     .collect::<Vec<_>>();
                 json!({"work":rows})

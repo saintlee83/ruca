@@ -3938,6 +3938,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 bot_admin::CAPABILITY,
                 "The host has not shared bot profiles or group administration",
             )),
+            RuntimeRequest::Bot(action)
+                if matches!(**action, bots::Command::SendRunAgain { .. }) =>
+            {
+                Some((
+                    bots::SEND_RUN_AGAIN,
+                    "Host did not approve sending this bot run again",
+                ))
+            }
             RuntimeRequest::Bot(_) => {
                 Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))
             }
