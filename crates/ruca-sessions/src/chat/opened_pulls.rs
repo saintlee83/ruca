@@ -1,6 +1,10 @@
 //! The pull requests a turn's own commands opened, as Orca decides it: from a shell command that
 //! runs `gh pr create` and the address it printed, never from a link in someone's text.
 use ruca_workspace::github::preview::Link;
+use std::str::Chars;
+
+/// How deep substitutions in double quotes are followed.
+const DEPTH: usize = 16;
 
 /// One simple command of a script.
 struct Command {
@@ -12,13 +16,33 @@ struct Command {
 /// The commands a script runs. Quoted text, comments and escaped characters are words that a
 /// command carries, not commands.
 fn commands(script: &str) -> Vec<Command> {
+    parse(&mut script.chars(), None, DEPTH, false)
+}
+
+fn next_if(chars: &mut Chars<'_>, wanted: impl Fn(char) -> bool) -> Option<char> {
+    let mut rest = chars.clone();
+    let c = rest.next().filter(|c| wanted(*c))?;
+    *chars = rest;
+    Some(c)
+}
+
+/// Reads up to `end`, which closes a substitution, or everything without one. The first
+/// command found `follows` the one before it as told.
+fn parse(
+    chars: &mut Chars<'_>,
+    end: Option<char>,
+    depth: usize,
+    mut follows: bool,
+) -> Vec<Command> {
     let mut found = vec![];
     let mut words = vec![];
     let mut word: Option<String> = None;
-    let mut follows = false;
     let mut last = ' ';
-    let mut chars = script.chars().peekable();
+    let mut open = 0_usize;
     while let Some(c) = chars.next() {
+        if open == 0 && Some(c) == end {
+            break;
+        }
         match c {
             '\\' => match chars.next() {
                 Some('\n') | None => {}
@@ -30,19 +54,37 @@ fn commands(script: &str) -> Vec<Command> {
             '"' => {
                 let word = word.get_or_insert_default();
                 while let Some(c) = chars.next().filter(|c| *c != '"') {
-                    match (c, chars.peek()) {
+                    match (c, chars.clone().next()) {
                         ('\\', Some('"' | '\\' | '$' | '`')) => word.extend(chars.next()),
                         ('\\', Some('\n')) => _ = chars.next(),
+                        ('$', Some('(')) | ('`', _) if depth > 0 => {
+                            let end = if c == '`' { c } else { ')' };
+                            if c == '$' {
+                                chars.next();
+                            }
+                            let inner = parse(chars, Some(end), depth - 1, follows);
+                            // Its output is what the command around it is given.
+                            if inner.iter().any(is_create) {
+                                found.extend(inner);
+                                follows = true;
+                            }
+                            word.push(c);
+                        }
                         _ => word.push(c),
                     }
                 }
             }
-            '#' if word.is_none() => while chars.next_if(|c| *c != '\n').is_some() {},
+            '#' if word.is_none() => while next_if(chars, |c| c != '\n').is_some() {},
             // A copied descriptor, as in `2>&1`.
             '&' if matches!(last, '>' | '<') => word.get_or_insert_default().push(c),
             ';' | '|' | '&' | '(' | ')' | '`' | '\n' => {
+                match c {
+                    '(' => open += 1,
+                    ')' => open = open.saturating_sub(1),
+                    _ => {}
+                }
                 words.extend(word.take());
-                let doubled = matches!(c, '|' | '&') && chars.next_if_eq(&c).is_some();
+                let doubled = matches!(c, '|' | '&') && next_if(chars, |next| next == c).is_some();
                 if !words.is_empty() {
                     let words = std::mem::take(&mut words);
                     found.push(Command { words, follows });
@@ -66,7 +108,8 @@ fn commands(script: &str) -> Vec<Command> {
 
 /// Codex reports a command as the shell it ran it in: `/bin/zsh -lc '…'`.
 fn script(command: &str) -> String {
-    if let [only] = &commands(command)[..]
+    // What the shell is given is one word, whatever it holds.
+    if let [only] = &parse(&mut command.chars(), None, 0, false)[..]
         && let [shell, flag, script] = &only.words[..]
         && ["bash", "zsh", "sh"].contains(&shell.rsplit('/').next().unwrap_or(shell))
         && ["-c", "-lc"].contains(&flag.as_str())
@@ -197,6 +240,11 @@ mod tests {
             "git push -u origin HEAD 2>&1 && gh pr create --fill 2>&1 | tail -1",
             "cd /w && GH_PAGER= timeout 60 /opt/homebrew/bin/gh pr new --fill",
             "URL=$(gh pr create --fill)\necho \"$URL\"",
+            "URL=\"$(gh pr create --fill)\"; echo \"$URL\"",
+            "URL=\"$(git push && gh pr create --title \"A) b\" --fill)\" && gh pr view \"$URL\"",
+            "echo \"Opened:\n`gh pr create --fill`\"",
+            "/bin/zsh -lc 'URL=\"$(cd app && (gh pr create --fill))\"; echo \"$URL\"'",
+            "gh pr create --title \"$(gh pr view 5 --json title -q .title)\" --fill",
             "gh pr create \\\n  --fill &&\n  gh pr view --json url -q .url",
             "n=$((1 << 2)) # gh pr list <<EOF\ngh pr create --fill",
             "cat > b.md <<'PR-BODY'\nIt doesn't run gh pr list\nPR-BODY\ngh pr create -F b.md",
@@ -218,6 +266,8 @@ mod tests {
         for command in [
             "echo 'gh pr create'",
             "echo \"gh pr create\"",
+            "echo \"Run \\$(gh pr create) or \\`gh pr create\\`\"",
+            "echo '\"$(gh pr create)\"'",
             "printf x \\; gh pr create",
             "# gh pr create",
             "cat > notes <<EOF\ngh pr create --fill\nEOF",
@@ -231,6 +281,7 @@ mod tests {
             "gh pr view --json url -q .url || gh pr create --fill",
             "gh pr create --fill 2>/dev/null || gh pr view --json url -q .url",
             "gh pr create --fill 2>/dev/null; gh pr view --json url -q .url",
+            "echo \"$(gh pr create --fill 2>/dev/null || gh pr view --json url -q .url)\"",
             "gh pr list --json url -q '.[].url'; gh pr create --fill",
             "gh api repos/acme/app/pulls -q '.[0].html_url'\ngh pr create --fill",
             "echo https://github.com/acme/app/pull/12; gh pr create --fill",
@@ -250,5 +301,7 @@ mod tests {
         for output in [format!("see {NEW}"), format!("{NEW}#issuecomment-1")] {
             assert_eq!(opened(create, &output, false), [""; 0]);
         }
+        // However deep it is nested, it is read without running out of stack.
+        assert!(!creates(&format!("gh {}", "\"$(".repeat(100_000))));
     }
 }

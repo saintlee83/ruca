@@ -227,6 +227,10 @@ fn only_awaited_checks_are_read_often_and_a_finished_pull_request_never() {
     foreign.own = false;
     assert_eq!(again(&foreign, true), None);
     assert_eq!(again(&Found::default(), true), Some(BACKGROUND));
+    // A card is read again however its item stands, and from any repository.
+    assert_eq!(card_age(&foreign), ACTIVE);
+    assert_eq!(card_age(&Found::default()), ACTIVE);
+    assert_eq!(card_age(&found("Merged", None)), BACKGROUND);
 }
 
 #[test]

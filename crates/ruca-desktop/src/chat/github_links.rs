@@ -239,6 +239,14 @@ fn card(ui: &mut Ui, link: &Link, preview: &Preview) {
     });
 }
 
+/// How old an answer may be before the card of a link is read again.
+fn card_age(found: &Found) -> Duration {
+    match &found.preview {
+        Some(preview) if preview.checks != Some(Outcome::Pending) => BACKGROUND,
+        _ => ACTIVE,
+    }
+}
+
 /// Shows the card of a GitHub link that is hovered or has the keyboard. A link that cannot be
 /// read has none.
 pub(super) fn peek(ui: &Ui, response: &egui::Response, cwd: &Path, href: &str) {
@@ -251,9 +259,10 @@ pub(super) fn peek(ui: &Ui, response: &egui::Response, cwd: &Path, href: &str) {
         return;
     }
     let previews = Previews::shared(ctx);
-    let found = previews.lock().unwrap().find(ctx, cwd, &link, |found| {
-        found.preview.is_none().then_some(ACTIVE)
-    });
+    let found = previews
+        .lock()
+        .unwrap()
+        .find(ctx, cwd, &link, |found| Some(card_age(found)));
     let Some(preview) = found.and_then(|found| found.preview) else {
         return;
     };
