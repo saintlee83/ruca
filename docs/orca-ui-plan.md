@@ -451,10 +451,10 @@ Settings > Plugins is visible to everyone; local install, enable and inspect exi
 
 - ✓ [M] Move the worker plugin module into a library and add the Plugins pane with system switch — `settings.rs, main.rs Page`
 - ✓ [S] Add a plugin from a folder after a trust confirmation — `settings.rs`
-- ◐ [M] List installed plugins as cards with enable switch and status — `new plugins.rs` — Runtime status and error indicators are pending.
+- ✓ [M] List installed plugins as cards with enable switch and status — `new plugins.rs`
 - ✓ [S] Add the plugin row menu and Remove dialog — `plugins.rs`
-- [M] Add the plugin page header and alerts — `plugins.rs`
-- ◐ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs` — Covers consent to enable the plugin and the access list. Settings and logs sections are pending.
+- ✓ [M] Add the plugin page header and alerts — `plugins.rs`
+- ✓ [M] Add the enable consent review and the access, settings and logs sections — `plugins.rs`
 - [L] Add the Adds to Orca section with Try it actions — `plugins.rs`
 - [S] Ship VS Code default and GitHub themes as bundled theme packs — `assets, theme.rs`
 

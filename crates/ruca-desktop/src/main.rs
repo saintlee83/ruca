@@ -3317,6 +3317,7 @@ impl Desktop {
             self.settings_target = Some(("Keep local main up to date".to_owned(), None));
         }
         self.finish_provision();
+        self.poll_plugins(ctx);
         self.load_appearance();
         if std::mem::take(&mut self.fullscreen_pending) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
@@ -5364,10 +5365,9 @@ mod tests {
         app.appearance = None;
         app.page = Page::Settings;
         app.settings_pane = settings::Pane::Plugins;
-        harness.run_steps(3);
-        harness.get_by_label("Palette");
+        wait_for(&mut harness, "Palette");
         harness.get_by_label("App theme · 1.0");
-        harness.get_by_label("Actions").click();
+        harness.get_by_label("More actions for Palette").click();
         harness.run_steps(2);
         harness.get_by_label("Remove…").click();
         harness.run_steps(2);
@@ -5387,9 +5387,8 @@ mod tests {
             });
             harness.run_steps(1);
         }
-        harness.run_steps(3);
+        wait_for(&mut harness, "No plugins installed");
         assert!(harness.state().store.installed_theme_packs()?.is_empty());
-        harness.get_by_label("No plugins installed");
         // Its themes are no longer offered.
         let offered = harness.state().appearance.as_ref().map(|a| a.packs.len());
         assert_eq!(offered, Some(0));

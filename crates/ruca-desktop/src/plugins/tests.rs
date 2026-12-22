@@ -1,0 +1,275 @@
+use super::*;
+use crate::Page;
+use crate::settings::Pane;
+use eframe::egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use ruca_plugins::Action;
+use serde_json::json;
+use std::path::Path;
+
+type Window = Harness<'static, Desktop>;
+
+const CODE: &str = "export default o => { o.commands.register('go', async () => {
+    if ((await o.settings.get('mode')) === 'last') throw Error('no'); }); }";
+
+fn write(folder: &Path, code: &str) -> io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let manifest = json!({"manifestVersion":2,"execution":"trusted-worker","pluginApi":1,
+    "id":"counter","publisher":"acme","name":"Counter\u{202e}","version":"1.2","main":"main.mjs",
+    "description":"Counts [things](https://example.invalid)",
+    "capabilities":[{"kind":"settings:own"},{"kind":"workspace:read"}],
+    "contributes":{"commands":[{"id":"go","title":"Go"}],"settings":[
+        {"key":"count","title":"Count","type":"integer","default":1,"maximum":9,
+         "description":"How many\nto count"},
+        {"key":"loud","title":"Loud","type":"boolean","default":false},
+        {"key":"mode","title":"Order","type":"string","enum":["first","last"],
+         "enumLabels":["First","Last"],"default":"first"},
+        {"key":"token","title":"Token","type":"string","secret":true},
+        {"key":"notes","title":"Notes","type":"string","multiline":true,"placeholder":"Anything"}
+    ]}});
+    std::fs::write(folder.join("orca-plugin.json"), manifest.to_string())?;
+    std::fs::write(folder.join("main.mjs"), code)
+}
+
+/// The Plugins page of a profile with the worker installed, and turned on when `enabled`.
+fn window(root: &Path, enabled: bool) -> io::Result<Window> {
+    let mut h = crate::tests::window(root)?;
+    write(&root.join("plugin"), CODE)?;
+    let store = h.state().store.clone();
+    ruca_plugins::install_folder(&store, &root.join("plugin"))?;
+    if enabled {
+        enable(&store)?;
+    }
+    let ctx = h.ctx.clone();
+    h.state_mut().open_settings(&ctx, Some(Pane::Plugins));
+    until(&mut h, |h| h.query_by_label("Counter").is_some());
+    Ok(h)
+}
+
+fn enable(store: &Store) -> io::Result<()> {
+    let kind = Some(Kind::Worker);
+    let now = ruca_plugins::status(store, "acme.counter", kind)?;
+    let approval = now["approvalFingerprint"].as_str();
+    ruca_plugins::manage(store, "acme.counter", kind, Some(true), approval).map(drop)
+}
+
+fn setting(store: &Store, key: &str, value: Option<Value>) -> io::Result<Value> {
+    let action = Action::Setting {
+        plugin: "acme.counter".into(),
+        key: Some(key.into()),
+        value: value.map(|v| v.to_string()),
+        reset: false,
+    };
+    ruca_plugins::run(store, action)
+}
+
+fn go(store: &Store) -> io::Result<Value> {
+    let action = Action::Run {
+        plugin: "acme.counter".into(),
+        command: "go".into(),
+        args: "null".into(),
+    };
+    ruca_plugins::run(store, action)
+}
+
+#[track_caller]
+fn until(h: &mut Window, met: impl Fn(&Window) -> bool) {
+    for _ in 0..500 {
+        h.run_steps(2);
+        if met(h) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the window never got there");
+}
+
+fn press(h: &mut Window, at: egui::Pos2) {
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+    }
+}
+
+fn open(h: &mut Window) {
+    h.get_by_label("Counter").click();
+    until(h, |h| h.query_by_label("No logs yet").is_some());
+}
+
+/// Everything typed over what the field holds.
+fn fill(h: &mut Window, role: Role, label: &str, text: &str) {
+    h.get_by_role_and_label(role, label).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.input_mut().events.push(egui::Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+#[test]
+fn a_new_worker_needs_review_and_is_enabled_after_its_consent() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), false)?;
+    h.get_by_label("Needs review");
+    open(&mut h);
+    // Its own header takes the place of the pane's, and its text is only text.
+    assert!(
+        h.query_by_label("The plugin interface may change. Expect nuances.")
+            .is_none()
+    );
+    h.get_by_label("acme · v1.2 · Local folder");
+    h.get_by_label("Counts [things](https://example.invalid)");
+    h.get_by_label("Read and change its own settings");
+    h.get_by_label("Review").click();
+    h.run_steps(3);
+    let at = h.get_by_label("Enable plugin").rect().center();
+    press(&mut h, at);
+    until(&mut h, |h| h.query_by_label("Disable Counter").is_some());
+    h.get_by_label("On");
+    assert_eq!(h.state().error, None);
+    // Another window takes in new code, which is off until it is reviewed again.
+    write(&root.path().join("plugin"), &format!("{CODE}\n// new"))?;
+    ruca_plugins::install_folder(&h.state().store, &root.path().join("plugin"))?;
+    h.state_mut().plugins.outdated();
+    until(&mut h, |h| {
+        h.query_by_label_contains("changed since you enabled it")
+            .is_some()
+    });
+    h.get_by_label("Back to Plugins").click();
+    h.run_steps(3);
+    h.get_by_label("Installed");
+    Ok(())
+}
+
+#[test]
+fn a_failed_run_marks_the_card_and_shows_on_the_page_with_the_log() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), true)?;
+    h.get_by_label("On");
+    let store = h.state().store.clone();
+    setting(&store, "mode", Some("last".into()))?;
+    assert!(go(&store).is_err());
+    h.state_mut().plugins.outdated();
+    until(&mut h, |h| h.query_by_label("Last run failed").is_some());
+    h.get_by_label("More actions for Counter").click();
+    h.run_steps(2);
+    h.get_by_label("View logs").click();
+    until(&mut h, |h| h.query_by_label("Last 1 lines").is_some());
+    h.get_by_label("Stopped after an error");
+    h.get_by_label_contains("error command go failed");
+    h.get_by_label("Copy");
+    // One that works again clears the mark.
+    setting(&store, "mode", Some("first".into()))?;
+    go(&store)?;
+    h.state_mut().plugins.outdated();
+    until(&mut h, |h| {
+        h.query_by_label("Stopped after an error").is_none()
+    });
+    h.get_by_label("Last 2 lines");
+    Ok(())
+}
+
+#[test]
+fn a_setting_is_saved_when_left_refused_with_a_reason_and_reset() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), true)?;
+    open(&mut h);
+    let store = h.state().store.clone();
+    let saved = |key: &str| setting(&store, key, None).unwrap();
+    assert!(h.query_by_label("Reset Count to default").is_none());
+    fill(&mut h, Role::TextInput, "Count", "12");
+    // Another window changes another setting meanwhile.
+    setting(&store, "mode", Some("last".into()))?;
+    assert_eq!(saved("count"), 1);
+    h.key_press(egui::Key::Enter);
+    until(&mut h, |h| {
+        h.query_by_label("Count must be at most 9.").is_some()
+    });
+    // What was typed stays to be corrected.
+    let count = |h: &Window| h.get_by_role_and_label(Role::TextInput, "Count").value();
+    assert_eq!(count(&h).as_deref(), Some("12"));
+    assert_eq!(saved("count"), 1);
+    fill(&mut h, Role::TextInput, "Count", "7");
+    h.key_press(egui::Key::Enter);
+    until(&mut h, |_| saved("count") == 7);
+    assert!(h.query_by_label("Count must be at most 9.").is_none());
+    assert_eq!(saved("mode"), "last");
+    h.get_by_role_and_label(Role::CheckBox, "Loud").click();
+    until(&mut h, |_| saved("loud") == true);
+    h.get_by_label("Reset Count to default").click();
+    until(&mut h, |_| saved("count") == 1);
+    until(&mut h, |h| {
+        count(h).as_deref() == Some("1") && h.query_by_label("Reset Count to default").is_none()
+    });
+    Ok(())
+}
+
+#[test]
+fn an_edit_left_behind_is_saved_and_a_secret_is_never_shown() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), true)?;
+    open(&mut h);
+    let store = h.state().store.clone();
+    fill(&mut h, Role::MultilineTextInput, "Notes", "kept");
+    // The page goes away with the field still being edited.
+    h.state_mut().page = Page::Workbench;
+    until(&mut h, |_| {
+        setting(&store, "notes", None).unwrap() == "kept"
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().open_settings(&ctx, Some(Pane::Plugins));
+    h.run_steps(2);
+    open(&mut h);
+    fill(&mut h, Role::PasswordInput, "Token", "hunter2");
+    h.key_press(egui::Key::Enter);
+    until(&mut h, |h| {
+        h.query_by_label("Reset Token to default").is_some()
+    });
+    let token = h.get_by_role_and_label(Role::PasswordInput, "Token");
+    assert!(token.value().is_none_or(|text| text.is_empty()));
+    assert!(ruca_plugins::overview(&store)?[0].settings[3].changed);
+    Ok(())
+}
+
+#[test]
+fn a_worker_that_cannot_load_says_why_and_can_still_be_removed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut h = window(root.path(), true)?;
+    let store = h.state().store.clone();
+    let db = rusqlite::Connection::open(store.profile_dir().join("plugin-workers.sqlite3"));
+    db.unwrap()
+        .execute("UPDATE workers SET source='changed'", [])
+        .unwrap();
+    h.state_mut().plugins.outdated();
+    until(&mut h, |h| h.query_by_label("Can’t load").is_some());
+    open(&mut h);
+    h.get_by_label("Ruca can’t load this plugin");
+    h.get_by_label("More actions for Counter").click();
+    h.run_steps(2);
+    h.get_by_label("Remove…").click();
+    h.run_steps(3);
+    let at = h.get_by_label("Remove").rect().center();
+    press(&mut h, at);
+    until(&mut h, |h| {
+        h.query_by_label("No plugins installed").is_some()
+    });
+    assert!(ruca_plugins::overview(&store)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn log_lines_carry_the_local_time_and_only_plain_text() {
+    let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(9));
+    let log = json!({"lines":[{"ts":0,"level":"info","line":"a\u{1b}[31m\nb\u{202e}"}]});
+    assert_eq!(
+        page::log_lines(&log, &zone),
+        ["Jan 1 09:00:00 info  a[31m b"]
+    );
+}
