@@ -347,6 +347,7 @@ mod tests {
             let header = Header {
                 revision: sample('a').revision().clone(),
                 item: json!({}),
+                access: None,
             };
             let files = Files::fixture(vec![
                 json!({"filename":"new.rs","previous_filename":"old.rs","status":"renamed","patch":patch}),

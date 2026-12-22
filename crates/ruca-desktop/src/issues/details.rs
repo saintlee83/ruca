@@ -27,8 +27,8 @@ enum Action {
 }
 
 #[derive(Default)]
-struct Editor {
-    text: String,
+pub(crate) struct Editor {
+    pub text: String,
     preview: bool,
     id: Option<ruca_sessions::Uuid>,
 }
@@ -545,26 +545,8 @@ impl Details {
                     self.comments
                         .iter()
                         .filter_map(|c| c["user"]["login"].as_str()),
-                )
-                .filter(|login| !login.is_empty())
-                .collect::<std::collections::BTreeSet<_>>();
-            if !users.is_empty() {
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.menu_button("@ Mention", |ui| {
-                        for login in users {
-                            if ui.button(format!("@{login}")).clicked() {
-                                let text = &mut self.comment.text;
-                                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-                                    text.push(' ');
-                                }
-                                text.push_str(&format!("@{login} "));
-                                self.comment.preview = false;
-                                ui.close();
-                            }
-                        }
-                    })
-                });
-            }
+                );
+            self.comment.mention(ui, !busy, users);
             destination(ui, issue);
         });
         action
@@ -585,13 +567,21 @@ impl Edit {
 }
 
 impl Editor {
-    fn valid(&self, allow_empty: bool) -> bool {
+    pub fn valid(&self, allow_empty: bool) -> bool {
         (allow_empty || !self.text.trim().is_empty())
             && self.text.len() <= MAX_REVIEW_BODY
             && !self.text.contains('\0')
     }
 
-    fn show(&mut self, ui: &mut Ui, markdown: &mut CommonMarkCache, busy: bool, label: &str) {
+    /// Returns the text field unless the preview is showing.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        markdown: &mut CommonMarkCache,
+        busy: bool,
+        label: &str,
+    ) -> Option<egui::Response> {
+        let mut field = None;
         if let Some(mode) =
             controls::segmented(ui, self.preview, &[(false, "Write"), (true, "Preview")])
         {
@@ -605,13 +595,15 @@ impl Editor {
             }
         } else {
             let id = *self.id.get_or_insert_with(ruca_sessions::Uuid::new_v4);
-            ui.add_enabled(
-                !busy,
-                egui::TextEdit::multiline(&mut self.text)
-                    .id_salt((label, id))
-                    .hint_text(label)
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY),
+            field = Some(
+                ui.add_enabled(
+                    !busy,
+                    egui::TextEdit::multiline(&mut self.text)
+                        .id_salt((label, id))
+                        .hint_text(label)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                ),
             );
         }
         if !self.valid(true) {
@@ -620,6 +612,35 @@ impl Editor {
                 "Use up to 64 KiB of Markdown without null characters.",
             );
         }
+        field
+    }
+
+    pub fn mention<'a>(
+        &mut self,
+        ui: &mut Ui,
+        enabled: bool,
+        users: impl Iterator<Item = &'a str>,
+    ) {
+        let users = users
+            .filter(|login| !login.is_empty())
+            .collect::<std::collections::BTreeSet<_>>();
+        if users.is_empty() {
+            return;
+        }
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.menu_button("@ Mention", |ui| {
+                for login in users {
+                    if ui.button(format!("@{login}")).clicked() {
+                        if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
+                            self.text.push(' ');
+                        }
+                        self.text.push_str(&format!("@{login} "));
+                        self.preview = false;
+                        ui.close();
+                    }
+                }
+            })
+        });
     }
 }
 

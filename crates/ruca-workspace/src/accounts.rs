@@ -520,12 +520,40 @@ pub(crate) fn required(key: &str) -> io::Result<String> {
     Ok(value)
 }
 
+/// An account and its token read together. A write compares the whole value
+/// with the one behind the page the user reviewed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Access {
+    account: Option<(String, References)>,
+    pub(crate) token: Option<String>,
+}
+
 pub(crate) fn token(
     service: Service,
     path: &Path,
     default_keys: &[&str],
 ) -> io::Result<Option<String>> {
-    if let Some(refs) = selected(service, path)? {
+    Ok(access(service, path, default_keys)?.token)
+}
+
+pub(crate) fn access(service: Service, path: &Path, default_keys: &[&str]) -> io::Result<Access> {
+    let account = selected_with_name(service, path)?;
+    let token = selected_token(
+        service,
+        path,
+        default_keys,
+        account.as_ref().map(|(_, r)| r),
+    )?;
+    Ok(Access { account, token })
+}
+
+fn selected_token(
+    service: Service,
+    path: &Path,
+    default_keys: &[&str],
+    account: Option<&References>,
+) -> io::Result<Option<String>> {
+    if let Some(refs) = account {
         // Every caller of this generic GitHub path uses a fixed GitHub.com endpoint.
         if service == Service::Github
             && refs
