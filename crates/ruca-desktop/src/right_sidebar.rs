@@ -318,6 +318,7 @@ impl Desktop {
                                 }
                                 Activity::Agents => self.agents_panel(ui, &path),
                                 Activity::SourceControl => {
+                                    self.share_known_pulls(&path);
                                     let active_file = self.benches.get(&path).and_then(|tabs| {
                                         match tabs.front() {
                                             Some(Tab::Diff(view)) => Some(view.as_ref()),

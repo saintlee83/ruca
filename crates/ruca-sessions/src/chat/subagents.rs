@@ -1,0 +1,361 @@
+//! The subagents a turn started. Each event is put with its subagent by the provider's ids, never
+//! by order, since several run at once.
+//!
+//! Claude gives a subagent's own tool calls. Codex names a subagent, its prompt and how it stands,
+//! OpenCode a finished one with its result, neither what it did. Gemini's stream shows a tool call
+//! like any other, so it keeps its line.
+use super::{
+    Provider,
+    steps::{self, Step},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The steps kept for one subagent, and for all of a turn's together, beside the turn's own.
+const LIMIT: usize = 100;
+const TURN_LIMIT: usize = 400;
+/// Subagents inside subagents. The saved JSON must stay shallow enough to be read again.
+const DEPTH: usize = 8;
+/// The most of a prompt and of an answer that is kept.
+const TEXT_LIMIT: usize = 8 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    #[default]
+    Working,
+    Completed,
+    Failed,
+    Stopped,
+    /// The turn completed and the provider never said how the subagent ended.
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagent {
+    /// What it was started for, in a few words.
+    pub name: String,
+    /// Its type, such as `general-purpose`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    pub prompt: Text,
+    pub state: State,
+    /// What it did, a subagent of its own among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+    /// Some of its steps were not kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omitted: bool,
+    /// The tool calls it made, also those not kept; none when the provider does not report them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<usize>,
+    /// Its final reply, or why it failed.
+    pub answer: Text,
+    /// The id by which Codex's later events name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+}
+
+/// A long text, of which only the start may have been kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Text {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+impl Text {
+    fn of(text: &str) -> Self {
+        let text = text.trim();
+        let end = text.char_indices().nth(TEXT_LIMIT).map(|(end, _)| end);
+        Self {
+            text: text[..end.unwrap_or(text.len())].to_owned(),
+            cut: end.is_some(),
+        }
+    }
+}
+
+/// What a Claude tool result says when the call it answers started a subagent.
+#[derive(Debug)]
+pub(super) struct Reply {
+    /// It runs in the background: the result only says that it started.
+    launched: bool,
+    text: Text,
+    calls: Option<usize>,
+}
+
+pub(super) fn reply(result: &Value, words: &str) -> Reply {
+    let launched = match result["status"].as_str() {
+        Some(status) => status != "completed",
+        None => words.starts_with("Async agent launched"),
+    };
+    let parts = result["content"].as_array().into_iter().flatten();
+    let said: Vec<_> = parts.filter_map(|part| part["text"].as_str()).collect();
+    let text = if said.is_empty() {
+        handed_back(words)
+    } else {
+        said.join("\n")
+    };
+    Reply {
+        launched,
+        text: Text::of(&text),
+        calls: count(&result["totalToolUseCount"]),
+    }
+}
+
+/// Claude frames a report in the result's words: a line that starts `[Subagent hand-back]`, then
+/// the report indented by two spaces.
+fn handed_back(words: &str) -> String {
+    let lines: Vec<_> = words.lines().collect();
+    let Some(frame) = lines
+        .iter()
+        .rposition(|line| line.starts_with("[Subagent hand-back]"))
+    else {
+        return words.to_owned();
+    };
+    let report = lines[frame + 1..].iter();
+    let report = report.map(|line| line.strip_prefix("  ").unwrap_or(line));
+    report.collect::<Vec<_>>().join("\n")
+}
+
+fn count(value: &Value) -> Option<usize> {
+    value.as_u64().map(|n| n as usize)
+}
+
+impl Subagent {
+    /// The subagent a call asks for, by Claude's and OpenCode's names for its parts.
+    fn of(input: &Value) -> Self {
+        let text = |key: &str| input[key].as_str().unwrap_or("");
+        let role = steps::step("", text("subagent_type")).target;
+        let name = steps::step("", text("description")).target;
+        Self {
+            name: [name, role.clone(), "Subagent".to_owned()]
+                .into_iter()
+                .find(|name| !name.is_empty())
+                .unwrap_or_default(),
+            role,
+            prompt: Text::of(text("prompt")),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn settle(&mut self, reply: Reply, failed: bool) {
+        // The error a stopped one is answered with only says that it was stopped.
+        if reply.launched && !failed || self.state == State::Stopped {
+            return;
+        }
+        let state = if failed {
+            State::Failed
+        } else {
+            State::Completed
+        };
+        self.end(state, reply.text, reply.calls);
+    }
+
+    fn end(&mut self, state: State, answer: Text, calls: Option<usize>) {
+        self.state = state;
+        self.calls = self.calls.max(calls);
+        if !answer.text.is_empty() {
+            self.answer = answer;
+        }
+    }
+}
+
+/// The subagent a Claude tool call starts.
+pub(super) fn claude(name: &str, input: &Value) -> Option<Box<Subagent>> {
+    matches!(name, "Task" | "Agent").then(|| {
+        Box::new(Subagent {
+            calls: Some(0),
+            ..Subagent::of(input)
+        })
+    })
+}
+
+fn started(id: &Value, agent: Subagent) -> Step {
+    Step {
+        id: id.as_str().map(str::to_owned),
+        agent: Some(Box::new(agent.clone())),
+        ..steps::step("Started agent", &agent.name)
+    }
+}
+
+/// The step of a Codex call that spawns a subagent. Its name is the prompt's first line.
+pub(super) fn codex(item: &Value) -> Vec<Step> {
+    if item["tool"] != "spawn_agent" {
+        return vec![];
+    }
+    let prompt = item["prompt"].as_str().unwrap_or("");
+    let input = serde_json::json!({"description": prompt.trim(), "prompt": prompt});
+    vec![started(&item["id"], Subagent::of(&input))]
+}
+
+/// The step of an OpenCode task, which is reported once it ended.
+pub(super) fn opencode(part: &Value) -> Vec<Step> {
+    let state = &part["state"];
+    if part["tool"] != "task" {
+        return vec![];
+    }
+    let (end, answer) = match state["status"].as_str() {
+        Some("completed") => (State::Completed, state["output"].as_str().unwrap_or("")),
+        Some("error") => (State::Failed, state["error"].as_str().unwrap_or("")),
+        _ => return vec![],
+    };
+    // The reply stands in a tag, after the id of its session.
+    let answer = answer
+        .split_once("<task_result>")
+        .map_or(answer, |(_, rest)| {
+            rest.rsplit_once("</task_result>").map_or(rest, |r| r.0)
+        });
+    let mut agent = Subagent::of(&state["input"]);
+    agent.end(end, Text::of(answer), None);
+    vec![started(&part["callID"], agent)]
+}
+
+/// A turn's step with this id, and how many subagents it stands in.
+pub(super) fn find<'a>(
+    steps: &'a mut [Step],
+    id: &str,
+    depth: usize,
+) -> Option<(&'a mut Step, usize)> {
+    for step in steps {
+        if step.id.as_deref() == Some(id) {
+            return Some((step, depth));
+        }
+        if let Some(agent) = &mut step.agent
+            && let Some(found) = find(&mut agent.steps, id, depth + 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn all(steps: &mut [Step], visit: &mut impl FnMut(&mut Subagent)) {
+    for agent in steps.iter_mut().filter_map(|step| step.agent.as_mut()) {
+        visit(agent);
+        all(&mut agent.steps, visit);
+    }
+}
+
+/// Keeps what a subagent did with the call that started it. One whose call was not kept is left
+/// out, so its steps never read as the main thread's.
+pub(super) fn nest(steps: &mut [Step], parent: &str, event: &Value, found: Vec<Step>) -> bool {
+    if found.is_empty() {
+        return false;
+    }
+    let mut held = 0;
+    all(steps, &mut |agent| held += agent.steps.len());
+    let Some((step, depth)) = find(steps, parent, 0) else {
+        return false;
+    };
+    if step.agent.is_none() && depth >= DEPTH {
+        return false;
+    }
+    // A skill may run as a subagent, which only its first event tells.
+    let agent = step.agent.get_or_insert_with(|| {
+        let input = serde_json::json!({
+            "description": event["task_description"], "subagent_type": event["subagent_type"]});
+        Box::new(Subagent {
+            calls: Some(0),
+            ..Subagent::of(&input)
+        })
+    });
+    let limit = LIMIT.min(agent.steps.len() + TURN_LIMIT.saturating_sub(held));
+    for mut step in found {
+        let known = step.id.is_some() && agent.steps.iter().any(|kept| kept.id == step.id);
+        if !known {
+            if step.id.is_some() {
+                *agent.calls.get_or_insert(0) += 1;
+            }
+            if agent.steps.len() >= limit {
+                agent.omitted = true;
+                continue;
+            }
+        }
+        if depth + 1 >= DEPTH && step.agent.take().is_some() {
+            agent.omitted = true;
+        }
+        steps::merge(&mut agent.steps, vec![step]);
+    }
+    true
+}
+
+/// Takes what an event says about how a subagent stands.
+pub(super) fn report(steps: &mut [Step], provider: Provider, event: &Value) -> bool {
+    match provider {
+        // The end of a background subagent, and of any other before its call is answered.
+        Provider::Claude
+            if event["type"] == "system" && event["subtype"] == "task_notification" =>
+        {
+            let state = match event["status"].as_str() {
+                Some("completed") => State::Completed,
+                Some("failed") => State::Failed,
+                Some("stopped" | "killed") => State::Stopped,
+                _ => return false,
+            };
+            let id = event["tool_use_id"].as_str().unwrap_or("");
+            // A command in the background ends the same way.
+            let Some(agent) = find(steps, id, 0).and_then(|(step, _)| step.agent.as_mut()) else {
+                return false;
+            };
+            let answer = Text::of(event["summary"].as_str().unwrap_or(""));
+            agent.end(state, answer, count(&event["usage"]["tool_uses"]));
+            true
+        }
+        Provider::Codex if event["item"]["type"] == "collab_tool_call" => {
+            let item = &event["item"];
+            let mut changed = false;
+            if item["tool"] == "spawn_agent"
+                && let Some((step, _)) = find(steps, item["id"].as_str().unwrap_or(""), 0)
+                && let Some(agent) = &mut step.agent
+            {
+                // The new thread may be named only when the call is done.
+                if let Some(thread) = item["receiver_thread_ids"][0].as_str() {
+                    agent.thread = Some(thread.to_owned());
+                    changed = true;
+                }
+                if item["status"] == "failed" {
+                    agent.state = State::Failed;
+                    changed = true;
+                }
+            }
+            for (thread, said) in item["agents_states"].as_object().into_iter().flatten() {
+                let state = match said["status"].as_str() {
+                    Some("pending_init" | "running") => State::Working,
+                    Some("completed") => State::Completed,
+                    Some("errored") => State::Failed,
+                    Some("interrupted" | "shutdown") => State::Stopped,
+                    _ => continue,
+                };
+                let answer = Text::of(said["message"].as_str().unwrap_or(""));
+                all(steps, &mut |agent| {
+                    // Closing one that had ended does not change how it ended.
+                    let closed = state == State::Stopped && agent.state != State::Working;
+                    if agent.thread.as_ref() == Some(thread) && !closed {
+                        agent.end(state, answer.clone(), None);
+                        changed = true;
+                    }
+                });
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// No subagent outlives its turn here, so one still working in a turn that is over ended with it.
+pub(super) fn ended(steps: &mut [Step], turn: &str) {
+    let state = match turn {
+        "queued" | "running" => return,
+        "completed" => State::Unknown,
+        _ => State::Stopped,
+    };
+    all(steps, &mut |agent| {
+        if agent.state == State::Working {
+            agent.state = state;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests;

@@ -77,6 +77,8 @@ icons! {
     Gitlab = "Gitlab",
     Phone = "Smartphone",
     Book = "BookOpen",
+    Download = "Download",
+    OctagonX = "OctagonX",
     Check = "Check",
     CircleCheck = "CircleCheck",
     Square = "Square",
