@@ -324,7 +324,7 @@ fn jump_opens_one_pinned_home_keeps_the_same_draft_and_survives_restart() -> io:
         .get_mut(&chat)
         .unwrap()
         .add_to_composer("draft");
-    app.request_bot(Visit::home(one, a.clone()));
+    app.request_bot(Visit::home(one, a.canonicalize()?));
     h.run_steps(4);
     assert_eq!(h.state().conversations[&chat].composer(), "draft");
     let tabs = &h.state().benches[&a];
@@ -340,7 +340,7 @@ fn jump_opens_one_pinned_home_keeps_the_same_draft_and_survives_restart() -> io:
     let profile = h.state().store.profile_dir();
     h.state().snapshot(&h.ctx).store(profile)?;
     let mut app = Desktop::new(Store::new(profile.to_owned()))?;
-    app.request_bot(Visit::home(one, a.clone()));
+    app.request_bot(Visit::home(one, a.canonicalize()?));
     let tabs = &app.benches[&a];
     assert_eq!((tabs.pinned, tabs.list.len()), (1, 1));
     assert!(matches!(tabs.front(),Some(Tab::Conversation(id,_)) if *id==chat));
@@ -396,7 +396,8 @@ fn an_unregistered_or_archived_folder_never_falls_back_to_the_current_bench() ->
     let (mut h, a, b, _, two) = setup(root.path())?;
     let project = h.state().store.get(&b)?;
     h.state().store.set_archived(&project, &b, true)?;
-    h.state_mut().request_bot(Visit::home(two, b.clone()));
+    h.state_mut()
+        .request_bot(Visit::home(two, b.canonicalize()?));
     assert!(matches!(h.state().next, Some(Navigation::Bot(_))));
     h.run_steps(4);
     assert_eq!(h.state().workspace.as_ref(), Some(&a));
@@ -419,13 +420,15 @@ fn permissions_only_seed_new_sessions_and_history_reads_the_observed_revision() 
     let home = chats.open_bot_thread(one, HOME)?;
     chats.set_permission(home, Some("ask"))?;
     h.state_mut().settings.bots.permission = Permission::AcceptEdits;
-    h.state_mut().request_bot(Visit::home(one, a.clone()));
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
     h.run_steps(4);
     assert_eq!(
         chats.options(home, None, None)?.permission.as_deref(),
         Some("ask")
     );
-    h.state_mut().request_bot(Visit::new_chat(one, a.clone()));
+    h.state_mut()
+        .request_bot(Visit::new_chat(one, a.canonicalize()?));
     h.run_steps(4);
     let new = match h.state().front_tab() {
         Some(Tab::Conversation(id, _)) => *id,
@@ -807,7 +810,8 @@ fn profile_updates_use_the_reviewed_role_and_leave_a_conflicting_edit_open() -> 
 fn a_custom_tab_title_survives_bot_renames_and_reopening_the_same_home() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let (mut h, a, _, one, _) = setup(root.path())?;
-    h.state_mut().request_bot(Visit::home(one, a.clone()));
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
     let chat = h.state().sessions.chats()?.open_bot_thread(one, HOME)?;
     wait(&mut h, |h| {
         h.state()
@@ -830,7 +834,8 @@ fn a_custom_tab_title_survives_bot_renames_and_reopening_the_same_home() -> io::
         .insert(key, "My pinned work".into());
     h.state_mut()
         .bot_action(&ctx, Ask::Rename(one, "Again".into()));
-    h.state_mut().request_bot(Visit::home(one, a.clone()));
+    h.state_mut()
+        .request_bot(Visit::home(one, a.canonicalize()?));
     h.run_steps(4);
     let tabs = &h.state().benches[&a];
     assert_eq!(tabs.list.len(), 1);
