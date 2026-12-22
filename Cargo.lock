@@ -5404,6 +5404,7 @@ dependencies = [
  "jiff 0.2.38",
  "libc",
  "percent-encoding",
+ "pulldown-cmark",
  "ring",
  "ruca-terminal",
  "ruca-workspace",

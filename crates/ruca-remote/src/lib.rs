@@ -3884,6 +3884,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "Host has not shared named provider accounts",
             )),
             RuntimeRequest::Chat(request)
+                if matches!(request.command, agent_chat::Command::Find { .. }) =>
+            {
+                Some((
+                    agent_chat::FIND,
+                    "The host does not support native chat Find",
+                ))
+            }
+            RuntimeRequest::Chat(request)
                 if matches!(
                     request.command,
                     agent_chat::Command::Approvals {}
