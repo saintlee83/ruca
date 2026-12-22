@@ -31,6 +31,16 @@ pub enum Activity {
     Ports,
     /// The workspace's past agent conversations, as Orca's AI Vault lists them.
     Agents,
+    /// Orca's Home tab of a bot: its items and automations.
+    BotHome,
+    BotChats,
+}
+
+impl Activity {
+    /// Shown only beside a bot's chat.
+    pub(crate) fn of_bot(self) -> bool {
+        matches!(self, Self::BotHome | Self::BotChats)
+    }
 }
 
 /// A tab of the activity bar: what it opens, its icon, its name, the command with its keys,
@@ -86,9 +96,17 @@ fn workspace_items(git: bool, folder: bool) -> Vec<Item> {
     rows
 }
 
-/// The tabs in the order the user gave them, the rest after in Orca's.
+pub(crate) const BOT_ITEMS: [Item; 2] = [
+    (Activity::BotHome, Icon::House, "Home", None, "bot-home"),
+    (Activity::BotChats, Icon::Chats, "Chats", None, "bot-chats"),
+];
+
+/// The tabs in the order the user gave them, the rest after in Orca's. A bot's own tabs lead.
 fn arranged(mut items: Vec<Item>, order: &[String]) -> Vec<Item> {
-    items.sort_by_key(|item| order.iter().position(|k| k == item.4).unwrap_or(usize::MAX));
+    items.sort_by_key(|item| {
+        let place = order.iter().position(|k| k == item.4).unwrap_or(usize::MAX);
+        (!item.0.of_bot(), place)
+    });
     items
 }
 
@@ -283,7 +301,8 @@ impl Desktop {
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add_space(8.0);
                                     if side {
-                                        if let Some(item) = workspace_items(git, folder)
+                                        if let Some(item) = self
+                                            .activity_items(git, folder)
                                             .iter()
                                             .find(|item| item.0 == self.activity)
                                         {
@@ -314,6 +333,8 @@ impl Desktop {
                                     self.activate_review(ui.ctx(), &path, action);
                                 }
                                 Activity::Agents => self.agents_panel(ui, &path),
+                                Activity::BotHome => self.bot_home(ui),
+                                Activity::BotChats => self.bot_chats(ui),
                                 Activity::SourceControl => {
                                     self.share_known_pulls(&path);
                                     let active_file = self.benches.get(&path).and_then(|tabs| {
@@ -335,6 +356,14 @@ impl Desktop {
                         });
                 });
         });
+    }
+
+    fn activity_items(&self, git: bool, folder: bool) -> Vec<Item> {
+        let mut items = workspace_items(git, folder);
+        if self.bot_shown() {
+            items.extend(BOT_ITEMS);
+        }
+        items
     }
 
     fn activate_review(&mut self, ctx: &egui::Context, path: &Path, action: Option<Activation>) {

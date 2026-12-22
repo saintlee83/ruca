@@ -2,15 +2,20 @@
 use super::*;
 mod calendar;
 pub mod cancel;
+pub(super) mod extra_args;
 pub mod local;
 mod management;
 pub(super) mod new_run;
+pub mod options;
+pub(crate) mod precheck;
 pub use management::{Run, SchedulePlan, preview_calendar};
 pub(crate) mod guard;
 pub(crate) mod pressure;
 use calendar::Calendar;
+pub use extra_args::check as check_extra_args;
 pub use guard::{Pause, PauseReason};
 pub use new_run::NewRun;
+pub use options::{Options, Precheck};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Schedule {
@@ -30,6 +35,8 @@ pub struct Schedule {
     /// Set when every run gets a worktree of its own instead of the bot's workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_run: Option<NewRun>,
+    #[serde(flatten)]
+    pub options: Options,
 }
 
 #[derive(Serialize)]
@@ -46,6 +53,28 @@ struct Claim {
     prompt: String,
     reservation: Option<bots::resend::Reservation>,
     worktree: Option<new_run::Planned>,
+    /// Its precheck comes first. The run is claimed again once that passes.
+    precheck: bool,
+}
+
+/// What automations gained without a new schema version, which would lock out an earlier Ruca.
+pub(super) fn added_schema(db: &Connection) -> io::Result<()> {
+    let ready = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='ended_unstarted_runs')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if ready {
+        return Ok(());
+    }
+    // One commit for all of it: each waits for the disk.
+    let tx =
+        rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(db_err)?;
+    new_run::schema(&tx)?;
+    options::schema(&tx)?;
+    tx.commit().map_err(db_err)
 }
 
 pub(super) fn initialize(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
@@ -193,6 +222,7 @@ impl Chats {
              VALUES(?,?,?,?,?,?,?,?,?,?)",
             params![id.to_string(),bot.to_string(),saved,prompt,interval,expression,zone,next,enabled,created],
         ).map_err(db_err)?;
+        self.store_definition(id, bot, None, &Options::default(), enabled)?;
         Ok(id)
     }
 
@@ -222,7 +252,7 @@ impl Chats {
         let id = id.to_string();
         let time_job = tx
             .query_row(
-                "SELECT interval_ms,expression,timezone,enabled FROM schedule_states WHERE id=?",
+                "SELECT interval_ms,expression,timezone,enabled FROM schedule_settings WHERE id=?",
                 [&id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, bool>(3)?)),
             )
@@ -279,8 +309,8 @@ impl Chats {
     fn schedule_rows(&self, bot: Option<Uuid>, id: Option<Uuid>) -> io::Result<Vec<Schedule>> {
         let mut q=self.db.prepare("SELECT id,bot,name,prompt,interval_ms/1000,next_ms,enabled,
             (SELECT sw.chat FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat
-             WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.slot DESC LIMIT 1), expression, timezone, new_run, base
-            FROM schedule_states s WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR id=?2) ORDER BY created DESC,id").map_err(db_err)?;
+             WHERE sw.schedule=s.id AND w.bot=s.bot ORDER BY sw.slot DESC LIMIT 1), expression, timezone, new_run, base, grace_minutes, precheck, precheck_seconds, extra_args
+            FROM schedule_settings s WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR id=?2) ORDER BY created DESC,id").map_err(db_err)?;
         let mut rows = q
             .query([bot.map(|id| id.to_string()), id.map(|i| i.to_string())])
             .map_err(db_err)?;
@@ -314,6 +344,18 @@ impl Chats {
                     })
                 } else {
                     None
+                },
+                options: Options {
+                    grace_minutes: r.get(12).map_err(db_err)?,
+                    precheck: r
+                        .get::<_, Option<String>>(13)
+                        .map_err(db_err)?
+                        .zip(r.get(14).map_err(db_err)?)
+                        .map(|(command, timeout_seconds)| Precheck {
+                            command,
+                            timeout_seconds,
+                        }),
+                    extra_args: r.get(15).map_err(db_err)?,
                 },
             });
         }
@@ -355,7 +397,8 @@ impl Chats {
         Ok(match state {
             Some(s) => matches!(s.as_str(), "queued" | "running"),
             None => {
-                error.is_none() && at.saturating_sub(created) < new_run::start_wait(own_worktree)
+                error.is_none()
+                    && at.saturating_sub(created) < self.start_wait(&id, own_worktree)?
             }
         })
     }
@@ -366,7 +409,7 @@ impl Chats {
         let due = tx
             .query_row(
                 "SELECT id,interval_ms,next_ms,expression,timezone
-             FROM schedule_states WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
+             FROM schedule_settings WHERE enabled=1 AND next_ms<=? AND NOT EXISTS(SELECT 1 FROM scheduler_blocked)
              ORDER BY next_ms,id LIMIT 1",
                 [at],
                 |r| {
@@ -398,8 +441,11 @@ impl Chats {
         .map_err(db_err)?;
         let (chat, worktree) = if self.prior_job_active(&id, at)? {
             (None, None)
+        } else if job.options.missed(slot, at) {
+            self.record_missed_run(&job, slot)?;
+            (None, None)
         } else {
-            let (chat, worktree) = self.reserve_run(&job, slot)?;
+            let (chat, worktree) = self.reserve_run(&job, slot, true)?;
             (Some(chat), worktree)
         };
         let reservation = chat.map(|id| self.capture_reservation(schedule, id));
@@ -413,13 +459,28 @@ impl Chats {
                 chat,
                 error: None,
             },
+            precheck: chat.is_some() && job.options.precheck.is_some(),
             prompt: job.prompt,
             worktree,
         }))
     }
 
-    /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the previous task was still active.
+    /// Dispatch up to eight time slots and eight pending event tasks. A missing chat means the previous task was still active
+    /// or the slot was past its missed-run grace. A run with a precheck appears twice: when that starts, and when the agent does.
     pub fn dispatch_due(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
+        let mut events = self.dispatch_slots(worker, true)?;
+        if self.scheduler_status()?.is_none() {
+            events.extend(self.dispatch_pending_events(worker)?);
+        }
+        Ok(events)
+    }
+
+    /// Start only runs whose precheck passed.
+    pub fn dispatch_checked(&self, worker: &Path) -> io::Result<Vec<Dispatch>> {
+        self.dispatch_slots(worker, false)
+    }
+
+    fn dispatch_slots(&self, worker: &Path, due: bool) -> io::Result<Vec<Dispatch>> {
         self.sample_scheduler_pressure()?;
         if self.scheduler_status()?.is_some() {
             return Ok(Vec::new());
@@ -432,19 +493,26 @@ impl Chats {
                 prompt,
                 reservation,
                 worktree,
-            }) = self.claim_due(at)?
+                precheck,
+            }) = (match self.claim_checked()? {
+                None if due => self.claim_due(at)?,
+                checked => checked,
+            })
             else {
                 break;
             };
-            if let Some((id, reservation)) = dispatch.chat.zip(reservation)
-                && let Err(e) = self.start_run(id, &prompt, worker, reservation, worktree)
-            {
-                dispatch.error = Some(e.to_string());
+            if let Some((id, reservation)) = dispatch.chat.zip(reservation) {
+                let started = if precheck {
+                    self.start_precheck(id, worker)
+                } else {
+                    self.start_run(id, &prompt, worker, reservation, worktree)
+                        .map(drop)
+                };
+                dispatch.error = started.err().map(|e| e.to_string());
             }
             events.push(dispatch);
             self.sample_scheduler_pressure()?;
         }
-        events.extend(self.dispatch_pending_events(worker)?);
         Ok(events)
     }
 }

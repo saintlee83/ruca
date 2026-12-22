@@ -41,6 +41,7 @@ pub mod schedule;
 pub mod sleep;
 pub mod steps;
 pub mod subagents;
+pub mod timing;
 pub mod titles;
 pub mod usage;
 pub mod vault;
@@ -143,6 +144,9 @@ pub struct Turn {
     /// When the turn completed or failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_ms: Option<u64>,
+    /// The next turn began with a fresh context: it was cleared once this one was over.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub context_cleared: bool,
 }
 enum Admission {
     Queued(Uuid, u32),
@@ -172,7 +176,7 @@ impl Store {
                 prepare_chat_database(&mut db)?;
             }
         }
-        schedule::new_run::schema(&db)?;
+        schedule::added_schema(&db)?;
         Ok(Chats {
             db,
             store: self.clone(),
@@ -457,7 +461,8 @@ impl Chats {
                 account.name,account.active,
                 (SELECT substr(prompt,1,512) FROM turns WHERE chat=c.id ORDER BY number LIMIT 1)
              FROM chats c LEFT JOIN chat_imports ON chat_imports.chat=c.id
-             LEFT JOIN chat_account_homes account ON account.chat=c.id ORDER BY created DESC,id",
+             LEFT JOIN chat_account_homes account ON account.chat=c.id
+             WHERE c.id NOT IN (SELECT chat FROM ended_unstarted_runs) ORDER BY created DESC,id",
         )?;
         let sql = sleep::awake_list(&self.db, sql)?;
         let mut q = self.db.prepare(&sql).map_err(db_err)?;
@@ -579,7 +584,17 @@ impl Chats {
     pub fn history(&self, id: Uuid, before: Option<u64>, limit: u16) -> io::Result<Vec<Turn>> {
         self.info(id)?;
         self.reconcile(id)?;
-        let mut q=self.db.prepare("SELECT number,session,state,prompt,answer,error,created,image_ids,steps,finished FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?").map_err(db_err)?;
+        // The table is made by the first clear.
+        let cleared = if self
+            .db
+            .table_exists(None, "chat_context_clears")
+            .map_err(db_err)?
+        {
+            "EXISTS(SELECT 1 FROM chat_context_clears c WHERE c.chat=turns.chat AND c.after_turn=turns.number)"
+        } else {
+            "0"
+        };
+        let mut q=self.db.prepare(&format!("SELECT number,session,state,prompt,answer,error,created,image_ids,steps,finished,{cleared} FROM turns WHERE chat=? AND number<? ORDER BY number DESC LIMIT ?")).map_err(db_err)?;
         let mut rows = q
             .query(params![
                 id.to_string(),
@@ -608,6 +623,7 @@ impl Chats {
                 created_ms: row.get(6).map_err(db_err)?,
                 steps,
                 finished_ms: row.get(9).map_err(db_err)?,
+                context_cleared: row.get(10).map_err(db_err)?,
             });
         }
         turns.reverse();
@@ -788,7 +804,7 @@ impl Chats {
                 SELECT 1 FROM chat_attachments a WHERE a.id=i.value AND a.chat=?1 AND a.ready=1))
             AND NOT EXISTS(SELECT 1 FROM turns WHERE chat=?1 AND state IN ('queued','running'))
             AND (?7 IS NULL OR EXISTS(SELECT 1 FROM chat_prompts WHERE id=?2 AND chat=?1 AND revision=?7 AND prompt=?3 AND image_ids=?8))
-            AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN schedule_states s ON s.id=sw.schedule
+            AND (?5 IS NULL OR EXISTS(SELECT 1 FROM scheduled_work sw JOIN schedule_settings s ON s.id=sw.schedule
                  JOIN bot_work w ON w.chat=sw.chat
                  WHERE sw.chat=?1 AND s.id=?5 AND s.enabled=1 AND s.bot=w.bot AND s.name=w.title AND s.prompt=?3
                    AND sw.slot=(SELECT max(slot) FROM scheduled_work WHERE schedule=?5)))
@@ -979,6 +995,13 @@ impl Chats {
             prompt
         };
         let provider = info.provider;
+        let mut extra = self.run_extra_args(&id, provider)?;
+        // A setting the owner chose for this conversation wins. Codex refuses a repeated one.
+        extra.retain(|arg| match arg.kind {
+            schedule::extra_args::Kind::Model => options.model.is_none(),
+            schedule::extra_args::Kind::Effort => options.reasoning_effort.is_none(),
+            schedule::extra_args::Kind::Directory => true,
+        });
         let exe = provider.executable()?;
         let mut cmd = Command::new(&exe);
         if handoff {
@@ -1020,6 +1043,11 @@ impl Chats {
                     cmd.arg("--config")
                         .arg(format!("model_reasoning_effort=\"{effort}\""));
                 }
+                // As above, configuration belongs to `exec`, before its `resume` command.
+                let (config, extra): (Vec<_>, Vec<_>) = extra
+                    .into_iter()
+                    .partition(|arg| arg.kind == schedule::extra_args::Kind::Effort);
+                cmd.args(config.iter().flat_map(|arg| &arg.argv));
                 if previous.is_some() {
                     cmd.arg("resume");
                 }
@@ -1034,6 +1062,7 @@ impl Chats {
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
+                cmd.args(extra.iter().flat_map(|arg| &arg.argv));
                 if let Some(id) = &previous {
                     cmd.arg(id);
                 }
@@ -1041,8 +1070,10 @@ impl Chats {
             }
             Provider::Claude => {
                 cmd.arg("--print");
-                // Streamed, so the tool calls arrive as steps; the answer is the result's.
+                // Streamed, so the tool calls arrive as steps; the answer is the result's. The
+                // partial messages say when it starts to think.
                 cmd.args(["--output-format", "stream-json", "--verbose"]);
+                cmd.arg("--include-partial-messages");
                 if !image_ids.is_empty() {
                     cmd.args(["--input-format", "stream-json"]);
                 }
@@ -1053,6 +1084,7 @@ impl Chats {
                 if let Some(model) = &options.model {
                     cmd.arg("--model").arg(model);
                 }
+                cmd.args(extra.iter().flat_map(|arg| &arg.argv));
                 if let Some(id) = &previous {
                     cmd.args(["--resume", id]);
                 }
@@ -1185,7 +1217,7 @@ impl Chats {
                 let e: serde_json::Value = serde_json::from_slice(&line)?;
                 token_usage.observe(provider, &e);
                 context.observe(provider, &e);
-                if steps::observe(&mut taken, provider, &e) {
+                if steps::observe(&mut taken, provider, &e, crate::now()) {
                     store_steps(&taken)?;
                 }
                 let ty = e["type"].as_str().unwrap_or("");

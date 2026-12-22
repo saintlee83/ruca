@@ -3,7 +3,7 @@
 //! cannot change this run's final status.
 #[cfg(test)]
 mod tests;
-use super::{Chats, Provider, Schedule, Uuid, db_err, io, new_run, now, params};
+use super::{Chats, Provider, Schedule, Uuid, db_err, io, now, params};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -62,10 +62,10 @@ fn starting() -> io::Error {
     )
 }
 
-pub(super) fn unstarted(created: u64, failed: bool, own_worktree: bool) -> &'static str {
+pub(super) fn unstarted(created: u64, failed: bool, start_wait: u64) -> &'static str {
     if failed {
         "failed"
-    } else if now().saturating_sub(created) > new_run::start_wait(own_worktree) {
+    } else if now().saturating_sub(created) > start_wait {
         "interrupted"
     } else {
         "queued"
@@ -91,6 +91,8 @@ pub(super) fn card(
         "running" => "dispatched",
         "queued" => "dispatching",
         "completed" => "completed",
+        "skipped_precheck" => "skipped_precheck",
+        "skipped_missed" => "skipped_missed",
         _ => "dispatch_failed",
     };
     let mut row = json!({"id":chat,"runId":chat,"automationId":schedule,
@@ -248,7 +250,12 @@ impl Chats {
         } else {
             (
                 None,
-                unstarted(work_created, failed, job.new_run.is_some()).to_owned(),
+                unstarted(
+                    work_created,
+                    failed,
+                    self.start_wait(&key, job.new_run.is_some())?,
+                )
+                .to_owned(),
             )
         };
         Ok((

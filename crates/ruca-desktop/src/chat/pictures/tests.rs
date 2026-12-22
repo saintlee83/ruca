@@ -223,6 +223,7 @@ fn preview_navigation_notes_and_queue_use_the_same_selected_images() -> io::Resu
         created_ms: 0,
         steps: vec![],
         finished_ms: None,
+        context_cleared: false,
     });
     let mut width = String::new();
     let a = fixture(&cwd, "one.png");
