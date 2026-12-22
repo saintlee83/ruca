@@ -76,6 +76,10 @@ impl Grants {
         Ok(grants)
     }
 
+    pub fn can_read(&self) -> bool {
+        !self.readable.is_empty()
+    }
+
     pub fn can_create(&self) -> bool {
         !self.creates.is_empty()
     }
@@ -186,6 +190,26 @@ impl Grants {
                 return Err(INVALID);
             }
             return Ok(json!({"folderWorkspaces":folders.rows}));
+        }
+        if method == "folderWorkspace.show" {
+            let folder_workspace_id = params
+                .as_object()
+                .filter(|fields| fields.len() == 1)
+                .and_then(|fields| fields.get("folderWorkspaceId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .ok_or(INVALID)?;
+            // Match list visibility after checking the current registration.
+            // A missing directory can still have a useful saved catalog row.
+            let folder = folders
+                .rows
+                .into_iter()
+                .find(|row| row.id == folder_workspace_id)
+                .ok_or(DENIED)?;
+            return Ok(json!({"folderWorkspace":folder}));
+        }
+        if method != "folderWorkspace.getPathStatus" {
+            return Err(INVALID);
         }
         let request: Selector = serde_json::from_value(params).map_err(|_| INVALID)?;
         if let Selector::ProjectGroup { project_group_id } = &request

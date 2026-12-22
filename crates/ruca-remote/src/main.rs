@@ -517,6 +517,10 @@ enum Action {
     Activity,
     /// Read explicitly shared plain folder records.
     FolderWorkspaces,
+    /// Read one saved plain-folder record by the ID from folder-workspaces.
+    FolderShow {
+        folder_workspace_id: String,
+    },
     /// Check the saved path for a shared folder.
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     FolderPathStatus(ruca_remote::FolderPathArgs),
@@ -2074,6 +2078,16 @@ enum Action {
         #[arg(long)]
         worktree: String,
     },
+    /// Check absolute paths under roots explicitly approved on this host.
+    HostPathsExist {
+        #[arg(long)]
+        worktree: String,
+        /// Treat a directory as absent.
+        #[arg(long)]
+        files_only: bool,
+        #[arg(required=true,num_args=1..=128)]
+        paths: Vec<String>,
+    },
     /// Check the existence of up to 128 relative file or directory paths.
     PathsExist {
         #[arg(long)]
@@ -2872,6 +2886,9 @@ async fn run(cli: Cli) -> Result<bool> {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::FolderDelete(args) => RuntimeRequest::FolderDelete(args.request()),
         Action::FolderWorkspaces => RuntimeRequest::FolderWorkspaces,
+        Action::FolderShow {
+            folder_workspace_id,
+        } => RuntimeRequest::FolderShow(folder_workspace_id),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Action::FolderPathStatus(args) => RuntimeRequest::FolderPathStatus(args.selector()),
         Action::Projects => RuntimeRequest::Projects,
@@ -4397,6 +4414,15 @@ async fn run(cli: Cli) -> Result<bool> {
             worktree,
             relative_path: String::new(),
             operation: FileOperation::ListMarkdownDocuments,
+        },
+        Action::HostPathsExist {
+            worktree,
+            paths,
+            files_only,
+        } => RuntimeRequest::HostPathsExist {
+            worktree,
+            paths,
+            files_only,
         },
         Action::PathsExist { worktree, paths } => RuntimeRequest::File {
             worktree,

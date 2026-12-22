@@ -20,6 +20,7 @@ pub(crate) mod copy_directory;
 pub(crate) mod delete;
 pub(crate) mod delete_directory;
 pub(crate) mod format;
+pub(crate) mod host_paths;
 mod preview;
 pub(crate) use preview::is_preview;
 mod index;
@@ -221,12 +222,16 @@ fn chunk(scope: &Scope<'_>, params: &Value) -> Result<Value, Fault> {
 
 fn exists(scope: &Scope<'_>, path: &str) -> Result<bool, Fault> {
     let names = parts(path)?;
+    entry_exists(scope, &names, false)
+}
+
+fn entry_exists(scope: &Scope<'_>, names: &[&str], files_only: bool) -> Result<bool, Fault> {
     let (leaf, parents) = names.split_last().ok_or(INVALID)?;
     let Some(dir) = scope.directory(parents)? else {
         return Ok(false);
     };
     let exists = match dir.symlink_metadata(leaf) {
-        Ok(meta) if meta.is_dir() => scope.child(&dir, leaf)?.is_some(),
+        Ok(meta) if meta.is_dir() => scope.child(&dir, leaf)?.is_some() && !files_only,
         Ok(meta) if meta.is_file() => {
             single_file(&dir, leaf)?;
             true

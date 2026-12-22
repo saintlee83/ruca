@@ -393,6 +393,9 @@ struct Args {
     /// Share only this registered worktree’s PTY counts and structured agent state.
     #[arg(long, value_name = "WORKTREE")]
     share_worktree_ps: Vec<PathBuf>,
+    /// Allow existence checks on absolute paths under this registered worktree.
+    #[arg(long, value_name = "WORKTREE")]
+    share_host_paths: Vec<PathBuf>,
     /// Share Git status for exactly one attached folder workspace member.
     #[arg(long,num_args=2,value_names=["FOLDER","MEMBER"],action=clap::ArgAction::Append)]
     share_task_folder_status: Vec<PathBuf>,
@@ -707,6 +710,7 @@ struct Host {
     terminal_files: files::terminal_links::Grants,
     worktree_ps: worktree_ps::Grants,
     auto_name: auto_name::Grants,
+    host_paths: files::host_paths::Grants,
     usage: Option<usage::Grants>,
     agent_settings: settings::AgentAccess,
     quick: Option<settings::quick::Grants>,
@@ -3056,6 +3060,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                     }
                     return artifacts::dispatch(&worker.store, &worker.artifacts, &method, &params);
                 }
+                if method == "files.hostPathsExist" {
+                    if caller.is_some() {
+                        return Err(shares::DENIED);
+                    }
+                    return worker.host_paths.query(&worker.store, &params);
+                }
                 let binary = method == "files.readChunk" || files::is_preview(&method);
                 if binary || files::is_search(&method) {
                     if caller.is_some() {
@@ -3367,6 +3377,7 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                 if matches!(
                     method.as_str(),
                     "folderWorkspace.list"
+                        | "folderWorkspace.show"
                         | "folderWorkspace.getPathStatus"
                         | "folderWorkspace.update"
                         | "folderWorkspace.delete"
@@ -4082,6 +4093,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             .unwrap()
                             .push(json!(ruca_transport::catalog::APPROVED_REPO_ADD));
                     }
+                    if worker.folders.can_read() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::FOLDER_SHOW));
+                    }
                     if worker.folders.can_create() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
                             .as_array_mut()
@@ -4205,6 +4222,12 @@ async fn serve_socket(ws: Socket, host: Arc<Host>, basis: Option<relay::Basis>) 
                             json!("terminal.openInputSession.v1"),
                             json!("terminal.resetInputModes.v1"),
                         ]);
+                    }
+                    if worker.host_paths.enabled() && result["deviceScope"] == "runtime" {
+                        result["capabilities"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(ruca_remote::HOST_PATHS));
                     }
                     if worker.auto_name.enabled() && result["deviceScope"] == "runtime" {
                         result["capabilities"]
@@ -5033,6 +5056,7 @@ async fn serve_with_token(
     let usage = usage::Grants::open(&store, &args.sessions.share_workspace_usage, credentials)?;
     let worktree_ps = worktree_ps::Grants::open(&store, &args.share_worktree_ps, credentials)?;
     let auto_name = auto_name::Grants::open(&store, args.auto_name, credentials)?;
+    let host_paths = files::host_paths::Grants::open(&store, &args.share_host_paths, credentials)?;
     let task_folders = git_inspection::task_folder::Grants::open(
         &store,
         &args.share_task_folder_status,
@@ -5341,6 +5365,7 @@ async fn serve_with_token(
         terminal_files,
         worktree_ps,
         auto_name,
+        host_paths,
         usage,
         quick,
         agent_settings: settings::AgentAccess::new(

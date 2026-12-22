@@ -1,5 +1,5 @@
 use super::*;
-use ruca_remote::RuntimeRequest::{FolderPathStatus, FolderWorkspaces};
+use ruca_remote::RuntimeRequest::{FolderPathStatus, FolderShow, FolderWorkspaces};
 use ruca_workspace::{folders::Selector, workspace_meta::Patch};
 use serde_json::json;
 
@@ -71,6 +71,21 @@ async fn folder_records_and_path_status_are_limited_to_the_explicit_runtime_gran
     assert_eq!(row["projectGroupId"], group.id);
     assert_eq!(row["folderPath"], json!(shared.path));
     let id = row["id"].as_str().unwrap();
+    let show = || FolderShow(id.to_owned());
+    assert_eq!(&read(show()).await?["result"]["folderWorkspace"], row);
+    let hidden_id = store.folder_registration(&hidden.path)?.folder_workspace_id;
+    let denied = read(FolderShow(hidden_id)).await?;
+    assert_eq!(denied["error"]["code"], "permission_denied");
+    assert!(!denied.to_string().contains(hidden.path.to_str().unwrap()));
+    let mut direct = super::peer::Peer::open(&link).await?;
+    for malformed in [
+        json!({"path":shared.path}),
+        json!({"projectGroupId":group.id}),
+        json!({"folderWorkspaceId":" "}),
+        json!({"folderWorkspaceId":id,"path":shared.path}),
+    ] {
+        assert!(direct.call("folderWorkspace.show", malformed).await?["error"]["code"].is_string());
+    }
     let by_id = || {
         FolderPathStatus(Selector::FolderWorkspace {
             folder_workspace_id: id.into(),
@@ -112,6 +127,7 @@ async fn folder_records_and_path_status_are_limited_to_the_explicit_runtime_gran
     .await?;
     assert_eq!(status["result"]["status"]["reason"], "unavailable");
     fs::remove_dir(&selected)?;
+    assert_eq!(&read(show()).await?["result"]["folderWorkspace"], row);
     assert_eq!(
         read(by_id()).await?["result"]["status"]["reason"],
         "missing"
@@ -160,6 +176,9 @@ async fn folder_records_and_path_status_are_limited_to_the_explicit_runtime_gran
     }
     fs::create_dir(&selected)?;
     store.remove(&shared.path)?;
+    assert_eq!(read(show()).await?["error"]["code"], "permission_denied");
+    store.add_as(&selected, ProjectKind::Folder)?;
+    assert_eq!(read(show()).await?["error"]["code"], "permission_denied");
     assert_eq!(read(by_id()).await?["error"]["code"], "permission_denied");
     assert_eq!(
         read(FolderWorkspaces).await?["result"]["folderWorkspaces"],
