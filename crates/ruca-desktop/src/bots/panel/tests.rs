@@ -70,11 +70,19 @@ fn a_bot_chat_brings_its_tabs_and_other_tabs_bring_back_the_panel_before() -> io
 
     visit(&mut h, one, &a)?;
     assert!(h.state().activity == Activity::BotChats);
-    // A workspace panel picked beside the bot is the user's choice for the other tabs too.
-    pressed(&mut h, "Explorer");
-    front(&mut h, Tab::Conversation(plain, "Plain".into()));
-    wait(&mut h, |h| h.state().bot_list.panel.bot.is_none());
-    assert!(h.state().activity == Activity::Explorer);
+    // A workspace panel picked beside the bot is the user's choice for the other tabs too,
+    // also when the bot's own tab was looked at once more.
+    for again in [false, true] {
+        pressed(&mut h, "Explorer");
+        if again {
+            pressed(&mut h, "Chats");
+        }
+        front(&mut h, Tab::Conversation(plain, "Plain".into()));
+        wait(&mut h, |h| h.state().bot_list.panel.bot.is_none());
+        assert!(h.state().activity == Activity::Explorer);
+        h.state_mut().activity = Activity::Ports;
+        visit(&mut h, one, &a)?;
+    }
     Ok(())
 }
 

@@ -343,7 +343,10 @@ impl Desktop {
     /// and goes back to the workspace's own tab when it leaves.
     pub(crate) fn follow_bot_chat(&mut self, ctx: &Context) {
         let front = self.front_chat().filter(|_| self.settings.bots.enabled);
+        // Kept up to date while the bot shows: the user may look at Home again before leaving.
+        let before = self.workspace_activity();
         let panel = &mut self.bot_list.panel;
+        panel.before = before;
         if panel.front != front {
             panel.front = front;
             panel.owner = None;
@@ -369,9 +372,7 @@ impl Desktop {
         if self.bot_list.panel.bot == bot {
             return;
         }
-        let before = self.workspace_activity();
         let panel = &mut self.bot_list.panel;
-        panel.before = before;
         if let Some(left) = panel.bot {
             panel.places.insert(left, self.activity);
         }
