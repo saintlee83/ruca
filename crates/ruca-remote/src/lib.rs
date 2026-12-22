@@ -3879,6 +3879,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Chat(request)
                 if matches!(
                     request.command,
+                    agent_chat::Command::Approvals {}
+                        | agent_chat::Command::RespondToApproval { .. }
+                ) =>
+            {
+                Some((
+                    agent_chat::APPROVALS,
+                    "Host has not shared interactive approvals",
+                ))
+            }
+            RuntimeRequest::Chat(request)
+                if matches!(
+                    request.command,
                     agent_chat::Command::PauseQueue { .. }
                         | agent_chat::Command::ResumeQueue { .. }
                 ) =>

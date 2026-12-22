@@ -49,8 +49,72 @@ if provider == "gemini":
     inputs = [base64.b64decode(b["data"], validate=True) for b in blocks[:-1]]
     mime = [b["mimeType"] for b in blocks[:-1]]
     paths = []
-    emit(id=99, method="session/request_permission",params={"sessionId":native,"options":[]})
-    assert receive()["result"]["outcome"]["outcome"] == "cancelled"
+    if prompt.startswith("approval:"):
+        # No tool is ever executed. Exercise the real ACP pipe, including server
+        # request IDs reused by a new process when this conversation resumes.
+        options = [
+            {"optionId":"once","kind":"allow_once","name":"Allow once"},
+            {"optionId":"always","kind":"allow_always","name":"Always allow"},
+            {"optionId":"reject","kind":"reject_once","name":"Reject"},
+            {"optionId":"never","kind":"reject_always","name":"Never allow"},
+        ]
+        tool = {"toolCallId":"fixture-1","title":"Inspect the fixture note","kind":"read",
+                "rawInput":{"private":"DO_NOT_EXPOSE_TOOL_INPUT"}}
+        def ask(identifier, session_id):
+            emit(id=identifier, method="session/request_permission",
+                 params={"sessionId":session_id,"toolCall":tool,"options":options})
+        def answer(identifier):
+            reply = receive()
+            assert reply["id"] == identifier, reply
+            return reply["result"]["outcome"]
+        ask("foreign", "different")
+        assert answer("foreign") == {"outcome":"cancelled"}
+        ask(99, native)
+        if prompt == "approval:progress":
+            import select
+            deadline = time.monotonic() + 15
+            while not select.select([sys.stdin], [], [], .015)[0]:
+                assert time.monotonic() < deadline, "Approval starved by progress"
+                emit(method="session/update", params={"sessionId":native, "update":{
+                    "sessionUpdate":"tool_call_update","toolCallId":"fixture-1","status":"pending"}})
+        if prompt == "approval:flood":
+            import select
+            # Keep the reader's single slot full during selection and its
+            # SQLite checks. Real text updates must survive alongside progress.
+            progress = json.dumps({"jsonrpc":"2.0","method":"session/update",
+                "params":{"sessionId":native,"update":{"sessionUpdate":"tool_call_update",
+                "toolCallId":"fixture-1","status":"pending"}}}) + "\n"
+            batch = progress * 128
+            deadline = time.monotonic() + 8
+            count = 0
+            while not select.select([sys.stdin], [], [], 0)[0]:
+                assert time.monotonic() < deadline, "Approval starved by queued progress"
+                sys.stdout.write(batch)
+                update(native, "+")
+                count += 1
+                if count == 1:
+                    Path("progress-ready").touch()
+            Path("progress-count").write_text(str(count))
+        if prompt in ("approval:withdraw", "approval:disconnect", "approval:final"):
+            deadline = time.monotonic() + 20
+            while not Path("release-approval").exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            update(native, "last update")
+            if prompt == "approval:disconnect":
+                sys.exit(0)
+            if prompt == "approval:final":
+                emit(id=request["id"], result={"stopReason":"end_turn"})
+                assert sys.stdin.read() == "", "Permission sent after final result"
+                sys.exit(0)
+            emit(method="$/cancel_request", params={"requestId":99})
+        decision = answer(99)
+        with Path("decisions.jsonl").open("a") as record:
+            print(json.dumps(decision), file=record)
+    # The next response must belong to this malformed request, never a second
+    # delivery of the preceding selection.
+    emit(id=100, method="session/request_permission",params={"sessionId":native,"options":[]})
+    declined = receive()
+    assert declined["id"] == 100 and declined["result"]["outcome"]["outcome"] == "cancelled"
 else:
     payload = sys.stdin.read()
 if provider == "claude":

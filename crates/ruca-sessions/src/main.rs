@@ -243,6 +243,24 @@ enum ChatAction {
     Wake {
         id: Uuid,
     },
+    /// List the live, one-time permission options for a Gemini image turn.
+    Approvals {
+        id: Uuid,
+    },
+    /// Record one of the options displayed by chat approvals.
+    RespondToApproval {
+        id: Uuid,
+        #[arg(long)]
+        turn_id: Uuid,
+        #[arg(long)]
+        item_id: Uuid,
+        #[arg(long)]
+        expected_revision: u32,
+        #[arg(long)]
+        option_id: String,
+        #[arg(long)]
+        request_id: Uuid,
+    },
     /// Send a prompt, or read it from stdin. --wait prints the finished turn.
     Send {
         id: Uuid,
@@ -252,6 +270,9 @@ enum ChatAction {
         /// Include a completed PNG or JPEG attachment from this chat.
         #[arg(long = "attach-image")]
         images: Vec<Uuid>,
+        /// Allow interactive one-time decisions for this Gemini image turn only.
+        #[arg(long, requires = "images")]
+        interactive_approvals: bool,
         #[arg(long)]
         prompt: Option<String>,
         #[arg(long)]
@@ -488,6 +509,28 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             "{}",
             serde_json::json!({"sessionId":id,"changed":chats.wake_chat(id)?})
         ),
+        ChatAction::Approvals { id } => {
+            let offers = chats.pending_approvals(id)?;
+            println!("{}", serde_json::json!({"sessionId":id,"approvals":offers}));
+        }
+        ChatAction::RespondToApproval {
+            id,
+            turn_id,
+            item_id,
+            expected_revision,
+            option_id,
+            request_id,
+        } => {
+            let receipt = chats.respond_to_approval(
+                id,
+                turn_id,
+                item_id,
+                expected_revision,
+                &option_id,
+                request_id,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
+        }
         ChatAction::References { id, turn, attach } => println!(
             "{}",
             serde_json::to_string_pretty(&chats.turn_references(id, turn, attach)?)?
@@ -571,9 +614,15 @@ fn chat(store: &Store, action: ChatAction) -> io::Result<()> {
             wait,
             attachments,
             images,
+            interactive_approvals,
         } => {
             let prompt = attachment_cli::with_text(&chats, id, read_prompt(prompt)?, &attachments)?;
-            let number = chats.send_with_images(id, &prompt, &env::current_exe()?, &images)?;
+            let exe = env::current_exe()?;
+            let number = if interactive_approvals {
+                chats.send_with_interactive_approvals(id, &prompt, &exe, &images)?
+            } else {
+                chats.send_with_images(id, &prompt, &exe, &images)?
+            };
             if wait {
                 let turn = wait_turn(&chats, id, number)?;
                 println!("{}", serde_json::to_string_pretty(&turn)?);
