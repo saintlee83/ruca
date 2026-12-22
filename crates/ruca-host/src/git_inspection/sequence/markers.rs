@@ -8,7 +8,7 @@ use ruca_workspace::file_import::publish::move_new;
 use same_file::Handle;
 use std::io::{self, Read};
 
-const BUSY: Fault = ("git_sequence_busy", "A Git operation file is locked.");
+pub(super) const BUSY: Fault = ("git_sequence_busy", "A Git operation file is locked.");
 const HEADS: [&str; 3] = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
 const OTHER: [&str; 3] = ["MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"];
 
@@ -27,7 +27,7 @@ pub(in crate::git_inspection) struct Hold<'a> {
     sources: Vec<Handle>,
 }
 
-fn absent(admin: &Dir, name: &str) -> Result<bool, Fault> {
+pub(super) fn absent(admin: &Dir, name: &str) -> Result<bool, Fault> {
     match admin.symlink_metadata(name) {
         Ok(_) => Ok(false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
@@ -127,8 +127,12 @@ impl Markers {
         Ok(Self(markers))
     }
 
+    pub(super) fn source(&self, repo: &Repository) -> Result<Oid, Fault> {
+        self.0[0].oid(repo)
+    }
+
     pub(super) fn message(&self, repo: &Repository, source: Oid) -> Result<String, Fault> {
-        if self.0[0].oid(repo)? != source {
+        if self.source(repo)? != source {
             return Err(CHANGED);
         }
         let raw = &self.0[1].text;

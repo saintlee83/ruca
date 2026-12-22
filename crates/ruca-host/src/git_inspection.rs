@@ -286,6 +286,9 @@ impl Grants {
                         view["upstreamStatus"] = live;
                     }
                 }
+                if let Some(id) = sequence::run_identity(&repo, &pin.admin_dir()?) {
+                    view["operationRunIdentity"] = id.into();
+                }
                 if pin.share.active(store)?.1 != nested {
                     return Err(DENIED);
                 }
