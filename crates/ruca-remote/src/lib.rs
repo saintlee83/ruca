@@ -3971,6 +3971,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     "Host did not share the selected bot's chat tree",
                 ))
             }
+            RuntimeRequest::Bot(request)
+                if matches!(**request, bots::Command::OwnerReassign { .. }) =>
+            {
+                Some((
+                    bots::OWNER_REASSIGN,
+                    "Host does not grant task reassignment",
+                ))
+            }
+            RuntimeRequest::Bot(request)
+                if matches!(**request, bots::Command::OwnerMark { .. }) =>
+            {
+                Some((
+                    bots::OWNER_MARK,
+                    "Host does not grant bot task activity changes",
+                ))
+            }
             RuntimeRequest::Bot(_) => {
                 Some((bots::CAPABILITY, "Host did not advertise Ruca bot sharing"))
             }

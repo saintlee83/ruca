@@ -3,10 +3,18 @@ use ruca_sessions::{
     Uuid,
     chat::{
         Chats,
-        items::{Change, LinkKind, Status},
+        items::{Assignee, Change, LinkKind, Status},
     },
 };
 use std::io;
+
+fn parse_marks(raw: &str) -> Result<serde_json::Value, String> {
+    let marks: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if !marks.is_object() {
+        return Err("Supply a JSON object mapping item numbers to marks.".into());
+    }
+    Ok(marks)
+}
 
 #[derive(Subcommand)]
 pub enum ThreadCommand {
@@ -80,6 +88,30 @@ pub enum ItemCommand {
     Opened {
         #[arg(long)]
         board_revision: u64,
+    },
+    /// Set Needs you read, clear or unread marks by item number and event number.
+    Mark {
+        /// JSON object mapping each item number to a mark or null to reset.
+        #[arg(long, value_name = "JSON", default_value = "{}", value_parser = parse_marks)]
+        marks: serde_json::Value,
+        /// Remove obsolete marks for these items without removing the items.
+        #[arg(long, value_name = "ITEM")]
+        prune: Vec<String>,
+        /// Hide earlier Activity entries through the selected event, e.g. e41.
+        #[arg(long)]
+        cleared_through: Option<String>,
+    },
+    /// Transfer responsibility to owner or back to this board's original bot.
+    Reassign {
+        number: u64,
+        #[arg(long, value_name = "owner|bot:UUID")]
+        to: Assignee,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        request_id: Uuid,
+        #[arg(long)]
+        note: Option<String>,
     },
     /// Change one or more reviewed item statuses in a single transaction.
     BatchStatus {
@@ -214,6 +246,29 @@ pub fn item(chats: &Chats, bot: Uuid, cmd: ItemCommand) -> io::Result<()> {
         } => return show(chats.owner_item(bot, number, before, limit)?),
         ItemCommand::Opened { board_revision } => {
             return show(chats.board_opened(bot, board_revision)?);
+        }
+        ItemCommand::Mark {
+            marks,
+            prune,
+            cleared_through,
+        } => {
+            return show(chats.mark_owner_items(bot, marks, &prune, cleared_through.as_deref())?);
+        }
+        ItemCommand::Reassign {
+            number,
+            to,
+            expected_revision,
+            request_id,
+            note,
+        } => {
+            return show(chats.reassign_owner_item(
+                bot,
+                number,
+                expected_revision,
+                request_id,
+                to,
+                note,
+            )?);
         }
         ItemCommand::BatchStatus {
             items,
@@ -372,4 +427,88 @@ pub fn item(chats: &Chats, bot: Uuid, cmd: ItemCommand) -> io::Result<()> {
     )?;
     println!("{}", serde_json::to_string_pretty(&receipt)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use serde_json::json;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: ItemCommand,
+    }
+
+    #[test]
+    fn marks_parse_as_an_object_including_the_default_and_null_reset() {
+        let args = [
+            "item",
+            "mark",
+            "--marks",
+            r#"{"3":{"seen":18},"7":null}"#,
+            "--prune",
+            "5",
+            "--cleared-through",
+            "e12",
+        ];
+        let ItemCommand::Mark {
+            marks,
+            prune,
+            cleared_through,
+        } = Cli::try_parse_from(args).unwrap().command
+        else {
+            unreachable!()
+        };
+        assert_eq!(marks, json!({"3":{"seen":18},"7":null}));
+        assert_eq!(prune, ["5"]);
+        assert_eq!(cleared_through.as_deref(), Some("e12"));
+        let ItemCommand::Mark { marks, .. } =
+            Cli::try_parse_from(["item", "mark"]).unwrap().command
+        else {
+            unreachable!()
+        };
+        assert_eq!(marks, json!({}));
+    }
+
+    #[test]
+    fn marks_reject_malformed_json_and_non_objects() {
+        for raw in ["{broken", "[bad", "[]", "null", "42", r#""{}""#] {
+            assert!(
+                Cli::try_parse_from(["item", "mark", "--marks", raw]).is_err(),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn reassignment_keeps_its_typed_owner_or_exact_bot() {
+        let id = Uuid::new_v4();
+        let request = Uuid::new_v4().to_string();
+        let args = [
+            "item",
+            "reassign",
+            "2",
+            "--expected-revision",
+            "4",
+            "--request-id",
+            &request,
+            "--to",
+        ];
+        for (raw, expected) in [
+            ("owner".to_owned(), Assignee::Owner {}),
+            (format!("bot:{id}"), Assignee::Bot { bot_id: id }),
+        ] {
+            let ItemCommand::Reassign { to, .. } =
+                Cli::try_parse_from(args.into_iter().chain([raw.as_str()]))
+                    .unwrap()
+                    .command
+            else {
+                unreachable!()
+            };
+            assert_eq!(to, expected);
+        }
+        assert!(Cli::try_parse_from(args.into_iter().chain(["{broken"])).is_err());
+    }
 }

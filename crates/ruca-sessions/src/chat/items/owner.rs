@@ -14,6 +14,20 @@ fn board_revision(db: &Connection, bot: Uuid) -> io::Result<u64> {
     )
     .map_err(db_err)
 }
+pub(super) fn seen_revision(db: &Connection, bot: Uuid) -> io::Result<u64> {
+    if !bots::inbox::has(db, "bot_board_seen")? {
+        return Ok(0);
+    }
+    Ok(db
+        .query_row(
+            "SELECT revision FROM bot_board_seen WHERE bot=?",
+            [bot.to_string()],
+            |r| r.get::<_, u64>(0),
+        )
+        .optional()
+        .map_err(db_err)?
+        .unwrap_or(0))
+}
 fn scope(chats: &Chats, bot: Uuid, ids: &[Uuid]) -> io::Result<Option<String>> {
     if ids.is_empty() {
         return Ok(None);
@@ -39,23 +53,25 @@ impl Chats {
         before: Option<u64>,
         limit: u16,
     ) -> io::Result<Value> {
+        self.owner_board_view(bot, ids, closed, before, limit, true)
+    }
+
+    /// Existing board grants do not implicitly disclose the owner's marks.
+    pub fn owner_board_view(
+        &self,
+        bot: Uuid,
+        ids: &[Uuid],
+        closed: bool,
+        before: Option<u64>,
+        limit: u16,
+        activity: bool,
+    ) -> io::Result<Value> {
         let size = page_limit(limit)?;
         let tx = self.db.unchecked_transaction().map_err(db_err)?;
         self.bot(bot)?;
         let ids = scope(self, bot, ids)?;
         let revision = board_revision(&tx, bot)?;
-        let seen = if bots::inbox::has(&tx, "bot_board_seen")? {
-            tx.query_row(
-                "SELECT revision FROM bot_board_seen WHERE bot=?",
-                [bot.to_string()],
-                |r| r.get::<_, u64>(0),
-            )
-            .optional()
-            .map_err(db_err)?
-            .unwrap_or(0)
-        } else {
-            0
-        };
+        let seen = seen_revision(&tx, bot)?;
         let at = now();
         let (total, finished, snoozed, attention): (u64, u64, u64, u64) = tx
             .query_row(
@@ -68,9 +84,10 @@ impl Chats {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .map_err(db_err)?;
+        let assigned = assignment::owner_column(&tx, "i")?;
         let mut q = tx
             .prepare(&format!(
-                "SELECT number,chat,title,status,revision,updated,until {FILTER}
+                "SELECT number,chat,title,status,revision,updated,until,{assigned} {FILTER}
              AND (status IN ('done','canceled'))=?3 AND (?4 IS NULL OR number<?4)
              ORDER BY number DESC LIMIT ?5"
             ))
@@ -79,6 +96,7 @@ impl Chats {
             let number=r.get::<_,u64>(0)?;
             let revision=r.get::<_,u64>(4)?;
             Ok(json!({"item":number,"chatId":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,
+              "assignee":Assignee::current(bot,r.get(7)?),
               "status":r.get::<_,String>(3)?,"revision":revision,"review":format!("{number}:{revision}"),
               "updatedMs":r.get::<_,u64>(5)?,"snoozedUntilMs":r.get::<_,Option<u64>>(6)?.filter(|t|*t>at)}))
         }).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
@@ -88,10 +106,12 @@ impl Chats {
         } else {
             None
         };
-        Ok(
-            json!({"botId":bot,"boardRevision":revision,"unseen":seen!=revision,"items":rows,"nextBefore":next,
-          "counts":{"open":total-finished,"closed":finished,"snoozed":snoozed,"needsYou":attention}}),
-        )
+        let mut board = json!({"botId":bot,"boardRevision":revision,"unseen":seen!=revision,"items":rows,"nextBefore":next,
+          "counts":{"open":total-finished,"closed":finished,"snoozed":snoozed,"needsYou":attention}});
+        if activity {
+            marks::project(&tx, bot, ids.as_deref(), seen, at, &mut board)?;
+        }
+        Ok(board)
     }
 
     pub fn board_opened(&self, bot: Uuid, expected: u64) -> io::Result<Value> {

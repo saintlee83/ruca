@@ -1,4 +1,8 @@
 //! Owner-managed work items and persistent named conversations for each local bot.
+mod assignment;
+pub use assignment::Assignee;
+pub(in crate::chat) use assignment::suggestion_filter;
+mod marks;
 mod owner;
 use super::*;
 use rusqlite::{Row, Transaction};
@@ -120,6 +124,7 @@ pub struct Receipt {
 pub struct Item {
     pub number: u64,
     pub bot: String,
+    pub assignee: Assignee,
     pub chat: String,
     pub title: String,
     pub description: String,
@@ -132,9 +137,14 @@ pub struct Item {
 }
 
 fn read_item(r: &Row<'_>) -> rusqlite::Result<Item> {
+    let bot: String = r.get(1)?;
+    let id = bot
+        .parse::<Uuid>()
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
     Ok(Item {
         number: r.get(0)?,
-        bot: r.get(1)?,
+        bot,
+        assignee: Assignee::current(id, r.get(11)?),
         chat: r.get(2)?,
         title: r.get(3)?,
         description: r.get(4)?,
@@ -251,9 +261,10 @@ impl Chats {
         Ok(())
     }
     fn item(&self, bot: Uuid, n: u64) -> io::Result<Item> {
+        let assigned = assignment::owner_column(&self.db, "bot_items")?;
         self.db
             .query_row(
-                &format!("SELECT {COLUMNS} FROM bot_items WHERE bot=? AND number=?"),
+                &format!("SELECT {COLUMNS},{assigned} FROM bot_items WHERE bot=? AND number=?"),
                 params![bot.to_string(), n],
                 read_item,
             )
@@ -272,15 +283,37 @@ impl Chats {
         before: Option<u64>,
         limit: u16,
     ) -> io::Result<Items> {
+        self.items_page(bot, chat, status, all, (before, limit), true)
+    }
+
+    /// A peer without an activity grant sees the original board list.
+    /// In the owner's Needs you feed, hide clears before pagination.
+    pub fn items_page(
+        &self,
+        bot: Uuid,
+        chat: Option<Uuid>,
+        status: Option<Status>,
+        all: bool,
+        page: (Option<u64>, u16),
+        activity: bool,
+    ) -> io::Result<Items> {
+        let (before, limit) = page;
         let limit = page_limit(limit)?;
+        let tx = self.db.unchecked_transaction().map_err(db_err)?;
         self.bot(bot)?;
         if let Some(chat) = chat {
             self.require_bot_chat(bot, chat)?
         }
-        let mut q=self.db.prepare(&format!("SELECT {COLUMNS} FROM bot_items WHERE bot=?1 AND (?2 IS NULL OR chat=?2)
+        let visible = if activity && !all && status == Some(Status::NeedsYou) {
+            marks::visible_sql(&self.db)?
+        } else {
+            ""
+        };
+        let assigned = assignment::owner_column(&tx, "bot_items")?;
+        let mut q=tx.prepare(&format!("SELECT {COLUMNS},{assigned} FROM bot_items WHERE bot=?1 AND (?2 IS NULL OR chat=?2)
             AND (?3 IS NULL OR status=?3) AND (?4 OR status NOT IN ('done','canceled')) AND (?5 IS NULL OR number<?5)
             AND (?7 OR NOT EXISTS(SELECT 1 FROM bot_item_snoozes WHERE item=number AND until>?8))
-            ORDER BY number DESC LIMIT ?6")).map_err(db_err)?;
+            {visible} ORDER BY number DESC LIMIT ?6")).map_err(db_err)?;
         let mut items = q
             .query_map(
                 params![
@@ -472,6 +505,11 @@ impl Chats {
         change: Change,
         batch: Option<Uuid>,
     ) -> io::Result<Receipt> {
+        // Even a no-op assignment reserves its request ID, without
+        // manufacturing an event or advancing the item's revision.
+        if assignment::reserved(tx, request)? {
+            return Err(invalid("Request ID already belongs to an assignment"));
+        }
         let mut operation = serde_json::json!({"change":change,"expected_revision":expected});
         if let Some(id) = batch {
             operation["batchRequestId"] = id.to_string().into();

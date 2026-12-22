@@ -35,6 +35,12 @@ pub(super) struct BotOptions {
     /// Share and edit a bot's board and open named chats. Never launches tasks.
     #[arg(long, value_name = "BOT_UUID")]
     edit_bot_board: Vec<Uuid>,
+    /// Share and change this shared board's owner Activity marks only.
+    #[arg(long, value_name = "BOT_UUID")]
+    mark_bot_items: Vec<Uuid>,
+    /// Also let the owner reassign items within this editable board.
+    #[arg(long, value_name = "BOT_UUID", requires = "edit_bot_board")]
+    reassign_bot_items: Vec<Uuid>,
     /// Permit one send of this unstarted time slot in its original bot chat.
     #[arg(long, num_args=3, value_names=["BOT_UUID","SESSION_UUID","RUN_UUID"],
           action=clap::ArgAction::Append, requires="bot_run_worker")]
@@ -106,6 +112,8 @@ pub(super) fn handles(method: &str) -> bool {
             | "bots.items.owner.list"
             | "bots.items.owner.show"
             | "bots.items.owner.opened"
+            | "bots.items.owner.mark"
+            | "bots.items.owner.reassign"
             | "bots.items.owner.comment"
             | "bots.items.owner.status"
             | "bots.items.done"
@@ -155,6 +163,23 @@ impl Grants {
             .chain(&options.annotate_bot_group)
             .copied()
             .collect::<BTreeSet<_>>();
+        ensure!(
+            options.mark_bot_items.len() <= 128
+                && options
+                    .mark_bot_items
+                    .iter()
+                    .all(|id| options.share_bot_board.contains(id)
+                        || options.edit_bot_board.contains(id)),
+            "Share the same bot board before granting access to its Activity marks"
+        );
+        ensure!(
+            options.reassign_bot_items.len() <= 128
+                && options
+                    .reassign_bot_items
+                    .iter()
+                    .all(|id| options.edit_bot_board.contains(id)),
+            "Enable edits on the same bot board before approving reassignment"
+        );
         if bots.is_empty()
             && groups.is_empty()
             && options.send_bot_run_again.is_empty()
@@ -236,6 +261,10 @@ impl Grants {
             ))
             || (!self.options.annotate_bot_group.is_empty()
                 && matches!(method, None | Some("bots.groups.send")))
+            || (!self.options.mark_bot_items.is_empty()
+                && matches!(method, None | Some("bots.items.owner.mark")))
+            || (!self.options.reassign_bot_items.is_empty()
+                && matches!(method, None | Some("bots.items.owner.reassign")))
     }
 
     pub(super) fn capabilities(&self) -> Vec<Value> {
@@ -259,6 +288,12 @@ impl Grants {
         if !o.edit_bot_board.is_empty() {
             caps.push(json!(ruca_remote::bots::START_SESSION));
         }
+        if !o.mark_bot_items.is_empty() {
+            caps.push(json!(ruca_remote::bots::OWNER_MARK));
+        }
+        if !o.reassign_bot_items.is_empty() {
+            caps.push(json!(ruca_remote::bots::OWNER_REASSIGN));
+        }
         for (read, edit, name) in [
             (&o.share_bot_board, &o.edit_bot_board, "board"),
             (&o.share_bot_avatar, &o.edit_bot_avatar, "avatar"),
@@ -279,6 +314,8 @@ impl Grants {
         let o = &self.options;
         match cmd {
             List {} => !self.bots.is_empty(),
+            OwnerMark { bot_id, .. } => o.mark_bot_items.contains(bot_id),
+            OwnerReassign { bot_id, .. } => o.reassign_bot_items.contains(bot_id),
             ChatTree { bot_id, .. } => o.share_bot_tree.contains(bot_id),
             TurnRows { group_id, .. } => o.share_bot_group_turns.contains(group_id),
             RenameThread {
@@ -521,7 +558,14 @@ impl Grants {
                 closed_only,
                 before,
                 limit,
-            } => chats.owner_board(bot_id, &chat_ids, closed_only, before, limit)?,
+            } => chats.owner_board_view(
+                bot_id,
+                &chat_ids,
+                closed_only,
+                before,
+                limit,
+                self.options.mark_bot_items.contains(&bot_id),
+            )?,
             Recent {
                 bot_id,
                 item,
@@ -532,6 +576,27 @@ impl Grants {
                 bot_id,
                 board_revision,
             } => chats.board_opened(bot_id, board_revision)?,
+            OwnerMark {
+                bot_id,
+                marks,
+                prune,
+                cleared_through,
+            } => chats.mark_owner_items(bot_id, marks, &prune, cleared_through.as_deref())?,
+            OwnerReassign {
+                bot_id,
+                item,
+                revision,
+                request_id,
+                assignee,
+                note,
+            } => chats.reassign_owner_item(
+                bot_id,
+                item,
+                revision,
+                request_id,
+                serde_json::from_value(assignee).map_err(|_| invalid())?,
+                note,
+            )?,
             BatchStatus {
                 bot_id,
                 request_id,
@@ -606,7 +671,14 @@ impl Grants {
                 all,
                 before,
                 limit,
-            } => json!(chats.items(bot_id, chat, status.map(local_status), all, before, limit)?),
+            } => json!(chats.items_page(
+                bot_id,
+                chat,
+                status.map(local_status),
+                all,
+                (before, limit),
+                self.options.mark_bot_items.contains(&bot_id)
+            )?),
             Show {
                 bot_id,
                 item,
