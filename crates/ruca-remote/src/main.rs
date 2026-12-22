@@ -274,6 +274,11 @@ enum Action {
     CleanupChatHistoryUsage,
     /// Review host activity that could be interrupted by a restart.
     RestartImpact,
+    /// Inspect redacted MCP server configuration in an approved scope.
+    McpServers {
+        #[command(subcommand)]
+        command: ruca_remote::mcp_servers::Cli,
+    },
     /// Inspect approved Git members of a registered folder workspace.
     TaskFolderStatus(ruca_remote::task_folder::Status),
     /// Preview one approved changed file in an attached Git checkout.
@@ -2899,6 +2904,9 @@ async fn run(cli: Cli) -> Result<bool> {
         Action::CleanupCached => RuntimeRequest::CleanupCached,
         Action::CleanupChatHistoryUsage => RuntimeRequest::CleanupChatHistoryUsage,
         Action::RestartImpact => RuntimeRequest::RestartImpact,
+        Action::McpServers { command } => {
+            RuntimeRequest::McpServers(command.into_request(pairing_stdin)?)
+        }
         Action::TaskFolderStatus(request) => RuntimeRequest::TaskFolderStatus(request),
         Action::TaskFolderMemberDiff(request) => RuntimeRequest::TaskFolderMemberDiff(request),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
