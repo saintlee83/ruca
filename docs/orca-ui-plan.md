@@ -481,11 +481,11 @@ Visible sidebar features waiting on small new records (activity time, origin, hi
 
 Turn details need ruca_sessions to keep more of each provider's stream — 12 tasks (S 1 · M 8 · L 3)
 
-- ◐ [M] Keep and show reasoning — `chat.rs` — Thought is collapsible. Time spent thinking is pending.
-- ◐ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line` — Shows output, failures, and exit codes. In-progress wording and elapsed time are pending.
-- ◐ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs` — Claude's edits show their diff. Codex reports only paths, so its cards have none. Gemini and OpenCode cards and the setting to hide the rollup are pending.
+- ✓ [M] Keep and show reasoning — `chat.rs`, `ruca-sessions chat/timing.rs` — Thought is collapsible. Claude's stream says how long it thought. Codex gives the thought only once it is done, so it has no time, and Gemini and OpenCode stream none.
+- ◐ [M] Show tool lines with tense, output, duration and exit code — `chat.rs step_line`, `chat/timing.rs`, `ruca-sessions chat/timing.rs` — Claude, Codex and Gemini tools show their tense, output, duration and failure. OpenCode's tools other than subagents have no lines yet, nor do turns with pictures in Gemini.
+- ◐ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs` — Claude's edits show their diff. Codex reports only paths, so its cards have none. File changes per turn in the settings hides the rollup. Gemini and OpenCode cards are pending.
 - ✓ [M] Show the agent todo list card — `chat.rs`
-- ◐ [S] Show Context compacted / cleared and truncation notices — `chat.rs` — Shows Context compacted and a notice for omitted steps. Context cleared is pending.
+- ✓ [S] Show Context compacted / cleared and truncation notices — `chat.rs`
 - ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The interim messages, time and tokens of a subagent, the summary row over several, stopping one and the live dock are pending.
 - [M] Name chats and tabs with an agent, with Regenerate name — `chat.rs, workbench.rs`
 - ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.

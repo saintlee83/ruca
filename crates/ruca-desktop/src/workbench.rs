@@ -2039,6 +2039,7 @@ impl Desktop {
             }),
             cwd: &path,
             files: links,
+            changed_files: self.settings.chat_changed_files,
         };
         match front {
             Some(Tab::Terminal(split)) => match split.show(

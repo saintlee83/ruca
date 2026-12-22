@@ -498,6 +498,24 @@ pub(super) fn marker(ui: &mut Ui) {
     });
 }
 
+/// Orca's rule across the chat with its label in the middle.
+pub(super) fn divider(ui: &mut Ui, label: &str) {
+    let p = super::appearance::palette(ui);
+    let font = egui::FontId::proportional(12.);
+    let text = controls::truncated(ui, label, font, p.muted_foreground, f32::INFINITY);
+    let size = egui::vec2(ui.available_width(), text.size().y + 16.);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+    let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), text.size());
+    for x in [
+        rect.left()..=at.left() - 12.,
+        at.right() + 12.0..=rect.right(),
+    ] {
+        ui.painter().hline(x, rect.center().y, (1., p.border));
+    }
+    ui.painter().galley(at.min, text, p.muted_foreground);
+}
+
 pub(super) fn timestamp(ui: &mut Ui, ms: u64, now: &jiff::Zoned) {
     if let Some((short, full)) = local_time(ms, now) {
         ui.label(RichText::new(short).size(11.).weak())
