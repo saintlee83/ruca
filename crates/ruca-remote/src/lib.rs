@@ -39,6 +39,8 @@ pub mod managed;
 pub mod orchestration;
 pub mod plugins;
 mod rpc_commands;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod run_mail;
 pub mod schedules;
 pub mod settings;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -575,6 +577,8 @@ pub enum RuntimeRequest {
     ChatCreate(Option<uuid::Uuid>),
     Chat(Box<agent_chat::Request>),
     Run(Box<orchestration::Request>),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    RunMail(Box<run_mail::Request>),
     Schedule(Box<schedules::Command>),
     BotAdmin(Box<bot_admin::Command>),
     BotTools(Box<bot_tools::Request>),
@@ -2480,6 +2484,8 @@ impl RuntimeRequest {
             ),
             Self::Chat(request) => request.into_rpc(),
             Self::Run(request) => request.into_rpc(),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            Self::RunMail(request) => request.into_rpc(),
             Self::Schedule(command) => command.rpc(),
             Self::Google(command) => command.rpc(),
             Self::Managed(command) => command.rpc(),
@@ -3874,6 +3880,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             RuntimeRequest::Chat(_) => Some((
                 agent_chat::CAPABILITY,
                 "Host did not advertise Ruca chat access",
+            )),
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            RuntimeRequest::RunMail(request) => Some((
+                request.capability(),
+                "Host did not enable this run mailbox operation",
             )),
             RuntimeRequest::Run(request) => {
                 use orchestration::Command::*;

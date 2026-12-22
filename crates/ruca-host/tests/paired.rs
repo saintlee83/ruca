@@ -1522,6 +1522,8 @@ mod chat_history_usage;
 mod host_paths;
 #[path = "paired/orchestration.rs"]
 mod orchestration;
+#[path = "paired/run_mail.rs"]
+mod run_mail;
 #[path = "paired/run_worker.rs"]
 mod run_worker;
 #[cfg(unix)]

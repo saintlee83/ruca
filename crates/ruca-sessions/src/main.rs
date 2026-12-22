@@ -56,6 +56,15 @@ enum Action {
         #[command(subcommand)]
         command: run_cli::RunCommand,
     },
+    /// Exchange questions and answers for one local run.
+    RunMail {
+        #[arg(long, default_value = ".")]
+        cwd: PathBuf,
+        #[arg(long)]
+        run: uuid::Uuid,
+        #[command(subcommand)]
+        command: ruca_sessions::chat::mailbox::Command,
+    },
     /// Register, inspect and serve local user webhooks.
     #[command(subcommand)]
     Webhook(user_webhook::Action),
@@ -619,6 +628,11 @@ fn run(cli: Cli) -> io::Result<()> {
         Action::SlackWebhook(args) => slack_webhook::run(store, args)?,
         Action::LinearWebhook(args) => linear_webhook::run(store, args)?,
         Action::Run { cwd, command } => run_cli::run(&store.chats()?, &cwd, command)?,
+        Action::RunMail { cwd, run, command } => {
+            let chats = store.chats()?;
+            let reply = command.execute(|request| chats.run_mail(&cwd, run, request))?;
+            println!("{}", serde_json::to_string(&reply)?);
+        }
         Action::Scheduler {
             once,
             control,
