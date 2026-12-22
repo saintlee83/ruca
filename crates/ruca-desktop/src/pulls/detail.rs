@@ -4,6 +4,7 @@
 use super::{
     conversation::Conversation,
     files::{Files, Viewed},
+    merge::Merge,
     runs::Runs,
 };
 use crate::{controls, icons::Icon, job::Job, theme, toast};
@@ -26,6 +27,7 @@ pub(super) struct Detail {
     conversation: Conversation,
     files: Files,
     runs: Runs,
+    pub merge: Merge,
 }
 
 impl Detail {
@@ -45,6 +47,7 @@ impl Detail {
             conversation: Conversation::default(),
             files: Files::default(),
             runs: Runs::default(),
+            merge: Merge::default(),
         }
     }
 
@@ -67,6 +70,7 @@ impl Detail {
         } else {
             self.files.for_new_revision()
         };
+        updated.merge = self.merge.on_return(same_revision);
         updated
     }
 
@@ -179,7 +183,9 @@ impl Detail {
             ) {
                 self.tab = tab;
             }
+            self.merge.button(ui, &self.header);
         });
+        self.merge.show(ui, &self.header);
         ui.push_id(rev, |ui| match self.tab {
             Tab::Conversation => {
                 if let Some(file) = self.conversation.show(ui, path, &self.header, links) {
@@ -364,11 +370,16 @@ mod tests {
         ]);
         let runs = Runs::fixture(&revision);
         Detail {
-            header: Header { item, revision },
+            header: Header {
+                item,
+                revision,
+                access: None,
+            },
             tab: Tab::Conversation,
             conversation,
             files,
             runs,
+            merge: Merge::default(),
         }
     }
 
