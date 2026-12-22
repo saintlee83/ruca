@@ -792,6 +792,7 @@ struct Desktop {
     search: search::Search,
     ports: ports::Ports,
     checks: checks_panel::Checks,
+    folder_tools: right_sidebar::folder::Panel,
     /// The file the explorer last opened its folders for.
     shown_file: Option<PathBuf>,
     /// A file and the line the editor shows once that file is in front.
@@ -1110,6 +1111,7 @@ impl Desktop {
             search: search::Search::default(),
             ports: ports::Ports::default(),
             checks: checks_panel::Checks::default(),
+            folder_tools: Default::default(),
             shown_file: None,
             reveal_line: None,
             edited_at: None,
@@ -1300,12 +1302,13 @@ impl Desktop {
     }
 
     fn select_project(&mut self, project: Option<Project>, preferred: Option<PathBuf>) {
+        let previous = self.workspace.take();
+        let mut folder_tools = std::mem::take(&mut self.folder_tools);
         self.project = project;
         self.workspaces.clear();
         self.archived.clear();
         self.metadata.clear();
         self.explorer = None;
-        self.workspace = None;
         self.error = None;
         let Some(project) = &self.project else { return };
         match self.store.partition_workspaces(project) {
@@ -1327,6 +1330,18 @@ impl Desktop {
             .or_else(|| self.workspaces.first())
             .map(|w| w.path.clone());
         if let Some(path) = target {
+            if project.kind == ProjectKind::Folder {
+                if previous.as_ref() != Some(&path) {
+                    folder_tools = Default::default();
+                }
+                if !folder_tools.revisit(&self.store, &path) {
+                    // A directory replaced at the same path needs a new watch.
+                    self.watched = None;
+                    self.watch = None;
+                }
+                self.review.invalidate();
+                self.folder_tools = folder_tools;
+            }
             self.select_workspace(path);
         }
     }
@@ -3132,16 +3147,26 @@ impl Desktop {
                 .as_ref()
                 .and_then(|root| watch::Watch::start(ctx, root).ok());
         }
-        let Some(watch) = &self.watch else { return };
+        let outer = self.watch.as_ref();
+        let attached = self.folder_tools.watch(self.workspace.as_deref());
         // At most once a second, however many files change.
         let wait = std::time::Duration::from_secs(1).saturating_sub(self.watched_at.elapsed());
         if !wait.is_zero() {
-            if watch.pending() {
+            if outer.is_some_and(watch::Watch::pending)
+                || attached.is_some_and(watch::Watch::pending)
+            {
                 ctx.request_repaint_after(wait);
             }
-        } else if watch.take() {
+            return;
+        }
+        // Drain both flags even when one edit was observed by both watchers.
+        let workspace_changed = outer.is_some_and(watch::Watch::take);
+        let attachment_changed = attached.is_some_and(watch::Watch::take);
+        if workspace_changed || attachment_changed {
             self.watched_at = std::time::Instant::now();
             self.review.invalidate();
+        }
+        if workspace_changed {
             self.refresh_pictures(ctx);
             if let Some(explorer) = &mut self.explorer {
                 // A failed read shows when the tree is refreshed by hand.

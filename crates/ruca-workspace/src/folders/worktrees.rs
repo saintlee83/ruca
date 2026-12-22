@@ -59,6 +59,28 @@ fn eligible(catalog: &Catalog, owner: &Project, project: &Project) -> bool {
 }
 
 impl Store {
+    /// Whether this folder has saved attachments to inspect even after it
+    /// leaves a group. This is only a catalog hint for showing the panel.
+    /// Listing and acting on a checkout still require its live identity.
+    pub fn folder_has_attachments(&self, folder: &FolderRegistration) -> io::Result<bool> {
+        let c = self.catalog()?;
+        folder.active(&c)?;
+        Ok(c.projects.iter().any(|project| {
+            project.kind == ProjectKind::Git
+                && c.worktree_lineage
+                    .get(&project.path)
+                    .is_some_and(|registry| {
+                        registry.folders.iter().any(|(path, link)| {
+                            link.folder_id == folder.folder_workspace_id
+                                && !c
+                                    .archived
+                                    .get(&project.path)
+                                    .is_some_and(|set| set.contains(path))
+                        })
+                    })
+        }))
+    }
+
     /// Resolve only a previously attached checkout. A paired read of one
     /// member must not have to inspect other repositories in the group.
     pub fn attached_worktree(

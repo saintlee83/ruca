@@ -3616,7 +3616,9 @@ impl Desktop {
             Command::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             Command::ToggleRightSidebar => self.right_sidebar_open = !self.right_sidebar_open,
             Command::Explorer => self.toggle_activity(Activity::Explorer),
-            Command::SourceControl if git => self.toggle_activity(Activity::SourceControl),
+            Command::SourceControl if git || self.has_folder_tools() => {
+                self.toggle_activity(Activity::SourceControl)
+            }
             Command::PreviousWorkspace => self.step_workspace(false),
             Command::NextWorkspace => self.step_workspace(true),
             // Orca's Select Workspace 1–9: the sidebar's workspace at that place.

@@ -15,6 +15,7 @@ use base_ref::Target;
 use eframe::egui::{self, Align, Color32, Layout, Margin, Rect, Ui, pos2, vec2};
 use ruca_sessions::Uuid;
 use ruca_workspace::comparison::{self, Revision, Scope};
+use ruca_workspace::folders::{AttachedWorktree, FolderRegistration};
 use ruca_workspace::index::conflict::Resolution;
 use ruca_workspace::index::remote::{Operation, transfer};
 use ruca_workspace::index::{
@@ -31,6 +32,37 @@ use std::{
 const MAX_ROWS: usize = 400;
 
 type RequestKey = (PathBuf, ChangeView, Target);
+
+/// A folder's Source Control row is a specific attachment, even if a
+/// different checkout subsequently takes the same absolute path.
+#[derive(Clone, Copy)]
+pub(crate) enum PanelTarget<'a> {
+    Direct(&'a Path),
+    Attached(&'a FolderRegistration, &'a AttachedWorktree),
+}
+
+impl<'a> PanelTarget<'a> {
+    fn path(self) -> &'a Path {
+        match self {
+            Self::Direct(path) => path,
+            Self::Attached(_, item) => &item.workspace.path,
+        }
+    }
+
+    fn for_action(self) -> impl FnOnce(&Store) -> io::Result<PathBuf> + use<> {
+        let path = self.path().to_owned();
+        let owner = match self {
+            Self::Direct(_) => None,
+            Self::Attached(folder, item) => Some((folder.clone(), item.clone())),
+        };
+        move |store| {
+            if let Some((folder, item)) = owner {
+                store.verify_attachment(&folder, &item)?;
+            }
+            Ok(path)
+        }
+    }
+}
 
 struct DisplayedPatch {
     generation: u64,
@@ -677,6 +709,8 @@ pub enum Activation {
     Preview(PathBuf),
     /// The checkout moved to this branch.
     Branch(String),
+    /// A folder selection must be revalidated before a review action.
+    ReviewHelp(Box<crate::pulls::actions::Request>),
     /// Orca's Source Control AI action, by its recipe's key, with Orca's prompt for it.
     Agent(&'static str, String),
     /// Orca's Git Graph tab.
@@ -960,8 +994,8 @@ impl Review {
 
     /// The right sidebar panel: branch, pull requests and the changed files.
     /// Starts a change to the repository on a worker thread.
-    fn start(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store, op: Op) {
-        if self.actions.busy() || self.worktree.as_deref() != Some(worktree) {
+    fn start(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store, op: Op) {
+        if self.actions.busy() || self.worktree.as_deref() != Some(target.path()) {
             return;
         }
         let context = recovery::Context::capture(
@@ -969,12 +1003,11 @@ impl Review {
             &self.actions.message,
             self.parsed.as_ref().map(|(_, status)| status),
         );
-        let (path, store, message) = (
-            worktree.to_owned(),
-            store.clone(),
-            self.actions.message.clone(),
-        );
+        let resolve = target.for_action();
+        let store = store.clone();
+        let message = self.actions.message.clone();
         let job = Job::start(ctx, move || {
+            let path = resolve(&store)?;
             let result = match op {
                 Op::Stage(paths) => stage_paths(&path, &paths, true).map(|()| String::new()),
                 Op::Unstage(paths) => stage_paths(&path, &paths, false).map(|()| String::new()),
@@ -1046,7 +1079,7 @@ impl Review {
     }
 
     /// Asks before changes are thrown away.
-    fn discard_dialog(&mut self, ctx: &egui::Context, worktree: &Path, store: &Store) {
+    fn discard_dialog(&mut self, ctx: &egui::Context, target: PanelTarget<'_>, store: &Store) {
         let Some(paths) = &self.discarding else {
             return;
         };
@@ -1085,7 +1118,7 @@ impl Review {
                 );
             });
         if confirmed && let Some(paths) = self.discarding.take() {
-            self.start(ctx, worktree, store, Op::Discard(paths));
+            self.start(ctx, target, store, Op::Discard(paths));
         } else if modal.should_close() {
             self.discarding = None;
         }
@@ -1144,11 +1177,12 @@ impl Review {
     pub fn panel(
         &mut self,
         ui: &mut Ui,
-        worktree: &Path,
+        target: PanelTarget<'_>,
         store: &Store,
         show_tree: &mut bool,
         active_file: Option<&file::View>,
     ) -> Option<Activation> {
+        let worktree = target.path();
         self.enter(worktree);
         let p = theme::palette(ui.ctx());
         let mut switched = None;
@@ -2321,19 +2355,20 @@ impl Review {
             self.invalidate();
         }
         if let Some(op) = request {
-            self.start(ui.ctx(), worktree, store, op);
+            self.start(ui.ctx(), target, store, op);
         }
         if draft
             && !self.actions.busy()
             && let Some(agent) = self.commit_agent.clone()
         {
-            let worktree = worktree.to_owned();
+            let resolve = target.for_action();
+            let store = store.clone();
             self.actions.drafting = Some((
                 self.actions.message.clone(),
-                Job::start(ui.ctx(), move || write_message(&worktree, &agent)),
+                Job::start(ui.ctx(), move || write_message(&resolve(&store)?, &agent)),
             ));
         }
-        self.discard_dialog(ui.ctx(), worktree, store);
+        self.discard_dialog(ui.ctx(), target, store);
         // Orca's Clear Notes, asked first.
         if self.clearing_notes {
             let body = "Every review note of this worktree goes away.";

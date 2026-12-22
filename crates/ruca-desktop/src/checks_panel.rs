@@ -464,6 +464,26 @@ impl Desktop {
         self.checks.indicator()
     }
 
+    pub(crate) fn attached_checks(
+        &mut self,
+        ctx: &egui::Context,
+        item: &ruca_workspace::folders::AttachedWorktree,
+    ) -> Option<Status> {
+        let ws = &item.workspace;
+        let branch = ws.branch.as_ref().map(|name| Branch {
+            root: ws.path.clone(),
+            name: name.clone(),
+            head: ws.head.clone(),
+            card_pull: self
+                .listings
+                .get(&item.project.path)
+                .and_then(|l| crate::sidebar::pull_for(&l.pulls.open, Some(name)))
+                .map(|pull| pull.number),
+        });
+        self.checks.update(ctx, branch, true);
+        self.checks.indicator()
+    }
+
     pub(crate) fn checks_panel(&mut self, ui: &mut Ui) -> Option<crate::pulls::actions::Request> {
         if let Some(url) = self.checks.show(ui)
             && let Err(e) = self.browser.open(&url, ui.ctx())
