@@ -147,7 +147,7 @@ fn sizes_said(before: &Value, after: &Value) -> String {
 
 /// A token count as Orca writes it: `18.6k`, `981.4k`, `1M`, with a capital M, since a
 /// lowercase one reads as minutes.
-fn tokens(count: u64) -> String {
+pub fn tokens(count: u64) -> String {
     let (unit, mark) = match count {
         // Compared after rounding, so 999,960 reads `1M` rather than `1000k`.
         _ if (count + 50) / 100 >= 10_000 => (1_000_000.0, "M"),
