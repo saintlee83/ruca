@@ -1030,10 +1030,7 @@ impl Desktop {
                     .as_ref()
                     .is_none_or(|task| task.review.is_none())
             {
-                if self.settings.jira_uppercase_key {
-                    branch.make_ascii_uppercase();
-                }
-                name.clone_from(branch);
+                crate::creation::jira_name(name, branch, self.settings.jira_uppercase_key);
             }
             // The issue's author wrote the prompt: Full access waits for a choice.
             (*full_access, *from_issue) = (false, true);
@@ -2042,6 +2039,7 @@ impl Desktop {
             }),
             cwd: &path,
             files: links,
+            changed_files: self.settings.chat_changed_files,
         };
         match front {
             Some(Tab::Terminal(split)) => match split.show(

@@ -2160,6 +2160,7 @@ impl Desktop {
                 for terminal in split.leaves_mut() {
                     let place = path.file_name().unwrap_or(path.as_os_str());
                     let finished = terminal.poll();
+                    terminal.follow_title(ctx);
                     if let Some(output) = terminal.last_output()
                         && output > since_output
                     {
@@ -2446,8 +2447,15 @@ impl Desktop {
                         existing_branch,
                         more,
                     } => {
-                        if let Some(task) = self.creation_lookup.show(ui, form_project) {
+                        if let Some((service, task)) = self.creation_lookup.show(ui, form_project) {
+                            // The name an earlier Jira choice gave goes with that choice.
+                            if *from_issue && name == branch {
+                                name.clear();
+                            }
                             (*branch, *prompt) = source.use_task(ctx, task, setup);
+                            if service == issues::Source::Jira {
+                                creation::jira_name(name, branch, self.settings.jira_uppercase_key);
+                            }
                             *from_issue = true;
                             *full_access = false;
                             *existing_branch = false;

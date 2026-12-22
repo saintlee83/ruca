@@ -186,7 +186,11 @@ impl Pane {
                 "Search inside sessions",
                 "Clear search data",
             ],
-            Self::Chat => &[crate::chat::drafts::LABEL, crate::chat::naming::LABEL],
+            Self::Chat => &[
+                crate::chat::drafts::CHANGED_FILES,
+                crate::chat::drafts::LABEL,
+                crate::chat::naming::LABEL,
+            ],
             Self::Bots => &[
                 "Show bots",
                 "Place bots above Projects",
@@ -355,7 +359,7 @@ impl Pane {
             }
             Self::Agents => "agent default arguments model claude codex installed",
             Self::Chat => {
-                "chat restore drafts unsent text local save private privacy names title agent"
+                "chat restore drafts unsent text local save private privacy file changes per turn changed files edits names title agent"
             }
             Self::Bots => "bot settings home chat permissions hidden pictures avatar sidebar",
             Self::Git => "branch prefix username",

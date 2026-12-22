@@ -736,3 +736,70 @@ fn shortcut_to_a_linked_composer_cannot_redirect_a_terminal_candidate() -> io::R
     assert!(left.input().is_empty() && right.input().is_empty());
     Ok(())
 }
+
+#[test]
+fn agent_tabs_follow_their_own_conversation_title_until_it_is_left() -> io::Result<()> {
+    use crate::terminal::session_title::Follow;
+    let root = tempfile::tempdir()?;
+    let (mut app, path) = window(root.path())?;
+    let history = root.path().join("codex");
+    fs::create_dir(&history)?;
+    let agents = [Fixture::new(&app, &path)?, Fixture::new(&app, &path)?];
+    let threads = agents.each_ref().map(|agent| agent.source.thread());
+    let name = |names: [&str; 2]| {
+        let lines = threads.iter().zip(names);
+        let lines =
+            lines.map(|(id, name)| format!("{{\"id\":\"{id}\",\"thread_name\":\"{name}\"}}\n"));
+        fs::write(
+            history.join("session_index.jsonl"),
+            lines.collect::<String>(),
+        )
+    };
+    name(["Fix the parser", "Write the docs"])?;
+    let mut tabs = Vec::new();
+    for (agent, thread) in agents.iter().zip(threads) {
+        let mut pane = Terminal::attach(app.sessions.open(agent.id)?)?;
+        assert!(
+            pane.session_title.is_none(),
+            "tests must not read real history"
+        );
+        pane.session.feed_find_fixture("\x1b]0;Program title\x07");
+        pane.session_title = Some(Follow::at(Provider::Codex, thread, history.clone()));
+        tabs.push(Tab::Terminal(Split::Leaf(pane)));
+    }
+    app.benches.insert(path.clone(), Tabs::new(tabs, 0));
+    let mut h = paint(app);
+    let titles = |h: &Window| [0, 1].map(|at| h.state().benches[&path].title(at));
+    let wait = |h: &mut Window, expected: [&str; 2]| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while titles(h) != expected {
+            assert!(Instant::now() < deadline, "{:?}", titles(h));
+            std::thread::sleep(Duration::from_millis(50));
+            h.step();
+        }
+    };
+    wait(&mut h, ["Fix the parser", "Write the docs"]);
+    name(["Fix the parser again", "Write the docs"])?;
+    wait(&mut h, ["Fix the parser again", "Write the docs"]);
+    assert_eq!(agents[0].pane(&h).header().0, "Fix the parser again");
+    let saved = serde_json::to_string(&h.state().snapshot(&h.ctx))?;
+    assert!(!saved.contains("Fix the parser"));
+
+    let split = |h: &mut Window, at: usize, act: &dyn Fn(&mut Terminal)| {
+        let tabs = h.state_mut().benches.get_mut(&path).unwrap();
+        let Tab::Terminal(split) = &mut tabs.list[at] else {
+            panic!()
+        };
+        act(split.focused_mut());
+    };
+    split(&mut h, 1, &|pane| pane.name = Some("Mine".into()));
+    assert_eq!(titles(&h), ["Fix the parser again", "Mine"]);
+    split(&mut h, 1, &|pane| {
+        pane.name = None;
+        pane.ended = true;
+    });
+    assert_eq!(titles(&h), ["Fix the parser again", "Program title"]);
+    split(&mut h, 0, &|pane| pane.run("/new"));
+    assert_eq!(titles(&h)[0], "Program title");
+    Ok(())
+}

@@ -17,7 +17,8 @@ fn claude_edit(name: &str, input: Value, result: Value, error: bool, words: &str
         "tool_use_result": result});
     assert!(steps::answer(
         &mut kept,
-        steps::results(Provider::Claude, &answer)
+        steps::results(Provider::Claude, &answer),
+        0
     ));
     kept.remove(0)
 }

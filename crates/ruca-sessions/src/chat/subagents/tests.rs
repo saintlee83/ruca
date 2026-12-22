@@ -39,7 +39,7 @@ fn notified(id: &str, status: &str, summary: &str) -> Value {
 fn told(provider: Provider, events: &[Value]) -> Vec<Step> {
     let mut steps = vec![];
     for event in events {
-        steps::observe(&mut steps, provider, event);
+        steps::observe(&mut steps, provider, event, 0);
     }
     steps
 }

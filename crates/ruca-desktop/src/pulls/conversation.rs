@@ -1,6 +1,6 @@
 //! Render the PR description, ordinary comments, reviews and inline discussions.
 
-use super::{detail::Pages, replies};
+use super::{detail::Pages, people, replies};
 use crate::{controls, theme};
 use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -198,15 +198,8 @@ impl Conversation {
                     } else {
                         text(ui, &mut self.markdown, body);
                     }
-                    let reviewers = header.item["requested_reviewers"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|user| user["login"].as_str())
-                        .collect::<Vec<_>>();
-                    if !reviewers.is_empty() {
-                        ui.weak(format!("Review requested from @{}", reviewers.join(", @")));
-                    }
+                    ui.separator();
+                    people::show(ui, path, header, &self.reviews);
                     ui.separator();
                     let items =
                         timeline(&self.comments.rows, &self.reviews.rows, &self.threads.rows);

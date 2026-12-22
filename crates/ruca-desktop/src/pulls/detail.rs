@@ -7,13 +7,14 @@ use super::{
     lifecycle::Lifecycle,
     line_comment,
     merge::Merge,
+    people,
     runs::Runs,
 };
 use crate::{controls, icons::Icon, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
 use ruca_workspace::github::pull_details::{Collection, Header, Page, Revision};
 use serde_json::Value;
-use std::{io, path::Path};
+use std::{io, path::Path, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum Tab {
@@ -31,6 +32,7 @@ pub(super) struct Detail {
     runs: Runs,
     pub merge: Merge,
     pub lifecycle: Lifecycle,
+    loaded: Instant,
 }
 
 impl Detail {
@@ -52,6 +54,7 @@ impl Detail {
             runs: Runs::default(),
             merge: Merge::default(),
             lifecycle: Lifecycle::default(),
+            loaded: Instant::now(),
         }
     }
 
@@ -90,6 +93,7 @@ impl Detail {
         mut links: Option<&mut crate::issues::workspaces::Links>,
     ) -> (bool, Option<String>) {
         let p = theme::palette(ui.ctx());
+        people::apply(ui.ctx(), &mut self.header, self.loaded);
         let rev = &self.header.revision;
         let item = &self.header.item;
         if let Some(comment) = line_comment::collect(ui.ctx(), rev) {
@@ -392,6 +396,7 @@ pub(super) mod tests {
             runs,
             merge: Merge::default(),
             lifecycle: Lifecycle::default(),
+            loaded: Instant::now(),
         }
     }
 
