@@ -571,7 +571,7 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 Other read/write sources on existing github::projects and gitlab clients — 10 tasks (S 1 · M 7 · L 2)
 
 - ✓ [M] Add the GitHub Projects picker and toolbar — `issues/projects.rs` — Select a project, choose a saved view and filter results.
-- ◐ [L] Add the Projects table view with cell editors — `issues/projects.rs` — The table is read-only. Cell editors remain.
+- ✓ [L] Add the Projects table view with cell editors — `issues/projects.rs` — Click a single-select, iteration, text, number or date cell to edit or clear it.
 - ◐ [L] Add Projects board and roadmap views — `issues/projects.rs` — Board columns are available. Roadmaps use the table with a link to GitHub.
 - ◐ [M] Add the GitLab source views in Tasks and the create dialog — `issues.rs, issues/gitlab.rs` — The source picker and item views are in Tasks. A source picker within New workspace remains.
 - ✓ [M] Add the GitLab item list — `issues/gitlab.rs` — Switch between issues and merge requests. Search by text, #issue or !MR number.

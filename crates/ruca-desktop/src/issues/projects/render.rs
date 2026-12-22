@@ -1,8 +1,11 @@
-//! Read-only saved views. Both layouts use the same ordered item indexes.
+//! Saved views. Both layouts use the same ordered item indexes.
 
-use super::data::{Field, Project, ProjectViews, Row, Table, View};
+use super::cells::{Cells, Place};
+use super::data::{Field, ProjectViews, Row, Table, View};
 use crate::{controls, theme};
-use eframe::egui::{self, Color32, Frame, RichText, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use eframe::egui::{
+    self, Color32, Frame, Response, RichText, Sense, Ui, WidgetInfo, WidgetType, pos2, vec2,
+};
 
 pub(super) fn tabs(ui: &mut Ui, list: &ProjectViews, active: Option<usize>) -> Option<usize> {
     let mut picked = None;
@@ -46,12 +49,13 @@ pub(super) fn tabs(ui: &mut Ui, list: &ProjectViews, active: Option<usize>) -> O
 
 pub(super) fn show(
     ui: &mut Ui,
-    project: &Project,
+    place: Place<'_>,
     view: &View,
-    table: &Table,
     board: bool,
     selected: &mut Option<usize>,
+    cells: &mut Cells,
 ) -> Option<String> {
+    let Place { project, table, .. } = place;
     if let Some(item) = selected.and_then(|index| table.rows.get(index)) {
         let mut open = None;
         egui::ScrollArea::vertical()
@@ -114,7 +118,7 @@ pub(super) fn show(
     if board && !table.board.is_empty() {
         *selected = cards(ui, table);
     } else {
-        *selected = grid(ui, table);
+        *selected = grid(ui, place, cells);
     }
     None
 }
@@ -129,9 +133,21 @@ fn width(field: &Field) -> f32 {
     }
 }
 
-const HEIGHT: f32 = 30.0;
+pub(super) const HEIGHT: f32 = 30.0;
 
-fn cell(ui: &mut Ui, width: f32, text: &str, heading: bool, clickable: bool) -> bool {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Look {
+    Heading,
+    Value,
+    Title,
+    Editable,
+    /// An editable cell without a value, showing what to add.
+    Empty,
+}
+
+pub(super) fn cell(ui: &mut Ui, width: f32, text: &str, name: &str, look: Look) -> Response {
+    let heading = look == Look::Heading;
+    let clickable = matches!(look, Look::Title | Look::Editable | Look::Empty);
     let p = theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         vec2(width, HEIGHT),
@@ -146,19 +162,17 @@ fn cell(ui: &mut Ui, width: f32, text: &str, heading: bool, clickable: bool) -> 
     } else {
         WidgetType::Label
     };
-    response.widget_info(|| WidgetInfo::labeled(role, true, text));
+    response.widget_info(|| WidgetInfo::labeled(role, true, name));
     if ui.is_rect_visible(rect) {
         if heading {
             ui.painter().rect_filled(rect, 0, p.card);
         } else if clickable && (response.hovered() || response.has_focus()) {
             ui.painter().rect_filled(rect, 4, p.hover(p.background));
         }
-        let ink = if heading {
-            p.muted_foreground
-        } else if clickable {
-            p.link
-        } else {
-            p.foreground
+        let ink = match look {
+            Look::Heading | Look::Empty => p.muted_foreground,
+            Look::Title => p.link,
+            Look::Value | Look::Editable => p.foreground,
         };
         controls::text(
             ui,
@@ -170,7 +184,7 @@ fn cell(ui: &mut Ui, width: f32, text: &str, heading: bool, clickable: bool) -> 
         );
         controls::hairline_below(ui, rect);
     }
-    response.on_hover_text(text).clicked()
+    response.on_hover_text(text)
 }
 
 enum Line<'a> {
@@ -178,7 +192,8 @@ enum Line<'a> {
     Item(usize),
 }
 
-fn grid(ui: &mut Ui, table: &Table) -> Option<usize> {
+fn grid(ui: &mut Ui, place: Place<'_>, cells: &mut Cells) -> Option<usize> {
+    let table = place.table;
     let mut lines = Vec::new();
     if table.groups.is_empty() {
         lines.extend((0..table.rows.len()).map(Line::Item));
@@ -199,7 +214,7 @@ fn grid(ui: &mut Ui, table: &Table) -> Option<usize> {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             ui.horizontal(|ui| {
                 for field in &table.columns {
-                    cell(ui, width(field), &field.name, true, false);
+                    cell(ui, width(field), &field.name, &field.name, Look::Heading);
                 }
             });
             egui::ScrollArea::vertical()
@@ -209,23 +224,27 @@ fn grid(ui: &mut Ui, table: &Table) -> Option<usize> {
                     for line in &lines[range] {
                         match line {
                             Line::Group(name, count) => {
-                                cell(ui, width_all, &format!("{name}  ·  {count}"), true, false);
+                                let text = format!("{name}  ·  {count}");
+                                cell(ui, width_all, &text, &text, Look::Heading);
                             }
                             Line::Item(index) => {
                                 let row = &table.rows[*index];
                                 ui.push_id(&row.id, |ui| {
                                     ui.horizontal(|ui| {
-                                        for field in &table.columns {
-                                            let clickable =
+                                        for (at, field) in table.columns.iter().enumerate() {
+                                            let width = width(field);
+                                            if !row.restricted() && field.property().is_some() {
+                                                ui.push_id(at, |ui| {
+                                                    cells.show(ui, place, row, field, width);
+                                                });
+                                                continue;
+                                            }
+                                            let text = row.cell(field);
+                                            let title =
                                                 !row.restricted() && field.data_type == "TITLE";
-                                            if cell(
-                                                ui,
-                                                width(field),
-                                                &row.cell(field),
-                                                false,
-                                                clickable,
-                                            ) && clickable
-                                            {
+                                            let look =
+                                                if title { Look::Title } else { Look::Value };
+                                            if cell(ui, width, &text, &text, look).clicked() {
                                                 chosen = Some(*index);
                                             }
                                         }
@@ -239,7 +258,7 @@ fn grid(ui: &mut Ui, table: &Table) -> Option<usize> {
     chosen
 }
 
-fn dot(token: &str, p: &theme::Palette) -> Color32 {
+pub(super) fn dot(token: &str, p: &theme::Palette) -> Color32 {
     match token {
         "GREEN" => p.status_success,
         "RED" => p.destructive,
