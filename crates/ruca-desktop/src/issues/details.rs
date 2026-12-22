@@ -8,7 +8,7 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use ruca_workspace::github::{
     MAX_REVIEW_BODY,
     issues::{COMMENTS_PER_PAGE, Operation, Remote},
-    people::{Item, Kind},
+    people::Kind,
 };
 use serde_json::Value;
 use std::{io, path::Path};
@@ -229,26 +229,6 @@ impl Details {
         ctx.request_repaint();
     }
 
-    /// Shows a label, assignee or state changed here before the page is read again.
-    fn apply_people(&self, issue: &mut Issue, ctx: &egui::Context) {
-        let Some(item) = self.item(issue) else { return };
-        let shared = people::editor(ctx, &item);
-        let mut editor = shared.lock().unwrap();
-        if let Some(item) = editor
-            .confirmed(ctx, &issue.updated, issue.loaded)
-            .and_then(Issue::from_item)
-        {
-            issue.state = item.state;
-            issue.labels = item.labels;
-            issue.assignees = item.assignees;
-            issue.updated = item.updated;
-        }
-    }
-
-    fn item(&self, issue: &Issue) -> Option<Item> {
-        Some(Item::Issue(issue.target.clone()?, self.remote))
-    }
-
     fn dirty(&self) -> bool {
         !self.comment.text.is_empty()
             || self
@@ -311,7 +291,7 @@ impl Details {
         links: &mut super::workspaces::Links,
     ) -> Outcome {
         self.poll(issue, ui.ctx());
-        self.apply_people(issue, ui.ctx());
+        issue.apply_people(self.remote, ui.ctx());
         if self.refresh_on_resume && !self.busy() {
             self.refresh_on_resume = false;
             if self.error.is_none() {
@@ -391,7 +371,7 @@ impl Details {
                 });
             }
         }
-        let item = self.item(issue);
+        let item = issue.item(self.remote);
         let editor = item.as_ref().map(|item| people::editor(ui.ctx(), item));
         let mut editing = item
             .as_ref()
@@ -877,7 +857,7 @@ mod tests {
         let mut ui = fixture();
         let shared = {
             let data = ui.state();
-            people::editor(&ui.ctx, &data.detail.item(&data.issue).unwrap())
+            people::editor(&ui.ctx, &data.issue.item(data.detail.remote).unwrap())
         };
         let sent = Arc::new(Mutex::new(vec![]));
         let (reply, replies) = mpsc::channel();

@@ -536,7 +536,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Show comments and edit the issue description — `issues/details.rs` — Read comments in pages and save description edits explicitly.
 - ◐ [M] Add the comment composer with preview, images and mentions — `issues/details.rs` — GitHub issue comments have Markdown preview and participant mentions. PR thread replies use the same composer. Image upload remains.
 - [S] Add reactions on PR comments — `pulls.rs`
-- ◐ [M] Edit status, labels and assignees on pages and rows — `issues/people.rs`, `pulls/people.rs` — Issue and PR pages have searchable pickers, and an issue can be closed as completed or not planned and reopened. Editing on list rows and closing as a duplicate remain.
+- ✓ [M] Edit status, labels and assignees on pages and rows — `issues/people.rs`, `pulls/people.rs` — Issue and PR pages and list rows have searchable pickers. An issue can be closed as completed, not planned or a duplicate of another issue, and reopened. As in Orca, a PR row does not change the state of the PR.
 - ✓ [M] Add the New GitHub issue dialog — `issues/create.rs` — Check the destination and preview the issue before submitting.
 - ✓ [M] Add the PR page header and Conversation/Files/Checks tabs — `pulls/detail.rs` — Each tab loads separately for the selected PR revision.
 - ✓ [M] Show PR description and review threads with reply — `pulls/conversation.rs`, `pulls/replies.rs` — A reply posts to its thread. Unsent text survives refreshes and failed sends.
@@ -702,7 +702,7 @@ Choose a source in **Tasks**. The selection survives a restart. **Settings → I
 
 | Source | What you can do |
 | --- | --- |
-| GitHub | Switch between PRs, Issues and Projects. Type to filter the current page and press Enter to search the repository. Open a PR’s Conversation, Files or Checks. Preview and submit a new issue, edit an issue description or post a comment. Edit text, number, date, select and iteration cells in a Projects table. Drag a board card to another column, or use the menu on the card. |
+| GitHub | Switch between PRs, Issues and Projects. Type to filter the current page and press Enter to search the repository. Open a PR’s Conversation, Files or Checks. Preview and submit a new issue, edit an issue description or post a comment. Change the status, labels and assignees of an issue and the labels and assignees of a PR on its page or in the list. Edit text, number, date, select and iteration cells in a Projects table. Drag a board card to another column, or use the menu on the card. |
 | GitLab | Search issues and merge requests or look up `#123` or `!123`. Read descriptions, discussions, changes and available pipeline details. My Todos covers the selected account. |
 | Linear | Pick a team and filter by assignment, creator or status. Use list or board view, read the issue and check its due date. Create an issue or project for a team. |
 | Jira | Filter by project or preset, run JQL and choose a saved Jira filter. Read Cloud and Data Center issues and available comments. Create issues using the selected project’s supported fields. |

@@ -3,7 +3,7 @@
 
 use super::data::{Field, Project, Row, Table, stored};
 use super::render::{self, Look};
-use crate::{controls, icons::Icon, job::Job, theme, toast};
+use crate::{controls, issues::people, job::Job, theme, toast};
 use eframe::egui::{self, Id, Key, Ui, pos2, vec2};
 use ruca_workspace::github::projects::{
     FieldValue,
@@ -108,23 +108,7 @@ impl Cells {
     }
 
     pub(super) fn notices(&mut self, ui: &mut Ui) {
-        let ink = theme::palette(ui.ctx()).destructive;
-        let mut dismissed = None;
-        for (at, notice) in self.notices.iter().enumerate() {
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(12, 4))
-                .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        if controls::small_icon_button(ui, Icon::Close, "Dismiss").clicked() {
-                            dismissed = Some(at);
-                        }
-                        ui.add(egui::Label::new(egui::RichText::new(notice).color(ink)).wrap());
-                    });
-                });
-        }
-        if let Some(at) = dismissed {
-            self.notices.remove(at);
-        }
+        self.notices.retain(|text| !people::notice(ui, text));
     }
 
     /// The table is being read again, so its cells no longer predate the changes under way.

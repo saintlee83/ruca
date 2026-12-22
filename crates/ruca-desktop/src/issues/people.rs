@@ -2,9 +2,15 @@
 //! What is being sent lives in the window's memory by item, so a refresh or navigation
 //! cannot send it again and its answer cannot reach another item.
 
-use crate::{controls, icons::Icon, job::Job, theme, toast};
-use eframe::egui::{self, Color32, RichText, Ui};
-use ruca_workspace::github::people::{Change, Choices, Item, Kind, Reason, has};
+use crate::{
+    controls,
+    icons::{self, Icon},
+    job::Job,
+    theme, toast,
+};
+use eframe::egui::{self, Color32, Rect, Response, RichText, Ui, pos2, vec2};
+pub(crate) use ruca_workspace::github::people::Item;
+use ruca_workspace::github::people::{Change, Choices, Kind, Reason, has};
 use serde_json::Value;
 use std::{
     io,
@@ -12,6 +18,9 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 pub(crate) type Fake = Arc<dyn Fn(&Change) -> io::Result<Value> + Send + Sync>;
@@ -25,6 +34,8 @@ pub(crate) struct Editor {
     choices: Option<io::Result<Choices>>,
     sending: Option<(Change, Job<Value>)>,
     problem: Option<String>,
+    /// The number of the other issue, while the state menu asks for it.
+    duplicate: Option<String>,
     /// The item GitHub returned after the last change made here, and when.
     confirmed: Option<(Value, Instant)>,
     #[cfg(test)]
@@ -34,6 +45,56 @@ pub(crate) struct Editor {
 pub(crate) fn editor(ctx: &egui::Context, item: &Item) -> Arc<Mutex<Editor>> {
     let id = egui::Id::new(("github-people", item.url().to_lowercase()));
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Editor>>>(id).clone())
+}
+
+/// A line about something that failed. True once it is dismissed.
+pub(super) fn notice(ui: &mut Ui, text: &str) -> bool {
+    let ink = theme::palette(ui.ctx()).destructive;
+    let row = |ui: &mut Ui| {
+        let dismissed = controls::small_icon_button(ui, Icon::Close, "Dismiss").clicked();
+        ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap());
+        dismissed
+    };
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(12, 4))
+        .show(ui, |ui| ui.horizontal_top(row).inner)
+        .inner
+}
+
+/// Why the changes to these items failed, also for one that the list does not show now.
+pub(crate) fn notices(ui: &mut Ui, items: impl Iterator<Item = Item>) {
+    for item in items {
+        let shared = editor(ui.ctx(), &item);
+        let mut editor = shared.lock().unwrap();
+        if let Some(problem) = &editor.problem
+            && notice(ui, &format!("#{}: {problem}", item.number()))
+        {
+            editor.problem = None;
+        }
+    }
+}
+
+/// The assignees as part of the line under a title.
+pub(crate) fn assigned(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| format!("Assigned to {}", names.join(", ")))
+}
+
+/// A button painted by its row. Its ID comes from the item, because another item can take
+/// the place of this one while the menu of the button is open.
+pub(crate) fn hit(ui: &Ui, rect: Rect, item: &Item, name: &str, label: &str) -> Response {
+    let p = theme::palette(ui.ctx());
+    let id = ui.id().with((item.url(), name));
+    let hit = ui.interact(rect, id, egui::Sense::click());
+    hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    if hit.hovered() || hit.has_focus() {
+        ui.painter().rect_filled(rect, 4, p.wash(0.1));
+    }
+    if hit.has_focus() {
+        let ring = (1.0, p.ring);
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect_stroke(rect, 4, ring, inside);
+    }
+    hit.on_hover_text(label)
 }
 
 fn title(kind: Kind) -> &'static str {
@@ -53,7 +114,23 @@ fn done(change: &Change) -> &'static str {
         Change::Add(..) => "Reviewer requested",
         Change::Remove(..) => "Reviewer removed",
         Change::Close(_) => "Issue closed",
+        Change::Duplicate(_) => "Issue closed as a duplicate",
         Change::Reopen => "Issue reopened",
+    }
+}
+
+/// The issue number the user typed for the original.
+fn original(text: &str, own: u64) -> Result<u64, &'static str> {
+    let text = text.trim();
+    let text = text.strip_prefix('#').unwrap_or(text);
+    if text.is_empty() {
+        return Err("Enter an issue number in this repository.");
+    }
+    match text.parse() {
+        Err(_) => Err("Use a whole issue number."),
+        Ok(0) => Err("Use a positive issue number."),
+        Ok(number) if number == own => Err("Choose a different issue."),
+        Ok(number) => Ok(number),
     }
 }
 
@@ -154,7 +231,60 @@ impl Editor {
     ) {
         let label = format!("Edit {}", title(kind).to_lowercase());
         let button = controls::small_icon_button(ui, Icon::Pencil, &label);
-        let shown = egui::Popup::menu(&button)
+        self.names(&button, path, item, kind, selected, except);
+        if self.changing(kind) {
+            ui.spinner();
+        }
+    }
+
+    fn changing(&self, kind: Kind) -> bool {
+        matches!(&self.sending, Some((Change::Add(k, _) | Change::Remove(k, _), _))
+            if title(*k) == title(kind))
+    }
+
+    /// The label and assignee pickers of a list row, side by side in `rect`.
+    pub fn row(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        path: &Path,
+        item: &Item,
+        labels: &[String],
+        assignees: &[String],
+    ) {
+        let half = rect.width() / 2.0;
+        for (kind, icon, names, x) in [
+            (Kind::Label, Icon::named("Tag"), labels, 0.5),
+            (Kind::Assignee, Icon::named("UserRound"), assignees, 1.5),
+        ] {
+            let center = pos2(rect.left() + half * x, rect.center().y);
+            let name = title(kind).to_lowercase();
+            let label = format!("Edit {name} of #{}", item.number());
+            let at = Rect::from_center_size(center, vec2(22.0, 22.0));
+            let button = hit(ui, at, item, &name, &label);
+            let glyph = Rect::from_center_size(center, vec2(14.0, 14.0));
+            if self.changing(kind) {
+                egui::Spinner::new().paint_at(ui, glyph);
+            } else {
+                let ink = theme::palette(ui.ctx()).muted_foreground;
+                icons::paint(ui.painter(), glyph, icon, ink);
+            }
+            self.names(&button, path, item, kind, names, "");
+        }
+    }
+
+    /// The searchable list behind `button`.
+    #[allow(clippy::too_many_arguments)]
+    fn names(
+        &mut self,
+        button: &Response,
+        path: &Path,
+        item: &Item,
+        kind: Kind,
+        selected: &[String],
+        except: &str,
+    ) {
+        let shown = egui::Popup::menu(button)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(240.0);
@@ -171,11 +301,6 @@ impl Editor {
             self.open = None;
             self.loading = None;
             self.choices = None;
-        }
-        if matches!(&self.sending, Some((Change::Add(k, _) | Change::Remove(k, _), _))
-            if title(*k) == title(kind))
-        {
-            ui.spinner();
         }
     }
 
@@ -280,35 +405,88 @@ impl Editor {
     /// The issue state, as the menu that changes it.
     pub fn state(&mut self, ui: &mut Ui, path: &Path, item: &Item, state: &str, color: Color32) {
         let text = RichText::new(state).color(color).size(12.0);
+        let button = ui.add_enabled(self.sending.is_none(), egui::Button::new(text));
+        self.states(ui, &button, path, item, state);
+        if matches!(
+            self.sending,
+            Some((Change::Close(_) | Change::Duplicate(_) | Change::Reopen, _))
+        ) {
+            ui.spinner();
+        }
+    }
+
+    /// The changes of the issue state behind `button`.
+    pub fn states(&mut self, ui: &Ui, button: &Response, path: &Path, item: &Item, state: &str) {
         let mut change = None;
-        ui.add_enabled_ui(self.sending.is_none(), |ui| {
-            ui.menu_button(text, |ui| {
+        let shown = egui::Popup::menu(button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                if self.sending.is_some() {
+                    ui.disable();
+                }
                 if state != "Open" {
                     if controls::menu_item(ui, Icon::CircleDot, "Open").clicked() {
                         change = Some(Change::Reopen);
                     }
-                    return;
-                }
-                for (icon, label, reason) in [
-                    (Icon::CircleCheck, "Close as completed", Reason::Completed),
-                    (
-                        Icon::named("CircleSlash"),
-                        "Close as not planned",
-                        Reason::NotPlanned,
-                    ),
-                ] {
-                    if controls::menu_item(ui, icon, label).clicked() {
-                        change = Some(Change::Close(reason));
+                } else if self.duplicate.is_some() {
+                    change = self.ask_original(ui, item);
+                } else {
+                    for (icon, label, reason) in [
+                        (Icon::CircleCheck, "Close as completed", Reason::Completed),
+                        (
+                            Icon::named("CircleSlash"),
+                            "Close as not planned",
+                            Reason::NotPlanned,
+                        ),
+                    ] {
+                        if controls::menu_item(ui, icon, label).clicked() {
+                            change = Some(Change::Close(reason));
+                        }
+                    }
+                    if controls::menu_item(ui, Icon::Copy, "Close as duplicate…").clicked() {
+                        self.duplicate = Some(String::new());
+                        ui.ctx().request_repaint();
                     }
                 }
+                if change.is_some() {
+                    ui.close();
+                }
             });
-        });
-        if matches!(self.sending, Some((Change::Close(_) | Change::Reopen, _))) {
-            ui.spinner();
+        if shown.is_none() {
+            self.duplicate = None;
         }
         if let Some(change) = change {
+            self.duplicate = None;
             self.send(ui.ctx(), path, item, change);
         }
+    }
+
+    fn ask_original(&mut self, ui: &mut Ui, item: &Item) -> Option<Change> {
+        let text = self.duplicate.as_mut()?;
+        ui.set_width(240.0);
+        let label = ui.label("Close as a duplicate of issue");
+        let field = ui
+            .add(
+                egui::TextEdit::singleline(text)
+                    .hint_text("#123")
+                    .desired_width(f32::INFINITY),
+            )
+            .labelled_by(label.id);
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let original = original(text, item.number());
+        if let Err(problem) = original
+            && !text.trim().is_empty()
+        {
+            ui.colored_label(theme::palette(ui.ctx()).destructive, problem);
+        }
+        let close = controls::primary_button(ui, original.is_ok(), "Close as duplicate");
+        if !enter && !close.clicked() {
+            if ui.memory(|m| m.focused().is_none()) {
+                field.request_focus();
+            }
+            return None;
+        }
+        original.ok().map(Change::Duplicate)
     }
 
     pub fn problem(&self, ui: &mut Ui) {
