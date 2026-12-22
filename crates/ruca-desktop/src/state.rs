@@ -271,6 +271,7 @@ pub struct Settings {
     pub hide_detached_workspaces: bool,
     pub hide_cli_workspaces: bool,
     pub hide_paired_workspaces: bool,
+    pub hide_automation_workspaces: bool,
     /// A listed project hides worktrees with no creation record, except
     /// for the explicit paths in its set.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -536,6 +537,7 @@ impl Default for Settings {
             hide_detached_workspaces: false,
             hide_cli_workspaces: false,
             hide_paired_workspaces: false,
+            hide_automation_workspaces: false,
             external_worktrees: BTreeMap::new(),
             keep_primary_workspaces: true,
             open_in_hidden: vec![],

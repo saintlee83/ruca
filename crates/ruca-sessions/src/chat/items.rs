@@ -379,7 +379,7 @@ impl Chats {
         };
         let mut links=tx.prepare("SELECT kind,reference,CASE kind
             WHEN 'task' THEN (SELECT state FROM turns WHERE chat=reference ORDER BY number DESC LIMIT 1)
-            WHEN 'schedule' THEN (SELECT CASE enabled WHEN 1 THEN 'enabled' ELSE 'disabled' END FROM bot_schedules WHERE id=reference AND bot=?2)
+            WHEN 'schedule' THEN (SELECT CASE enabled WHEN 1 THEN 'enabled' ELSE 'disabled' END FROM schedule_states WHERE id=reference AND bot=?2)
             END FROM bot_item_links WHERE item=?1 ORDER BY kind,reference").map_err(db_err)?;
         let links = links
             .query_map(params![n, bot.to_string()], |r| {

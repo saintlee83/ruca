@@ -14,7 +14,7 @@ const QUERY_BYTES: usize = 2048;
 
 #[derive(Default)]
 pub(crate) struct Picker {
-    query: String,
+    pub(crate) query: String,
     requested: String,
     search_after: f64,
     pending: Option<(String, Job<Vec<String>>)>,
@@ -23,7 +23,7 @@ pub(crate) struct Picker {
     composing: bool,
 }
 
-fn short(reference: &str) -> &str {
+pub(crate) fn short(reference: &str) -> &str {
     ["refs/heads/", "refs/remotes/", "refs/tags/"]
         .iter()
         .find_map(|prefix| reference.strip_prefix(prefix))
@@ -103,81 +103,8 @@ impl Picker {
                     choice = Some(None);
                 }
             });
-            let id = ui.id().with("query");
-            let owns = ui.memory(|m| {
-                m.has_focus(id) || (m.had_focus_last_frame(id) && m.focused().is_none())
-            });
-            let ime = controls::ime_navigation(ui, &mut self.composing, owns);
-            let hint = "Search branches by name...";
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .id(id)
-                    .hint_text(hint)
-                    .desired_width(f32::INFINITY),
-            );
-            controls::keep_ime_focus(&field, self.composing);
-            if !field.has_focus() {
-                self.composing = false;
-            }
-            self.update(ui.ctx(), store, project, ui.input(|i| i.time));
-            let query = self.query.trim();
-            if query.len() > QUERY_BYTES {
-                ui.weak("Shorten the search to 2 KiB.");
-            } else if query.chars().take(2).count() == 2 && !self.composing {
-                match &self.shown {
-                    None => {
-                        ui.weak("Searching branches...");
-                    }
-                    Some(Err(error)) => {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                "Could not search branches",
-                            )
-                            .on_hover_text(error.to_string());
-                            if ui.small_button("Retry").clicked() {
-                                self.error = None;
-                                self.requested.clear();
-                                ui.ctx().request_repaint();
-                            }
-                        });
-                    }
-                    Some(Ok(refs)) if refs.is_empty() => {
-                        ui.weak("No matching branches or tags.");
-                    }
-                    Some(Ok(refs)) => {
-                        egui::ScrollArea::vertical()
-                            .max_height(145.)
-                            .id_salt("refs")
-                            .show(ui, |ui| {
-                                for reference in refs {
-                                    let title = label(reference, refs);
-                                    let hit = ui
-                                        .push_id(reference, |ui| {
-                                            ui.selectable_label(
-                                                reference == base
-                                                    || (title == *base && short(reference) == base),
-                                                &title,
-                                            )
-                                        })
-                                        .inner;
-                                    if hit.on_hover_text(reference).clicked() && !ime {
-                                        choice = Some(Some(reference.clone()));
-                                    }
-                                }
-                            });
-                    }
-                }
-            }
-            // Retain the existing exact-ref path for commit IDs and names
-            // outside the first page. The store revalidates every choice.
-            if !query.is_empty()
-                && query.len() <= 1024
-                && !self.composing
-                && ui.small_button("Use exact ref or commit").clicked()
-                && !ime
-            {
-                choice = Some(Some(query.to_owned()));
+            if let Some(reference) = self.search(ui, store, project, base) {
+                choice = Some(Some(reference));
             }
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
@@ -193,5 +120,89 @@ impl Picker {
                 Err(error) => self.error = Some(error.to_string()),
             }
         }
+    }
+
+    /// The branch search alone: what the user picked, which the caller keeps.
+    pub(crate) fn search(
+        &mut self,
+        ui: &mut egui::Ui,
+        store: &Store,
+        project: &Project,
+        base: &str,
+    ) -> Option<String> {
+        let mut choice = None;
+        let id = ui.id().with("query");
+        let owns =
+            ui.memory(|m| m.has_focus(id) || (m.had_focus_last_frame(id) && m.focused().is_none()));
+        let ime = controls::ime_navigation(ui, &mut self.composing, owns);
+        let hint = "Search branches by name...";
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .id(id)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY),
+        );
+        controls::keep_ime_focus(&field, self.composing);
+        if !field.has_focus() {
+            self.composing = false;
+        }
+        self.update(ui.ctx(), store, project, ui.input(|i| i.time));
+        let query = self.query.trim();
+        if query.len() > QUERY_BYTES {
+            ui.weak("Shorten the search to 2 KiB.");
+        } else if query.chars().take(2).count() == 2 && !self.composing {
+            match &self.shown {
+                None => {
+                    ui.weak("Searching branches...");
+                }
+                Some(Err(error)) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(ui.visuals().error_fg_color, "Could not search branches")
+                            .on_hover_text(error.to_string());
+                        if ui.small_button("Retry").clicked() {
+                            self.error = None;
+                            self.requested.clear();
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                }
+                Some(Ok(refs)) if refs.is_empty() => {
+                    ui.weak("No matching branches or tags.");
+                }
+                Some(Ok(refs)) => {
+                    egui::ScrollArea::vertical()
+                        .max_height(145.)
+                        .id_salt("refs")
+                        .show(ui, |ui| {
+                            for reference in refs {
+                                let title = label(reference, refs);
+                                let hit = ui
+                                    .push_id(reference, |ui| {
+                                        ui.selectable_label(
+                                            reference == base
+                                                || (title == base && short(reference) == base),
+                                            &title,
+                                        )
+                                    })
+                                    .inner;
+                                if hit.on_hover_text(reference).clicked() && !ime {
+                                    choice = Some(reference.clone());
+                                }
+                            }
+                        });
+                }
+            }
+        }
+        // Retain the existing exact-ref path for commit IDs and names
+        // outside the first page. The store revalidates every choice.
+        if !query.is_empty()
+            && query.len() <= 1024
+            && !self.composing
+            && ui.small_button("Use exact ref or commit").clicked()
+            && !ime
+        {
+            choice = Some(query.to_owned());
+        }
+        choice
     }
 }
