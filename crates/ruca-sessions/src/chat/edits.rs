@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt::Write as _;
 
+mod opencode;
+pub(super) use opencode::opencode;
+
 /// The most of an edit's diff that is kept.
 const PATCH_LIMIT: usize = 8 * 1024;
 
@@ -90,22 +93,32 @@ impl Edit {
     }
 }
 
-/// The edit a Claude tool call asks for. Its result decides whether it was made.
-pub(super) fn claude(name: &str, input: &Value) -> Option<Edit> {
+/// Whether a provider's path can name a file.
+fn named(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 4096
+}
+
+/// A whole text as new lines.
+fn whole(content: &str) -> String {
+    let count = content.lines().count();
+    let mut patch = String::new();
+    if count > 0 {
+        let _ = writeln!(patch, "@@ -0,0 +1,{count} @@");
+        push(&mut patch, '+', content.lines());
+    }
+    patch
+}
+
+/// The edit a tool call of Claude or Gemini asks for. Its result decides whether it was made.
+pub(super) fn asked(name: &str, input: &Value) -> Option<Edit> {
     let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
     let replaced = |edit: &Value| snippet(&text(&edit["old_string"]), &text(&edit["new_string"]));
     let (path, kind, patch) = match name {
-        "Write" => {
-            let content = text(&input["content"]);
-            let count = content.lines().count();
-            let mut patch = String::new();
-            if count > 0 {
-                let _ = writeln!(patch, "@@ -0,0 +1,{count} @@");
-                push(&mut patch, '+', content.lines());
-            }
+        "Write" | "write_file" => {
+            let patch = whole(input["content"].as_str().unwrap_or(""));
             ("file_path", Kind::Added, patch)
         }
-        "Edit" => ("file_path", Kind::Edited, replaced(input)),
+        "Edit" | "replace" => ("file_path", Kind::Edited, replaced(input)),
         "MultiEdit" => {
             let edits = input["edits"].as_array().into_iter().flatten();
             ("file_path", Kind::Edited, edits.map(replaced).collect())
@@ -114,7 +127,8 @@ pub(super) fn claude(name: &str, input: &Value) -> Option<Edit> {
         "NotebookEdit" => ("notebook_path", Kind::Edited, String::new()),
         _ => return None,
     };
-    Some(Edit::of(input[path].as_str()?, kind, patch))
+    let path = input[path].as_str().filter(|path| named(path))?;
+    Some(Edit::of(path, kind, patch))
 }
 
 /// Reads the structured result beside a tool result, or the result's words without one.

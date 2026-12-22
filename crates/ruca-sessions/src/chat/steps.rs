@@ -63,7 +63,7 @@ type Answer = (
 const OUTPUT_LIMIT: usize = 4 * 1024;
 
 /// A tool's output, its start only.
-fn output(text: &str) -> Option<String> {
+pub(super) fn output(text: &str) -> Option<String> {
     let text = text.trim_end();
     if text.is_empty() {
         return None;
@@ -298,7 +298,7 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
                 Some("tool_use") => {
                     let name = block["name"].as_str().unwrap_or("Tool");
                     let mut call = tool(name, &block["input"]);
-                    call.edit = edits::claude(name, &block["input"]);
+                    call.edit = edits::asked(name, &block["input"]);
                     call.agent = subagents::claude(name, &block["input"]);
                     call.id = block["id"].as_str().map(str::to_owned);
                     Some(call)
@@ -317,6 +317,10 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
         }
         (Provider::Gemini, "tool_use") => vec![Step {
             id: event["tool_id"].as_str().map(str::to_owned),
+            edit: edits::asked(
+                event["tool_name"].as_str().unwrap_or(""),
+                &event["parameters"],
+            ),
             ..tool(
                 event["tool_name"].as_str().unwrap_or("Tool"),
                 &event["parameters"],
@@ -354,7 +358,11 @@ pub(super) fn of(provider: Provider, event: &Value) -> Vec<Step> {
         {
             subagents::codex(&event["item"])
         }
-        (Provider::OpenCode, "tool_use") => subagents::opencode(&event["part"]),
+        (Provider::OpenCode, "tool_use") => {
+            let mut found = subagents::opencode(&event["part"]);
+            found.extend(edits::opencode(&event["part"]));
+            found
+        }
         // The item that is done takes the place of the one that started, by its id.
         (Provider::Codex, "item.started" | "item.updated" | "item.completed")
             if ty == "item.completed" || event["item"]["id"].is_string() =>
@@ -479,7 +487,7 @@ pub(super) fn step(action: &str, target: &str) -> Step {
     }
 }
 
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
