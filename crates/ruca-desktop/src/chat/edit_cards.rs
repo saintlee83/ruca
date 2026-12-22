@@ -1,0 +1,365 @@
+//! Orca's card for each edit an agent made, and the files a turn changed under its reply.
+use super::{FileAction, Turn, appearance, controls, egui, steps::Step, theme};
+use crate::{
+    diff::Hunks,
+    icons::{self, Icon},
+};
+use egui::{Align, Layout, RichText, Sense, Ui, vec2};
+use ruca_sessions::chat::edits::{Edit, Kind};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+/// The files of a turn listed before Show more.
+const SHOWN_FILES: usize = 5;
+
+/// A turn's number and one of its steps.
+type Key = (u64, usize);
+
+/// A card, and whether it stands under a file of the turn's list rather than among the steps.
+type Card = (Key, bool);
+
+#[derive(Default)]
+pub(super) struct EditCards {
+    /// The cards that are not as they start: folded among the steps, open under a file.
+    toggled: HashSet<Card>,
+    /// The files unfolded in a turn's list, by the first step that changed each.
+    files: HashSet<Key>,
+    /// The turns whose list shows all of its files.
+    all: HashSet<u64>,
+    /// The diffs of open cards, parsed and laid out once.
+    diffs: HashMap<Card, Hunks>,
+    rollups: HashMap<u64, Rollup>,
+}
+
+struct Rollup {
+    /// The edits it was made from: a turn that still gains one is counted again.
+    edits: usize,
+    added: usize,
+    removed: usize,
+    partial: bool,
+    files: Vec<Changed>,
+}
+
+struct Changed {
+    full: PathBuf,
+    /// From the agent's folder when it is inside it.
+    path: String,
+    added: usize,
+    removed: usize,
+    deleted: bool,
+    diff: bool,
+    steps: Vec<usize>,
+}
+
+/// The edit a step made. One that waits, failed or was denied keeps its plain line.
+pub(super) fn landed(step: &Step) -> Option<&Edit> {
+    step.edit.as_ref().filter(|edit| edit.landed)
+}
+
+/// A step's first word, which must not claim an edit that was not made.
+pub(super) fn verb(step: &Step) -> &str {
+    match &step.edit {
+        Some(edit) if !edit.landed && step.failed => "Tried to edit",
+        Some(edit) if !edit.landed => "Editing",
+        _ => &step.action,
+    }
+}
+
+fn name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// The agent's folder as the agent reports it, also when the workspace was opened through a link.
+fn resolved(cwd: &Path) -> PathBuf {
+    ruca_workspace::canonical_path(cwd).unwrap_or_else(|_| cwd.to_owned())
+}
+
+/// The path from the agent's folder when it is inside it.
+fn within(path: &str, folder: &Path) -> String {
+    let full = folder.join(path);
+    let path = full.strip_prefix(folder).unwrap_or(&full);
+    path.display().to_string()
+}
+
+/// Follows the path as a link in a reply does; its own characters stay part of the name.
+fn open(path: &str) -> FileAction {
+    let path = path.replace('%', "%25").replace(' ', "%20");
+    FileAction::Open(format!("#orca-native-chat-file-path={path}"))
+}
+
+/// The file's name, a link unless the file is gone. Reports a click on the link.
+fn file_name(ui: &mut Ui, path: &str, deleted: bool, room: f32) -> bool {
+    let p = appearance::palette(ui);
+    let font = appearance::activity_font(ui);
+    let text = controls::truncated(ui, name(path), font, p.foreground, room);
+    let sense = if deleted {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let label = egui::Label::new(text).selectable(false).sense(sense);
+    let response = ui.add(label).on_hover_text(path);
+    if deleted {
+        return false;
+    }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Link);
+        node.set_label(name(path));
+    });
+    if response.hovered() || response.has_focus() {
+        let (rect, stroke) = (response.rect, (1.0, p.foreground));
+        ui.painter().hline(rect.x_range(), rect.bottom(), stroke);
+    }
+    response.clicked()
+}
+
+fn counts(ui: &mut Ui, p: &theme::Palette, added: usize, removed: usize) {
+    for (sign, count, ink) in [('+', added, p.git_added), ('-', removed, p.git_deleted)] {
+        if count > 0 {
+            faint(ui, format!("{sign}{count}"), ink);
+        }
+    }
+}
+
+fn faint(ui: &mut Ui, text: impl Into<String>, ink: egui::Color32) {
+    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(ink)).selectable(false));
+}
+
+/// The chevron that shows or hides `path`'s diff.
+fn chevron(ui: &mut Ui, path: &str, open: bool) -> bool {
+    let (icon, label) = if open {
+        (Icon::ChevronDown, format!("Hide diff: {path}"))
+    } else {
+        (Icon::ChevronRight, format!("Show diff: {path}"))
+    };
+    controls::small_icon_button(ui, icon, &label).clicked()
+}
+
+fn flip<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, key: T) {
+    if !set.remove(&key) {
+        set.insert(key);
+    }
+}
+
+impl EditCards {
+    /// The card of the edit at one of a turn's steps. Reports the file asked for.
+    pub(super) fn card(
+        &mut self,
+        ui: &mut Ui,
+        card: Card,
+        edit: &Edit,
+        cwd: &Path,
+    ) -> Option<FileAction> {
+        let p = appearance::palette(ui);
+        let (icon, verb) = match edit.kind {
+            Kind::Added => ("FilePlus2", "Added"),
+            Kind::Deleted => ("FileMinus2", "Deleted"),
+            Kind::Edited => ("FilePen", "Edited"),
+        };
+        let has_diff = !edit.patch.is_empty();
+        let shown = has_diff && self.toggled.contains(&card) != card.1;
+        let mut opened = false;
+        let mut toggle = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+            let mark = egui::Rect::from_center_size(rect.center(), vec2(13.0, 13.0));
+            icons::paint(ui.painter(), mark, Icon::named(icon), p.muted_foreground);
+            let verb = RichText::new(verb)
+                .font(appearance::activity_font(ui))
+                .color(p.muted_foreground);
+            ui.add(egui::Label::new(verb).selectable(false));
+            // Room for the counts, the notice and the two buttons after the name.
+            let room = ui.available_width() - if edit.cut { 220.0 } else { 130.0 };
+            let deleted = edit.kind == Kind::Deleted;
+            opened = file_name(ui, &edit.path, deleted, room.max(60.0));
+            counts(ui, &p, edit.added, edit.removed);
+            if edit.cut {
+                faint(ui, "Diff truncated", p.muted_foreground);
+            }
+            if has_diff {
+                toggle = chevron(ui, &edit.path, shown);
+                if controls::small_icon_button(ui, Icon::Copy, "Copy diff").clicked() {
+                    // The lines alone, as Orca copies them.
+                    let lines = edit.patch.lines().filter(|line| !line.starts_with("@@"));
+                    crate::toast::copy(ui.ctx(), lines.collect::<Vec<_>>().join("\n"), "diff");
+                }
+            }
+        });
+        if shown {
+            let diff = self
+                .diffs
+                .entry(card)
+                .and_modify(|diff| {
+                    if !diff.matches_patch(&edit.patch) {
+                        *diff = Hunks::new(&edit.patch);
+                    }
+                })
+                .or_insert_with(|| Hunks::new(&edit.patch));
+            egui::Frame::new()
+                .fill(p.card)
+                .stroke((1.0, p.border))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(1, 4))
+                .outer_margin(egui::Margin {
+                    left: 20,
+                    ..Default::default()
+                })
+                .show(ui, |ui| diff.show(ui, p));
+        }
+        if toggle {
+            flip(&mut self.toggled, card);
+            self.diffs.remove(&card);
+        }
+        opened.then(|| open(&within(&edit.path, &resolved(cwd))))
+    }
+
+    /// The files a finished turn changed, each once however often it was edited. Reports the
+    /// file asked for.
+    pub(super) fn rollup(&mut self, ui: &mut Ui, turn: &Turn, cwd: &Path) -> Option<FileAction> {
+        let edits = turn.steps.iter().filter_map(landed).count();
+        if edits == 0 {
+            return None;
+        }
+        let number = turn.number;
+        // Taken out while drawn, since its cards change the rest.
+        let rollup = self
+            .rollups
+            .remove(&number)
+            .filter(|rollup| rollup.edits == edits)
+            .unwrap_or_else(|| Rollup::of(turn, &resolved(cwd)));
+        let p = appearance::palette(ui);
+        let mut action = None;
+        ui.push_id(("changed-files", number), |ui| {
+            egui::Frame::new()
+                .stroke((1.0, p.border))
+                .corner_radius(8)
+                .inner_margin(8)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    // One whole file is its own summary.
+                    if rollup.files.len() > 1 || rollup.partial {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let files = rollup.files.len();
+                            let plural = if files == 1 { "" } else { "s" };
+                            let title = format!("{files} changed file{plural}");
+                            faint(ui, title, p.muted_foreground);
+                            counts(ui, &p, rollup.added, rollup.removed);
+                            if rollup.partial {
+                                faint(ui, "Partial diff", p.muted_foreground);
+                            }
+                        });
+                    }
+                    let limit = if self.all.contains(&number) {
+                        rollup.files.len()
+                    } else {
+                        SHOWN_FILES
+                    };
+                    for file in rollup.files.iter().take(limit) {
+                        let asked = ui.push_id(&file.full, |ui| self.file(ui, turn, file, cwd));
+                        action = asked.inner.or(action.take());
+                    }
+                    let more = rollup.files.len().saturating_sub(limit);
+                    if more > 0
+                        && controls::ghost_button(ui, true, &format!("Show {more} more")).clicked()
+                    {
+                        self.all.insert(number);
+                    }
+                });
+        });
+        self.rollups.insert(number, rollup);
+        action
+    }
+
+    fn file(&mut self, ui: &mut Ui, turn: &Turn, file: &Changed, cwd: &Path) -> Option<FileAction> {
+        let p = appearance::palette(ui);
+        let key = (turn.number, file.steps[0]);
+        let shown = self.files.contains(&key);
+        let mut opened = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+            let mark = egui::Rect::from_center_size(rect.center(), vec2(13.0, 13.0));
+            icons::paint(ui.painter(), mark, Icon::File, p.muted_foreground);
+            let room = (ui.available_width() - 150.0).max(60.0);
+            opened = file_name(ui, &file.path, file.deleted, room);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if file.diff && chevron(ui, &file.path, shown) {
+                    flip(&mut self.files, key);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    counts(ui, &p, file.added, file.removed);
+                    if file.deleted {
+                        faint(ui, "Deleted", p.muted_foreground);
+                    }
+                    let folder = &file.path[..file.path.len() - name(&file.path).len()];
+                    let text = RichText::new(folder).size(12.0).color(p.muted_foreground);
+                    ui.add(egui::Label::new(text).truncate().selectable(false));
+                });
+            });
+        });
+        let mut action = opened.then(|| open(&file.path));
+        if shown {
+            for &index in &file.steps {
+                if let Some(edit) = turn.steps.get(index).and_then(landed) {
+                    let asked = ui.push_id(index, |ui| {
+                        self.card(ui, ((turn.number, index), true), edit, cwd)
+                    });
+                    action = asked.inner.or(action.take());
+                }
+            }
+        }
+        action
+    }
+}
+
+impl Rollup {
+    fn of(turn: &Turn, folder: &Path) -> Self {
+        let mut all = Self {
+            edits: 0,
+            added: 0,
+            removed: 0,
+            // The store keeps a turn's first steps only, so later edits are missing.
+            partial: turn.steps.len() >= super::steps::LIMIT,
+            files: vec![],
+        };
+        for (index, step) in turn.steps.iter().enumerate() {
+            let Some(edit) = landed(step) else { continue };
+            all.edits += 1;
+            all.added += edit.added;
+            all.removed += edit.removed;
+            all.partial |= edit.cut;
+            // An absolute and a relative spelling are the same file.
+            let full = folder.join(&edit.path);
+            let at = all.files.iter().position(|file| file.full == full);
+            let at = at.unwrap_or_else(|| {
+                all.files.push(Changed {
+                    path: within(&edit.path, folder),
+                    full,
+                    added: 0,
+                    removed: 0,
+                    deleted: false,
+                    diff: false,
+                    steps: vec![],
+                });
+                all.files.len() - 1
+            });
+            let file = &mut all.files[at];
+            file.added += edit.added;
+            file.removed += edit.removed;
+            file.deleted = edit.kind == Kind::Deleted;
+            file.diff |= !edit.patch.is_empty();
+            file.steps.push(index);
+        }
+        all
+    }
+}
+
+#[cfg(test)]
+mod tests;

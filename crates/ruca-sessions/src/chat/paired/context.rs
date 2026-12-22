@@ -3,7 +3,7 @@
 use super::{
     Chats, OptionalExtension, Transaction, TransactionBehavior, Uuid, db_err, invalid, io, params,
 };
-use crate::State;
+use crate::{State, chat::context_usage};
 use ring::digest::{SHA256, digest};
 use serde::Serialize;
 
@@ -158,10 +158,11 @@ impl Chats {
             if current.version.as_deref()!=Some(version) {return Err(changed());}
             let after_turn=current.last_turn.ok_or_else(changed)?;
             tx.execute("INSERT INTO chat_context_clears(request,chat,version,after_turn) VALUES(?,?,?,?)",
-                params![request.to_string(),key,version,after_turn]).map_err(db_err)?;
-            if tx.execute("UPDATE chats SET thread=NULL WHERE id=? AND thread IS NOT NULL",[key]).map_err(db_err)?!=1{
+                params![request.to_string(),&key,version,after_turn]).map_err(db_err)?;
+            if tx.execute("UPDATE chats SET thread=NULL WHERE id=? AND thread IS NOT NULL",[&key]).map_err(db_err)?!=1{
                 return Err(changed());
             }
+            context_usage::forget(&tx,&key)?;
             tx.commit().map_err(db_err)?;
             Ok(Cleared{after_turn,replayed:false})
         })

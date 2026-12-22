@@ -3,6 +3,7 @@
 
 mod merge;
 pub use merge::Reviewed;
+pub mod reply;
 
 use super::{
     PullAction, PullRequest, access, checks, invalid, pulls_at, read_json, repository_url, request,

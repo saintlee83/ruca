@@ -2,6 +2,8 @@
 
 pub(crate) mod alignment;
 mod header;
+mod hunks;
+pub(crate) use hunks::Hunks;
 #[cfg(test)]
 mod preference_tests;
 mod preferences;
