@@ -34,7 +34,7 @@ pub(crate) fn reference(tab: &Tab, workspace: &Path, workspace_chat: Option<Uuid
     let escaped = |s: &str| s.replace('\r', "\\r").replace('\n', "\\n");
     let kind = match tab {
         Tab::Terminal(_) | Tab::Starting(_) => "terminal",
-        Tab::Draft(_) | Tab::Chat | Tab::Conversation(..) => "chat",
+        Tab::Draft(_) | Tab::Chat | Tab::Conversation(..) | Tab::Room(..) => "chat",
         Tab::Browser | Tab::BrowserPage(_) => "browser",
         _ => "editor",
     };

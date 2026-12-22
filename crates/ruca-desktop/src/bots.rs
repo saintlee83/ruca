@@ -1,6 +1,7 @@
 //! Local bot navigation, chat history and owner settings.
 mod catalog;
 mod editor;
+mod groups;
 mod history;
 mod needs;
 mod order;
@@ -73,6 +74,7 @@ const TEMPLATES: [(&str, &str, &str); 4] = [
 
 enum Ask {
     Create(Option<Provider>),
+    Group(groups::Ask),
     Visit(Visit),
     Rename(Uuid, String),
     Edit(Uuid),
@@ -123,6 +125,7 @@ impl Desktop {
         let result = (|| -> io::Result<()> {
             match action {
                 Ask::Create(provider) => self.create_bot(provider),
+                Ask::Group(ask) => self.group_action(ctx, ask),
                 Ask::Visit(visit) => self.request_bot(visit),
                 Ask::Settings => self.open_settings(ctx, Some(crate::settings::Pane::Bots)),
                 Ask::Rename(id, name) => {

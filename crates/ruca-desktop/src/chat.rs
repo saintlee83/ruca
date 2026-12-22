@@ -31,6 +31,7 @@ pub(crate) mod model_choice;
 mod pictures;
 mod queue;
 mod reply;
+pub(crate) mod room;
 mod subagents;
 mod tabs;
 mod timing;

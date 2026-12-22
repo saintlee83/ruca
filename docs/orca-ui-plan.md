@@ -438,7 +438,7 @@ Rest of the local bot surfaces; some need small new backend — 12 tasks (S 0 ·
 - ✓ [M] Browse bot chats and runs from the bot menu — `bots/history.rs`, also as the Chats tab beside a bot chat.
 - ◐ [L] Edit local bot profiles and pictures — `bots/editor.rs`, `bots/picture.rs`. Additional per-bot settings remain open.
 - [M] Add memory tidy-up review and undo — `bots.rs`
-- [L] Add bot groups and group rooms — `bots.rs`
+- ◐ [L] Add bot groups and group rooms — `bots/groups.rs`, `chat/room.rs`. Groups are listed below the bots in the store's order. Attachments, find, unread marks, the group panel and deleting a group with messages remain.
 - [L] Render bot cards and rows in chat — `chat.rs`
 - [M] Render agent-to-agent message cards — `chat.rs`
 - [L] Add Look around suggestions — `bots.rs`
