@@ -3,7 +3,7 @@
 //! cannot change this run's final status.
 #[cfg(test)]
 mod tests;
-use super::{Chats, Provider, Schedule, Uuid, db_err, io, now, params};
+use super::{Chats, Provider, Schedule, Uuid, db_err, io, new_run, now, params};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -62,10 +62,10 @@ fn starting() -> io::Error {
     )
 }
 
-pub(super) fn unstarted(created: u64, failed: bool) -> &'static str {
+pub(super) fn unstarted(created: u64, failed: bool, own_worktree: bool) -> &'static str {
     if failed {
         "failed"
-    } else if now().saturating_sub(created) > crate::START_WAIT.as_millis() as u64 {
+    } else if now().saturating_sub(created) > new_run::start_wait(own_worktree) {
         "interrupted"
     } else {
         "queued"
@@ -155,15 +155,21 @@ impl Chats {
         let key = chat.to_string();
         let bot = self.bot(job.bot).map_err(|_| denied())?;
         let info = self.info(chat).map_err(|_| denied())?;
-        if info.cwd != bot.cwd
+        // A New run works in the worktree its own slot recorded, checked below.
+        let cwd = if job.new_run.is_some() {
+            info.cwd.clone()
+        } else {
+            bot.cwd
+        };
+        if info.cwd != cwd
             || info.provider != bot.provider
             || info.account.is_some()
             || info.imported.is_some()
-            || bot.cwd.canonicalize().map_err(|_| denied())? != bot.cwd
+            || cwd.canonicalize().map_err(|_| denied())? != cwd
         {
             return Err(denied());
         }
-        let directory = crate::control::open_directory(&bot.cwd).map_err(|_| denied())?;
+        let directory = crate::control::open_directory(&cwd).map_err(|_| denied())?;
         let directory = crate::control::file_id(&directory)
             .map_err(|_| denied())?
             .to_vec();
@@ -240,7 +246,10 @@ impl Chats {
             }
             (Some(turn), state)
         } else {
-            (None, unstarted(work_created, failed).to_owned())
+            (
+                None,
+                unstarted(work_created, failed, job.new_run.is_some()).to_owned(),
+            )
         };
         Ok((
             Identity {
@@ -250,7 +259,7 @@ impl Chats {
                 bot_created,
                 work_created,
                 chat_created: info.created_ms,
-                cwd: bot.cwd,
+                cwd,
                 directory,
                 provider: bot.provider,
                 turn,

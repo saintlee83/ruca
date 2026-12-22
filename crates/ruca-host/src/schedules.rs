@@ -273,7 +273,7 @@ impl Grants {
             Runs { automation_id, .. } => *automation_id,
         };
         let job = current(id)?;
-        let _guard = hold(job.bot)?;
+        let guard = hold(job.bot)?;
         match cmd {
             Show { .. } => {
                 Ok(json!({"automation":self.card(&job),"owner":{"selector":{"kind":"self"}}}))
@@ -293,6 +293,11 @@ impl Grants {
             }
             RunNow { request_id, .. } if self.options.run_schedule.contains(&id) => {
                 let worker = self.worker.as_ref().ok_or(DENIED)?.check()?;
+                // Creating the run's worktree writes the catalog this guard holds. The run
+                // looks its project up again.
+                if job.new_run.is_some() {
+                    drop(guard);
+                }
                 let chat = chats
                     .run_schedule_once(&job, request_id, worker)
                     .map_err(fault)?;

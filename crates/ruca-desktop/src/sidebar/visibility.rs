@@ -126,6 +126,7 @@ impl Desktop {
         match details.creation.map(|c| c.source) {
             Some(CreationSource::Cli) => self.settings.hide_cli_workspaces,
             Some(CreationSource::Paired) => self.settings.hide_paired_workspaces,
+            Some(CreationSource::Automation) => self.settings.hide_automation_workspaces,
             Some(CreationSource::Desktop | CreationSource::Unknown) => false,
             None => self
                 .settings

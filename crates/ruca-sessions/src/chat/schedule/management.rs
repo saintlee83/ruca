@@ -194,7 +194,8 @@ impl Chats {
             let mut q = self
                 .db
                 .prepare(
-                    "SELECT sw.slot,sw.chat,w.error,w.created,w.bot,c.cwd
+                    "SELECT sw.slot,sw.chat,w.error,w.created,w.bot,c.cwd,
+                    EXISTS(SELECT 1 FROM bots b WHERE b.id=w.bot AND b.cwd<>c.cwd)
                 FROM scheduled_work sw JOIN bot_work w ON w.chat=sw.chat JOIN chats c ON c.id=w.chat
                 WHERE sw.schedule=?1 AND (?2 IS NULL OR sw.slot<?2) AND (?4 IS NULL OR w.bot=?4)
                 ORDER BY sw.slot DESC LIMIT ?3",
@@ -215,6 +216,7 @@ impl Chats {
                         r.get::<_, u64>(3)?,
                         r.get::<_, String>(4)?,
                         r.get::<_, Vec<u8>>(5)?,
+                        r.get::<_, bool>(6)?,
                     ))
                 },
             )
@@ -224,7 +226,7 @@ impl Chats {
         };
         let more = entries.len() > usize::from(limit);
         let mut rows = Vec::new();
-        for (slot_ms, chat, error, created_ms, bot, cwd) in
+        for (slot_ms, chat, error, created_ms, bot, cwd, own_worktree) in
             entries.into_iter().take(usize::from(limit))
         {
             let canceled = self.schedule_cancellation(&id.to_string(), &chat)?;
@@ -250,7 +252,7 @@ impl Chats {
                 if let Some((number, state, why)) = turn {
                     (Some(number), state, why, None)
                 } else {
-                    let state = cancel::unstarted(created_ms, error.is_some());
+                    let state = cancel::unstarted(created_ms, error.is_some(), own_worktree);
                     (None, state.to_owned(), error, None)
                 }
             };
@@ -319,12 +321,7 @@ impl Chats {
         }
         let bot = self.bot(current.bot)?;
         bot.provider.executable()?;
-        let chat = self.insert_task(&bot, &current.name)?;
-        tx.execute(
-            "INSERT INTO scheduled_work(schedule,slot,chat) VALUES(?,?,?)",
-            params![id, at, chat.to_string()],
-        )
-        .map_err(db_err)?;
+        let (chat, worktree) = self.reserve_run(&current, at)?;
         tx.execute(
             "INSERT INTO manual_schedule_runs VALUES(?,?,?)",
             params![request.to_string(), id, chat.to_string()],
@@ -332,7 +329,7 @@ impl Chats {
         .map_err(db_err)?;
         let reservation = self.capture_reservation(current.id, chat);
         tx.commit().map_err(db_err)?;
-        self.submit_task(chat, &current.prompt, worker, Some(reservation))?;
+        self.start_run(chat, &current.prompt, worker, reservation, worktree)?;
         Ok(chat)
     }
 }
