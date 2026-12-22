@@ -90,7 +90,7 @@ pub(super) fn folders(home: &Path, workspace: Option<&Path>) -> Vec<(String, Pat
                     .or(install["installedAt"].as_str())
                     .and_then(crate::agent_list::iso_ms);
                 path.is_absolute()
-                    .then(|| ((rank, project.len(), at), path))
+                    .then_some(((rank, project.len(), at), path))
             })
             .max_by_key(|(order, _)| *order);
         for folder in active.map_or_else(Vec::new, |(_, root)| skill_folders(root)) {
