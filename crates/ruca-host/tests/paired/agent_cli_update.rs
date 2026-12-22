@@ -106,3 +106,110 @@ async fn agent_update_grants_manual_version_gate_and_completion_events() -> Resu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_selected_installation_and_consent_grant_cannot_run_an_automatic_update() -> Result<()> {
+    let temp = tempdir()?;
+    let profile = temp.path().join("profile");
+    let home = temp.path().join("owner");
+    let config = home.join("settings");
+    let tools = temp.path().join("bin");
+    for path in [&profile, &home, &config, &tools] {
+        fs::create_dir(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    let claude = tools.join("claude");
+    fs::write(&claude, "#!/bin/sh\ntouch \"$HOME/unexpected\"\nexit 17\n")?;
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700))?;
+    let command = || {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_ruca-host"));
+        cli.env("HOME", &home)
+            .env("CLAUDE_CONFIG_DIR", &config)
+            .arg("--share-agent-cli")
+            .arg(format!("claude={}", claude.display()));
+        cli
+    };
+    let get = "agentCliUpdate.consentGet";
+    let set = "agentCliUpdate.consentSet";
+    let plan = "agentCliUpdate.autoPlan";
+    let run = "agentCliUpdate.autoRun";
+    let receipts = "agentCliUpdate.autoReceipts";
+    let result = "agentCliUpdate.autoResult";
+    let link = profile.join("read");
+    {
+        let _host = start_command(command(), &profile, "127.0.0.1:0", &link, None, &[])?;
+        let mut peer = Peer::open(&link).await?;
+        for method in [get, set, plan, run, receipts, result] {
+            assert_eq!(
+                peer.call(method, json!({})).await?["error"]["code"],
+                "permission_denied"
+            );
+        }
+    }
+    let link = profile.join("consent");
+    let mobile = profile.join("mobile");
+    let mut consent = command();
+    consent.arg("--allow-agent-cli-consent");
+    let _host = start_command(consent, &profile, "127.0.0.1:0", &link, Some(&mobile), &[])?;
+    let mut peer = Peer::open(&link).await?;
+    let mut phone = Peer::authenticate(
+        ParsedOffer::read_for(fs::File::open(mobile)?, "mobile")?,
+        false,
+    )
+    .await?;
+    for method in [get, set, plan, run, receipts, result] {
+        assert_eq!(
+            phone.call(method, json!({})).await?["error"]["code"],
+            "permission_denied"
+        );
+    }
+    let caps = peer.call("status.get", json!({})).await?["result"]["capabilities"].clone();
+    assert!(
+        caps.as_array()
+            .unwrap()
+            .contains(&json!("agent-cli-consent.v1"))
+    );
+    assert!(
+        !caps
+            .as_array()
+            .unwrap()
+            .contains(&json!("agent-cli-auto-update.v1"))
+    );
+    let original = peer.call(get, json!({})).await?["result"].clone();
+    assert_eq!(original["canAuto"], false);
+    let change = json!({"mode":"off","expectedRevision":original["revision"]});
+    let updated = peer.call(set, change.clone()).await?["result"].clone();
+    assert_eq!(updated["effective"], "off");
+    assert_eq!(
+        peer.call(set, change).await?["error"]["code"],
+        "agent_consent_changed"
+    );
+    assert_eq!(
+        peer.call(
+            set,
+            json!({"mode":"auto","expectedRevision":updated["revision"]})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(plan, json!({"agent":"claude"})).await?["result"],
+        Value::Null
+    );
+    assert_eq!(
+        peer.call(
+            run,
+            json!({"agent":"claude","requestId":"no","targetVersion":"2.0.0",
+        "expectedRevision":updated["revision"]})
+        )
+        .await?["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(
+        peer.call(receipts, Value::Null).await?["result"]["receipts"],
+        json!([])
+    );
+    assert!(peer.call(result, json!({"requestId":"no"})).await?["result"].is_null());
+    assert!(!home.join("unexpected").exists());
+    Ok(())
+}

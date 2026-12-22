@@ -6,6 +6,16 @@ pub(super) async fn invoke(
     args: &[&str],
     probe: bool,
 ) -> io::Result<String> {
+    invoke_at(agent, program, args, probe, None).await
+}
+
+pub(super) async fn invoke_at(
+    agent: &str,
+    program: &Path,
+    args: &[&str],
+    probe: bool,
+    pinned_home: Option<&Path>,
+) -> io::Result<String> {
     let mut cmd = crate::child_tree::command(program)?;
     cmd.args(args).env_clear();
     // The provider updates its own installation as the owner. Never pass pairing or provider tokens.
@@ -25,7 +35,8 @@ pub(super) async fn invoke(
             cmd.env(key, value);
         }
     }
-    if agent == "claude"
+    if pinned_home.is_none()
+        && agent == "claude"
         && let Some(dir) = env::var_os("CLAUDE_CONFIG_DIR").filter(|p| Path::new(p).is_absolute())
     {
         cmd.env("CLAUDE_CONFIG_DIR", dir);
@@ -41,8 +52,20 @@ pub(super) async fn invoke(
         path.push(Path::new(&system).join("System32"))
     }
     cmd.env("PATH", env::join_paths(path).map_err(io::Error::other)?);
-    let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+    let home = pinned_home
+        .map(|home| home.as_os_str().to_owned())
+        .or_else(|| env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }))
         .ok_or_else(|| io::Error::other("Owner home unavailable"))?;
+    if pinned_home.is_some() {
+        cmd.env("HOME", &home).env_remove("USERPROFILE");
+        // A supervised version probe has no grant to update, including
+        // the one used to verify the result after the installer exits.
+        if probe {
+            cmd.env("DISABLE_AUTOUPDATER", "1")
+                .env("DISABLE_UPDATES", "1")
+                .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+        }
+    }
     cmd.current_dir(home).stdin(Stdio::null());
     let (out, err, success) = crate::child_tree::capture(
         cmd,

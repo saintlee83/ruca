@@ -9,6 +9,8 @@ use tokio::sync::Mutex;
 pub(super) struct Releases {
     client: reqwest::Client,
     entries: std::sync::Mutex<HashMap<Source, std::sync::Arc<Mutex<Cached>>>>,
+    #[cfg(all(test, unix))]
+    provider: std::sync::Mutex<HashMap<Source, Version>>,
 }
 #[derive(Default)]
 struct Cached {
@@ -27,9 +29,17 @@ impl Releases {
                 .user_agent("ruca-agent-cli-update")
                 .build()?,
             entries: Default::default(),
+            #[cfg(all(test, unix))]
+            provider: Default::default(),
         })
     }
     pub(super) async fn latest(&self, source: Source) -> Option<Version> {
+        self.lookup(source, false).await
+    }
+    pub(super) async fn fresh(&self, source: Source) -> Option<Version> {
+        self.lookup(source, true).await
+    }
+    async fn lookup(&self, source: Source, require_fresh: bool) -> Option<Version> {
         let entry = self
             .entries
             .lock()
@@ -38,28 +48,43 @@ impl Releases {
             .or_default()
             .clone();
         let mut cached = entry.lock().await;
-        if cached
-            .checked
-            .is_none_or(|i| i.elapsed() >= Duration::from_secs(3600))
+        // A supervised update follows a moving channel. Each admission
+        // needs its own provider response, even just after a successful plan.
+        if !require_fresh
+            && cached
+                .checked
+                .is_some_and(|i| i.elapsed() < Duration::from_secs(3600))
         {
-            if let Some(version) = self.fetch(source).await {
-                cached.version = Some(version)
-            }
-            cached.checked = Some(Instant::now());
+            return cached.version.clone();
         }
-        cached.version.clone()
+        let latest = self.fetch(source).await;
+        cached.checked = Some(Instant::now());
+        if latest.is_some() {
+            cached.version.clone_from(&latest);
+        }
+        if require_fresh {
+            latest
+        } else {
+            cached.version.clone()
+        }
     }
     #[cfg(all(test, unix))]
     pub(super) fn seed(&self, source: Source, version: Version) {
-        self.entries.lock().unwrap().insert(
-            source,
-            std::sync::Arc::new(Mutex::new(Cached {
-                version: Some(version),
-                checked: Some(Instant::now()),
-            })),
-        );
+        self.provider.lock().unwrap().insert(source, version);
+    }
+    #[cfg(all(test, unix))]
+    pub(super) fn offline(&self, source: Source) {
+        self.provider.lock().unwrap().remove(&source);
     }
     async fn fetch(&self, source: Source) -> Option<Version> {
+        // Unit tests can only use explicitly seeded release fixtures.
+        #[cfg(all(test, unix))]
+        if let Some(version) = self.provider.lock().unwrap().get(&source).cloned() {
+            return Some(version);
+        }
+        if cfg!(test) {
+            return None;
+        }
         let mut response = self.client.get(source.url()).send().await.ok()?;
         if !response.status().is_success() {
             return None;
