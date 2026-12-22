@@ -2435,7 +2435,7 @@ impl Review {
             if refresh {
                 pulls.reload(ui.ctx());
             }
-            return pulls.show(ui, self.split).map(Ask::Browse);
+            return pulls.show(ui, self.split, None).map(Ask::Browse);
         }
         if let Some(history) = &mut self.history {
             if refresh {

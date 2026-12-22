@@ -81,7 +81,14 @@ impl Runs {
             && matches!(self.details, None | Some((_, Load::Ready(Ok(_)))))
     }
 
-    pub fn show(&mut self, ui: &mut Ui, path: &Path, rev: &Revision) -> Option<String> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        header: &ruca_workspace::github::pull_details::Header,
+        links: Option<&mut crate::issues::workspaces::Links>,
+    ) -> Option<String> {
+        let rev = &header.revision;
         let report = self.report.get_or_insert_with(|| {
             let (path, rev) = (path.to_owned(), rev.clone());
             Load::Pending(Job::start(ui.ctx(), move || rev.checks(&path)))
@@ -109,6 +116,15 @@ impl Runs {
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(summarize(&report.summary));
                         ui.weak(format!("Head {}", &rev.head[..8]));
+                        if let Some(links) = links
+                            && report.head_sha == rev.head && report.number == rev.number
+                            && report.checks.iter().any(|c| matches!(c.conclusion, Some("failure" | "timed_out")))
+                            && ui.button("Fix checks with AI").on_hover_text("Review a prompt with failing check names and outcomes. Logs are excluded.").clicked()
+                        {
+                            let prompt = super::actions::failure_prompt(report.checks.iter()
+                                .map(|check| (check.name.as_str(), check.conclusion.unwrap_or(check.status))));
+                            links.help = Some(super::actions::Request::checks(header, prompt));
+                        }
                     });
                     for (index, check) in report.checks.iter().enumerate() {
                         ui.separator();

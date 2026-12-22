@@ -7,7 +7,7 @@ use eframe::egui::{self, RichText, Ui};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use ruca_workspace::github::{
     MAX_REVIEW_BODY,
-    issues::{COMMENTS_PER_PAGE, Operation},
+    issues::{COMMENTS_PER_PAGE, Operation, Remote},
 };
 use serde_json::Value;
 use std::{io, path::Path};
@@ -30,6 +30,7 @@ enum Action {
 struct Editor {
     text: String,
     preview: bool,
+    id: Option<ruca_sessions::Uuid>,
 }
 
 struct Edit {
@@ -39,6 +40,7 @@ struct Edit {
 
 pub(super) struct Details {
     pub at: usize,
+    remote: Remote,
     page: u32,
     next: Option<u32>,
     comments: Vec<Value>,
@@ -48,13 +50,23 @@ pub(super) struct Details {
     edit: Option<Edit>,
     comment: Editor,
     leaving: bool,
+    refresh_on_resume: bool,
     pending: Option<(Action, Job<Value>)>,
     error: Option<(Action, io::Error)>,
 }
 
 impl Details {
-    pub fn open(at: usize, issue: &Issue, path: &Path, ctx: &egui::Context) -> Self {
-        let mut detail = Self::new(at);
+    pub fn open(
+        at: usize,
+        issue: &Issue,
+        path: &Path,
+        ctx: &egui::Context,
+        remote: Remote,
+    ) -> Self {
+        let mut detail = Self {
+            remote,
+            ..Self::new(at)
+        };
         detail.refresh(issue, path, ctx);
         detail
     }
@@ -62,6 +74,7 @@ impl Details {
     fn new(at: usize) -> Self {
         Self {
             at,
+            remote: Remote::Origin,
             page: 1,
             next: None,
             comments: vec![],
@@ -69,9 +82,35 @@ impl Details {
             edit: None,
             comment: Editor::default(),
             leaving: false,
+            refresh_on_resume: false,
             pending: None,
             error: None,
         }
+    }
+
+    pub(super) fn writing(&self) -> bool {
+        matches!(self.pending, Some((Action::Save | Action::Post, _)))
+    }
+
+    /// Retain edits and the acknowledgement of any explicit submission.
+    /// The list and conversation can always be read again when opened.
+    pub(super) fn park(mut self) -> Option<Self> {
+        if !self.dirty() && !self.writing() {
+            return None;
+        }
+        if !self.writing() {
+            self.pending = None;
+        }
+        if matches!(self.error, Some((Action::Read(_), _))) {
+            self.error = None;
+        }
+        self.comments = Vec::new();
+        self.posted = Vec::new();
+        self.next = None;
+        self.at = 0;
+        self.leaving = false;
+        self.refresh_on_resume = true;
+        Some(self)
     }
 
     pub fn busy(&self) -> bool {
@@ -98,9 +137,10 @@ impl Details {
             return;
         };
         let path = path.to_owned();
+        let remote = self.remote;
         let job = match action {
             Action::Read(page) => Job::start(ctx, move || {
-                target.run(&path, Operation::Conversation(page))
+                target.run_from(&path, remote, Operation::Conversation(page))
             }),
             Action::Save => {
                 let Some(edit) = &self.edit else { return };
@@ -110,8 +150,9 @@ impl Details {
                 let before = edit.original.clone();
                 let body = edit.editor.text.clone();
                 Job::start(ctx, move || {
-                    target.run(
+                    target.run_from(
                         &path,
+                        remote,
                         Operation::EditDescription {
                             before: &before,
                             body: &body,
@@ -124,7 +165,9 @@ impl Details {
                     return;
                 }
                 let body = self.comment.text.clone();
-                Job::start(ctx, move || target.run(&path, Operation::Comment(&body)))
+                Job::start(ctx, move || {
+                    target.run_from(&path, remote, Operation::Comment(&body))
+                })
             }
         };
         self.error = None;
@@ -199,11 +242,18 @@ impl Details {
         path: &Path,
         issue: &mut Issue,
         markdown: &mut CommonMarkCache,
+        links: &mut super::workspaces::Links,
     ) -> Outcome {
         self.poll(issue, ui.ctx());
+        if self.refresh_on_resume && !self.busy() {
+            self.refresh_on_resume = false;
+            if self.error.is_none() {
+                self.refresh(issue, path, ui.ctx());
+            }
+        }
         let p = theme::palette(ui.ctx());
         let mut outcome = Outcome::default();
-        let writing = matches!(self.pending, Some((Action::Save | Action::Post, _)));
+        let writing = self.writing();
         controls::toolbar(ui, p.card, |ui| {
             if controls::ghost_button(ui, !writing, "Back").clicked() {
                 self.leaving = self.dirty();
@@ -232,7 +282,11 @@ impl Details {
                     .size(12.0),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if controls::primary_button(ui, !writing, "Start workspace").clicked() {
+                if links.button(
+                    ui,
+                    issue.target.as_ref().map(|target| target.url()).as_deref(),
+                    !writing,
+                ) {
                     outcome.start = Some(start(issue));
                 }
                 if let Some(target) = &issue.target {
@@ -337,7 +391,7 @@ impl Details {
                     original: issue.body.clone(),
                     editor: Editor {
                         text: issue.body.clone(),
-                        preview: false,
+                        ..Default::default()
                     },
                 });
             }
@@ -428,8 +482,11 @@ impl Details {
         }
         ui.separator();
         ui.strong("Add a comment");
+        // A read updates only the conversation. Keep the local draft
+        // editable, but gate Post until that request has settled.
+        let writing = self.writing();
         ui.push_id("comment", |ui| {
-            self.comment.show(ui, markdown, busy, "Comment body")
+            self.comment.show(ui, markdown, writing, "Comment body")
         });
         ui.horizontal_wrapped(|ui| {
             if controls::primary_button(ui, !busy && self.comment.valid(false), "Post comment")
@@ -502,10 +559,11 @@ impl Editor {
                 render(ui, markdown, &self.text);
             }
         } else {
+            let id = *self.id.get_or_insert_with(ruca_sessions::Uuid::new_v4);
             ui.add_enabled(
                 !busy,
                 egui::TextEdit::multiline(&mut self.text)
-                    .id_salt(label)
+                    .id_salt((label, id))
                     .hint_text(label)
                     .desired_rows(4)
                     .desired_width(f32::INFINITY),
@@ -570,6 +628,46 @@ mod tests {
     }
 
     #[test]
+    fn parking_an_edit_drops_reads_but_retains_the_original_body_and_pending_writes() {
+        let ctx = egui::Context::default();
+        let mut clean = Details::new(0);
+        clean.comments = vec![comment(2)];
+        assert!(clean.park().is_none());
+        let mut draft = Details::new(2);
+        draft.comments = vec![comment(4)];
+        draft.posted = vec![comment(6)];
+        draft.edit = Some(Edit {
+            original: "Original".into(),
+            editor: Editor {
+                text: "My edit".into(),
+                ..Default::default()
+            },
+        });
+        draft.comment.text = "My reply".into();
+        draft.pending = Some((Action::Read(1), Job::start(&ctx, || Ok(Value::Null))));
+        let mut draft = draft.park().unwrap();
+        assert_eq!(draft.at, 0);
+        assert!(draft.comments.is_empty() && draft.posted.is_empty() && !draft.busy());
+        let edit = draft.edit.as_ref().unwrap();
+        assert!(edit.can_save(&Issue::from_item(&item("Original")).unwrap()));
+        assert!(!edit.can_save(&Issue::from_item(&item("Updated elsewhere")).unwrap()));
+        assert_eq!(draft.comment.text, "My reply");
+        draft.pending = Some((Action::Post, Job::start(&ctx, || Ok(comment(8)))));
+        let mut draft = draft.park().unwrap();
+        assert!(draft.writing());
+        let mut issue = Issue::from_item(&item("Original")).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while draft.writing() {
+            draft.poll(&mut issue, &ctx);
+            assert!(std::time::Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert!(draft.comment.text.is_empty());
+        assert_eq!(draft.comments.len(), 1);
+        assert_eq!(draft.edit.unwrap().editor.text, "My edit");
+    }
+
+    #[test]
     fn returning_to_an_issue_never_replaces_an_edit_or_a_pending_comment() {
         let mut detail = Details::new(0);
         assert!(detail.can_refresh_automatically());
@@ -609,6 +707,7 @@ mod tests {
                         Path::new("missing-checkout"),
                         &mut data.issue,
                         &mut markdown,
+                        &mut Default::default(),
                     );
                 },
                 Fixture {
@@ -748,5 +847,44 @@ mod tests {
         assert!(editor.valid(false));
         editor.text.push('x');
         assert!(!editor.valid(true));
+    }
+    #[test]
+    fn reading_the_conversation_allows_typing_but_does_not_submit_or_clear_the_draft() {
+        use std::{
+            sync::mpsc,
+            time::{Duration, Instant},
+        };
+        let mut h = fixture();
+        let (tx, rx) = mpsc::channel();
+        let job = Job::start(&h.ctx, move || {
+            let _ = rx.recv_timeout(Duration::from_secs(10));
+            Ok(json!({"issue":item("Refreshed"),"items":[comment(1),comment(2)]}))
+        });
+        h.state_mut().detail.pending = Some((Action::Read(1), job));
+        h.run_steps(3);
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput)
+            .click();
+        h.run_steps(2);
+        h.input_mut()
+            .events
+            .push(egui::Event::Text("Only on this issue".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().detail.comment.text, "Only on this issue");
+        h.get_by_label("Post comment").click();
+        h.run_steps(2);
+        assert!(matches!(
+            h.state().detail.pending,
+            Some((Action::Read(_), _))
+        ));
+        tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.state().detail.busy() {
+            h.run_steps(2);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(h.state().issue.body, "Refreshed");
+        assert_eq!(h.state().detail.comment.text, "Only on this issue");
+        assert!(!h.state().detail.can_refresh_automatically());
     }
 }

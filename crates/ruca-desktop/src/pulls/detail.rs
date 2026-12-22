@@ -76,6 +76,7 @@ impl Detail {
         path: &Path,
         split: Option<bool>,
         viewed: &mut Viewed,
+        mut links: Option<&mut crate::issues::workspaces::Links>,
     ) -> (bool, Option<String>) {
         let p = theme::palette(ui.ctx());
         let rev = &self.header.revision;
@@ -85,11 +86,30 @@ impl Detail {
             let back = controls::ghost_button(ui, true, "Pull requests").clicked();
             let label = format!("{} #{}", rev.repo, rev.number);
             ui.add_sized(
-                [(ui.available_width() - 100.0).clamp(100.0, 320.0), 24.0],
+                [
+                    (ui.available_width() - if links.is_some() { 240. } else { 100. })
+                        .clamp(60.0, 320.0),
+                    24.0,
+                ],
                 egui::Label::new(RichText::new(&label).monospace().size(12.0)).truncate(),
             )
             .on_hover_text(label);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(links) = links.as_deref_mut()
+                    && links.button(ui, Some(&rev.url()), true)
+                {
+                    let review = crate::issues::workspaces::Review {
+                        repo: rev.repo.clone(),
+                        number: rev.number,
+                        head: Some(rev.head.clone()),
+                        remote: Some("origin"),
+                        fork: item["head"]["repo"]["full_name"]
+                            .as_str()
+                            .is_none_or(|head| !head.eq_ignore_ascii_case(&rev.repo)),
+                    };
+                    links.start =
+                        Some(review.start(item["title"].as_str().unwrap_or("Pull request")));
+                }
                 if controls::icon_button(ui, Icon::ExternalLink, "Open on GitHub").clicked() {
                     url = Some(rev.url());
                 }
@@ -162,7 +182,7 @@ impl Detail {
         });
         ui.push_id(rev, |ui| match self.tab {
             Tab::Conversation => {
-                if let Some(file) = self.conversation.show(ui, path, &self.header) {
+                if let Some(file) = self.conversation.show(ui, path, &self.header, links) {
                     self.files.reveal(file);
                     self.tab = Tab::Files;
                 }
@@ -173,7 +193,7 @@ impl Detail {
                     .show(ui, path, &self.header, split, viewed)
                     .or(url.take())
             }
-            Tab::Checks => url = self.runs.show(ui, path, rev).or(url.take()),
+            Tab::Checks => url = self.runs.show(ui, path, &self.header, links).or(url.take()),
         });
         (false, url)
     }
@@ -357,10 +377,13 @@ mod tests {
             .with_size(egui::vec2(960.0, 680.0))
             .build_ui_state(
                 |ui, fixture: &mut Fixture| {
-                    (fixture.back, fixture.url) =
-                        fixture
-                            .detail
-                            .show(ui, Path::new("offline"), None, &mut fixture.viewed);
+                    (fixture.back, fixture.url) = fixture.detail.show(
+                        ui,
+                        Path::new("offline"),
+                        None,
+                        &mut fixture.viewed,
+                        None,
+                    );
                 },
                 Fixture {
                     detail: sample('a'),
@@ -369,6 +392,28 @@ mod tests {
                     url: None,
                 },
             )
+    }
+
+    #[test]
+    fn only_a_comment_on_the_current_revision_can_prepare_a_review_prompt() {
+        let mut detail = sample('a');
+        let mut viewed = Viewed::default();
+        let mut ui = Harness::builder()
+            .with_size(egui::vec2(970., 820.))
+            .build_ui_state(
+                move |ui, links: &mut crate::issues::workspaces::Links| {
+                    let (back, url) =
+                        detail.show(ui, Path::new("offline"), None, &mut viewed, Some(links));
+                    assert!(!back && url.is_none());
+                },
+                crate::issues::workspaces::Links::default(),
+            );
+        ui.run_steps(4);
+        assert_eq!(ui.get_all_by_label("Address with agent").count(), 1);
+        ui.get_by_label("Address with agent").click();
+        ui.run_steps(3);
+        assert!(ui.state().help.is_some());
+        assert!(ui.state().open.is_none() && ui.state().start.is_none());
     }
 
     #[test]

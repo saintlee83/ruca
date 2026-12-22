@@ -154,7 +154,13 @@ impl Conversation {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, path: &Path, header: &Header) -> Option<String> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        header: &Header,
+        mut links: Option<&mut crate::issues::workspaces::Links>,
+    ) -> Option<String> {
         let rev = &header.revision;
         for (page, kind) in [
             (&mut self.comments, Collection::Comments),
@@ -251,6 +257,15 @@ impl Conversation {
                                     }
                                 }
                                 text(ui, &mut self.markdown, &item["body"]);
+                                if let Some(links) = links.as_deref_mut()
+                                    && !outdated(item, rev)
+                                    && item["body"].as_str().is_some_and(|s| !s.trim().is_empty())
+                                    && ui.small_button("Address with agent")
+                                        .on_hover_text("Review a prompt for this comment. No GitHub reply will be posted.")
+                                        .clicked()
+                                {
+                                    links.help = super::actions::Request::comment(header, item);
+                                }
                                 for reply in entry.replies {
                                     ui.separator();
                                     ui.indent(("reply", reply["id"].as_u64()), |ui| {

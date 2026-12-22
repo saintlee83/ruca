@@ -1,10 +1,12 @@
+pub(crate) mod actions;
+mod badges;
 mod conversation;
 mod detail;
 mod files;
 mod runs;
 
 use crate::controls::{self, RowFill};
-use crate::issues::search::Search;
+use crate::issues::{search::Search, table};
 use crate::job::Job;
 use crate::theme;
 use eframe::egui::{self, Margin, pos2};
@@ -68,16 +70,36 @@ pub(crate) fn summarize(summary: &checks::Summary) -> String {
 }
 
 struct Row {
+    author: String,
+    updated: String,
     repo: Option<String>,
+    head: Option<String>,
+    fork: bool,
     number: u64,
     title: String,
     detail: String,
 }
 
+impl table::Item for Row {
+    fn data(&self) -> table::Data<'_> {
+        table::Data {
+            number: self.number,
+            title: &self.title,
+            detail: &self.detail,
+            author: &self.author,
+            updated: &self.updated,
+        }
+    }
+}
+
 impl From<PullRequest> for Row {
     fn from(pull: PullRequest) -> Self {
         Self {
+            author: String::new(),
+            updated: String::new(),
             repo: None,
+            head: None,
+            fork: false,
             number: pull.number,
             title: pull.title,
             detail: format!("{} → {}", pull.head_ref_name, pull.base_ref_name),
@@ -113,7 +135,16 @@ impl Row {
                 .strip_prefix("https://api.github.com/repos/")
         });
         Some(Self {
+            author: item["user"]["login"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            updated: item["updated_at"].as_str().unwrap_or_default().to_owned(),
             repo: repo.map(str::to_owned),
+            head: item["head"]["sha"].as_str().map(str::to_owned),
+            fork: repo
+                .zip(item["head"]["repo"]["full_name"].as_str())
+                .is_none_or(|(base, head)| !base.eq_ignore_ascii_case(head)),
             number: item["number"].as_u64()?,
             title: item["title"].as_str()?.to_owned(),
             detail,
@@ -126,6 +157,10 @@ pub(super) struct Pulls {
     on_return: crate::github_refresh::OnReturn,
     pub path: PathBuf,
     rows: Vec<Row>,
+    order: table::Order,
+    quiet: bool,
+    badges: badges::Page,
+    open_checks: Option<u64>,
     /// Changes keeps its existing open-pull list, without the Tasks search controls.
     search: Option<Search>,
     detail: Option<detail::Detail>,
@@ -170,6 +205,11 @@ impl Pulls {
         pane
     }
     fn load(&mut self, read: Read, ctx: &egui::Context) {
+        self.quiet = false;
+        if matches!(read, Read::List) {
+            self.badges = Default::default();
+            self.open_checks = None;
+        }
         self.on_return.started(ctx);
         self.error = None;
         self.read = Some(read);
@@ -290,21 +330,25 @@ impl Pulls {
     }
 
     /// Draws the pane. Reports a page to open in the browser.
-    pub fn show(&mut self, ui: &mut egui::Ui, split: bool) -> Option<String> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        split: bool,
+        mut links: Option<&mut crate::issues::workspaces::Links>,
+    ) -> Option<String> {
         if self.refresh_on_return(ui.ctx()) {
             let read = self.detail.as_ref().map_or(Read::List, |detail| {
                 Read::ReturnToPull(detail.revision().number)
             });
+            let old = std::mem::take(&mut self.badges);
             self.load(read, ui.ctx());
+            self.badges = old;
+            self.quiet = self.search.is_some() && (self.detail.is_some() || !self.rows.is_empty());
         }
         let p = theme::palette(ui.ctx());
-        if let Some(job) = &self.pending {
-            let Some(reply) = job.poll() else {
-                ui.add_space(24.0);
-                ui.vertical_centered(|ui| ui.spinner());
-                return None;
-            };
+        if let Some(reply) = self.pending.as_ref().and_then(Job::poll) {
             self.pending = None;
+            self.quiet = false;
             ui.ctx().request_repaint();
             match reply {
                 Ok(Reply::List(repo, rows)) => {
@@ -321,6 +365,7 @@ impl Pulls {
                         search.loaded(&page);
                     }
                     self.rows = page.rows.iter().filter_map(Row::task).collect();
+                    self.badges.start(ui.ctx(), &self.path, &self.rows);
                 }
                 Ok(Reply::Pull(header)) => {
                     self.detail = Some(match self.detail.take() {
@@ -328,7 +373,12 @@ impl Pulls {
                             previous.on_return(*header)
                         }
                         other => {
-                            detail::Detail::new(*header, other.map(|d| d.tab).unwrap_or_default())
+                            let tab = if self.open_checks.take() == Some(header.revision.number) {
+                                detail::Tab::Checks
+                            } else {
+                                other.map(|d| d.tab).unwrap_or_default()
+                            };
+                            detail::Detail::new(*header, tab)
                         }
                     });
                 }
@@ -345,6 +395,15 @@ impl Pulls {
                     self.error = Some(e);
                 }
             }
+        }
+        if self.pending.is_some() && !self.quiet {
+            if self.search.is_some() && matches!(self.read, Some(Read::List)) {
+                table::loading(ui, true);
+            } else {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| ui.spinner());
+            }
+            return None;
         }
         if self.search().is_some_and(|search| search.navigation(ui)) {
             self.load(Read::List, ui.ctx());
@@ -368,8 +427,13 @@ impl Pulls {
                 &self.path,
                 self.search.is_none().then_some(split),
                 &mut self.viewed,
+                links,
             );
             if back {
+                if self.quiet {
+                    self.pending = None;
+                    self.quiet = false;
+                }
                 self.detail = None;
                 self.error = None;
             }
@@ -460,14 +524,18 @@ impl Pulls {
         let mut rows = self
             .rows
             .iter()
-            .filter(|row| {
+            .enumerate()
+            .filter(|(_, row)| {
                 wanted.is_empty()
-                    || format!("#{} {} {}", row.number, row.title, row.detail)
-                        .to_lowercase()
-                        .contains(&wanted)
+                    || format!(
+                        "#{} {} {} {}",
+                        row.number, row.title, row.detail, row.author
+                    )
+                    .to_lowercase()
+                    .contains(&wanted)
             })
-            .peekable();
-        if rows.peek().is_none() {
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
             controls::empty_state(ui, "No matching pull requests.");
             return None;
         }
@@ -476,6 +544,11 @@ impl Pulls {
             current: p.accent,
         };
         let mut selection = None;
+        self.badges.poll();
+        let wide = links.is_some() && self.order.header(ui, true, 8.);
+        if wide {
+            self.order.arrange(&mut rows);
+        }
         egui::ScrollArea::vertical()
             .id_salt((
                 "pull-requests",
@@ -488,44 +561,88 @@ impl Pulls {
                     .inner_margin(Margin::symmetric(8, 8))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        for row in rows {
+                        for (_, row) in rows {
                             let label = format!("#{} {}", row.number, row.title);
-                            let (rect, response) =
-                                controls::row(ui, 30.0, false, true, fill, &label);
-                            let middle = rect.center().y;
-                            let mut x = rect.left() + 10.0;
-                            x += controls::text(
+                            let (mut rect, response) = controls::row(
                                 ui,
-                                pos2(x, middle),
-                                rect.right() - x,
-                                &format!("#{}", row.number),
-                                theme::mono(12.0),
-                                p.muted_foreground,
-                            ) + 10.0;
-                            let reserved = (rect.width() * 0.35).min(260.0);
-                            x += controls::text(
-                                ui,
-                                pos2(x, middle),
-                                rect.right() - x - reserved - 10.0,
-                                &row.title,
-                                theme::sans(13.0),
-                                p.foreground,
-                            ) + 12.0;
-                            controls::text(
-                                ui,
-                                pos2(x, middle),
-                                rect.right() - x - 10.0,
-                                &row.detail,
-                                theme::sans(12.0),
-                                p.muted_foreground,
+                                if wide { 46. } else { 30. },
+                                false,
+                                true,
+                                fill,
+                                &label,
                             );
+                            let full = rect;
+                            let middle = rect.center().y;
+                            if let Some(links) = links.as_deref_mut()
+                                && let Some(repo) = row.repo.as_ref()
+                            {
+                                let review = crate::issues::workspaces::Review {
+                                    repo: repo.clone(),
+                                    number: row.number,
+                                    head: self.badges.head(row),
+                                    fork: row.fork,
+                                    remote: Some("origin"),
+                                };
+                                let button = egui::Rect::from_center_size(
+                                    pos2(rect.right() - 49., middle),
+                                    egui::vec2(78., 24.),
+                                );
+                                if links.row(ui, &response, button, row.number, Some(&review.url()))
+                                {
+                                    links.start = Some(review.start(&row.title));
+                                }
+                                rect.set_right(button.left() - 4.);
+                            }
+                            if self.search.is_some()
+                                && rect.width() > 158.
+                                && self.badges.button(ui, row, &response, &mut rect)
+                            {
+                                selection = Some((row.number, true));
+                            }
+                            if wide {
+                                use table::Item;
+                                table::columns(full).paint(ui, row.data(), None);
+                                ui.painter().hline(
+                                    full.x_range(),
+                                    full.bottom() - 0.5,
+                                    p.hairline(),
+                                );
+                            } else {
+                                let mut x = rect.left() + 10.0;
+                                x += controls::text(
+                                    ui,
+                                    pos2(x, middle),
+                                    rect.right() - x,
+                                    &format!("#{}", row.number),
+                                    theme::mono(12.0),
+                                    p.muted_foreground,
+                                ) + 10.0;
+                                let reserved = (rect.width() * 0.35).min(260.0);
+                                x += controls::text(
+                                    ui,
+                                    pos2(x, middle),
+                                    rect.right() - x - reserved - 10.0,
+                                    &row.title,
+                                    theme::sans(13.0),
+                                    p.foreground,
+                                ) + 12.0;
+                                controls::text(
+                                    ui,
+                                    pos2(x, middle),
+                                    rect.right() - x - 10.0,
+                                    &row.detail,
+                                    theme::sans(12.0),
+                                    p.muted_foreground,
+                                );
+                            }
                             if response.on_hover_text(&row.detail).clicked() {
-                                selection = Some(row.number);
+                                selection = Some((row.number, false));
                             }
                         }
                     });
             });
-        if let Some(n) = selection {
+        if let Some((n, checks)) = selection {
+            self.open_checks = checks.then_some(n);
             self.load(Read::Pull(n), ui.ctx());
         }
         None
@@ -588,7 +705,7 @@ mod tests {
             .with_size(egui::vec2(760.0, 400.0))
             .build_ui_state(
                 |ui, pulls: &mut Pulls| {
-                    pulls.show(ui, false);
+                    pulls.show(ui, false, None);
                 },
                 Pulls {
                     search: Some(Search::new(Kind::PullRequest)),

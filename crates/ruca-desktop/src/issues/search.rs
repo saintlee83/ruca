@@ -56,7 +56,7 @@ impl Search {
         self.page > 1 || !self.applied.terms().is_empty()
     }
 
-    fn apply(&mut self, text: String) -> bool {
+    pub(crate) fn apply(&mut self, text: String) -> bool {
         match Query::parse(self.applied.kind(), &text) {
             Ok(query) => {
                 self.applied = query;
