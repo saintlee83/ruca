@@ -1,0 +1,35 @@
+{
+  "manifestVersion": 2,
+  "id": "vscode-default-themes",
+  "publisher": "ruca",
+  "name": "VS Code Default Themes",
+  "version": "1.0.0",
+  "execution": "data",
+  "description": "Unofficial ports of VS Code's default color themes: Dark Modern, Light Modern, Dark+ and Light+.",
+  "license": "MIT",
+  "contributes": {
+    "themes": [
+      {
+        "id": "vs-code-dark",
+        "title": "VS Code Dark+",
+        "path": "vs-code-dark.json"
+      },
+      {
+        "id": "vs-code-dark-modern",
+        "title": "VS Code Dark Modern",
+        "path": "vs-code-dark-modern.json"
+      },
+      {
+        "id": "vs-code-light",
+        "title": "VS Code Light+",
+        "path": "vs-code-light.json"
+      },
+      {
+        "id": "vs-code-light-modern",
+        "title": "VS Code Light Modern",
+        "path": "vs-code-light-modern.json"
+      }
+    ]
+  },
+  "capabilities": []
+}

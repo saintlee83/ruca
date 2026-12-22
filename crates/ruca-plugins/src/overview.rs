@@ -1,10 +1,10 @@
 //! What the desktop lists of the installed workers. One that no longer loads is listed with
 //! the reason, so that it can still be seen and removed.
 use super::{Manifest, bundle, database, lifecycle, settings};
-use ruca_workspace::Store;
+use ruca_workspace::{Store, plugin::contributed};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
-use std::io;
+use std::{collections::BTreeMap, io};
 
 /// Why an installed worker cannot be loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +43,11 @@ pub struct Overview {
     /// When its last run failed, in milliseconds since the epoch, unless one worked since.
     pub failed_at: Option<i64>,
     pub settings: Vec<super::Setting>,
+    /// The commands it adds, as their IDs and titles, and the events it runs on.
+    pub commands: Vec<(String, String)>,
+    pub events: Vec<String>,
+    /// What else it contributes, which Ruca has no use for: names by kind.
+    pub unsupported: BTreeMap<String, Vec<String>>,
 }
 
 /// The installed workers, by key.
@@ -96,6 +101,11 @@ fn read(db: &Connection, id: String, manifest: &str, source: String) -> io::Resu
         return Ok(shown);
     };
     shown.capabilities = parsed.capabilities.iter().map(|c| c.kind.clone()).collect();
+    let adds = &parsed.contributes;
+    let commands = adds.commands.iter();
+    shown.commands = commands.map(|c| (c.id.clone(), c.title.clone())).collect();
+    shown.events = adds.events.iter().map(|e| e.on.clone()).collect();
+    shown.unsupported = contributed(&raw, &["commands", "events", "settings"]);
     match bundle(db, &shown.key, manifest, &parsed, source) {
         Ok((_, _, fingerprint)) => {
             shown.review = review(db, &shown, &fingerprint)?;
