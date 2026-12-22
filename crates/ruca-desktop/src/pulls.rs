@@ -174,6 +174,8 @@ pub(super) struct Pulls {
     /// Changes keeps its existing open-pull list, without the Tasks search controls.
     search: Option<Search>,
     detail: Option<detail::Detail>,
+    /// The repository the first read must still find at the origin.
+    expected: Option<String>,
     viewed: files::Viewed,
     draft: Option<Draft>,
     submission: Option<create::Submission>,
@@ -316,7 +318,8 @@ impl Pulls {
                         .iter()
                         .find(|row| row.number == n)
                         .and_then(|row| row.repo.clone())
-                }),
+                })
+                .or_else(|| self.expected.clone()),
         };
         self.pending = Some(Job::start(ctx, move || match read {
             Read::List => match request {

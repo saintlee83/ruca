@@ -418,7 +418,7 @@ fn the_panel_holds_the_actions_of_the_pull_request_it_shows() {
     let mut h = fixture();
     h.state_mut().checks.accept(failed_view(failure()));
     h.run_steps(3);
-    let shown = |checks: &Checks| checks.pane.as_ref().map(|(number, _)| *number);
+    let shown = |checks: &Checks| checks.pane.as_ref().map(|((_, number), _)| *number);
     assert_eq!(shown(&h.state().checks), Some(23));
     let mut other = failed_view(failure());
     let View::Pull(pull, _) = &mut other else {
@@ -607,4 +607,123 @@ fn a_link_is_stored_for_its_workspace_and_every_view_follows_it() -> io::Result<
     assert!(app.error.is_some());
     assert_eq!(app.pull_link(&path), chosen(23, false).as_ref());
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_workspace_is_not_opened_and_one_inside_it_is() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let (inside, outside) = (root.path().join("work"), root.path().join("other"));
+    for folder in [&inside, &outside] {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("a.rs"), "one\n").unwrap();
+    }
+    symlink(outside.join("a.rs"), inside.join("file")).unwrap();
+    symlink(&outside, inside.join("folder")).unwrap();
+    symlink("a.rs", inside.join("near")).unwrap();
+    assert_eq!(workspace_file(&inside, "file"), None);
+    assert_eq!(workspace_file(&inside, "folder/a.rs"), None);
+    let near = Some(inside.join("near"));
+    assert_eq!(workspace_file(&inside, "near"), near);
+    // The workspace itself can be reached through a link.
+    let linked = root.path().join("linked");
+    symlink(&inside, &linked).unwrap();
+    assert_eq!(workspace_file(&linked, "a.rs"), Some(linked.join("a.rs")));
+}
+
+#[test]
+fn the_pane_is_read_again_only_when_something_it_shows_may_have_changed() {
+    fn view(change: impl FnOnce(&mut Pull, &mut Row)) -> View {
+        let mut view = failed_view(failure());
+        if let View::Pull(pull, Ok(report)) = &mut view {
+            pull.updated = "2026-12-01T00:00:00Z".into();
+            report.rows[0].status = "queued";
+            change(pull, &mut report.rows[0]);
+        }
+        view
+    }
+    let ctx = egui::Context::default();
+    let mut panel = Checks::default();
+    panel.accept(view(|_, _| {}));
+    let pane = Pulls::opened(Path::new("demo"), None, 23, &ctx);
+    panel.pane = Some((("example/demo".into(), 23), Box::new(pane)));
+    let mut stale = |next: View| {
+        panel.accept(next);
+        std::mem::take(&mut panel.pane_stale)
+    };
+    assert!(!stale(view(|_, _| {})));
+    // A check that starts to run changes nothing the pane shows.
+    assert!(!stale(view(|_, row| row.status = "in_progress")));
+    assert!(stale(view(|_, row| row.status = "success")));
+    let done = |pull: &mut Pull, row: &mut Row| {
+        row.status = "success";
+        pull.auto_merge = true;
+    };
+    assert!(stale(view(done)));
+    let View::Pull(pull, _) = view(done) else {
+        unreachable!()
+    };
+    let unread = Err(io::Error::other("offline"));
+    assert!(!stale(View::Pull(pull, unread)));
+    assert!(!stale(view(done)));
+    // A comment or a review, even when a failed read came in between.
+    assert!(!stale(View::Failed(io::Error::other("offline"))));
+    let commented = |pull: &mut Pull, row: &mut Row| {
+        done(pull, row);
+        pull.updated = "2026-12-01T00:05:00Z".into();
+    };
+    assert!(stale(view(commented)));
+
+    let mut pr = item();
+    pr["updated_at"] = json!("2026-12-01T00:05:00Z");
+    pr["auto_merge"] = json!({"merge_method": "squash"});
+    let pull = parse(&pr).unwrap();
+    assert!(pull.auto_merge && pull.updated == "2026-12-01T00:05:00Z");
+    pr["auto_merge"] = Value::Null;
+    assert!(!parse(&pr).unwrap().auto_merge);
+}
+
+#[test]
+fn the_pane_never_shows_another_repository_than_the_checks_above_it() {
+    let root = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/moved/demo.git",
+        ],
+    ] {
+        let git = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root.path())
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let mut h = fixture();
+    h.state_mut().checks.branch.as_mut().unwrap().root = root.path().to_owned();
+    // The checks were read before the origin moved. The pane's first read comes after.
+    h.state_mut().checks.accept(failed_view(failure()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        h.run_steps(2);
+        let error = h.query_by_label_contains("The GitHub origin changed.");
+        if error.is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let shown = |checks: &Checks| checks.pane.as_ref().unwrap().0.clone();
+    assert_eq!(shown(&h.state().checks), ("example/demo".to_owned(), 23));
+    // The same number in the new repository is another pull request.
+    let mut next = failed_view(failure());
+    if let View::Pull(pull, _) = &mut next {
+        pull.repo = "third/demo".into();
+    }
+    h.state_mut().checks.accept(next);
+    h.run_steps(1);
+    assert_eq!(shown(&h.state().checks), ("third/demo".to_owned(), 23));
 }

@@ -16,7 +16,7 @@ use crate::right_sidebar::Activity;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Ui};
 use ruca_workspace::github::{PullAction, checks, lookup, pull_action};
-use ruca_workspace::workspace_meta::PullLink;
+use ruca_workspace::{canonical_path, workspace_meta::PullLink};
 use serde_json::Value;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -43,8 +43,11 @@ struct Pull {
     number: u64,
     title: String,
     state: &'static str,
-    repo: Option<String>,
+    repo: String,
     head: String,
+    /// Comments and reviews change it.
+    updated: String,
+    auto_merge: bool,
     base: String,
     sha: String,
     url: Option<String>,
@@ -73,6 +76,24 @@ enum View {
     Pull(Box<Pull>, io::Result<Report>),
 }
 
+/// The repository and number of a pull request. The origin can change under a checkout.
+type Shown = (String, u64);
+
+/// What the last periodic read said about the things only the pane shows.
+#[derive(PartialEq)]
+struct Seen {
+    updated: String,
+    auto_merge: bool,
+    checks: Vec<(&'static str, u64, &'static str)>,
+}
+
+fn unfinished(status: &str) -> bool {
+    matches!(
+        status,
+        "queued" | "pending" | "in_progress" | "waiting" | "requested"
+    )
+}
+
 #[derive(Default)]
 pub struct Checks {
     branch: Option<Branch>,
@@ -80,8 +101,9 @@ pub struct Checks {
     observed: Option<(Instant, View)>,
     help: Option<crate::pulls::actions::Request>,
     /// The pull request's actions and comments, once the panel has shown it.
-    pane: Option<(u64, Box<Pulls>)>,
+    pane: Option<(Shown, Box<Pulls>)>,
     pane_stale: bool,
+    seen: Option<Seen>,
     /// A comment's file and line to open.
     place: Option<(String, Option<u64>)>,
     linking: Option<link::Linking>,
@@ -169,7 +191,12 @@ fn parse(pr: &Value) -> io::Result<Pull> {
             .ok_or_else(missing)?,
         title: pr["title"].as_str().ok_or_else(missing)?.to_owned(),
         state,
-        repo: pr["base"]["repo"]["full_name"].as_str().map(str::to_owned),
+        repo: pr["base"]["repo"]["full_name"]
+            .as_str()
+            .ok_or_else(missing)?
+            .to_owned(),
+        updated: pr["updated_at"].as_str().unwrap_or_default().to_owned(),
+        auto_merge: pr["auto_merge"].is_object(),
         head: pr["head"]["ref"].as_str().ok_or_else(missing)?.to_owned(),
         base: pr["base"]["ref"].as_str().ok_or_else(missing)?.to_owned(),
         sha: sha.to_owned(),
@@ -446,11 +473,7 @@ impl Checks {
                 if let Some(next) = current.rows.iter_mut().find(|next| {
                     (next.kind, next.id, next.workflow) == (row.kind, row.id, row.workflow)
                 }) {
-                    let unfinished = matches!(
-                        next.status,
-                        "queued" | "pending" | "in_progress" | "waiting" | "requested"
-                    );
-                    next.details = if unfinished
+                    next.details = if unfinished(next.status)
                         || row.status != next.status
                         || row.completed != next.completed
                     {
@@ -461,8 +484,32 @@ impl Checks {
                 }
             }
         }
-        if let (View::Pull(pull, _), Some((_, pane))) = (&view, &self.pane) {
-            self.pane_stale |= pane.differs(&pull.sha, pull.state);
+        if let View::Pull(pull, report) = &view {
+            let previous = self.seen.take();
+            let mut checks = match (report, &previous) {
+                (Ok(report), _) => report
+                    .rows
+                    .iter()
+                    .map(|row| match unfinished(row.status) {
+                        true => (row.kind, row.id, "pending"),
+                        false => (row.kind, row.id, row.status),
+                    })
+                    .collect(),
+                // Checks that could not be read are not checks that changed.
+                (Err(_), Some(seen)) => seen.checks.clone(),
+                (Err(_), None) => vec![],
+            };
+            checks.sort_unstable();
+            let seen = Seen {
+                updated: pull.updated.clone(),
+                auto_merge: pull.auto_merge,
+                checks,
+            };
+            let changed = previous.is_some_and(|previous| previous != seen);
+            if let Some((_, pane)) = &self.pane {
+                self.pane_stale |= changed || pane.differs(&pull.sha, pull.state);
+            }
+            self.seen = Some(seen);
         }
         self.observed = Some((Instant::now(), view));
     }
@@ -603,7 +650,10 @@ fn workspace_file(root: &Path, file: &str) -> Option<PathBuf> {
         .components()
         .all(|part| matches!(part, Component::Normal(_)));
     let path = root.join(file);
-    (inside && path.is_file()).then_some(path)
+    // A link can lead out of the workspace, as can a folder above the file.
+    let real = canonical_path(&path).ok()?;
+    let contained = real.starts_with(canonical_path(root).ok()?);
+    (inside && contained && real.is_file()).then_some(path)
 }
 
 impl Checks {
@@ -637,9 +687,11 @@ impl Checks {
         let mut choice = None;
         let mut open = None;
         if let Some((_, View::Pull(pull, _))) = &self.observed {
-            if self.pane.as_ref().is_none_or(|(n, _)| *n != pull.number) {
-                let pane = Pulls::opened(&branch.root, pull.number, ui.ctx());
-                self.pane = Some((pull.number, Box::new(pane)));
+            let shown = (pull.repo.clone(), pull.number);
+            if self.pane.as_ref().is_none_or(|(old, _)| *old != shown) {
+                let repo = Some(&*pull.repo);
+                let pane = Pulls::opened(&branch.root, repo, pull.number, ui.ctx());
+                self.pane = Some((shown, Box::new(pane)));
                 self.pane_stale = false;
             } else if self.pane_stale
                 && let Some((_, pane)) = &mut self.pane
@@ -820,11 +872,9 @@ fn pull_header(
                 if controls::menu_item(ui, Icon::named("Link"), "Link another PR").clicked() {
                     choice = Some(Choice::Ask);
                 }
-                if let Some(repo) = &pull.repo
-                    && link::unlink_item(ui, pull.number)
-                {
+                if link::unlink_item(ui, pull.number) {
                     choice = Some(Choice::Store(PullLink {
-                        repo: repo.clone(),
+                        repo: pull.repo.clone(),
                         number: pull.number,
                         hidden: true,
                     }));

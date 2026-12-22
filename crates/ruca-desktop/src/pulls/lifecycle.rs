@@ -20,6 +20,8 @@ pub(super) type Sender = std::sync::Arc<dyn Fn(&Shown, Change) -> io::Result<()>
 pub(super) struct Lifecycle {
     reading: Option<Job<Status>>,
     status: Option<io::Result<Status>>,
+    /// The status is shown until it has been read again.
+    stale: bool,
     asking: Option<(Shown, Change)>,
     pub confirmed: Option<(Shown, Change)>,
 }
@@ -65,17 +67,25 @@ fn state_text(state: MergeState) -> (&'static str, &'static str) {
 
 impl Lifecycle {
     /// The merge state is read again. A question about an older page is withdrawn.
-    pub(super) fn on_return(self, header: &Header, merge: &mut Merge) -> Self {
+    pub(super) fn on_return(self, header: &Header, same_revision: bool, merge: &mut Merge) -> Self {
         let asked = self.asking.is_some();
         let asking = self.asking.filter(|(shown, _)| *shown == header.shown());
         if asked && asking.is_none() {
             merge.notice =
                 Some("The pull request changed. Review it again before changing its state.".into());
         }
+        let keep = same_revision && header.standing() == Standing::Open;
         Self {
             asking,
+            status: self.status.filter(|_| keep),
+            stale: true,
             ..Self::default()
         }
+    }
+
+    /// A change was just sent, so the status before it must not offer the same one again.
+    pub(super) fn forget(&mut self) {
+        self.status = None;
     }
 
     /// Orca's More actions, which hold Close so that it is never next to Merge.
@@ -99,7 +109,8 @@ impl Lifecycle {
     }
 
     fn collect(&mut self, ctx: &egui::Context, path: &Path, header: &Header) {
-        if self.status.is_none() && self.reading.is_none() {
+        if (self.status.is_none() || self.stale) && self.reading.is_none() {
+            self.stale = false;
             let (path, revision) = (path.to_owned(), header.revision.clone());
             self.reading = Some(Job::start(ctx, move || revision.merge_status(&path)));
         }

@@ -45,6 +45,10 @@ impl Drafts {
         self.0.keys().copied()
     }
 
+    pub fn sending(&self) -> bool {
+        self.0.values().any(|draft| draft.pending.is_some())
+    }
+
     /// Collects finished sends and returns the replies GitHub confirmed lately.
     pub fn poll(&mut self, ctx: &egui::Context) -> Vec<Value> {
         let mut posted = vec![];

@@ -18,7 +18,7 @@ pub(crate) type Fake = Arc<dyn Fn(&Change) -> io::Result<Value> + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct Editor {
-    /// The picker on screen, by its button, with its search and names. The Checks panel
+    /// The picker on screen, by its popup, with its search and names. The Checks panel
     /// can show the same item as the page.
     open: Option<(Kind, egui::Id)>,
     query: String,
@@ -155,8 +155,11 @@ impl Editor {
     ) {
         let label = format!("Edit {}", title(kind).to_lowercase());
         let button = controls::small_icon_button(ui, Icon::Pencil, &label);
-        let at = Some((kind, button.id));
+        // Not the button's own ID, which changes when a refresh adds something above it.
+        let popup = ui.id().with(("people", title(kind)));
+        let at = Some((kind, popup));
         let shown = egui::Popup::menu(&button)
+            .id(popup)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(240.0);

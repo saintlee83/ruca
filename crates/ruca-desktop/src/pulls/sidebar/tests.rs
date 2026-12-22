@@ -197,3 +197,64 @@ fn a_new_head_or_state_is_noticed_and_read_behind_the_comments() {
     ui.get_by_label("Retry");
     ui.get_by_label("src/b.rs:2");
 }
+
+#[test]
+fn a_refresh_keeps_the_comments_and_an_open_menu_in_place() {
+    let mut ui = window(sample('a'));
+    let refresh = |ui: &mut Window, reviewers: Value| {
+        let mut next = header(&[
+            ("requested_reviewers", reviewers),
+            ("user", json!({"login":"sam"})),
+        ]);
+        next.revision = ui.state().pulls.detail.as_ref().unwrap().revision().clone();
+        let old = ui.state_mut().pulls.detail.take().unwrap();
+        ui.state_mut().pulls.detail = Some(old.on_return(next));
+        ui.run_steps(1);
+        // The pages are being read again behind the comments.
+        ui.get_by_label("src/b.rs:2");
+        ui.run_steps(3);
+    };
+    refresh(&mut ui, json!([]));
+    click(&mut ui, "Edit reviewers");
+    ui.run_steps(2);
+    assert!(egui::Popup::is_any_open(&ui.ctx));
+    // One more line above the button and one less beside it.
+    refresh(&mut ui, json!([{"login":"lin"}]));
+    ui.get_by_label("Remove reviewer lin");
+    assert!(egui::Popup::is_any_open(&ui.ctx));
+    assert_eq!(
+        ui.query_all_by_role(egui::accesskit::Role::TextInput)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn nothing_is_read_again_while_a_change_is_being_sent() {
+    use crate::issues::people::editor;
+    use ruca_workspace::github::people::{Change, Item, Kind};
+    let mut ui = window(sample('a'));
+    let ctx = ui.ctx.clone();
+    let item = Item::Pull(ui.state().pulls.detail.as_ref().unwrap().revision().clone());
+    let shared = editor(&ctx, &item);
+    let (reply, replies) = mpsc::channel::<()>();
+    let replies = Mutex::new(replies);
+    {
+        let mut editor = shared.lock().unwrap();
+        editor.fake = Some(Arc::new(move |_| {
+            let _ = replies.lock().unwrap().recv();
+            Err(io::Error::other("Refused."))
+        }));
+        let change = Change::Add(Kind::Reviewer, "lin".into());
+        editor.send(&ctx, std::path::Path::new("offline"), &item, change);
+    }
+    assert!(!ui.state_mut().pulls.reread(&ctx) && !ui.state().pulls.busy());
+    reply.send(()).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while shared.lock().unwrap().sending() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+        ui.run_steps(1);
+    }
+    assert!(ui.state_mut().pulls.reread(&ctx) && ui.state().pulls.busy());
+}

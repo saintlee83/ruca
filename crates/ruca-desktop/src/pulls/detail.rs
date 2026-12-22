@@ -80,10 +80,17 @@ impl Detail {
             self.files.for_new_revision()
         };
         updated.merge = self.merge.on_return(same_revision);
-        updated.lifecycle = self
-            .lifecycle
-            .on_return(&updated.header, &mut updated.merge);
+        updated.lifecycle =
+            self.lifecycle
+                .on_return(&updated.header, same_revision, &mut updated.merge);
+        updated.conversation = self.conversation.again();
         updated
+    }
+
+    /// Whether a change to this pull request is on its way from any view.
+    pub(super) fn sending(&self, ctx: &egui::Context, path: &Path) -> bool {
+        let rev = self.revision();
+        people::sending(ctx, rev) || Conversation::sending(ctx, path, rev)
     }
 
     /// Whether GitHub has moved on from what is shown here.
@@ -263,6 +270,10 @@ pub(super) struct Pages {
     pub pending: Option<Job<Page>>,
     pub error: Option<io::Error>,
     pub loaded: bool,
+    /// How many pages `rows` holds.
+    pub pages: u32,
+    /// The pages being read again and their rows, which replace `rows` once all are here.
+    pub again: Option<(u32, Vec<Value>)>,
 }
 
 impl Pages {
@@ -270,14 +281,39 @@ impl Pages {
         self.pending.is_none() && self.error.is_none()
     }
 
+    /// The same rows, until their pages have been read again.
+    pub(super) fn again(self) -> Self {
+        Self {
+            pending: None,
+            error: None,
+            again: Some(Default::default()),
+            ..self
+        }
+    }
+
+    /// Adds an item sent from here, also to a read that may have begun before it.
+    pub(super) fn add(&mut self, item: Value) {
+        let again = self.again.as_mut().map(|(_, rows)| rows);
+        for rows in std::iter::once(&mut self.rows).chain(again) {
+            if !rows.iter().any(|row| row["id"] == item["id"]) {
+                rows.push(item.clone());
+            }
+        }
+    }
+
     fn start(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, kind: Collection) {
-        let (path, rev, page) = (path.to_owned(), rev.clone(), self.next.unwrap_or(1));
+        let page = match &self.again {
+            Some((read, _)) => read + 1,
+            None => self.next.unwrap_or(1),
+        };
+        let (path, rev) = (path.to_owned(), rev.clone());
         self.error = None;
         self.pending = Some(Job::start(ctx, move || rev.page(&path, kind, page)));
     }
 
     pub fn poll(&mut self, ctx: &egui::Context, path: &Path, rev: &Revision, kind: Collection) {
-        if !self.loaded && self.error.is_none() && self.pending.is_none() {
+        if (!self.loaded || self.again.is_some()) && self.error.is_none() && self.pending.is_none()
+        {
             self.start(ctx, path, rev, kind);
         }
         self.collect(ctx, kind);
@@ -294,8 +330,11 @@ impl Pages {
                     } else {
                         "id"
                     };
-                    let seen = self
-                        .rows
+                    let rows = match &mut self.again {
+                        Some((_, rows)) => rows,
+                        None => &mut self.rows,
+                    };
+                    let seen = rows
                         .iter()
                         .map(|v| &v[key])
                         .collect::<std::collections::HashSet<_>>();
@@ -304,8 +343,20 @@ impl Pages {
                         .into_iter()
                         .filter(|row| !seen.contains(&row[key]))
                         .collect::<Vec<_>>();
-                    self.rows.extend(fresh);
-                    self.next = page.next;
+                    rows.extend(fresh);
+                    match self.again.take() {
+                        Some((read, rows)) if page.next.is_some() && read + 1 < self.pages => {
+                            self.again = Some((read + 1, rows));
+                        }
+                        Some((read, rows)) => {
+                            (self.pages, self.rows) = (read + 1, rows);
+                            self.next = page.next;
+                        }
+                        None => {
+                            self.pages += 1;
+                            self.next = page.next;
+                        }
+                    }
                     self.loaded = true;
                 }
                 Err(error) => self.error = Some(error),
@@ -322,10 +373,13 @@ impl Pages {
             Collection::Files => "files",
         };
         if self.pending.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.weak(format!("Loading {name}…"));
-            });
+            // Rows read again stay on screen, and nothing moves around them.
+            if self.again.is_none() || !self.loaded {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak(format!("Loading {name}…"));
+                });
+            }
         } else if let Some(error) = &self.error {
             ui.colored_label(
                 theme::palette(ui.ctx()).destructive,
@@ -376,6 +430,42 @@ pub(super) mod tests {
             assert_eq!(page.next, Some(2));
             assert!(page.pending.is_none());
         }
+    }
+
+    #[test]
+    fn rows_stay_until_every_page_of_them_has_been_read_again() {
+        let ctx = egui::Context::default();
+        let row = |id: u64| json!({"id": id});
+        let read = |page: &mut Pages, ids: &[u64], next| {
+            let items = ids.iter().map(|id| row(*id)).collect();
+            page.pending = Some(Job::start(&ctx, move || Ok(Page { items, next })));
+            let deadline = Instant::now() + std::time::Duration::from_secs(10);
+            while page.pending.is_some() {
+                page.collect(&ctx, Collection::Comments);
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        };
+        let ids = |page: &Pages| {
+            page.rows
+                .iter()
+                .map(|r| r["id"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let mut page = Pages::default();
+        read(&mut page, &[1, 2], Some(2));
+        read(&mut page, &[3], Some(3));
+        let mut page = page.again();
+        assert_eq!(ids(&page), [1, 2, 3]);
+        // The first page alone changes nothing, and a comment posted meanwhile is kept.
+        read(&mut page, &[1, 4], Some(2));
+        assert_eq!(ids(&page), [1, 2, 3]);
+        page.add(row(9));
+        read(&mut page, &[5], Some(3));
+        assert_eq!(ids(&page), [1, 4, 9, 5]);
+        assert!(page.again.is_none() && page.next == Some(3));
+        read(&mut page, &[6], None);
+        assert_eq!(ids(&page), [1, 4, 9, 5, 6]);
     }
 
     #[test]

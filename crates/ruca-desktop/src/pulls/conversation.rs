@@ -142,10 +142,24 @@ impl Conversation {
 
     /// Shows a comment posted here. A read that returns it too keeps this one.
     pub(super) fn add_thread(&mut self, comment: Value) {
-        let rows = &mut self.threads.rows;
-        if !rows.iter().any(|row| row["id"] == comment["id"]) {
-            rows.push(comment);
+        self.threads.add(comment);
+    }
+
+    /// The same comments, until each of their pages has been read again.
+    pub(super) fn again(self) -> Self {
+        Self {
+            comments: self.comments.again(),
+            reviews: self.reviews.again(),
+            threads: self.threads.again(),
+            markdown: self.markdown,
+            marked: false,
         }
+    }
+
+    /// Whether a comment, reply or mark of this pull request is being sent from any view.
+    pub(super) fn sending(ctx: &egui::Context, path: &Path, rev: &Revision) -> bool {
+        replies::drafts(ctx, path, rev).lock().unwrap().sending()
+            || marks::marks(ctx, path, rev).lock().unwrap().sending()
     }
 
     pub(super) fn settled(&self) -> bool {

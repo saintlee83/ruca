@@ -115,6 +115,10 @@ impl Marks {
         self.asked.clear();
     }
 
+    pub fn sending(&self) -> bool {
+        self.sending.is_some()
+    }
+
     fn send(&mut self, ctx: &egui::Context, path: &Path, header: &Header, node: &str, mark: Mark) {
         if self.sending.is_some() {
             return;
@@ -216,7 +220,9 @@ impl Marks {
                     controls::small_icon_button(ui, Icon::named("SmilePlus"), "Add reaction")
                 })
                 .inner;
-            egui::Popup::menu(&button).show(|ui| {
+            // Not the button's own ID, which changes when a refresh adds something above it.
+            let menu = ui.id().with(("reactions", node));
+            egui::Popup::menu(&button).id(menu).show(|ui| {
                 ui.horizontal(|ui| {
                     for (content, emoji, name) in REACTIONS {
                         let mine = find(content).is_some_and(|row| row.mine);

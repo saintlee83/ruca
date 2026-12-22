@@ -6,9 +6,15 @@ use crate::issues::{read_error, workspaces::Links};
 use eframe::egui::{self, Ui};
 
 impl Pulls {
+    /// Whether a change is being sent, here or from another view of the pull request.
+    fn sending(&self, ctx: &egui::Context) -> bool {
+        let detail = self.detail.as_ref();
+        detail.is_some_and(|detail| detail.sending(ctx, &self.path))
+    }
+
     /// Reads the pull request again behind what is on screen. False while it is busy.
     pub(crate) fn reread(&mut self, ctx: &egui::Context) -> bool {
-        if !self.can_refresh() {
+        if !self.can_refresh() || self.sending(ctx) {
             return false;
         }
         match (&self.detail, self.read) {
@@ -30,7 +36,7 @@ impl Pulls {
 
     /// The merge state and its actions.
     pub(crate) fn sidebar_actions(&mut self, ui: &mut Ui) {
-        if self.refresh_on_return(ui.ctx()) {
+        if !self.sending(ui.ctx()) && self.refresh_on_return(ui.ctx()) {
             self.reread(ui.ctx());
         }
         self.receive(ui.ctx());

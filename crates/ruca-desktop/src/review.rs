@@ -2429,7 +2429,7 @@ impl Review {
             Some(create_pull::Ask::Open(number)) => {
                 self.leave_pulls();
                 self.history = None;
-                self.github = Some(Pulls::opened(worktree, number, ui.ctx()));
+                self.github = Some(Pulls::opened(worktree, None, number, ui.ctx()));
                 activation = Some(Activation::Changes);
             }
             None => {}
