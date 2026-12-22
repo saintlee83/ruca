@@ -1,6 +1,7 @@
 pub(crate) mod actions;
 mod badges;
 mod conversation;
+mod create;
 mod detail;
 mod files;
 mod line_comment;
@@ -29,6 +30,8 @@ struct Draft {
     title: String,
     body: String,
     draft: bool,
+    /// Set for a form that pushes the branch when GitHub does not have it.
+    pushed: Option<create::Pushed>,
 }
 
 /// From `git branch --list`: the checked-out branch, and the usual trunk when the
@@ -169,11 +172,12 @@ pub(super) struct Pulls {
     detail: Option<detail::Detail>,
     viewed: files::Viewed,
     draft: Option<Draft>,
+    submission: Option<create::Submission>,
     pending: Option<Job<Reply>>,
     error: Option<std::io::Error>,
     /// Only reads can be repeated after an error. In particular, never replay Create.
     read: Option<Read>,
-    /// A merge was sent from the open detail, so the rows behind it may be out of date.
+    /// The rows were not read, or not since a pull request was created or merged here.
     list_stale: bool,
     #[cfg(test)]
     sender: Option<merge::Sender>,
@@ -192,6 +196,7 @@ enum Reply {
     Pull(Box<pull_details::Header>),
     /// The branch and the subject of its last commit, to start a pull request from.
     Draft(Draft),
+    Start(ruca_workspace::github::push_create::Start),
     Created(u64),
     /// The outcome of a merge, which is never sent again from here.
     Merge(std::io::Result<()>),
@@ -354,6 +359,9 @@ impl Pulls {
     }
 
     fn create(&mut self, ctx: &egui::Context) {
+        if self.submit(ctx) {
+            return;
+        }
         let Some(draft) = &self.draft else { return };
         self.error = None;
         self.read = None;
@@ -377,7 +385,7 @@ impl Pulls {
         }));
     }
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.submitting()
     }
     pub fn can_refresh(&self) -> bool {
         !self.busy() && self.draft.is_none()
@@ -424,7 +432,8 @@ impl Pulls {
             self.badges = old;
             self.quiet = self.search.is_some() && (self.detail.is_some() || !self.rows.is_empty());
         }
-        if self.list_stale && self.detail.is_none() && self.can_refresh() {
+        // An error on screen says why nothing was created, so it stays until answered.
+        if self.list_stale && self.detail.is_none() && self.error.is_none() && self.can_refresh() {
             self.load(Read::List, ui.ctx());
         }
         let p = theme::palette(ui.ctx());
@@ -465,8 +474,10 @@ impl Pulls {
                     });
                 }
                 Ok(Reply::Draft(draft)) => self.draft = Some(draft),
+                Ok(Reply::Start(start)) => self.started(start, ui.ctx()),
                 Ok(Reply::Created(number)) => {
                     self.draft = None;
+                    self.list_stale = true;
                     self.load(Read::Pull(number), ui.ctx());
                     return None;
                 }
@@ -482,7 +493,7 @@ impl Pulls {
                 }
             }
         }
-        if self.pending.is_some() && !self.quiet {
+        if self.busy() && !self.quiet {
             if self.search.is_some() && matches!(self.read, Some(Read::List)) {
                 table::loading(ui, true);
             } else {
@@ -526,6 +537,7 @@ impl Pulls {
                 }
                 self.detail = None;
                 self.error = None;
+                ui.ctx().request_repaint();
             }
             return page;
         }
@@ -540,12 +552,9 @@ impl Pulls {
                         ui.add_space(16.0);
                         ui.heading("New pull request");
                         ui.label(
-                            egui::RichText::new(format!(
-                                "Offers {} as it is on GitHub: push it first.",
-                                draft.head
-                            ))
-                            .size(13.0)
-                            .color(p.muted_foreground),
+                            egui::RichText::new(draft.explain())
+                                .size(13.0)
+                                .color(p.muted_foreground),
                         );
                         let field = |ui: &mut egui::Ui, name: &str, text: &mut String| {
                             let label = ui.add(
@@ -569,10 +578,7 @@ impl Pulls {
                         .labelled_by(label.id);
                         ui.checkbox(&mut draft.draft, "Open as a draft");
                         ui.horizontal(|ui| {
-                            let ready =
-                                !draft.title.trim().is_empty() && !draft.base.trim().is_empty();
-                            create = controls::primary_button(ui, ready, "Create pull request")
-                                .clicked();
+                            create = draft.button(ui);
                             cancel = controls::ghost_button(ui, true, "Cancel").clicked();
                         });
                     });
@@ -582,6 +588,7 @@ impl Pulls {
             } else if cancel {
                 self.draft = None;
                 self.error = None;
+                ui.ctx().request_repaint();
             }
             return None;
         }

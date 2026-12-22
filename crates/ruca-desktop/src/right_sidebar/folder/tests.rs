@@ -136,7 +136,14 @@ fn refreshing_a_folder_preserves_its_second_selection_until_navigation_or_replac
     // Release the Explorer's directory lock before replacing the folder on
     // Windows. Keep the panel's identity handle and selection for the refresh.
     h.state_mut().explorer = None;
-    fs::rename(&folder, tmp.path().join("previous"))?;
+    // The panel's Git reads run inside the folder. Windows moves it once they end.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while let Err(error) = fs::rename(&folder, tmp.path().join("previous")) {
+        if error.kind() != io::ErrorKind::PermissionDenied || Instant::now() > deadline {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     fs::create_dir(&folder)?;
     h.state_mut().refresh(Some(&folder));
     assert!(h.state().folder_tools.selected.is_none());

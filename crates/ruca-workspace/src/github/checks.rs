@@ -5,7 +5,7 @@ mod list;
 pub mod merge_queue;
 mod polling;
 pub mod refresh;
-mod rerun;
+pub(super) mod rerun;
 use super::{PullAction, check_commit, invalid, read_json, repository_url, request, token};
 pub use rerun::rerun;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -36,7 +36,7 @@ pub struct Summary {
     pub action_required: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
     pub kind: &'static str,
@@ -58,10 +58,13 @@ pub struct Check {
     #[serde(skip)]
     runtime_conclusion: Option<&'static str>,
     #[serde(skip)]
-    runner: Runner,
+    pub runner: Runner,
 }
-enum Runner {
+/// A GitHub Actions job names its check suite. Another service's check cannot be rerun as a run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Runner {
     Actions(Option<u64>),
+    #[default]
     Other,
 }
 #[derive(Deserialize)]

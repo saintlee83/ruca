@@ -5,7 +5,7 @@ use crate::{
 };
 use egui::{OutputCommand, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
-use ruca_sessions::chat::Provider;
+use ruca_sessions::{Uuid, chat::Provider};
 use std::{
     fs, io,
     path::{Path, PathBuf},

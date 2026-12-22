@@ -378,7 +378,7 @@ Further visible browser features; platform-specific via wry and page scripts —
 - ✓ [M] Open the Web Inspector from the menu — `browser.rs, Cargo.toml (wry devtools feature)`
 - [M] Replace WebKit's page menu with Orca's link, image and search items — `browser.rs`
 - ✓ [M] Explain load failures and offer Retry — `browser/recovery.rs`. A refused loopback connection gets one automatic retry when the local server appears.
-- [M] Allow downloads with a download list — `browser.rs private()`
+- ✓ [M] Allow downloads with a download list — `browser/downloads.rs`. Files go to Downloads under a free name. The web view adapter reports no progress and offers no cancel, so the list shows neither. Local previews refuse downloads.
 - ✓ [S] Show hovered link URLs in a strip — `browser/link_status.rs`. Covers New Tab and top-level links in embedded macOS pages. Separate Windows and Linux WebViews, iframes and shadow roots are outside this view.
 - [M] Drop workspace files onto page file inputs — `browser.rs`
 - ◐ [M] Handle media permission requests and JavaScript dialogs — `browser/native.rs`. Local previews deny media requests. Web pages use WebKit’s default permission handling. Custom dialog handling remains open.
@@ -486,7 +486,7 @@ Turn details need ruca_sessions to keep more of each provider's stream — 12 ta
 - ◐ [M] Show per-edit diff cards and a changed-files rollup — `chat/edit_cards.rs`, `ruca-sessions chat/edits.rs` — Claude's edits show their diff. Codex reports only paths, so its cards have none. Gemini and OpenCode cards and the setting to hide the rollup are pending.
 - ✓ [M] Show the agent todo list card — `chat.rs`
 - ◐ [S] Show Context compacted / cleared and truncation notices — `chat.rs` — Shows Context compacted and a notice for omitted steps. Context cleared is pending.
-- [L] Show subagent rows and a subagent sheet — `chat.rs`
+- ◐ [L] Show subagent rows and a subagent sheet — `chat/subagents.rs`, `ruca-sessions chat/subagents.rs` — A row unfolds in place to the prompt, steps and result. Claude reports a subagent's steps. Codex and OpenCode report only its prompt and result, and Gemini's stream does not mark subagents. The interim messages, time and tokens of a subagent, the summary row over several, stopping one and the live dock are pending.
 - [M] Name chats and tabs with an agent, with Regenerate name — `chat.rs, workbench.rs`
 - ◐ [M] Show the context usage ring — `chat.rs` — Shown for Claude. Codex, Gemini and OpenCode do not stream a window size.
 - ◐ [M] Add the / command and skills picker — `chat.rs` — The picker lists skills. The command list is pending.
@@ -542,7 +542,7 @@ Read and write GitHub items from inside the app, after the lists exist — 14 ta
 - ✓ [M] Show PR description and review threads with reply — `pulls/conversation.rs`, `pulls/replies.rs` — A reply posts to its thread. Unsent text survives refreshes and failed sends.
 - ◐ [M] Add the Files tab tree, options and Viewed marks — `pulls/files.rs` — The file tree folds, and Viewed marks follow the selected revision in memory. Additional display options remain.
 - ✓ [M] Add review comments on diff lines — `pulls/line_comment.rs`, `diff/pick.rs` — Post one comment on a line of the reviewed revision. Line ranges and pending reviews are not included.
-- ◐ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs` — Check results and run details are readable. Reruns and full log access from this tab remain.
+- ✓ [M] Add the Checks tab with details, logs and rerun — `pulls/runs.rs`, `pulls/runs/rerun.rs` — Finished GitHub Actions runs of the reviewed commit can be rerun. A failed job shows a bounded log excerpt with a link to the full log on GitHub.
 - [M] Request and remove reviewers — `pulls.rs`
 - ◐ [M] Show merge state and merge, close, reopen, ready and auto-merge actions — `pulls/merge.rs` — An open PR can be merged at the reviewed commit with Merge, Squash or Rebase. Merge state before the attempt, close, reopen, ready and auto-merge remain.
 - ✓ [M] Send failing checks to an agent — `pulls/runs.rs`, `checks_panel.rs`, `pulls/actions.rs`. Confirm the prompt on a matching checkout or start a workspace from the reviewed PR.
@@ -556,7 +556,7 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - ✓ [L] Show check details inline — `checks_panel.rs` — Expand a check to see available steps, annotations and log excerpts.
 - [L] Show and act on PR comments in Checks — `checks_panel.rs`
 - [L] Add PR actions to the Checks panel — `checks_panel.rs`
-- [L] Create PRs from Source Control with Push & Create and link/unlink — `review.rs, pulls.rs`
+- ◐ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs` — Source Control pushes the branch when needed and creates the PR. Linking and unlinking an existing PR remain.
 - ✓ [M] Inspect PR checks for the selected attached checkout in a folder workspace — `right_sidebar/folder.rs`, `checks_panel.rs`.
 - ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.
 - ✓ [S] Warn about fork PR push permissions on the worktree form — `creation/source.rs`.
