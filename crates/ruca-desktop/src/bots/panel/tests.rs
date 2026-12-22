@@ -262,6 +262,7 @@ fn the_narrowest_panel_searches_chats_and_opens_an_automation() -> io::Result<()
             "Move to",
             "Snooze",
             "Edit",
+            "Assign",
         ],
     );
     button(&mut h, "Back");

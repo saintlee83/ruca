@@ -10,7 +10,10 @@ use crate::job::Job;
 use eframe::egui::{self, Context, Pos2, RichText, Ui};
 use ruca_sessions::{
     Store, Uuid,
-    chat::items::{Change, Detail, Items, Status},
+    chat::{
+        Chats,
+        items::{Assignee, Change, Detail, Items, Status},
+    },
 };
 use std::io;
 
@@ -36,6 +39,8 @@ pub(super) struct Selected {
     saving: Option<Job<()>>,
     /// The write under way leaves the reply unsent.
     keeps_draft: bool,
+    /// The bot that takes the item with the write under way.
+    pub(super) taker: Option<String>,
     error: Option<String>,
 }
 
@@ -51,6 +56,7 @@ impl Selected {
             request: Uuid::new_v4(),
             saving: None,
             keeps_draft: false,
+            taker: None,
             error: None,
         }
     }
@@ -108,15 +114,15 @@ impl Selected {
         false
     }
 
-    /// `room` is the height of the scrolling history. `manage` is the bot panel's view:
-    /// any item takes a reply there, and can be moved, snoozed and edited.
+    /// `room` is the height of the scrolling history. `manage` is the bot panel's view, with the listed bots:
+    /// any item takes a reply there, and can be moved, snoozed, edited and assigned.
     pub(super) fn body(
         &mut self,
         ui: &mut Ui,
         bot: Uuid,
         sessions: &Store,
         room: f32,
-        manage: bool,
+        manage: Option<&[(Uuid, String)]>,
     ) {
         let p = theme::palette(ui.ctx());
         let Some(result) = &self.detail else {
@@ -147,12 +153,20 @@ impl Selected {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(format!("#{} · {}", item.number, item.title)).strong());
-                if manage {
+                if let Some(bots) = manage {
                     let mut line = manage::STATUSES
                         .iter()
                         .find(|(_, key, _)| *key == item.status)
                         .map_or(item.status.as_str(), |(_, _, name)| *name)
                         .to_owned();
+                    line.push_str(" · ");
+                    line.push_str(match item.assignee {
+                        Assignee::Owner {} => "You",
+                        Assignee::Bot { bot_id } => bots
+                            .iter()
+                            .find(|(id, _)| *id == bot_id)
+                            .map_or("Another bot", |(_, name)| name),
+                    });
                     if let Some(until) = snoozed {
                         let until = manage::wake_time(until, &jiff::Zoned::now());
                         line.push_str(&format!(" · Snoozed until {until}"));
@@ -169,7 +183,7 @@ impl Selected {
                 for event in &detail.events {
                     let change = &event.operation["change"];
                     let label = match change["kind"].as_str() {
-                        Some("owner_comment") => "You",
+                        Some("owner_comment" | "owner_reassign") => "You",
                         Some("comment") => "Comment",
                         _ => "Update",
                     };
@@ -221,7 +235,7 @@ impl Selected {
             }
             return;
         }
-        let actionable = manage || item.status == "needs_you" && snoozed.is_none();
+        let actionable = manage.is_some() || item.status == "needs_you" && snoozed.is_none();
         if !actionable {
             ui.weak("This item is no longer waiting for a reply.");
         }
@@ -267,7 +281,8 @@ impl Selected {
             number,
             text: text.to_owned(),
         });
-        if manage {
+        let mut assign = None;
+        if let Some(bots) = manage {
             let closed = manage::closed(&item.status);
             let mut snooze = None;
             let mut edit = false;
@@ -306,6 +321,24 @@ impl Selected {
                 if !closed {
                     snooze = manage::snooze_menu(ui, snoozed.is_some(), &mut self.picking);
                     edit = ui.button("Edit").clicked();
+                    ui.menu_button("Assign", |ui| {
+                        let people = std::iter::once((Assignee::Owner {}, "You")).chain(
+                            bots.iter()
+                                .map(|(id, name)| (Assignee::Bot { bot_id: *id }, name.as_str())),
+                        );
+                        for (to, name) in people {
+                            let current = to == item.assignee;
+                            let row = ui.add_enabled(
+                                fits && !current,
+                                egui::Button::selectable(current, name),
+                            );
+                            let row = row.on_hover_text(hint);
+                            if row.clicked() {
+                                assign = Some((to, name.to_owned()));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
                 chosen
             });
@@ -324,7 +357,18 @@ impl Selected {
                 self.error = None;
             }
         }
-        if let Some(change) = change {
+        if let Some((to, name)) = assign {
+            let note = (!text.is_empty()).then(|| text.to_owned());
+            self.write(ui.ctx(), sessions, false, move |chats, request| {
+                chats
+                    .reassign_owner_item(bot, number, revision, request, to, note)
+                    .map(drop)
+            });
+            self.taker = match to {
+                Assignee::Bot { bot_id } if bot_id != bot => Some(name),
+                _ => None,
+            };
+        } else if let Some(change) = change {
             self.send(ui.ctx(), bot, sessions, revision, change, keeps_draft);
         } else if reload {
             self.request = Uuid::new_v4();
@@ -344,16 +388,26 @@ impl Selected {
         change: Change,
         keeps_draft: bool,
     ) {
+        self.write(ctx, sessions, keeps_draft, move |chats, request| {
+            chats
+                .change_item(bot, request, Some(revision), change)
+                .map(drop)
+        });
+    }
+
+    fn write(
+        &mut self,
+        ctx: &Context,
+        sessions: &Store,
+        keeps_draft: bool,
+        change: impl FnOnce(&Chats, Uuid) -> io::Result<()> + Send + 'static,
+    ) {
         let request = self.request;
         let store = sessions.clone();
         self.error = None;
+        self.taker = None;
         self.keeps_draft = keeps_draft;
-        self.saving = Some(Job::start(ctx, move || {
-            store
-                .chats()?
-                .change_item(bot, request, Some(revision), change)
-                .map(drop)
-        }));
+        self.saving = Some(Job::start(ctx, move || change(&store.chats()?, request)));
     }
 }
 
@@ -473,7 +527,7 @@ impl Needs {
                 );
                 if let Some(selected) = &mut self.selected {
                     let room = (ctx.screen_rect().height() - 394.).clamp(90., 268.);
-                    selected.body(ui, self.bot, sessions, room, false);
+                    selected.body(ui, self.bot, sessions, room, None);
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt(("bot-question", self.bot, self.cursors.last()))

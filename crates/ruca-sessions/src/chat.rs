@@ -177,6 +177,7 @@ impl Store {
             }
         }
         schedule::new_run::schema(&db)?;
+        items::guard::schema(&db)?;
         Ok(Chats {
             db,
             store: self.clone(),

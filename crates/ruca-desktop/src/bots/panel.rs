@@ -142,11 +142,21 @@ impl Home {
     /// True after a write, so the counts elsewhere can follow it.
     fn poll(&mut self, ctx: &Context, sessions: &Store, bot: Uuid) -> bool {
         let mut wrote = self.bulk.poll();
-        for item in self.opened.values_mut() {
+        let mut left = None;
+        for (number, item) in &mut self.opened {
             if item.poll(ctx) {
-                item.saved(ctx, sessions, bot);
                 wrote = true;
+                if let Some(taker) = item.taker.take() {
+                    crate::toast::info(ctx, format!("#{number} is now with {taker}."));
+                    left = Some(*number);
+                } else {
+                    item.saved(ctx, sessions, bot);
+                }
             }
+        }
+        if let Some(number) = left {
+            self.opened.remove(&number);
+            self.shown = self.shown.filter(|shown| *shown != number);
         }
         let shown = self.shown;
         self.opened
@@ -191,7 +201,13 @@ impl Home {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, sessions: &Store, listed: &Listed) -> Option<Ask> {
+    fn ui(
+        &mut self,
+        ui: &mut Ui,
+        sessions: &Store,
+        listed: &Listed,
+        bots: &[(Uuid, String)],
+    ) -> Option<Ask> {
         let bot = listed.bot.id;
         if let Some(item) = self.shown.and_then(|number| self.opened.get_mut(&number)) {
             let room = (ui.available_height() - 290.).max(90.);
@@ -201,7 +217,7 @@ impl Home {
             egui::ScrollArea::vertical()
                 .id_salt(("bot-item", bot, self.shown))
                 .auto_shrink([false, false])
-                .show(ui, |ui| item.body(ui, bot, sessions, room, true));
+                .show(ui, |ui| item.body(ui, bot, sessions, room, Some(bots)));
             if back {
                 self.shown = None;
             }
@@ -402,7 +418,13 @@ impl Desktop {
             let homes = &mut app.bot_list.panel.homes;
             let home = homes.entry(bot).or_insert_with(Home::new);
             let wrote = home.poll(ui.ctx(), &app.sessions, bot);
-            let asked = home.ui(ui, &app.sessions, listed);
+            let bots: Vec<_> = app
+                .bot_list
+                .rows
+                .iter()
+                .map(|row| (row.bot.id, row.bot.role.name.clone()))
+                .collect();
+            let asked = home.ui(ui, &app.sessions, listed, &bots);
             if wrote {
                 app.bot_list.invalidate();
             }

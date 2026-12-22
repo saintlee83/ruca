@@ -127,8 +127,18 @@ impl Desktop {
                 .iter()
                 .filter_map(|w| w.branch.clone())
                 .collect::<Vec<_>>();
+            let sessions = self.sessions.clone();
             row.pulls_job = Some(Job::start(ctx, move || {
-                ruca_workspace::github::sidebar::reviews(&project, history, &branches)
+                let reviews =
+                    ruca_workspace::github::sidebar::reviews(&project, history, &branches)?;
+                if let Some(repo) = &reviews.repo {
+                    // Bot items linked to an open pull request stay open. The badges don't depend on it.
+                    let open: Vec<_> = reviews.open.iter().map(|pull| pull.number).collect();
+                    let _ = sessions
+                        .chats()
+                        .and_then(|chats| chats.note_open_pulls(repo, &open));
+                }
+                Ok(reviews)
             }));
             capacity -= 1;
             if capacity == 0 {

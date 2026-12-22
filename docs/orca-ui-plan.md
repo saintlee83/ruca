@@ -682,7 +682,7 @@ This phase covers relevant changes from the 178 feature commits Orca added betwe
 - ◐ [S] Offer chat line height and share text size with bots and automations — `chat/appearance.rs` — Native chat supports line height and text size. The shared sizing for bots and automations remains open.
 - ◐ [S] Open saved HTML and Markdown from chat links and diff headers — `chat/message.rs`, `browser/preview.rs`. Per-edit chat cards remain open.
 - ◐ [L] Group local repositories, register folder workspaces and switch between attached repositories in Source Control — `folders/worktrees.rs`, `right_sidebar/folder.rs`. Shared project secrets and a simultaneous multi-repository diff remain open.
-- [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots.rs, ruca-sessions`
+- ✓ [M] Bots: reassign an item to another bot or owner; block closing items with open PRs, live workers or waits — `bots/needs.rs`, `chat/items/assignment.rs`, `chat/items/guard.rs` — A linked GitHub pull request counts as open for a day after the sidebar last read it open. Reassigning starts no bot.
 - ✓ [S] Show Skip on the first-bot introduction and preserve the suggested agent in New bot — `bots/sidebar.rs`, `bots/editor.rs`.
 - [M] Browser: select several elements, copy/cut them, and move through the DOM with the keyboard (after phase 23) — `browser.rs`
 - [M] Mermaid diagrams in Markdown — `markdown.rs`

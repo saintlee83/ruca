@@ -6,7 +6,10 @@ use crate::bots::{
 };
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
-use ruca_sessions::chat::{Chats, items::Item};
+use ruca_sessions::chat::{
+    Chats,
+    items::{Assignee, Item, LinkKind},
+};
 use std::io;
 
 fn at(text: &str) -> Zoned {
@@ -119,7 +122,7 @@ fn an_item_is_snoozed_woken_moved_and_edited_without_losing_the_reply() -> io::R
     retype(&mut h, Role::TextInput, "Snooze until", &time);
     click(&mut h, "Set snooze");
     wait(&mut h, |h| {
-        h.query_by_label_contains("Needs you · Snoozed until")
+        h.query_by_label_contains("Needs you · Zebra · Snoozed until")
             .is_some()
     });
     let until = item(&chats, one, number).snoozed_until_ms;
@@ -196,5 +199,70 @@ fn a_change_to_several_items_names_the_ones_that_failed_and_keeps_them_checked()
     assert_eq!(item(&chats, one, 2).status, "done");
     let third = item(&chats, one, 3);
     assert_eq!((third.status.as_str(), third.revision), ("working", 1));
+    Ok(())
+}
+
+#[test]
+fn an_item_goes_to_the_owner_and_to_another_bot_with_the_typed_note() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, two) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let number = needs_item(&chats, one)?.number;
+    visit(&mut h, one, &a)?;
+    click(&mut h, "#1 · Confirm platform");
+    click(&mut h, "Assign");
+    click(&mut h, "You");
+    shown(&mut h, "Needs you · You");
+    assert_eq!(item(&chats, one, number).assignee, Assignee::Owner {});
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        "Your reply",
+        "Over to you",
+    );
+    click(&mut h, "Assign");
+    let alpine = h
+        .get_all_by_role_and_label(Role::Button, "Alpine")
+        .max_by_key(|node| node.rect().left() as i32)
+        .unwrap();
+    alpine.click_accesskit();
+    wait(&mut h, |h| {
+        h.query_by_label_contains("No items yet. When Zebra")
+            .is_some()
+    });
+    let detail = chats.item_detail(two, number, 0, 20)?;
+    assert_eq!(detail.item.assignee, Assignee::Bot { bot_id: two });
+    let last = &detail.events.last().unwrap().operation["change"];
+    assert_eq!(last["note"], "Over to you");
+    Ok(())
+}
+
+#[test]
+fn an_item_with_an_active_wait_says_why_it_stays_open_and_keeps_the_note() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut h, a, _, one, _) = setup(root.path())?;
+    let chats = h.state().sessions.chats()?;
+    let number = add(&chats, one, "Watch the build")?;
+    chats.save_prompt(one, "Nightly check", "Check the build")?;
+    let schedule = chats.schedule(one, "Nightly check", 7 * 86_400, false, true)?;
+    let link = Change::Link {
+        number,
+        kind: LinkKind::Schedule,
+        reference: schedule.to_string(),
+    };
+    chats.change_item(one, Uuid::new_v4(), None, link)?;
+    visit(&mut h, one, &a)?;
+    click(&mut h, "#1 · Watch the build");
+    retype(&mut h, Role::MultilineTextInput, "Your reply", "Shipped");
+    click(&mut h, "Mark done");
+    wait(&mut h, |h| {
+        h.query_by_label_contains("Active wait: Nightly check")
+            .is_some()
+    });
+    assert_eq!(item(&chats, one, number).status, "working");
+    chats.set_schedule_enabled(schedule, false)?;
+    click(&mut h, "Mark done");
+    shown(&mut h, "Reopen");
+    shown(&mut h, "Shipped");
     Ok(())
 }
