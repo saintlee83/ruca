@@ -63,6 +63,7 @@ mod terminal;
 mod terminal_owners;
 mod terminal_session;
 mod terminal_themes;
+mod text_menu;
 mod theme;
 mod toast;
 mod updates;
@@ -248,6 +249,7 @@ fn configure_style(ctx: &egui::Context) {
 
 fn configure_shared_style(ctx: &egui::Context) {
     terminal::install_image_paste(ctx);
+    text_menu::install(ctx);
     egui_extras::install_image_loaders(ctx);
     image_decode::install(ctx);
     theme::apply(ctx, None, None);
