@@ -66,6 +66,28 @@ fn sort(found: &mut [Skill]) {
     found.sort_by(|a, b| (a.name.to_lowercase(), a.agent).cmp(&(b.name.to_lowercase(), b.agent)));
 }
 
+/// The skill that `folder` is.
+fn read(folder: &Path, agent: &'static str, global: bool, plugin: Option<&str>) -> Option<Skill> {
+    let file = folder.join("SKILL.md");
+    let text = std::fs::read_to_string(&file).ok()?;
+    let (name, description) = front(&text);
+    let updated = file
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_millis() as u64);
+    Some(Skill {
+        name: name.unwrap_or_else(|| workspace_name(folder)),
+        description,
+        agent,
+        global,
+        file,
+        plugin: plugin.map(str::to_owned),
+        updated,
+    })
+}
+
 /// Adds the skills in `folder`.
 fn collect(
     folder: &Path,
@@ -78,26 +100,7 @@ fn collect(
         return;
     };
     for entry in entries.flatten() {
-        let file = entry.path().join("SKILL.md");
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let (name, description) = front(&text);
-        let updated = file
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|at| at.as_millis() as u64);
-        found.push(Skill {
-            name: name.unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned()),
-            description,
-            agent,
-            global,
-            file,
-            plugin: plugin.map(str::to_owned),
-            updated,
-        });
+        found.extend(read(&entry.path(), agent, global, plugin));
     }
 }
 
@@ -108,7 +111,14 @@ fn listing(home: Option<&Path>, workspace: Option<&Path>) -> Vec<Skill> {
         .into_iter()
         .flat_map(|home| plugin_sources::folders(home, workspace))
     {
-        collect(&folder, "claude", true, Some(&plugin), &mut found);
+        let mut brought = vec![];
+        // A plugin can name the folder of a single skill too.
+        match read(&folder, "claude", true, Some(&plugin)) {
+            Some(skill) => brought.push(skill),
+            None => collect(&folder, "claude", true, Some(&plugin), &mut brought),
+        }
+        brought.retain(|skill| !found.iter().any(|known| known.file == skill.file));
+        found.append(&mut brought);
     }
     sort(&mut found);
     found
@@ -396,6 +406,7 @@ impl Desktop {
                                     .picked
                                     .as_ref()
                                     .is_some_and(|picked| picked.contains(&skill.file));
+                                let mut toggled = false;
                                 let row = egui::Frame::new()
                                     .inner_margin(egui::Margin::symmetric(8, 6))
                                     .show(ui, |ui| {
@@ -406,8 +417,10 @@ impl Desktop {
                                                 let check =
                                                     egui::Checkbox::without_text(&mut marked);
                                                 let label = format!("Select {}", skill.name);
-                                                let id = ui.add(check).id;
-                                                ui.ctx().accesskit_node_builder(id, |node| {
+                                                let check = ui.add(check);
+                                                // By keyboard: the row takes the pointer's clicks.
+                                                toggled = check.changed();
+                                                ui.ctx().accesskit_node_builder(check.id, |node| {
                                                     node.set_label(label)
                                                 });
                                             }
@@ -473,7 +486,7 @@ impl Desktop {
                                 // The next row starts below this one, not below the button.
                                 ui.advance_cursor_after_rect(row.rect);
                                 egui::Popup::menu(&button).show(menu);
-                                if row.clicked() {
+                                if toggled || row.clicked() {
                                     if let Some(picked) = &mut page.picked {
                                         if !picked.remove(&skill.file) {
                                             picked.insert(skill.file.clone());

@@ -19,6 +19,7 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const LEFT_OUT: [&str; 3] = [".DS_Store", ".git", ".ruca-managed-skill-v1"];
 
 /// A skill folder as read: its files' bytes, its folders (`None`), and which files run.
+#[derive(PartialEq)]
 pub struct Contents {
     entries: BTreeMap<PathBuf, Option<Vec<u8>>>,
     executable: BTreeSet<PathBuf>,
@@ -161,7 +162,7 @@ pub fn held(source: &Path, contents: Option<&Contents>, dest: &Path) -> io::Resu
     if canonical_path(dest).ok() == Some(canonical_path(source)?) {
         return Ok(Held::Same);
     }
-    let same = contents.is_some_and(|c| read(dest).is_ok_and(|there| there.entries == c.entries));
+    let same = contents.is_some_and(|c| read(dest).is_ok_and(|there| there == *c));
     Ok(if same { Held::Same } else { Held::Other })
 }
 
@@ -300,6 +301,14 @@ mod tests {
         assert_eq!(held(&source, Some(&read(&source)?), &dest)?, Held::Same);
         assert!(!copy(&source, &place, &dest)?);
         assert_eq!(fs::read_dir(home.path().join(".codex/skills"))?.count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // The same bytes, but its script no longer runs.
+            let script = dest.join("scripts/run.sh");
+            fs::set_permissions(script, fs::Permissions::from_mode(0o644))?;
+            assert_eq!(held(&source, Some(&read(&source)?), &dest)?, Held::Other);
+        }
         Ok(())
     }
 

@@ -111,6 +111,14 @@ fn selected_skills_are_managed_together_and_escape_ends_the_selection() -> io::R
     h.get_by_label("2 selected");
     press(&mut h, "Select docs");
     h.get_by_label("1 selected");
+    // The keyboard reaches the box itself.
+    for selected in ["2 selected", "1 selected"] {
+        h.get_by_label("Select docs").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        h.get_by_label(selected);
+    }
     // Hidden by the search, a skill leaves the batch.
     h.state_mut().skills.search = "docs".into();
     h.run_steps(3);

@@ -15,7 +15,32 @@ fn json(path: &Path) -> Value {
         .unwrap_or_default()
 }
 
-/// Each enabled plugin's name and skills folder, as Claude resolves them for `workspace`.
+/// Where the plugin at `root` keeps skills: its `skills` folder and the ones its manifest adds,
+/// which must be inside it, or the plugin itself when it is a single skill.
+fn skill_folders(root: &Path) -> Vec<PathBuf> {
+    let declared = &json(&root.join(".claude-plugin/plugin.json"))["skills"];
+    let usual = root.join("skills");
+    if declared.is_null() && !usual.exists() && root.join("SKILL.md").is_file() {
+        return vec![root.to_owned()];
+    }
+    let paths = match declared {
+        Value::Array(paths) => &paths[..],
+        path => std::slice::from_ref(path),
+    };
+    let added = paths.iter().filter_map(|path| {
+        let folder = match path.as_str()? {
+            "." | "./" => root.to_owned(),
+            path => root.join(path.strip_prefix("./")?),
+        };
+        let inside = folder.canonicalize().ok()?;
+        inside
+            .starts_with(root.canonicalize().ok()?)
+            .then_some(folder)
+    });
+    std::iter::once(usual).chain(added).collect()
+}
+
+/// Each enabled plugin's name and skills folders, as Claude resolves them for `workspace`.
 pub(super) fn folders(home: &Path, workspace: Option<&Path>) -> Vec<(String, PathBuf)> {
     let claude = home.join(".claude");
     // Later settings win: the user's, the project's, then the project's local ones.
@@ -65,14 +90,14 @@ pub(super) fn folders(home: &Path, workspace: Option<&Path>) -> Vec<(String, Pat
                     .or(install["installedAt"].as_str())
                     .and_then(crate::agent_list::iso_ms);
                 path.is_absolute()
-                    .then(|| ((rank, project.len(), at), path.join("skills")))
+                    .then(|| ((rank, project.len(), at), path))
             })
             .max_by_key(|(order, _)| *order);
-        if let Some((_, folder)) = active
-            && !found.iter().any(|(_, known)| *known == folder)
-        {
-            let name = id.split('@').next().unwrap_or(id);
-            found.push((name.to_owned(), folder));
+        for folder in active.map_or_else(Vec::new, |(_, root)| skill_folders(root)) {
+            if !found.iter().any(|(_, known)| *known == folder) {
+                let name = id.split('@').next().unwrap_or(id);
+                found.push((name.to_owned(), folder));
+            }
         }
     }
     found
@@ -128,6 +153,59 @@ mod tests {
             ]
         );
         assert!(folders(&workspace, None).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_manifest_adds_skill_folders_inside_its_plugin() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let plugin = root.path().join("plugin");
+        let skill = |path: &str| {
+            let folder = root.path().join(path);
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(folder.join("SKILL.md"), "# Skill\n")
+        };
+        for path in [
+            "plugin/skills/usual",
+            "plugin/extra/more",
+            "plugin/one",
+            "outside/no",
+        ] {
+            skill(path)?;
+        }
+        std::fs::create_dir(plugin.join(".claude-plugin"))?;
+        let manifest = plugin.join(".claude-plugin/plugin.json");
+        let declared = [
+            "./extra/",
+            "./one",
+            "./skills/usual",
+            "../outside",
+            "./../outside",
+            "extra",
+        ];
+        std::fs::write(&manifest, json!({ "skills": declared }).to_string())?;
+        let home = root.path().join("home");
+        std::fs::create_dir_all(home.join(".claude/plugins"))?;
+        std::fs::write(
+            home.join(".claude/plugins/installed_plugins.json"),
+            json!({"plugins": {"docs@market": [{"scope": "user", "installPath": plugin}],
+                "single@market": [{"scope": "user", "installPath": root.path().join("single")}]}})
+            .to_string(),
+        )?;
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            json!({"enabledPlugins": {"docs@market": true, "single@market": true}}).to_string(),
+        )?;
+        let listed = || -> Vec<String> {
+            let found = super::super::listing(Some(&home), None);
+            found.into_iter().map(|skill| skill.name).collect()
+        };
+        assert_eq!(listed(), ["more", "one", "usual"]);
+        // One path need not be in a list.
+        std::fs::write(&manifest, json!({"skills": "./extra"}).to_string())?;
+        // A plugin that is a skill itself.
+        skill("single")?;
+        assert_eq!(listed(), ["more", "single", "usual"]);
         Ok(())
     }
 }
