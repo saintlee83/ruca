@@ -29,6 +29,7 @@ pub(crate) mod hidden;
 mod message;
 pub(crate) use message::{FileAction, links::resolve as file_link};
 pub(crate) mod model_choice;
+pub(crate) mod naming;
 mod pictures;
 mod queue;
 mod reply;
@@ -101,6 +102,8 @@ pub(super) struct Chat {
     stalled: bool,
     prompt: String,
     pending: Option<Pending>,
+    /// The conversation whose message was just sent, for the window to name.
+    sent: Option<Uuid>,
     creation_queue: Vec<String>,
     continuation: continuation::Continuation,
     replies: reply::Replies,
@@ -375,6 +378,7 @@ impl Default for Chat {
             stalled: false,
             prompt: String::new(),
             pending: None,
+            sent: None,
             creation_queue: Vec::new(),
             continuation: Default::default(),
             replies: Default::default(),
@@ -651,6 +655,7 @@ impl Chat {
             self.updated = None;
             match result {
                 Ok(id) => {
+                    self.sent = Some(id);
                     self.replies.sent(sent.reply);
                     if sent.typed {
                         self.pictures
