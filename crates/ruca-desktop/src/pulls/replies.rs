@@ -13,7 +13,11 @@ use std::{
     collections::BTreeMap,
     path::Path,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
+
+/// Long enough for every view on screen to take in a posted reply.
+const SHARED: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Draft {
@@ -26,9 +30,10 @@ struct Draft {
     error: Option<String>,
 }
 
-/// The drafts of one pull request by the root comment of their thread.
+/// The drafts of one pull request by the root comment of their thread, and the replies
+/// just posted. The page and the Checks panel can both be showing the thread.
 #[derive(Default)]
-pub(super) struct Drafts(BTreeMap<u64, Draft>);
+pub(super) struct Drafts(BTreeMap<u64, Draft>, Vec<(Instant, Value)>);
 
 pub(super) fn drafts(ctx: &egui::Context, path: &Path, rev: &Revision) -> Arc<Mutex<Drafts>> {
     let id = egui::Id::new(("pr-replies", path, &rev.repo, rev.number));
@@ -40,7 +45,7 @@ impl Drafts {
         self.0.keys().copied()
     }
 
-    /// Collects finished sends and returns the replies GitHub confirmed.
+    /// Collects finished sends and returns the replies GitHub confirmed lately.
     pub fn poll(&mut self, ctx: &egui::Context) -> Vec<Value> {
         let mut posted = vec![];
         self.0.retain(|_, draft| {
@@ -84,7 +89,10 @@ impl Drafts {
             }
             true
         });
-        posted
+        self.1.retain(|(at, _)| at.elapsed() < SHARED);
+        let now = Instant::now();
+        self.1.extend(posted.into_iter().map(|item| (now, item)));
+        self.1.iter().map(|(_, item)| item.clone()).collect()
     }
 
     /// The Reply action of one thread, or its composer once opened.

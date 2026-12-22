@@ -85,11 +85,17 @@ impl Lifecycle {
         }
         let more = controls::icon_button(ui, Icon::Ellipsis, "More actions");
         egui::Popup::menu(&more).show(|ui| {
-            if controls::destructive_button(ui, true, "Close pull request").clicked() {
-                self.asking = Some((header.shown(), Change::Close));
-                ui.close();
-            }
+            self.close_item(ui, header);
         });
+    }
+
+    pub(super) fn close_item(&mut self, ui: &mut Ui, header: &Header) {
+        if matches!(header.standing(), Standing::Open | Standing::Draft)
+            && controls::destructive_button(ui, true, "Close pull request").clicked()
+        {
+            self.asking = Some((header.shown(), Change::Close));
+            ui.close();
+        }
     }
 
     fn collect(&mut self, ctx: &egui::Context, path: &Path, header: &Header) {
@@ -103,7 +109,15 @@ impl Lifecycle {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, path: &Path, header: &Header, merge: &mut Merge) {
+    /// `narrow` puts the state above the actions, which wrap.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        header: &Header,
+        merge: &mut Merge,
+        narrow: bool,
+    ) {
         let p = theme::palette(ui.ctx());
         let standing = header.standing();
         if standing == Standing::Open {
@@ -154,58 +168,68 @@ impl Lifecycle {
                         | MergeState::ChecksPending
                 )
             });
-        controls::toolbar(ui, p.card, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                merge.button(ui, header, can_merge, hint);
-                match standing {
-                    Standing::Closed => {
-                        if ui.button("Reopen").clicked() {
-                            self.asking = Some((header.shown(), Change::Reopen));
-                        }
-                    }
-                    Standing::Draft => {
-                        if controls::primary_button(ui, true, "Ready for review").clicked() {
-                            self.confirmed = Some((header.shown(), Change::Ready));
-                        }
-                    }
-                    Standing::Open => {
-                        if let Some(status) = status {
-                            if status.auto_merge {
-                                if ui
-                                    .button("Disable auto-merge")
-                                    .on_hover_text(
-                                        "GitHub auto-merge is enabled for this pull request",
-                                    )
-                                    .clicked()
-                                {
-                                    self.confirmed =
-                                        Some((header.shown(), Change::DisableAutoMerge));
-                                }
-                            } else if let Some(method) = status.auto_methods.first()
-                                && ui
-                                    .button("Enable auto-merge")
-                                    .on_hover_text(
-                                        "Merge this pull request automatically once requirements are met",
-                                    )
-                                    .clicked()
-                            {
-                                self.asking =
-                                    Some((header.shown(), Change::EnableAutoMerge(*method)));
-                            }
-                        }
-                    }
-                    Standing::Merged => {}
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.colored_label(color, label);
-                    ui.add(
-                        egui::Label::new(RichText::new(hint).size(12.0).color(p.muted_foreground))
-                            .truncate(),
-                    );
+        let hint = RichText::new(hint).size(12.0).color(p.muted_foreground);
+        if narrow {
+            ui.colored_label(color, label);
+            if !hint.is_empty() {
+                ui.add(egui::Label::new(hint.clone()).wrap());
+            }
+            ui.horizontal_wrapped(|ui| {
+                merge.button(ui, header, can_merge, hint.text());
+                self.actions(ui, header);
+            });
+        } else {
+            controls::toolbar(ui, p.card, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    merge.button(ui, header, can_merge, hint.text());
+                    self.actions(ui, header);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.colored_label(color, label);
+                        ui.add(egui::Label::new(hint).truncate());
+                    });
                 });
             });
-        });
+        }
         self.question(ui.ctx(), header);
+    }
+
+    fn actions(&mut self, ui: &mut Ui, header: &Header) {
+        let status = self.status.as_ref().and_then(|read| read.as_ref().ok());
+        match header.standing() {
+            Standing::Closed => {
+                if ui.button("Reopen").clicked() {
+                    self.asking = Some((header.shown(), Change::Reopen));
+                }
+            }
+            Standing::Draft => {
+                if controls::primary_button(ui, true, "Ready for review").clicked() {
+                    self.confirmed = Some((header.shown(), Change::Ready));
+                }
+            }
+            Standing::Open => {
+                if let Some(status) = status {
+                    if status.auto_merge {
+                        if ui
+                            .button("Disable auto-merge")
+                            .on_hover_text("GitHub auto-merge is enabled for this pull request")
+                            .clicked()
+                        {
+                            self.confirmed = Some((header.shown(), Change::DisableAutoMerge));
+                        }
+                    } else if let Some(method) = status.auto_methods.first()
+                        && ui
+                            .button("Enable auto-merge")
+                            .on_hover_text(
+                                "Merge this pull request automatically once requirements are met",
+                            )
+                            .clicked()
+                    {
+                        self.asking = Some((header.shown(), Change::EnableAutoMerge(*method)));
+                    }
+                }
+            }
+            Standing::Merged => {}
+        }
     }
 
     fn question(&mut self, ctx: &egui::Context, header: &Header) {

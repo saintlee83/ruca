@@ -2,7 +2,7 @@
 //! replaces all tab data, including receivers for reads that have not finished.
 
 use super::{
-    conversation::Conversation,
+    conversation::{Conversation, Place},
     files::{Files, Viewed},
     lifecycle::Lifecycle,
     line_comment,
@@ -12,7 +12,9 @@ use super::{
 };
 use crate::{controls, icons::Icon, job::Job, theme, toast};
 use eframe::egui::{self, RichText, Ui};
-use ruca_workspace::github::pull_details::{Collection, Header, Page, Revision};
+use ruca_workspace::github::pull_details::{
+    Collection, Header, Page, Revision, lifecycle::Standing,
+};
 use serde_json::Value;
 use std::{io, path::Path, time::Instant};
 
@@ -82,6 +84,38 @@ impl Detail {
             .lifecycle
             .on_return(&updated.header, &mut updated.merge);
         updated
+    }
+
+    /// Whether GitHub has moved on from what is shown here.
+    pub(super) fn differs(&self, head: &str, state: &str) -> bool {
+        let shown = match self.header.standing() {
+            Standing::Draft => "Draft",
+            Standing::Open => "Open",
+            Standing::Closed => "Closed",
+            Standing::Merged => "Merged",
+        };
+        shown != state || !self.revision().head.eq_ignore_ascii_case(head)
+    }
+
+    /// The merge state and the changes to it in the Checks panel.
+    pub(super) fn sidebar_actions(&mut self, ui: &mut Ui, path: &Path) {
+        people::apply(ui.ctx(), &mut self.header, self.loaded);
+        self.lifecycle
+            .show(ui, path, &self.header, &mut self.merge, true);
+        self.merge.show(ui, &self.header);
+    }
+
+    pub(super) fn sidebar_comments(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        links: &mut crate::issues::workspaces::Links,
+    ) -> Option<Place> {
+        self.conversation.sidebar(ui, path, &self.header, links)
+    }
+
+    pub(super) fn close_item(&mut self, ui: &mut Ui) {
+        self.lifecycle.close_item(ui, &self.header);
     }
 
     pub fn show(
@@ -199,7 +233,8 @@ impl Detail {
                 self.tab = tab;
             }
         });
-        self.lifecycle.show(ui, path, &self.header, &mut self.merge);
+        self.lifecycle
+            .show(ui, path, &self.header, &mut self.merge, false);
         self.merge.show(ui, &self.header);
         ui.push_id(rev, |ui| match self.tab {
             Tab::Conversation => {

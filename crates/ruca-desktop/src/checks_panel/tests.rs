@@ -411,3 +411,48 @@ fn a_restart_asks_again_and_drops_the_answer_to_the_earlier_read() {
     }
     assert!(matches!(panel.observed, Some((_, View::Failed(_)))));
 }
+
+#[test]
+fn the_panel_holds_the_actions_of_the_pull_request_it_shows() {
+    let mut h = fixture();
+    h.state_mut().checks.accept(failed_view(failure()));
+    h.run_steps(3);
+    let shown = |checks: &Checks| checks.pane.as_ref().map(|(number, _)| *number);
+    assert_eq!(shown(&h.state().checks), Some(23));
+    let mut other = failed_view(failure());
+    let View::Pull(pull, _) = &mut other else {
+        unreachable!()
+    };
+    pull.number = 24;
+    h.state_mut().checks.accept(other);
+    h.run_steps(3);
+    assert_eq!(shown(&h.state().checks), Some(24));
+    // Another branch never keeps them.
+    let ctx = h.ctx.clone();
+    let mut next = branch();
+    next.name = "another".into();
+    h.state_mut().checks.update(&ctx, Some(next), false);
+    assert_eq!(shown(&h.state().checks), None);
+}
+
+#[test]
+fn a_comment_can_only_open_a_file_of_the_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let inside = root.path().join("work");
+    std::fs::create_dir_all(inside.join("src")).unwrap();
+    std::fs::write(inside.join("src/a.rs"), "one\n").unwrap();
+    std::fs::write(root.path().join("secret"), "one\n").unwrap();
+    assert_eq!(
+        workspace_file(&inside, "src/a.rs"),
+        Some(inside.join("src/a.rs"))
+    );
+    let absolute = root.path().join("secret");
+    for file in [
+        "../secret",
+        "src/gone.rs",
+        "src",
+        absolute.to_str().unwrap(),
+    ] {
+        assert_eq!(workspace_file(&inside, file), None, "{file}");
+    }
+}

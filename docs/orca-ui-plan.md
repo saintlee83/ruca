@@ -554,8 +554,8 @@ Remaining GitHub surfaces in the right sidebar, composer and chat — 14 tasks (
 - ✓ [S] Put a status dot on the Checks tab — `right_sidebar.rs` — The icon also reports status when the tab is in the overflow menu.
 - ✓ [M] Show PR state, summary wording and empty/blocked states in Checks — `checks_panel.rs` — A missing GitHub origin, a failed lookup and an empty result have distinct states.
 - ✓ [L] Show check details inline — `checks_panel.rs` — Expand a check to see available steps, annotations and log excerpts.
-- [L] Show and act on PR comments in Checks — `checks_panel.rs`
-- [L] Add PR actions to the Checks panel — `checks_panel.rs`
+- ✓ [L] Show and act on PR comments in Checks — `checks_panel.rs`, `pulls/sidebar.rs` — The PR page's comments, reviews and threads with reply, resolve, reactions and Address with agent. A comment opens its file and line in the workspace.
+- ✓ [L] Add PR actions to the Checks panel — `checks_panel.rs`, `pulls/sidebar.rs` — Merge with a method, auto-merge, ready for review, close, reopen, and assignees, labels and reviewers.
 - ◐ [L] Create PRs from Source Control with Push & Create and link/unlink — `review/create_pull.rs`, `pulls/create.rs` — Source Control pushes the branch when needed and creates the PR. Linking and unlinking an existing PR remain.
 - ✓ [M] Inspect PR checks for the selected attached checkout in a folder workspace — `right_sidebar/folder.rs`, `checks_panel.rs`.
 - ✓ [L] Preview a GitHub issue or PR in Create workspace by number or URL and confirm cross-repository use — `creation/lookup.rs`. Only origin or upstream can supply a PR checkout.

@@ -11,6 +11,7 @@ mod merge;
 mod people;
 mod replies;
 mod runs;
+mod sidebar;
 
 use crate::controls::{self, RowFill};
 use crate::issues::{search::Search, table};
@@ -421,6 +422,82 @@ impl Pulls {
             .is_none_or(|detail| detail.ready_for_refresh(ctx))
     }
 
+    /// Takes in a finished read or write. True when the next one began at once.
+    fn receive(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(reply) = self.pending.as_ref().and_then(Job::poll) {
+            self.pending = None;
+            self.quiet = false;
+            ctx.request_repaint();
+            match reply {
+                Ok(Reply::List(repo, rows)) => {
+                    self.rows = rows
+                        .into_iter()
+                        .map(|pull| Row {
+                            repo: Some(repo.clone()),
+                            ..Row::from(pull)
+                        })
+                        .collect()
+                }
+                Ok(Reply::Tasks(page)) => {
+                    if let Some(search) = &mut self.search {
+                        search.loaded(&page);
+                    }
+                    self.rows = page.rows.iter().filter_map(Row::task).collect();
+                    self.badges.start(ctx, &self.path, &self.rows);
+                }
+                Ok(Reply::Pull(header)) => {
+                    self.detail = Some(match self.detail.take() {
+                        Some(previous) if matches!(self.read, Some(Read::ReturnToPull(_))) => {
+                            previous.on_return(*header)
+                        }
+                        other => {
+                            let tab = if self.open_checks.take() == Some(header.revision.number) {
+                                detail::Tab::Checks
+                            } else {
+                                other.map(|d| d.tab).unwrap_or_default()
+                            };
+                            detail::Detail::new(*header, tab)
+                        }
+                    });
+                }
+                Ok(Reply::Draft(draft)) => self.draft = Some(draft),
+                Ok(Reply::Start(start)) => self.started(start, ctx),
+                Ok(Reply::Created(number)) => {
+                    self.draft = None;
+                    self.list_stale = true;
+                    self.load(Read::Pull(number), ctx);
+                    return true;
+                }
+                Ok(Reply::Merge(result)) => {
+                    self.merge_finished(result, ctx);
+                    return true;
+                }
+                Err(e) => {
+                    if self.search.is_some() && matches!(self.read, Some(Read::List)) {
+                        self.rows.clear();
+                    }
+                    self.error = Some(e);
+                }
+            }
+        }
+        false
+    }
+
+    /// Sends the merge or state change the user just confirmed, once.
+    fn send_confirmed(&mut self, ctx: &egui::Context) -> bool {
+        let Some(detail) = &mut self.detail else {
+            return false;
+        };
+        if let Some((reviewed, strategy)) = detail.merge.confirmed.take() {
+            self.merge(reviewed, strategy, ctx);
+        } else if let Some((shown, change)) = detail.lifecycle.confirmed.take() {
+            self.change(shown, change, ctx);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Draws the pane. Reports a page to open in the browser.
     pub fn show(
         &mut self,
@@ -442,61 +519,8 @@ impl Pulls {
             self.load(Read::List, ui.ctx());
         }
         let p = theme::palette(ui.ctx());
-        if let Some(reply) = self.pending.as_ref().and_then(Job::poll) {
-            self.pending = None;
-            self.quiet = false;
-            ui.ctx().request_repaint();
-            match reply {
-                Ok(Reply::List(repo, rows)) => {
-                    self.rows = rows
-                        .into_iter()
-                        .map(|pull| Row {
-                            repo: Some(repo.clone()),
-                            ..Row::from(pull)
-                        })
-                        .collect()
-                }
-                Ok(Reply::Tasks(page)) => {
-                    if let Some(search) = &mut self.search {
-                        search.loaded(&page);
-                    }
-                    self.rows = page.rows.iter().filter_map(Row::task).collect();
-                    self.badges.start(ui.ctx(), &self.path, &self.rows);
-                }
-                Ok(Reply::Pull(header)) => {
-                    self.detail = Some(match self.detail.take() {
-                        Some(previous) if matches!(self.read, Some(Read::ReturnToPull(_))) => {
-                            previous.on_return(*header)
-                        }
-                        other => {
-                            let tab = if self.open_checks.take() == Some(header.revision.number) {
-                                detail::Tab::Checks
-                            } else {
-                                other.map(|d| d.tab).unwrap_or_default()
-                            };
-                            detail::Detail::new(*header, tab)
-                        }
-                    });
-                }
-                Ok(Reply::Draft(draft)) => self.draft = Some(draft),
-                Ok(Reply::Start(start)) => self.started(start, ui.ctx()),
-                Ok(Reply::Created(number)) => {
-                    self.draft = None;
-                    self.list_stale = true;
-                    self.load(Read::Pull(number), ui.ctx());
-                    return None;
-                }
-                Ok(Reply::Merge(result)) => {
-                    self.merge_finished(result, ui.ctx());
-                    return None;
-                }
-                Err(e) => {
-                    if self.search.is_some() && matches!(self.read, Some(Read::List)) {
-                        self.rows.clear();
-                    }
-                    self.error = Some(e);
-                }
-            }
+        if self.receive(ui.ctx()) {
+            return None;
         }
         if self.busy() && !self.quiet {
             if self.search.is_some() && matches!(self.read, Some(Read::List)) {
@@ -531,12 +555,7 @@ impl Pulls {
                 &mut self.viewed,
                 links,
             );
-            if let Some((reviewed, strategy)) = detail.merge.confirmed.take() {
-                self.merge(reviewed, strategy, ui.ctx());
-                return page;
-            }
-            if let Some((shown, change)) = detail.lifecycle.confirmed.take() {
-                self.change(shown, change, ui.ctx());
+            if self.send_confirmed(ui.ctx()) {
                 return page;
             }
             if back {

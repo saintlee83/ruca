@@ -7,14 +7,17 @@ mod tests;
 use crate::Desktop;
 use crate::controls;
 use crate::icons::{self, Icon};
+use crate::issues::workspaces::Links;
 use crate::job::Job;
+use crate::pulls::Pulls;
+use crate::review::Activation;
 use crate::right_sidebar::Activity;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Ui};
 use ruca_workspace::github::{PullAction, checks, lookup, pull_action};
 use serde_json::Value;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const ACTIVE: Duration = Duration::from_secs(30);
@@ -70,6 +73,11 @@ pub struct Checks {
     job: Option<Job<View>>,
     observed: Option<(Instant, View)>,
     help: Option<crate::pulls::actions::Request>,
+    /// The pull request's actions and comments, once the panel has shown it.
+    pane: Option<(u64, Box<Pulls>)>,
+    pane_stale: bool,
+    /// A comment's file and line to open.
+    place: Option<(String, Option<u64>)>,
 }
 
 /// Only HTTP(S) links without credentials can be opened. Navigation goes
@@ -344,6 +352,7 @@ impl Checks {
     /// Read again now, without the answer to an earlier question.
     pub(crate) fn restart(&mut self, ctx: &egui::Context) {
         self.job = None;
+        self.pane_stale = true;
         self.start(ctx);
     }
 
@@ -403,6 +412,9 @@ impl Checks {
                     };
                 }
             }
+        }
+        if let (View::Pull(pull, _), Some((_, pane))) = (&view, &self.pane) {
+            self.pane_stale |= pane.differs(&pull.sha, pull.state);
         }
         self.observed = Some((Instant::now(), view));
     }
@@ -490,14 +502,38 @@ impl Desktop {
         self.checks.indicator()
     }
 
-    pub(crate) fn checks_panel(&mut self, ui: &mut Ui) -> Option<crate::pulls::actions::Request> {
+    pub(crate) fn checks_panel(&mut self, ui: &mut Ui) -> Option<Activation> {
         if let Some(url) = self.checks.show(ui)
             && let Err(e) = self.browser.open(&url, ui.ctx())
         {
             self.error = Some(e.to_string());
         }
-        self.checks.help.take()
+        if let Some((file, line)) = self.checks.place.take()
+            && let Some(root) = self.checks.branch.as_ref().map(|branch| &branch.root)
+        {
+            match workspace_file(root, &file) {
+                Some(path) => {
+                    let line = line.and_then(|line| usize::try_from(line).ok());
+                    self.reveal_line = line.map(|line| (path.clone(), line));
+                    return Some(Activation::File(path));
+                }
+                None => {
+                    crate::toast::info(ui.ctx(), format!("{file} is not in this workspace."));
+                }
+            }
+        }
+        let help = self.checks.help.take()?;
+        Some(Activation::ReviewHelp(Box::new(help)))
     }
+}
+
+/// A comment's path comes from GitHub, so it must stay inside the workspace.
+fn workspace_file(root: &Path, file: &str) -> Option<PathBuf> {
+    let inside = Path::new(file)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    let path = root.join(file);
+    (inside && path.is_file()).then_some(path)
 }
 
 impl Checks {
@@ -522,6 +558,17 @@ impl Checks {
             return None;
         };
         let mut open = None;
+        if let Some((_, View::Pull(pull, _))) = &self.observed {
+            if self.pane.as_ref().is_none_or(|(n, _)| *n != pull.number) {
+                let pane = Pulls::opened(&branch.root, pull.number, ui.ctx());
+                self.pane = Some((pull.number, Box::new(pane)));
+                self.pane_stale = false;
+            } else if self.pane_stale
+                && let Some((_, pane)) = &mut self.pane
+            {
+                self.pane_stale = !pane.reread(ui.ctx());
+            }
+        }
         egui::ScrollArea::vertical()
             .id_salt(("checks-panel", &branch.root, &branch.name))
             .auto_shrink([false, false])
@@ -539,7 +586,12 @@ impl Checks {
                                 refresh |= error_state(ui, error, loading)
                             }
                             Some((_, View::Pull(pull, result))) => {
-                                pull_header(ui, branch, pull, &mut open);
+                                let mut links = Links::default();
+                                let pane = self.pane.as_mut().map(|(_, pane)| &mut **pane);
+                                pull_header(ui, branch, pull, pane, &mut open);
+                                if let Some((_, pane)) = &mut self.pane {
+                                    ui.push_id(pull.number, |ui| pane.sidebar_actions(ui));
+                                }
                                 match result {
                                     Err(error) => refresh |= error_state(ui, error, loading),
                                     Ok(report) => {
@@ -563,11 +615,24 @@ impl Checks {
                                         report.show(ui, branch, pull, &mut open);
                                     }
                                 }
+                                if let Some((_, pane)) = &mut self.pane {
+                                    ui.separator();
+                                    let place = ui
+                                        .push_id(pull.number, |ui| {
+                                            pane.sidebar_comments(ui, &mut links)
+                                        })
+                                        .inner;
+                                    self.place = place;
+                                    if links.help.is_some() {
+                                        self.help = links.help;
+                                    }
+                                }
                             }
                         }
                     });
             });
         if refresh {
+            self.pane_stale = true;
             self.start(ui.ctx());
         }
         open
@@ -593,7 +658,13 @@ fn error_state(ui: &mut Ui, error: &io::Error, loading: bool) -> bool {
     controls::ghost_button(ui, !loading, "Retry").clicked()
 }
 
-fn pull_header(ui: &mut Ui, branch: &Branch, pull: &Pull, open: &mut Option<String>) {
+fn pull_header(
+    ui: &mut Ui,
+    branch: &Branch,
+    pull: &Pull,
+    pane: Option<&mut Pulls>,
+    open: &mut Option<String>,
+) {
     let p = theme::palette(ui.ctx());
     let ink = match pull.state {
         "Open" => p.status_success,
@@ -629,6 +700,14 @@ fn pull_header(ui: &mut Ui, branch: &Branch, pull: &Pull, open: &mut Option<Stri
         .show(ui, |ui| {
             ui.label(RichText::new(pull.state).size(10.5).strong().color(ink))
         });
+        if let Some(pane) = pane
+            && matches!(pull.state, "Open" | "Draft")
+        {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let more = controls::small_icon_button(ui, Icon::Ellipsis, "More PR actions");
+                egui::Popup::menu(&more).show(|ui| pane.close_item(ui));
+            });
+        }
     });
     ui.label(RichText::new(&pull.title).size(13.0).strong());
     let refs = format!("{} → {} · {}", branch.name, pull.base, &pull.sha[..7]);

@@ -310,11 +310,8 @@ impl Desktop {
                                     self.folder_panel(ui, &path)
                                 }
                                 Activity::Checks => {
-                                    if let Some(help) = self.checks_panel(ui)
-                                        && let Some(project) = self.project.clone()
-                                    {
-                                        self.offer_review_help(ui.ctx(), project, help);
-                                    }
+                                    let action = self.checks_panel(ui);
+                                    self.activate_review(ui.ctx(), &path, action);
                                 }
                                 Activity::Agents => self.agents_panel(ui, &path),
                                 Activity::SourceControl => {

@@ -193,12 +193,27 @@ impl Conversation {
                     ui.separator();
                     people::show(ui, path, header, &self.reviews);
                     ui.separator();
-                    let place = self.items(ui, path, header, links, "Show file in Files", true);
+                    let place = self.items(ui, path, header, links, true);
                     ui.add_space(12.0);
                     place
                 })
             })
             .inner
+    }
+
+    /// The people and comments in the Checks panel, which scrolls them itself.
+    pub fn sidebar(
+        &mut self,
+        ui: &mut Ui,
+        path: &Path,
+        header: &Header,
+        links: &mut crate::issues::workspaces::Links,
+    ) -> Option<Place> {
+        self.poll(ui.ctx(), path, header);
+        people::show(ui, path, header, &self.reviews);
+        ui.separator();
+        ui.strong("Comments");
+        self.items(ui, path, header, Some(links), false)
     }
 
     fn poll(&mut self, ctx: &egui::Context, path: &Path, header: &Header) {
@@ -224,15 +239,14 @@ impl Conversation {
         marks.lock().unwrap().poll(ctx, path, rev, fresh, nodes);
     }
 
-    /// Every comment, review and thread in order. Returns the location that was clicked.
+    /// Every comment, review and thread in order, for the page or the Checks panel. Returns the location that was clicked.
     fn items(
         &mut self,
         ui: &mut Ui,
         path: &Path,
         header: &Header,
         mut links: Option<&mut crate::issues::workspaces::Links>,
-        open: &str,
-        hunks: bool,
+        page: bool,
     ) -> Option<Place> {
         let rev = &header.revision;
         let p = theme::palette(ui.ctx());
@@ -240,6 +254,11 @@ impl Conversation {
         let mut drafts = drafts.lock().unwrap();
         let marks = marks::marks(ui.ctx(), path, rev);
         let mut marks = marks.lock().unwrap();
+        let open = if page {
+            "Show file in Files"
+        } else {
+            "Open file"
+        };
         let mut place = None;
         marks.notice(ui);
         let items = timeline(&self.comments.rows, &self.reviews.rows, &self.threads.rows);
@@ -268,21 +287,26 @@ impl Conversation {
                     who(ui, item, &about);
                     if let Some(location) = location(item) {
                         ui.horizontal_wrapped(|ui| {
-                            if outdated(item, rev) {
+                            let outdated = outdated(item, rev);
+                            if outdated && page {
                                 ui.monospace(&location);
-                                ui.weak("Earlier revision");
                             } else if ui.link(&location).on_hover_text(open).clicked() {
-                                // A line of the base is not a line of the file as it is now.
-                                let line = item["line"].as_u64().filter(|_| item["side"] != "LEFT");
+                                // A line of the base or of an older commit is not a line of
+                                // the file as it is now.
+                                let line = item["line"]
+                                    .as_u64()
+                                    .filter(|_| !outdated && item["side"] != "LEFT");
                                 place = item["path"].as_str().map(|file| (file.to_owned(), line));
+                            }
+                            if outdated {
+                                ui.weak("Earlier revision");
                             }
                             if let Some(side) = item["side"].as_str() {
                                 ui.weak(if side == "LEFT" { "Base" } else { "Head" });
                             }
                         });
-                        if let Some(hunk) = item["diff_hunk"]
-                            .as_str()
-                            .filter(|s| hunks && !s.is_empty())
+                        if let Some(hunk) =
+                            item["diff_hunk"].as_str().filter(|s| page && !s.is_empty())
                         {
                             egui::ScrollArea::both()
                                 .id_salt(("context", item["id"].as_u64()))
