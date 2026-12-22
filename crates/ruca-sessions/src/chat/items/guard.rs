@@ -21,7 +21,7 @@ pub(in crate::chat) fn schema(db: &Connection) -> io::Result<()> {
                     WHERE EXISTS(SELECT 1 FROM bot_item_links l JOIN turns t ON t.chat=l.reference
                         WHERE l.item=NEW.number AND l.kind='task' AND t.state IN ('queued','running'));
                 SELECT RAISE(ABORT,'This item still has an active wait. Turn off its linked automation first.')
-                    WHERE EXISTS(SELECT 1 FROM bot_item_links l JOIN schedule_states s ON s.id=l.reference
+                    WHERE EXISTS(SELECT 1 FROM bot_item_links l JOIN schedule_settings s ON s.id=l.reference
                         WHERE l.item=NEW.number AND l.kind='schedule' AND s.enabled<>0);
                 SELECT RAISE(ABORT,'This item still has an open pull request. Merge or close it first.')
                     WHERE EXISTS(SELECT 1 FROM bot_item_links l JOIN bot_item_open_pulls p ON p.reference=l.reference
@@ -55,7 +55,7 @@ pub(super) fn check(chats: &Chats, number: u64) -> io::Result<()> {
         "SELECT 'Live worker: '||w.title FROM bot_item_links l JOIN bot_work w ON w.chat=l.reference
             JOIN turns t ON t.chat=w.chat AND t.state IN ('queued','running')
             WHERE l.item=?1 AND l.kind='task'
-         UNION ALL SELECT 'Active wait: '||s.name FROM bot_item_links l JOIN schedule_states s ON s.id=l.reference
+         UNION ALL SELECT 'Active wait: '||s.name FROM bot_item_links l JOIN schedule_settings s ON s.id=l.reference
             WHERE l.item=?1 AND l.kind='schedule' AND s.enabled<>0
          UNION ALL SELECT 'Open pull request: '||l.reference FROM bot_item_links l
             JOIN bot_item_open_pulls p ON p.reference=l.reference
